@@ -25,6 +25,26 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 这次实测验证的是 provider 的 ACP 客户端，不是 DSH 会话里的工具调用。
 
+## 真实适配器
+
+用同一个编译后的 `startAcpRun`，在空临时工作目录中各跑一次简短 prompt，并显式传 `model` 与 `effort`：
+
+| profile | 适配器版本 | 选择的 model / effort | 结果 |
+| --- | --- | --- | --- |
+| Codex | `@agentclientprotocol/codex-acp` 2.12.1 | `gpt-6.2-sol` / `low` | `OK`，`completed` |
+| Claude Code | `@agentclientprotocol/claude-agent-acp` 0.113.0 | `haiku` / `low` | `OK`，`completed` |
+| Antigravity | `agy` 1.5.14（Antigravity ACP Server） | `gemini-3.8-flash` / `low` | `OK`，`completed` |
+
+三个适配器都在 `session/new` 返回了 `category: "model"` 与 `category: "thought_level"` 的配置项，
+客户端通过 `session/set_config_option` 设置了请求的值。
+prompt 没有触发工具权限请求。
+
+## 当前 desktop profile
+
+- `plugin_manager install_bundle` 安装 `plugins/dsh-acp-agents`，返回 `application: applied`。
+- 运行中的工具 schema 已出现 `ask_acp`，`profile` 枚举为 `opencode, codex, claude, antigravity`。
+- 插件页与详情页验证见下一节（一次性 profile）；当前 profile 的页面未重复截图。
+
 ## 一次性 profile 安装
 
 - 用 `tools/dsh-plugin-ts/prepare.mts` 构建并准备插件。
@@ -39,7 +59,8 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 ## 未验证
 
-- 在一次性的 DSH 会话中让模型实际调用 `ask_acp`：该 profile 没有模型凭证，无法产生父会话模型请求。
+- 在当前 desktop profile 的一次真实会话中，让父模型实际调用 `ask_acp`；目前验证到工具 schema 已注册、
+  适配器可独立完成 prompt，但没有跑过“父模型 → 工具 → 子 agent”的完整链路。
 - 停用插件后的 UI 清理：provider/tool 依赖 Cordis effect 作用域，夹具覆盖了注册形状，但未在真实插件页执行停用。
-- Codex、Claude、Gemini 等适配器的真实模型/effort 选项与登录流程。
+- Gemini CLI 原生 ACP（`gemini --acp`）未安装，未测试；Antigravity 使用的是 Gemini 模型，但不是 Gemini CLI。
 - `permission: allow`、Windows 进程树、长时间任务与超时边界。

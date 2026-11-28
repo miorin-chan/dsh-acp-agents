@@ -394,7 +394,7 @@ export async function startAcpRun(
     if (disposed) return
     disposed = true
     clearTimeout(abortTimer)
-    if (sessionId !== undefined) connection.notify('session/cancel', { sessionId })
+    if (sessionId !== undefined && !settled) connection.notify('session/cancel', { sessionId })
     request.signal.removeEventListener('abort', onAbort)
     connection.closeInput()
     child.terminate()

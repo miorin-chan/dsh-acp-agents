@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+- Delegate in the background by default: the tool returns `started` and the child's name,
+  and the answer arrives as a completion notice; `wait: true` keeps the inline answer.
+- Replace `rootOnly` with `maxDepth`, which reads the caller's real delegation depth; `0` removes the tool.
+- Tear the child down stdin-EOF-first with `disposeEofGraceMs` and `disposeGraceMs`,
+  then wait for the managed process range.
+- Stop sending `session/cancel` when no prompt was ever sent, and settle a cancelled run
+  without waiting for the child to exit.
+
 ## 0.1.0
 
 - Add the `ask_acp` tool with one provider per configured ACP profile.

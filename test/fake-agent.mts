@@ -23,6 +23,10 @@ export interface FakeAgentOptions {
   readonly authMethods?: readonly { id: string, name: string }[]
   readonly configOptions?: readonly unknown[]
   readonly sessionId?: string
+  /** Exit when stdin closes, like a cooperative agent. Defaults to true. */
+  readonly exitsOnEof?: boolean
+  /** Never answer `initialize`, simulating a child stuck before the handshake. */
+  readonly silentInitialize?: boolean
   /** Return replacement configOptions, or undefined to keep the current list. */
   readonly onSetConfig?: (params: Message, current: readonly unknown[]) => readonly unknown[] | undefined
   /** Send updates and return the terminal stop reason. */
@@ -44,6 +48,8 @@ interface PendingClientResponse {
 
 export interface FakeAcp {
   readonly recorded: FakeAgentRecorded[]
+  /** Process-lifecycle facts in the order they happened: `eof` and `terminate`. */
+  readonly events: string[]
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly spawnSpecs: SubprocessSpawnSpec[]
 }
@@ -62,6 +68,7 @@ function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void } {
 export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
   const recorded: FakeAgentRecorded[] = []
   const spawnSpecs: SubprocessSpawnSpec[] = []
+  const events: string[] = []
   let pendingOptions = [...options.configOptions ?? []]
 
   function spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
@@ -74,6 +81,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
     const cancel = deferred<void>()
     let nextServerId = 10_000
     let terminated = false
+    let finished = false
 
     const write = (message: Message): void => {
       if (!fromChild.writable) return
@@ -106,6 +114,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
       const method = typeof message.method === 'string' ? message.method : ''
       const params = message.params
       if (method === 'session/cancel') {
+        recorded.push({ method, params })
         cancel.resolve()
         return
       }
@@ -117,6 +126,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
         try {
           switch (method) {
             case 'initialize': {
+              if (options.silentInitialize === true) return
               write({
                 id: requestId,
                 result: {
@@ -167,13 +177,27 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
       }
     })
 
+    const finiteExit = (): void => {
+      if (finished) return
+      finished = true
+      exit.resolve({ exitCode: 0, signal: null })
+    }
+
     const terminate = (): void => {
       if (terminated) return
       terminated = true
+      events.push('terminate')
       toChild.end()
       fromChild.end()
-      exit.resolve({ exitCode: 0, signal: null })
+      finiteExit()
     }
+
+    // A cooperative agent exits on stdin EOF; the teardown ladder relies on it.
+    toChild.on('end', () => {
+      if (terminated) return
+      events.push('eof')
+      if (options.exitsOnEof !== false) finiteExit()
+    })
 
     return {
       stdin: toChild,
@@ -187,5 +211,5 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
     }
   }
 
-  return { recorded, spawn, spawnSpecs }
+  return { recorded, events, spawn, spawnSpecs }
 }

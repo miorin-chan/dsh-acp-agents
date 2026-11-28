@@ -14,9 +14,11 @@ test('normalizes profiles and plugin defaults', () => {
     }],
   })
   assert.equal(config.toolName, 'ask_acp')
-  assert.equal(config.rootOnly, true)
+  assert.equal(config.maxDepth, 1)
   assert.equal(config.timeoutMs, 15 * 60 * 1000)
   assert.equal(config.maxOutputChars, 100_000)
+  assert.equal(config.disposeEofGraceMs, 6_000)
+  assert.equal(config.disposeGraceMs, 3_000)
   assert.deepEqual(config.profiles[0], {
     id: 'opencode',
     label: 'opencode',
@@ -33,15 +35,19 @@ test('accepts an empty profile list and explicit settings', () => {
   const config = normalizeConfig({
     profiles: [],
     toolName: 'ask_vendor',
-    rootOnly: false,
+    maxDepth: 2,
     timeoutMs: 60_000,
     maxOutputChars: 2_000,
+    disposeEofGraceMs: 1_000,
+    disposeGraceMs: 500,
   })
   assert.deepEqual(config.profiles, [])
   assert.equal(config.toolName, 'ask_vendor')
-  assert.equal(config.rootOnly, false)
+  assert.equal(config.maxDepth, 2)
   assert.equal(config.timeoutMs, 60_000)
   assert.equal(config.maxOutputChars, 2_000)
+  assert.equal(config.disposeEofGraceMs, 1_000)
+  assert.equal(config.disposeGraceMs, 500)
 })
 
 test('keeps per-profile timeouts and explicit config ids', () => {
@@ -109,5 +115,21 @@ test('rejects malformed timeouts', () => {
   assert.throws(
     () => normalizeConfig({ timeoutMs: 1.5 }),
     /positive integer/u,
+  )
+})
+
+test('rejects malformed delegation caps and teardown graces', () => {
+  assert.throws(() => normalizeConfig({ maxDepth: -1 }), /non-negative safe integer/u)
+  assert.throws(() => normalizeConfig({ maxDepth: 1.5 }), /non-negative safe integer/u)
+  assert.throws(() => normalizeConfig({ disposeEofGraceMs: 0 }), /positive integer/u)
+  assert.throws(() => normalizeConfig({ disposeGraceMs: -5 }), /positive integer/u)
+  assert.throws(() => normalizeConfig({ disposeGraceMs: 2_147_483_648 }), /positive integer/u)
+  assert.equal(normalizeConfig({ maxDepth: 0 }).maxDepth, 0)
+})
+
+test('rejects the superseded rootOnly key', () => {
+  assert.throws(
+    () => normalizeConfig({ rootOnly: true }),
+    /rootOnly is not a recognized field/u,
   )
 })

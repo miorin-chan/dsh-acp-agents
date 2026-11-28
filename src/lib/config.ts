@@ -41,21 +41,30 @@ export interface ProfileConfig {
 export interface AcpAgentsConfig {
   readonly profiles: readonly ProfileConfig[]
   readonly toolName: string
-  readonly rootOnly: boolean
+  readonly maxDepth: number
   readonly timeoutMs: number
   readonly maxOutputChars: number
+  readonly disposeEofGraceMs: number
+  readonly disposeGraceMs: number
 }
 
 const PROFILE_KEYS = new Set([
   'id', 'label', 'command', 'args', 'env', 'permission',
   'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs',
 ])
-const CONFIG_KEYS = new Set(['profiles', 'toolName', 'rootOnly', 'timeoutMs', 'maxOutputChars'])
+const CONFIG_KEYS = new Set([
+  'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
+  'disposeEofGraceMs', 'disposeGraceMs',
+])
 const PROFILE_ID = /^[a-z][a-z0-9-]{0,31}$/u
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/u
 const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000
 const DEFAULT_MAX_OUTPUT_CHARS = 100_000
+/** Every Node timer that observes or terminates the child must fit this bound. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+const DEFAULT_DISPOSE_EOF_GRACE_MS = 6_000
+const DEFAULT_DISPOSE_GRACE_MS = 3_000
 
 /** A configuration failure with the offending path. */
 function invalid(path: string, message: string): never {
@@ -85,9 +94,11 @@ function requiredString(value: unknown, path: string): string {
   return text
 }
 
-function boolean(value: unknown, path: string, fallback: boolean): boolean {
+function nonNegativeInteger(value: unknown, path: string, fallback: number): number {
   if (value === undefined) return fallback
-  if (typeof value !== 'boolean') invalid(path, 'must be a boolean')
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    invalid(path, 'must be a non-negative safe integer')
+  }
   return value
 }
 
@@ -177,8 +188,10 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
   return {
     profiles,
     toolName,
-    rootOnly: boolean(source.rootOnly, 'config.rootOnly', true),
+    maxDepth: nonNegativeInteger(source.maxDepth, 'config.maxDepth', 1),
     timeoutMs: positiveInteger(source.timeoutMs, 'config.timeoutMs', DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS),
     maxOutputChars: positiveInteger(source.maxOutputChars, 'config.maxOutputChars', DEFAULT_MAX_OUTPUT_CHARS, 1_000_000),
+    disposeEofGraceMs: positiveInteger(source.disposeEofGraceMs, 'config.disposeEofGraceMs', DEFAULT_DISPOSE_EOF_GRACE_MS, MAX_TIMER_DELAY_MS),
+    disposeGraceMs: positiveInteger(source.disposeGraceMs, 'config.disposeGraceMs', DEFAULT_DISPOSE_GRACE_MS, MAX_TIMER_DELAY_MS),
   }
 }

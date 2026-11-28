@@ -44,6 +44,8 @@ export function createProvider(ctx: Context, profile: ProfileConfig, config: Acp
         ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
         ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
         maxOutputChars: config.maxOutputChars,
+        disposeEofGraceMs: config.disposeEofGraceMs,
+        disposeGraceMs: config.disposeGraceMs,
         spawn: (spec) => ctx.subprocess.spawn(spec),
         onDiagnostic: (message) => { ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`) },
       })

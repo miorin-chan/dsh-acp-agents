@@ -22,6 +22,8 @@ function spec(fake: FakeAcp, overrides: Partial<AcpRunSpec> = {}): AcpRunSpec {
     env: {},
     permission: 'reject',
     maxOutputChars: 10_000,
+    disposeEofGraceMs: 50,
+    disposeGraceMs: 50,
     spawn: fake.spawn,
     ...overrides,
   }
@@ -150,4 +152,64 @@ test('turns a cancelled prompt into an aborted result', async () => {
   } finally {
     await run.dispose()
   }
+})
+
+test('closes stdin first and lets a cooperative child exit without escalation', async () => {
+  const fake = createFakeAcp({})
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  await run.result
+  await run.dispose()
+  assert.deepEqual(fake.events, ['eof'])
+})
+
+test('escalates after the EOF grace when the child ignores stdin', async () => {
+  const fake = createFakeAcp({ exitsOnEof: false })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  await run.result
+  await run.dispose()
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
+})
+
+test('settles a cancelled run without waiting for the child to exit', async () => {
+  const fake = createFakeAcp({
+    exitsOnEof: false,
+    onPrompt: async (_params, api) => {
+      await api.cancelled
+      return 'cancelled'
+    },
+  })
+  const controller = new AbortController()
+  const run = await startAcpRun(
+    request(controller.signal),
+    spec(fake, { disposeEofGraceMs: 200, disposeGraceMs: 50 }),
+  )
+  const started = Date.now()
+  controller.abort()
+  const result = await run.result
+  const elapsed = Date.now() - started
+  assert.equal(result.stopReason, 'aborted')
+  assert.ok(elapsed < 150, `the result waited ${String(elapsed)} ms for the child`)
+  await run.dispose()
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
+  assert.equal(fake.recorded.filter((entry) => entry.method === 'session/cancel').length, 1)
+})
+
+test('stops waiting for a handshake that never answers', async () => {
+  const fake = createFakeAcp({ silentInitialize: true })
+  const controller = new AbortController()
+  const pending = startAcpRun(
+    request(controller.signal),
+    spec(fake, { disposeEofGraceMs: 20, disposeGraceMs: 20 }),
+  )
+  controller.abort()
+  await assert.rejects(() => pending, /cancelled before it started/u)
+})
+
+test('does not cancel a session that never received a prompt', async () => {
+  const fake = createFakeAcp({ configOptions: configOptions() })
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(fake, { model: 'missing' })),
+    /"missing" is not offered/u,
+  )
+  assert.equal(fake.recorded.some((entry) => entry.method === 'session/cancel'), false)
 })

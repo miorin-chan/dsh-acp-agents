@@ -7,43 +7,51 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 `npm run check` 通过：
 
-- `node --test` 共 16 个测试，覆盖 profile 校验、默认值、重复 id、未知字段、模型/effort 选择、缺失或不匹配的模型、
-  权限拒绝、取消、协议版本不符，以及 Host 注册与空配置的惰性行为。
+- `node --test` 共 31 个测试，覆盖 profile 校验、默认值、重复 id、未知字段、已移除的 `rootOnly`、
+  `maxDepth` 与收尾宽限的校验、模型/effort 选择、缺失或不匹配的模型、权限拒绝、取消、本轮之后的 `session/cancel`、
+  协议版本不符、挂起的握手、Host 注册与空配置的惰性行为。
+- 新增的工具用例覆盖：默认后台启动（`delivery: parent`、不等待、不 dispose）、`wait: true` 同步返回、
+  失败结果带诊断与部分文本、启动失败信息、深度上限拒绝，以及真实的委派深度读取。
+- 收尾阶梯用例：协作退出的子进程只记录 `eof`，忽略 stdin 的子进程记录 `eof` 后升级为 `terminate`；
+  被取消的 run 在子进程退出前就算出 `aborted`。
 - `tsc` 类型检查通过；`scripts/build.mjs --check` 确认 `index.js` 与 `lib/` 与源码一致；
   `sync-types --check` 确认类型依赖钉在 DSH `0.2.2-rc.5` / Cordis `4.1.0`。
 - 测试使用进程内 fake ACP agent（`test/fake-agent.mts`），不启动真实子进程。
 
-## 真实 OpenCode
+## 真实 OpenCode（新收尾阶梯）
 
 用构建后的 `lib/acp.js` 直接驱动 `opencode acp`，临时 `HOME`、空临时工作目录，
 请求模型 `opencode/deepseek-v4.1-flash-free`，prompt 要求只回复 `OK`：
 
-- 结果：`{"output":[{"type":"text","text":"OK"}],"stopReason":"completed"}`。
-- 走通的路径：
-  `initialize` → `session/new` → `session/set_config_option`（model）→ `session/prompt` → 流式 `agent_message_chunk`。
-- 没有诊断输出；dispose 后进程退出，未留下子进程。
+- 结果：`{"stopReason":"completed","output":[{"type":"text","text":"OK"}]}`，无诊断。
+- `dispose` 耗时 5 ms，进程事实只有 `exit`：OpenCode 在 stdin 关闭后自行退出，没有升级信号。
+- 仍走 `initialize` → `session/new` → `session/set_config_option` → `session/prompt`。
 
-这次实测验证的是 provider 的 ACP 客户端，不是 DSH 会话里的工具调用。
+## 真实 Codex 适配器（新收尾阶梯）
 
-## 真实适配器
+`npx -y @agentclientprotocol/codex-acp` 2.12.1，`gpt-6.2-sol` / `low`，同样只要求回复 `OK`：
 
-用同一个编译后的 `startAcpRun`，在空临时工作目录中各跑一次简短 prompt，并显式传 `model` 与 `effort`：
+- 结果：`completed`，输出 `OK`。
+- `dispose` 耗时 2011 ms，进程事实只有 `exit`。
+  这 2 秒是官方收尾方式给子进程的 flush 窗口；旧实现会在关 stdin 后立即终止它。
 
-| profile | 适配器版本 | 选择的 model / effort | 结果 |
-| --- | --- | --- | --- |
-| Codex | `@agentclientprotocol/codex-acp` 2.12.1 | `gpt-6.2-sol` / `low` | `OK`，`completed` |
-| Claude Code | `@agentclientprotocol/claude-agent-acp` 0.113.0 | `haiku` / `low` | `OK`，`completed` |
-| Antigravity | `agy` 1.5.14（Antigravity ACP Server） | `gemini-3.8-flash` / `low` | `OK`，`completed` |
+## 真实挂起子进程（升级路径）
 
-三个适配器都在 `session/new` 返回了 `category: "model"` 与 `category: "thought_level"` 的配置项，
-客户端通过 `session/set_config_option` 设置了请求的值。
-prompt 没有触发工具权限请求。
+`sh -c 'sleep 30'` 不会应答 `initialize`，也不会因 stdin 关闭而退出。
+200 ms 后取消：
+
+- `startAcpRun` 在 `abort@201ms` 立即以 `the ACP run was cancelled before it started` 拒绝，不再等待握手请求返回。
+- 收尾阶梯在 `terminate@6202ms` 升级，与 `disposeEofGraceMs: 6000` 一致，随后观测到进程退出。
 
 ## 当前 desktop profile
 
-- `plugin_manager install_bundle` 安装 `plugins/dsh-acp-agents`，返回 `application: applied`。
-- 运行中的工具 schema 已出现 `ask_acp`，`profile` 枚举为 `opencode, codex, claude, antigravity`。
-- 插件页与详情页验证见下一节（一次性 profile）；当前 profile 的页面未重复截图。
+- 0.1.1 重新加载（`set_plugin` 关闭再开启）后返回 `application: applied`，运行中的 `ask_acp` schema 出现 `wait`，
+  `profile` 枚举仍为 `opencode, codex, claude, antigravity`。
+- 真实会话里的两条路径都走通了：
+  - 默认后台：`ask_acp({ profile: "opencode", prompt: "…" })` 立即返回
+    `Started ACP opencode as agent-1. Its answer arrives as a completion notice.`，随后收到子 agent 的完成通知，
+    closing message 为 `ASYNC-OK`。
+  - 同步：`ask_acp({ profile: "opencode", prompt: "…", wait: true })` 在同一次调用返回 `SYNC-OK`。
 
 ## 一次性 profile 安装
 
@@ -53,14 +61,14 @@ prompt 没有触发工具权限请求。
 - `dsh --profile web --dump-config` 包含 bundle 行及默认 OpenCode profile。
 - `tools/dsh-web-dev.mts serve` 在 `127.0.0.1:47892` 启动成功。
 - 用 `tools/dsh-web-drive/cli.mts` 打开 Plugins 页面，能看到 **ACP agent profiles** 与 `Installed`；
-  打开详情页显示版本 `0.1.0`、包名 `@miorin/dsh-acp-agents`、`Running` 状态、源码链接与 `docs/DETAIL.md` 的短文；
-  页面 `consoleErrors`、`exceptions`、`logErrors` 均为空。
+  详情页显示版本、包名、`Running` 状态与 `docs/DETAIL.md` 的短文；页面 `consoleErrors`、
+  `exceptions`、`logErrors` 均为空。
 - 详情页的 Components 显示 `1 total · 1 running`，说明 Host 半已实际加载，而不只是链接进 profile。
 
 ## 未验证
 
-- 在当前 desktop profile 的一次真实会话中，让父模型实际调用 `ask_acp`；目前验证到工具 schema 已注册、
-  适配器可独立完成 prompt，但没有跑过“父模型 → 工具 → 子 agent”的完整链路。
+- 后台委派的取消：`wait` 路径覆盖了取消，后台路径只在夹具里验证过超时信号，未在真实会话中取消过。
 - 停用插件后的 UI 清理：provider/tool 依赖 Cordis effect 作用域，夹具覆盖了注册形状，但未在真实插件页执行停用。
-- Gemini CLI 原生 ACP（`gemini --acp`）未安装，未测试；Antigravity 使用的是 Gemini 模型，但不是 Gemini CLI。
+- Claude Code 与 Antigravity 适配器本轮没有用新构建重跑；改用 Codex 与 OpenCode 代表两条路径。
+- Gemini CLI 原生 ACP（`gemini --acp`）未安装，未测试。
 - `permission: allow`、Windows 进程树、长时间任务与超时边界。

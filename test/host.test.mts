@@ -54,12 +54,23 @@ test('stays inert with no profiles', () => {
   assert.match(warnings[0] ?? '', /no profiles configured/u)
 })
 
-test('does not add a root-only condition when rootOnly is false', () => {
+test('skips the tool when maxDepth is 0', () => {
+  const { ctx, providers, tools, warnings } = fakeContext()
+  apply(ctx as never, {
+    maxDepth: 0,
+    profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
+  })
+  assert.equal(providers.length, 1)
+  assert.equal(tools.length, 0)
+  assert.match(warnings[0] ?? '', /maxDepth is 0/u)
+})
+
+test('registers the depth-gated tool when subagents may delegate', () => {
   const { ctx, tools } = fakeContext()
   apply(ctx as never, {
-    rootOnly: false,
+    maxDepth: 2,
     profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
   })
   assert.equal(tools.length, 1)
-  assert.equal(tools[0]?.options, undefined)
+  assert.equal(typeof (tools[0]?.options as { when?: unknown }).when, 'function')
 })

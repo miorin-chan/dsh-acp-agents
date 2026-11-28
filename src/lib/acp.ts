@@ -70,6 +70,10 @@ export interface AcpRunSpec {
   readonly modelConfigId?: string
   readonly effortConfigId?: string
   readonly maxOutputChars: number
+  /** How long a cooperative child gets to exit on stdin EOF before escalation. */
+  readonly disposeEofGraceMs: number
+  /** Bound for the terminal escalation and the managed-range exit wait. */
+  readonly disposeGraceMs: number
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly onDiagnostic?: (message: string) => void
 }
@@ -155,6 +159,45 @@ function stopReason(value: unknown): SubagentStopReason {
 
 function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max)}\n[truncated ${String(value.length - max)} characters]`
+}
+
+/**
+ * Await a startup request, but stop waiting when the run is cancelled. A child
+ * that never answers `initialize` must not block the tool call until its own
+ * timeout, so the abort signal races the handshake itself.
+ */
+async function awaitStartup(
+  pending: Promise<unknown>,
+  signal: AbortSignal,
+  stage: AcpFailureStage,
+  message: string,
+): Promise<unknown> {
+  void pending.catch(() => {
+    // The race below reports the cancellation, or the request failure.
+  })
+  let release: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    release = () => { reject(new AcpError(stage, message)) }
+    signal.addEventListener('abort', release, { once: true })
+  })
+  try {
+    return await Promise.race([pending, aborted])
+  } finally {
+    if (release !== undefined) signal.removeEventListener('abort', release)
+  }
+}
+
+/** Await a promise at most `ms`, reporting whether it settled in time. */
+async function waitWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined
+  const deadline = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => { resolve(false) }, ms)
+  })
+  try {
+    return await Promise.race([promise.then(() => true, () => true), deadline])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 function safeDiagnostic(value: string): string {
@@ -311,7 +354,7 @@ export async function startAcpRun(
         stdout: 'pipe',
         stderr: { maxBytes: 16_384 },
       },
-      graceMs: 3_000,
+      graceMs: spec.disposeGraceMs,
       env: { ...spec.env },
     })
   } catch (error) {
@@ -335,7 +378,9 @@ export async function startAcpRun(
   let cancelled = false
   let disposed = false
   let settled = false
-  let abortTimer: NodeJS.Timeout | undefined
+  let promptSent = false
+  let cancelSent = false
+  let escalated = false
   let disposal: Promise<void> | undefined
 
   const connection = new AcpConnection(
@@ -390,16 +435,35 @@ export async function startAcpRun(
     },
   )
 
+  /** The direct command's exit, observed without failing this run's teardown. */
+  const processExit = child.done.then(() => undefined, () => undefined)
+
+  /** Start the subprocess seam's terminal escalation for the managed range. */
+  const escalate = (): void => {
+    if (escalated) return
+    escalated = true
+    child.terminate()
+  }
+
+  /**
+   * The teardown ladder, following the stdin-EOF-first shape the subprocess
+   * seam documents: cancel the turn, close stdin so a cooperative agent can
+   * flush its own state and exit, hold the EOF grace, then escalate. Waiting
+   * for the managed range afterwards keeps a surviving descendant observable
+   * instead of reporting a false quiesce.
+   */
   const dispose = (): Promise<void> => (disposal ??= (async () => {
     if (disposed) return
     disposed = true
-    clearTimeout(abortTimer)
-    if (sessionId !== undefined && !settled) connection.notify('session/cancel', { sessionId })
     request.signal.removeEventListener('abort', onAbort)
+    if (sessionId !== undefined && promptSent && !settled && !cancelSent) {
+      cancelSent = true
+      connection.notify('session/cancel', { sessionId })
+    }
     connection.closeInput()
-    child.terminate()
+    if (!await waitWithin(processExit, spec.disposeEofGraceMs)) escalate()
     try {
-      await child.waitForExit(AbortSignal.timeout(5_000))
+      await child.waitForExit(AbortSignal.timeout(spec.disposeGraceMs))
     } catch {
       // The managed range may already be gone or unobservable.
     }
@@ -407,12 +471,12 @@ export async function startAcpRun(
   })())
 
   const onAbort = (): void => {
-    if (cancelled || disposed || settled) return
+    if (cancelled || disposed) return
     cancelled = true
-    if (sessionId !== undefined) connection.notify('session/cancel', { sessionId })
-    // Give a cooperative agent a short window to answer the cancellation, then
-    // let the subprocess provider terminate its managed range.
-    abortTimer = setTimeout(() => { child.terminate() }, sessionId === undefined ? 0 : 250)
+    if (sessionId !== undefined && promptSent && !cancelSent) {
+      cancelSent = true
+      connection.notify('session/cancel', { sessionId })
+    }
   }
   if (request.signal.aborted) onAbort()
   else request.signal.addEventListener('abort', onAbort, { once: true })
@@ -435,11 +499,16 @@ export async function startAcpRun(
   )
 
   try {
-    const initialized = await connection.request('initialize', {
-      protocolVersion: 1,
-      clientCapabilities: {},
-      clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: '0.1.0' },
-    })
+    const initialized = await awaitStartup(
+      connection.request('initialize', {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: '0.1.1' },
+      }),
+      request.signal,
+      'initialize',
+      'the ACP run was cancelled during initialize',
+    )
     if (!isRecord(initialized) || initialized.protocolVersion !== 1) {
       throw new AcpError('initialize', 'the agent does not support ACP protocol version 1')
     }
@@ -449,7 +518,12 @@ export async function startAcpRun(
         .map((method) => (method as Record<string, string>).name)
       : []
 
-    const session = await connection.request('session/new', { cwd: request.cwd, mcpServers: [] })
+    const session = await awaitStartup(
+      connection.request('session/new', { cwd: request.cwd, mcpServers: [] }),
+      request.signal,
+      'session',
+      'the ACP run was cancelled while opening its session',
+    )
     if (!isRecord(session) || typeof session.sessionId !== 'string') {
       throw new AcpError('session', 'the agent did not return an ACP session id')
     }
@@ -464,7 +538,7 @@ export async function startAcpRun(
           ? 'profile does not expose a model option; pin the model in its command or args'
           : `configured modelConfigId "${spec.modelConfigId}" is not advertised by this agent`)
       }
-      options = await selectOption(connection, sessionId, options, option, spec.model)
+      options = await selectOption(connection, sessionId, options, option, spec.model, request.signal)
     }
     if (spec.effort !== undefined) {
       const option = findOption(options, spec.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])
@@ -473,7 +547,7 @@ export async function startAcpRun(
           ? 'profile does not expose a reasoning-level option'
           : `configured effortConfigId "${spec.effortConfigId}" is not advertised by this agent`)
       }
-      options = await selectOption(connection, sessionId, options, option, spec.effort)
+      options = await selectOption(connection, sessionId, options, option, spec.effort, request.signal)
     }
   } catch (error) {
     await dispose()
@@ -490,15 +564,35 @@ export async function startAcpRun(
   }
 
   const result = (async (): Promise<SubagentResult> => {
+    if (cancelled || request.signal.aborted) return settle('aborted')
+    promptSent = true
+    const pending = connection.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: promptText }],
+    })
+    void pending.catch(() => {
+      // The race below reports the failure, or an abort already ended the run.
+    })
+    let releaseAbort: (() => void) | undefined
+    const aborted = new Promise<'aborted'>((resolve) => {
+      releaseAbort = () => { resolve('aborted') }
+      request.signal.addEventListener('abort', releaseAbort, { once: true })
+    })
+    let outcome: { kind: 'response', value: unknown } | { kind: 'failure', error: unknown } | { kind: 'aborted' }
     try {
-      const response = await connection.request('session/prompt', {
-        sessionId,
-        prompt: [{ type: 'text', text: promptText }],
-      })
-      const reason = stopReason(isRecord(response) ? response.stopReason : undefined)
-      return settle(reason)
-    } catch (error) {
-      if (cancelled || request.signal.aborted) return settle('aborted')
+      outcome = await Promise.race([
+        pending.then(
+          (value) => ({ kind: 'response' as const, value }),
+          (error: unknown) => ({ kind: 'failure' as const, error }),
+        ),
+        aborted.then(() => ({ kind: 'aborted' as const })),
+      ])
+    } finally {
+      if (releaseAbort !== undefined) request.signal.removeEventListener('abort', releaseAbort)
+    }
+    if (outcome.kind === 'aborted') return settle('aborted')
+    if (outcome.kind === 'failure') {
+      const error = outcome.error
       if (error instanceof AcpRpcError) {
         return settle('error', `ACP prompt failed (code ${String(error.code)})${permissionNote()}`)
       }
@@ -507,6 +601,7 @@ export async function startAcpRun(
       }
       return settle('error', `ACP prompt failed${permissionNote()}`)
     }
+    return settle(stopReason(isRecord(outcome.value) ? outcome.value.stopReason : undefined))
   })()
 
   function permissionNote(): string {
@@ -546,6 +641,7 @@ async function selectOption(
   options: readonly AcpConfigOption[],
   option: AcpConfigOption,
   value: string,
+  signal: AbortSignal,
 ): Promise<AcpConfigOption[]> {
   if (option.type !== undefined && option.type !== 'select') {
     throw new AcpError('configuration', `the agent exposes "${option.id}" as ${option.type}, not a select option`)
@@ -556,10 +652,15 @@ async function selectOption(
     const suffix = values.length > 20 ? `, … (${String(values.length)} total)` : ''
     throw new AcpError('configuration', `"${value}" is not offered by "${option.id}"; available values: ${shown}${suffix}`)
   }
-  const response = await connection.request('session/set_config_option', {
-    sessionId,
-    configId: option.id,
-    value,
-  })
+  const response = await awaitStartup(
+    connection.request('session/set_config_option', {
+      sessionId,
+      configId: option.id,
+      value,
+    }),
+    signal,
+    'configuration',
+    'the ACP run was cancelled while applying its configuration',
+  )
   return readOptions(isRecord(response) ? response.configOptions : undefined) ?? [...options]
 }

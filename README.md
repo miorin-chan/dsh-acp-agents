@@ -6,10 +6,13 @@ Adds one `ask_acp` tool that delegates a standalone task to an external [ACP](ht
 The tool chooses a configured profile, and optionally a model and reasoning level,
 when that agent exposes ACP session configuration options.
 
+By default the call starts the child and returns at once; the answer arrives later as a completion notice.
+Pass `wait: true` when you want the final text in the same call.
+
 DSH already provides an official one-shot ACP subagent backend (`@deepseek-ai/dsh-subagent-acp`).
-This bundle keeps that one-shot model but adds three things the official backend deliberately omits:
-one tool across several vendors, runtime model selection through `session/set_config_option`,
-and profile defaults for model and effort.
+This bundle keeps that one-shot model and its stdin-EOF-first teardown,
+and adds what the official backend deliberately omits: one tool across several vendors,
+and runtime model selection through `session/set_config_option` with profile defaults for model and effort.
 
 ## Requirements
 
@@ -95,13 +98,15 @@ Plugin-wide fields:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `toolName` | `ask_acp` | Model-facing tool name. |
-| `rootOnly` | `true` | Hide the tool from delegated subagents. |
+| `maxDepth` | `1` | Deepest delegation depth allowed to call the tool; `0` removes it. |
 | `timeoutMs` | 15 minutes | Default cancellation budget. |
 | `maxOutputChars` | 100000 | Cap on the final text returned to the parent. |
+| `disposeEofGraceMs` | 6000 | How long a child may take to exit after stdin closes. |
+| `disposeGraceMs` | 3000 | Bound for the terminal escalation and the managed-range wait. |
 
 ## Use
 
-The parent model calls one tool:
+The parent model calls one tool. By default it returns as soon as the child starts:
 
 ```text
 ask_acp({
@@ -113,8 +118,12 @@ ask_acp({
 })
 ```
 
+The result is `started` plus the child's name, and the child's answer arrives later as a completion notice.
+Add `wait: true` to hold the call open and get the final text inline instead.
+
 `model` and `effort` are applied after `session/new` by finding the advertised config option
 and calling `session/set_config_option`.
+`maxDepth` uses the caller's real delegation depth, so a nested subagent only sees the tool when the cap allows it.
 If the agent does not advertise the requested option, the run fails before the prompt with the available values,
 instead of silently using the default.
 
@@ -128,6 +137,8 @@ instead of silently using the default.
   Neither is a sandbox.
 - **No global model picker.** Profiles and their models appear in this tool, not in DSH's model selector.
   ACP agents are not LLM routes.
+- **Background by default.** The tool call ends before the child does, so a completion notice carries the answer;
+  cancellation after that point comes from the session or the configured timeout, not from the tool call.
 - **Vendor-specific options.** Model and effort selection works only when the agent exposes ACP config options.
   Otherwise pin them in the vendor's own command, args, environment, or config file.
 - **Cost is not tracked by DSH.** The parent session does not meter the child's usage;

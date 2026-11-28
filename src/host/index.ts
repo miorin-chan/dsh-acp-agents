@@ -11,7 +11,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeConfig } from '../lib/config.js'
 import { createProvider } from '../lib/provider.js'
-import { createTool, isRootAgent } from '../lib/tool.js'
+import { canDelegate, createTool } from '../lib/tool.js'
 
 export const name = 'acp-agents'
 export const inject = ['subagents', 'subprocess', 'tools']
@@ -30,10 +30,11 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   for (const profile of config.profiles) {
     ctx.subagents.registerProvider(createProvider(ctx, profile, config))
   }
-  const tool = createTool(ctx, config)
-  if (config.rootOnly) {
-    ctx.tools.register(tool, { when: ({ agent }) => isRootAgent(agent) })
-  } else {
-    ctx.tools.register(tool)
+  if (config.maxDepth === 0) {
+    ctx.logger.warn('acp-agents: maxDepth is 0; the ask_acp tool is not registered')
+    return
   }
+  ctx.tools.register(createTool(ctx, config), {
+    when: ({ agent }) => canDelegate(agent, config.maxDepth),
+  })
 }

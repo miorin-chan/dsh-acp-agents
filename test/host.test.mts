@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply } from '../index.js'
-import { createFakeAcp } from './fake-agent.mts'
+import { createFakeAcp } from '../fixtures/fake-agent.mts'
 
 function fakeContext(spawn?: (spec: unknown) => unknown) {
   const providers = new Map<string, { name: string, capabilities: Record<string, boolean>, start: (req: unknown) => Promise<{ id: string, result: Promise<unknown>, dispose: () => Promise<void> }> }>()

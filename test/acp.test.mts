@@ -4,8 +4,8 @@ import test from 'node:test'
 import { safeDiagnostic, startAcpRun } from '../lib/acp.js'
 import type { AcpRunSpec } from '../lib/acp.js'
 import type { ResolvedSubagentStartRequest, SubagentResult } from '@deepseek-ai/dsh-subagent'
-import { createFakeAcp } from './fake-agent.mts'
-import type { FakeAcp } from './fake-agent.mts'
+import { createFakeAcp } from '../fixtures/fake-agent.mts'
+import type { FakeAcp } from '../fixtures/fake-agent.mts'
 
 function request(signal: AbortSignal): ResolvedSubagentStartRequest {
   return {

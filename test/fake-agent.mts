@@ -12,6 +12,7 @@ import { PassThrough } from 'node:stream'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 
 type Message = Record<string, unknown>
+type JsonRpcId = string | number
 
 export interface FakeAgentRecorded {
   readonly method: string
@@ -25,8 +26,32 @@ export interface FakeAgentOptions {
   readonly sessionId?: string
   /** Exit when stdin closes, like a cooperative agent. Defaults to true. */
   readonly exitsOnEof?: boolean
+  /** Keep a simulated descendant alive after EOF until `terminate()` runs. */
+  readonly survivingDescendantOnEof?: boolean
+  /** Delay range quiescence after `terminate()` by this many ms (models SIGTERM->SIGKILL reap). */
+  readonly rangeExitDelayAfterTerminateMs?: number
+  /** Never report the managed range as quiet (models `waitForExit` returning `false`). */
+  readonly neverQuiesces?: boolean
+  /** Reject `waitForExit()` with an error (unobservable range). */
+  readonly waitForExitError?: Error
   /** Never answer `initialize`, simulating a child stuck before the handshake. */
   readonly silentInitialize?: boolean
+  /** Never answer `session/new`, simulating a child stuck during session setup. */
+  readonly silentSessionNew?: boolean
+  /** Callback invoked when `initialize` is about to reply (can abort signals to test races). */
+  readonly onInitialize?: () => void
+  /** Scripted JSON-RPC error returned for `session/new`. */
+  readonly sessionNewError?: { readonly code: number, readonly message: string }
+  /** Scripted JSON-RPC error returned for `session/set_config_option`. */
+  readonly setConfigError?: { readonly code: number, readonly message: string }
+  /** Scripted JSON-RPC error returned for `session/prompt`. */
+  readonly promptError?: { readonly code: number, readonly message: string }
+  /** Reject `child.done` asynchronously right after spawn (models ENOENT/EACCES). */
+  readonly asyncSpawnError?: Error
+  /** Close stdout before rejecting `child.done` on `asyncSpawnError` (models stream-close-first race). */
+  readonly closeStdoutBeforeSpawnError?: boolean
+  /** Emit an async `'error'` event on `stdin` when the first write arrives (models EPIPE). */
+  readonly stdinErrorOnWrite?: Error
   /** Return replacement configOptions, or undefined to keep the current list. */
   readonly onSetConfig?: (params: Message, current: readonly unknown[]) => readonly unknown[] | undefined
   /** Send updates and return the terminal stop reason. */
@@ -34,10 +59,10 @@ export interface FakeAgentOptions {
 }
 
 export interface FakeAgentApi {
-  /** Write one `session/update` notification. */
-  update(update: Message): void
+  /** Write one `session/update` notification (optionally overriding sessionId). */
+  update(update: Message, sessionId?: string): void
   /** Send `session/request_permission` and await the client's outcome. */
-  requestPermission(params: Message): Promise<unknown>
+  requestPermission(params: Message, id?: JsonRpcId): Promise<unknown>
   /** Resolve when the client sends `session/cancel` for this session. */
   readonly cancelled: Promise<void>
 }
@@ -54,10 +79,33 @@ export interface FakeAcp {
   readonly spawnSpecs: SubprocessSpawnSpec[]
 }
 
-function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void } {
+function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (error: unknown) => void } {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function waitWithSignal(pending: Promise<void>, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
+  if (signal === undefined) return pending.then(() => true)
+  return new Promise<boolean>((resolve, reject) => {
+    const onAbort = (): void => { resolve(false) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    void pending.then(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(true)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 /**
@@ -76,12 +124,60 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
     const toChild = new PassThrough()
     const fromChild = new PassThrough()
     const lines = createInterface({ input: toChild, crlfDelay: Infinity })
+    lines.on('error', () => {
+      // Absorb simulated stdin pipe errors on the reader side of the PassThrough.
+    })
     const exit = deferred<SubprocessOutcome>()
-    const pending = new Map<number, PendingClientResponse>()
+    const rangeExit = deferred<void>()
+    const pending = new Map<JsonRpcId, PendingClientResponse>()
     const cancel = deferred<void>()
     let nextServerId = 10_000
     let terminated = false
     let finished = false
+    let rangeDone = false
+    let emittedStdinError = false
+
+    const finishRange = (): void => {
+      if (rangeDone || options.neverQuiesces === true) return
+      rangeDone = true
+      rangeExit.resolve()
+    }
+
+    if (options.stdinErrorOnWrite !== undefined) {
+      const origWrite = toChild.write.bind(toChild)
+      toChild.write = ((...args: Parameters<PassThrough['write']>) => {
+        if (!emittedStdinError) {
+          emittedStdinError = true
+          queueMicrotask(() => { toChild.emit('error', options.stdinErrorOnWrite) })
+        }
+        return origWrite(...args)
+      }) as PassThrough['write']
+    }
+
+    if (options.asyncSpawnError !== undefined) {
+      const spawnError = options.asyncSpawnError
+      if (options.closeStdoutBeforeSpawnError === true) {
+        queueMicrotask(() => {
+          fromChild.end()
+          setTimeout(() => {
+            if (!finished) {
+              finished = true
+              exit.reject(spawnError)
+            }
+            finishRange()
+          }, 5)
+        })
+      } else {
+        queueMicrotask(() => {
+          if (!finished) {
+            finished = true
+            exit.reject(spawnError)
+          }
+          fromChild.end()
+          finishRange()
+        })
+      }
+    }
 
     const write = (message: Message): void => {
       if (!fromChild.writable) return
@@ -89,11 +185,11 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
     }
 
     const api: FakeAgentApi = {
-      update(update) {
-        write({ method: 'session/update', params: { sessionId: options.sessionId ?? 'sess-test', update } })
+      update(update, overrideSessionId) {
+        write({ method: 'session/update', params: { sessionId: overrideSessionId ?? options.sessionId ?? 'sess-test', update } })
       },
-      requestPermission(params) {
-        const id = nextServerId++
+      requestPermission(params, customId) {
+        const id: JsonRpcId = customId ?? nextServerId++
         const response = deferred<unknown>()
         pending.set(id, { resolve: response.resolve })
         write({ id, method: 'session/request_permission', params })
@@ -103,7 +199,8 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
     }
 
     const handleMessage = (message: Message): void => {
-      if (typeof message.id === 'number' && (message.result !== undefined || message.error !== undefined)) {
+      if ((typeof message.id === 'number' || typeof message.id === 'string')
+        && (message.result !== undefined || message.error !== undefined)) {
         const entry = pending.get(message.id)
         if (entry !== undefined) {
           pending.delete(message.id)
@@ -127,6 +224,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
           switch (method) {
             case 'initialize': {
               if (options.silentInitialize === true) return
+              options.onInitialize?.()
               write({
                 id: requestId,
                 result: {
@@ -138,6 +236,11 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               return
             }
             case 'session/new': {
+              if (options.silentSessionNew === true) return
+              if (options.sessionNewError !== undefined) {
+                write({ id: requestId, error: options.sessionNewError })
+                return
+              }
               write({
                 id: requestId,
                 result: {
@@ -148,12 +251,20 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               return
             }
             case 'session/set_config_option': {
+              if (options.setConfigError !== undefined) {
+                write({ id: requestId, error: options.setConfigError })
+                return
+              }
               const replacement = options.onSetConfig?.(params as Message, pendingOptions)
               if (replacement !== undefined) pendingOptions = [...replacement]
               write({ id: requestId, result: { configOptions: pendingOptions } })
               return
             }
             case 'session/prompt': {
+              if (options.promptError !== undefined) {
+                write({ id: requestId, error: options.promptError })
+                return
+              }
               const reason = await (options.onPrompt?.(params as Message, api) ?? 'end_turn')
               write({ id: requestId, result: { stopReason: reason } })
               return
@@ -190,13 +301,21 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
       toChild.end()
       fromChild.end()
       finiteExit()
+      if (options.rangeExitDelayAfterTerminateMs !== undefined) {
+        setTimeout(() => { finishRange() }, options.rangeExitDelayAfterTerminateMs)
+      } else {
+        finishRange()
+      }
     }
 
     // A cooperative agent exits on stdin EOF; the teardown ladder relies on it.
     toChild.on('end', () => {
-      if (terminated) return
+      if (terminated || options.asyncSpawnError !== undefined) return
       events.push('eof')
-      if (options.exitsOnEof !== false) finiteExit()
+      if (options.exitsOnEof !== false) {
+        finiteExit()
+        if (options.survivingDescendantOnEof !== true) finishRange()
+      }
     })
 
     return {
@@ -207,7 +326,11 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
       collected: {},
       done: exit.promise,
       terminate,
-      async waitForExit() { return true },
+      async waitForExit(signal?: AbortSignal) {
+        if (options.waitForExitError !== undefined) throw options.waitForExitError
+        if (rangeDone) return true
+        return waitWithSignal(rangeExit.promise, signal)
+      },
     }
   }
 

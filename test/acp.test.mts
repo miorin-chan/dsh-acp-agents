@@ -242,3 +242,285 @@ test('does not cancel a session that never received a prompt', async () => {
   )
   assert.equal(fake.recorded.some((entry) => entry.method === 'session/cancel'), false)
 })
+
+test('escalates when direct child exits on EOF but managed range still has a descendant', async () => {
+  const fake = createFakeAcp({ survivingDescendantOnEof: true })
+  const run = await startAcpRun(
+    request(new AbortController().signal),
+    spec(fake, { disposeEofGraceMs: 25, disposeGraceMs: 25 }),
+  )
+  await run.result
+  await run.dispose()
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
+})
+
+test('waits through a SIGKILL reaping window after disposeGraceMs on escalation', async () => {
+  const fake = createFakeAcp({
+    exitsOnEof: false,
+    rangeExitDelayAfterTerminateMs: 55,
+  })
+  const run = await startAcpRun(
+    request(new AbortController().signal),
+    spec(fake, { disposeEofGraceMs: 20, disposeGraceMs: 25 }),
+  )
+  await run.result
+  await run.dispose()
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
+})
+
+test('rejects dispose when waitForExit reports the range never quiesced', async () => {
+  const diagnostics: string[] = []
+  const fake = createFakeAcp({ exitsOnEof: false, neverQuiesces: true })
+  const run = await startAcpRun(
+    request(new AbortController().signal),
+    spec(fake, {
+      disposeEofGraceMs: 20,
+      disposeGraceMs: 20,
+      onDiagnostic: (message) => { diagnostics.push(message) },
+    }),
+  )
+  await run.result
+  await assert.rejects(
+    () => run.dispose(),
+    /process range did not exit within the teardown grace period/u,
+  )
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
+  assert.ok(diagnostics.some((line) => line.includes('did not exit within the teardown grace period')))
+})
+
+test('rejects dispose when waitForExit throws an observation error', async () => {
+  const fake = createFakeAcp({
+    exitsOnEof: false,
+    waitForExitError: new Error('cgroup handle lost'),
+  })
+  const run = await startAcpRun(
+    request(new AbortController().signal),
+    spec(fake, { disposeEofGraceMs: 20, disposeGraceMs: 20 }),
+  )
+  await run.result
+  await assert.rejects(
+    () => run.dispose(),
+    /could not verify ACP agent process range exited/u,
+  )
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
+})
+
+test('direct dispose deterministically cancels and settles result as aborted', async () => {
+  const fake = createFakeAcp({
+    exitsOnEof: false,
+    onPrompt: async (_params, api) => {
+      await api.cancelled
+      // Keep the prompt open to prove dispose settles result locally without waiting for a response.
+      await new Promise(() => {})
+      return 'cancelled'
+    },
+  })
+  const run = await startAcpRun(
+    request(new AbortController().signal),
+    spec(fake, { disposeEofGraceMs: 30, disposeGraceMs: 25 }),
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  const disposePromise = run.dispose()
+  const result = await run.result
+  await disposePromise
+  assert.equal(result.stopReason, 'aborted')
+  assert.equal(fake.recorded.filter((entry) => entry.method === 'session/cancel').length, 1)
+})
+
+test('does not hang when startup signal aborts between initialize and session/new', async () => {
+  const controller = new AbortController()
+  const fake = createFakeAcp({
+    silentSessionNew: true,
+    onInitialize: () => { controller.abort() },
+  })
+  await assert.rejects(
+    () => startAcpRun(request(controller.signal), spec(fake, { disposeEofGraceMs: 20, disposeGraceMs: 20 })),
+    /cancelled before it started/u,
+  )
+})
+
+test('handles async stdin write errors without crashing or hanging', async () => {
+  const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+  const fake = createFakeAcp({
+    silentInitialize: true,
+    stdinErrorOnWrite: epipe,
+  })
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(fake, { disposeEofGraceMs: 20, disposeGraceMs: 20 })),
+    /could not write to the ACP agent stdin \(EPIPE\)/u,
+  )
+})
+
+test('classifies async spawn ENOENT even when stdout closes first', async () => {
+  const enoent = Object.assign(new Error('spawn missing-acp ENOENT'), { code: 'ENOENT' })
+  const fake = createFakeAcp({
+    asyncSpawnError: enoent,
+    closeStdoutBeforeSpawnError: true,
+  })
+  await assert.rejects(
+    () => startAcpRun(
+      request(new AbortController().signal),
+      spec(fake, { command: 'missing-acp', disposeEofGraceMs: 50, disposeGraceMs: 20 }),
+    ),
+    /could not start ACP agent "missing-acp": command or working directory not found \(ENOENT\)/u,
+  )
+})
+
+test('classifies sync and async spawn EACCES instead of masking as stream close', async () => {
+  const eacces = Object.assign(new Error('spawn locked-acp EACCES'), { code: 'EACCES' })
+  const fake = createFakeAcp({ asyncSpawnError: eacces })
+  await assert.rejects(
+    () => startAcpRun(
+      request(new AbortController().signal),
+      spec(fake, { command: 'locked-acp', disposeEofGraceMs: 50, disposeGraceMs: 20 }),
+    ),
+    /could not start ACP agent "locked-acp": permission denied \(EACCES\)/u,
+  )
+
+  await assert.rejects(
+    () => startAcpRun(
+      request(new AbortController().signal),
+      spec(fake, {
+        command: 'locked-acp',
+        spawn: () => { throw eacces },
+      }),
+    ),
+    /permission denied \(EACCES\)/u,
+  )
+})
+
+test('responds to string JSON-RPC request IDs and selects reject_once under reject policy', async () => {
+  let outcome: unknown
+  const fake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      outcome = await api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { toolCallId: 'call-str', title: 'Write file' },
+        options: [
+          { optionId: 'allow-1', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject-1', name: 'Reject', kind: 'reject_once' },
+        ],
+      }, 'req-perm-string-1')
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'handled' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, { permission: 'reject' }))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.deepEqual(outcome, { outcome: { outcome: 'selected', optionId: 'reject-1' } })
+    assert.equal(textOf(result), 'handled')
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('prefers allow_once under allow policy and answers cancelled when cancelling', async () => {
+  let allowedOutcome: unknown
+  const allowFake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      allowedOutcome = await api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { toolCallId: 'call-allow', title: 'Run tool' },
+        options: [
+          { optionId: 'allow-always', name: 'Allow always', kind: 'allow_always' },
+          { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+        ],
+      })
+      return 'end_turn'
+    },
+  })
+  const allowRun = await startAcpRun(request(new AbortController().signal), spec(allowFake, { permission: 'allow' }))
+  try {
+    const result = await allowRun.result
+    assert.equal(result.stopReason, 'completed')
+    assert.deepEqual(allowedOutcome, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
+  } finally {
+    await allowRun.dispose()
+  }
+
+  let cancelledOutcome: unknown
+  const cancelFake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      await api.cancelled
+      cancelledOutcome = await api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { toolCallId: 'call-late', title: 'Late request during cancel' },
+        options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }],
+      }, 'perm-during-cancel')
+      return 'cancelled'
+    },
+  })
+  const controller = new AbortController()
+  const cancelRun = await startAcpRun(request(controller.signal), spec(cancelFake, { permission: 'allow' }))
+  try {
+    controller.abort()
+    const result = await cancelRun.result
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    assert.equal(result.stopReason, 'aborted')
+    assert.deepEqual(cancelledOutcome, { outcome: { outcome: 'cancelled' } })
+  } finally {
+    await cancelRun.dispose()
+  }
+})
+
+test('shows sign-in hint only for auth-required (-32000) errors in applicable stages', async () => {
+  const authMethods = [{ id: 'oauth', name: 'OAuth Login' }]
+
+  const authSessionFake = createFakeAcp({
+    authMethods,
+    sessionNewError: { code: -32000, message: 'Authentication required' },
+  })
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(authSessionFake)),
+    /rejected session setup \(ACP code -32000\); sign in with the agent first \(OAuth Login\)/u,
+  )
+
+  const invalidParamsSessionFake = createFakeAcp({
+    authMethods,
+    sessionNewError: { code: -32602, message: 'Invalid params' },
+  })
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(invalidParamsSessionFake)),
+    (error: unknown) => error instanceof Error
+      && /rejected session setup \(ACP code -32602\)$/u.test(error.message),
+  )
+
+  const configStageFake = createFakeAcp({
+    authMethods,
+    configOptions: configOptions(),
+    setConfigError: { code: -32000, message: 'Unexpected code during config' },
+  })
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(configStageFake, { model: 'model-b' })),
+    (error: unknown) => error instanceof Error
+      && /rejected session configuration \(ACP code -32000\)$/u.test(error.message),
+  )
+
+  const promptAuthFake = createFakeAcp({
+    authMethods,
+    promptError: { code: -32000, message: 'Authentication required' },
+  })
+  const promptAuthRun = await startAcpRun(request(new AbortController().signal), spec(promptAuthFake))
+  try {
+    const result = await promptAuthRun.result
+    assert.equal(result.stopReason, 'error')
+    assert.match(result.diagnostic ?? '', /code -32000\); sign in with the agent first \(OAuth Login\)/u)
+  } finally {
+    await promptAuthRun.dispose()
+  }
+
+  const promptOtherFake = createFakeAcp({
+    authMethods,
+    promptError: { code: -32603, message: 'Internal error' },
+  })
+  const promptOtherRun = await startAcpRun(request(new AbortController().signal), spec(promptOtherFake))
+  try {
+    const result = await promptOtherRun.result
+    assert.equal(result.stopReason, 'error')
+    assert.equal(result.diagnostic, 'ACP prompt failed (code -32603)')
+  } finally {
+    await promptOtherRun.dispose()
+  }
+})

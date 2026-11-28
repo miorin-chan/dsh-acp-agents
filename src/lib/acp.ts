@@ -17,6 +17,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -100,6 +101,21 @@ const ACP_AUTH_REQUIRED_CODE = -32000
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 const MIN_SIGKILL_REAP_MS = 100
 const MAX_SIGKILL_REAP_MS = 2_000
+const MAX_DIAGNOSTIC_BYTES = 4_096
+const DIAGNOSTIC_TRUNCATION_SUFFIX = '\n[diagnostic truncated]'
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
+
+function packageVersion(): string {
+  try {
+    const raw = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as unknown
+    return isRecord(raw) && typeof raw.version === 'string' && raw.version !== '' ? raw.version : '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+}
+
+const CLIENT_VERSION = packageVersion()
 
 type JsonRpcId = string | number
 
@@ -221,8 +237,29 @@ function stopReason(value: unknown): SubagentStopReason {
   }
 }
 
-function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max)}\n[truncated ${String(value.length - max)} characters]`
+interface BoundedText {
+  text: string
+  dropped: number
+}
+
+function appendBounded(buffer: BoundedText, chunk: string, maxChars: number): void {
+  const remaining = maxChars - buffer.text.length
+  if (remaining > 0) {
+    if (chunk.length <= remaining) {
+      buffer.text += chunk
+    } else {
+      buffer.text += chunk.slice(0, remaining)
+      buffer.dropped += chunk.length - remaining
+    }
+  } else {
+    buffer.dropped += chunk.length
+  }
+}
+
+function formatBounded(buffer: BoundedText): string {
+  return buffer.dropped === 0
+    ? buffer.text
+    : `${buffer.text}\n[truncated ${String(buffer.dropped)} characters]`
 }
 
 /**
@@ -265,8 +302,19 @@ async function waitWithin(promise: Promise<unknown>, ms: number): Promise<boolea
   }
 }
 
-function safeDiagnostic(value: string): string {
-  return value.length <= 4096 ? value : `${value.slice(0, 4095)}…`
+/**
+ * Limit provider-authored diagnostics to 4096 UTF-8 bytes without splitting a
+ * multibyte UTF-8 sequence, matching `@deepseek-ai/dsh-subagent`'s contract.
+ */
+export function safeDiagnostic(value: string): string {
+  const bytes = utf8Encoder.encode(value)
+  if (bytes.byteLength <= MAX_DIAGNOSTIC_BYTES) return value
+  const suffixBytes = utf8Encoder.encode(DIAGNOSTIC_TRUNCATION_SUFFIX).byteLength
+  let prefixBytes = MAX_DIAGNOSTIC_BYTES - suffixBytes
+  while (prefixBytes > 0 && ((bytes[prefixBytes] as number) & 0b1100_0000) === 0b1000_0000) {
+    prefixBytes -= 1
+  }
+  return utf8Decoder.decode(bytes.subarray(0, prefixBytes)) + DIAGNOSTIC_TRUNCATION_SUFFIX
 }
 
 /** NDJSON JSON-RPC connection over the child's stdio. */
@@ -453,11 +501,12 @@ export async function startAcpRun(
 
   let sessionId: string | undefined
   let authMethodNames: readonly string[] = []
-  let text = ''
+  let currentMessageId: string | undefined
+  let currentMessage: BoundedText = { text: '', dropped: 0 }
+  let lastNonEmptyMessage: BoundedText = { text: '', dropped: 0 }
   let usage: AcpUsage | undefined
   let toolCalls = 0
   let permissionsDenied = 0
-  let permissionsAllowed = 0
   let cancelled = false
   let disposed = false
   let settled = false
@@ -473,11 +522,22 @@ export async function startAcpRun(
     stdout,
     (method, params) => {
       if (method !== 'session/update' || !isRecord(params) || !isRecord(params.update)) return
+      if (sessionId === undefined || params.sessionId !== sessionId) return
       const update = params.update
       switch (update.sessionUpdate) {
         case 'agent_message_chunk': {
           const chunk = textOf(update.content)
-          if (chunk !== undefined) text += chunk
+          const messageId = typeof update.messageId === 'string' && update.messageId !== ''
+            ? update.messageId
+            : undefined
+          if (messageId !== undefined && messageId !== currentMessageId) {
+            if (currentMessage.text !== '') {
+              lastNonEmptyMessage = currentMessage
+            }
+            currentMessageId = messageId
+            currentMessage = { text: '', dropped: 0 }
+          }
+          if (chunk !== undefined) appendBounded(currentMessage, chunk, spec.maxOutputChars)
           return
         }
         case 'usage_update': {
@@ -514,7 +574,6 @@ export async function startAcpRun(
       if (spec.permission === 'allow') {
         const allow = findPermissionOption(options, 'allow_once', 'allow_always')
         if (allow !== undefined) {
-          permissionsAllowed += 1
           return { result: { outcome: { outcome: 'selected', optionId: allow } } }
         }
         permissionsDenied += 1
@@ -631,7 +690,7 @@ export async function startAcpRun(
       connection.request('initialize', {
         protocolVersion: 1,
         clientCapabilities: {},
-        clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: '0.1.2' },
+        clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: CLIENT_VERSION },
       }),
       cancelController.signal,
       'initialize',
@@ -688,7 +747,12 @@ export async function startAcpRun(
       const option = options.find((entry) => entry.id === id)
       if (option === undefined) {
         const available = options.map((entry) => entry.id).join(', ')
-        throw new AcpError('configuration', `this agent does not advertise a "${id}" session option; available: ${available}`)
+        throw new AcpError(
+          'configuration',
+          available === ''
+            ? `this agent does not advertise any session options (requested "${id}")`
+            : `this agent does not advertise a "${id}" session option; available: ${available}`,
+        )
       }
       options = await selectOption(connection, sessionId, options, option, value, cancelController.signal)
     }
@@ -765,7 +829,11 @@ export async function startAcpRun(
       }
       return settle('error', `ACP prompt failed${permissionNote()}`)
     }
-    return settle(stopReason(isRecord(outcome.value) ? outcome.value.stopReason : undefined))
+    const rawReason = isRecord(outcome.value) ? outcome.value.stopReason : undefined
+    if (rawReason === 'max_turn_requests') {
+      return settle('error', `ACP run reached the agent's maximum turn requests limit (max_turn_requests)${permissionNote()}`)
+    }
+    return settle(stopReason(rawReason))
   })()
 
   function permissionNote(): string {
@@ -779,9 +847,10 @@ export async function startAcpRun(
 
   function settle(reason: SubagentStopReason, detail?: string): SubagentResult {
     settled = true
-    const output: ContentBlock[] = text === ''
+    const finalMessage = currentMessage.text !== '' ? currentMessage : lastNonEmptyMessage
+    const output: ContentBlock[] = finalMessage.text === ''
       ? []
-      : [{ type: 'text', text: truncate(text, spec.maxOutputChars) }]
+      : [{ type: 'text', text: formatBounded(finalMessage) }]
     const diagnostic = reason === 'completed'
       ? undefined
       : safeDiagnostic(detail ?? `ACP run ended with ${reason}${permissionNote()}`)

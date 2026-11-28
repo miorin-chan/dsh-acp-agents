@@ -130,6 +130,21 @@ test('rejects malformed delegation caps and teardown graces', () => {
   assert.equal(normalizeConfig({ maxDepth: 0 }).maxDepth, 0)
 })
 
+test('rejects empty sessionOptions keys or values while allowing empty env values', () => {
+  const valid = normalizeConfig({
+    profiles: [{ id: 'x', command: 'x', env: { EMPTY_OK: '' }, sessionOptions: { mode: 'auto' } }],
+  })
+  assert.deepEqual(valid.profiles[0]?.env, { EMPTY_OK: '' })
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', sessionOptions: { '': 'auto' } }] }),
+    /option ids must be non-empty strings/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', sessionOptions: { mode: '  ' } }] }),
+    /sessionOptions\.mode must be a non-empty string/u,
+  )
+})
+
 test('rejects the superseded rootOnly key', () => {
   assert.throws(
     () => normalizeConfig({ rootOnly: true }),

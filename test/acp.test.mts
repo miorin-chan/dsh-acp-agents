@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { startAcpRun } from '../lib/acp.js'
+import { safeDiagnostic, startAcpRun } from '../lib/acp.js'
 import type { AcpRunSpec } from '../lib/acp.js'
 import type { ResolvedSubagentStartRequest, SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { createFakeAcp } from './fake-agent.mts'
@@ -523,4 +524,96 @@ test('shows sign-in hint only for auth-required (-32000) errors in applicable st
   } finally {
     await promptOtherRun.dispose()
   }
+})
+
+test('bounds streamed output during accumulation and ignores updates from other sessions', async () => {
+  const fake = createFakeAcp({
+    sessionId: 'sess-primary',
+    onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'WRONG-SESSION' } }, 'sess-other')
+      api.update({ sessionUpdate: 'tool_call', toolCallId: 'foreign' }, 'sess-other')
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '123456' } })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '7890abcdef' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(
+    request(new AbortController().signal),
+    spec(fake, { maxOutputChars: 10 }),
+  )
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(textOf(result), '1234567890\n[truncated 6 characters]')
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('keeps the last non-empty assistant message when messageId changes', async () => {
+  const fake = createFakeAcp({
+    onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'Let me check...' } })
+      api.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'Final ' } })
+      api.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'answer.' } })
+      // A trailing empty message (for example usage-only or blank) must not wipe out m2.
+      api.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm3', content: { type: 'text', text: '' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(textOf(result), 'Final answer.')
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('reports max_turn_requests explicitly and sends package.json version in clientInfo', async () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+  const fake = createFakeAcp({
+    onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } })
+      return 'max_turn_requests'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'error')
+    assert.equal(textOf(result), 'partial')
+    assert.match(result.diagnostic ?? '', /max_turn_requests/u)
+    const init = fake.recorded.find((entry) => entry.method === 'initialize')
+    const clientInfo = (init?.params as { clientInfo?: { version?: string } } | undefined)?.clientInfo
+    assert.equal(clientInfo?.version, pkg.version)
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('reports a clean error when sessionOptions are requested but agent advertises none', async () => {
+  const fake = createFakeAcp({ configOptions: [] })
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(fake, { sessionOptions: { mode: 'auto' } })),
+    /does not advertise any session options \(requested "mode"\)/u,
+  )
+})
+
+test('truncates diagnostics within 4096 UTF-8 bytes without splitting multibyte sequences', () => {
+  const cjk = '中'.repeat(2_000)
+  const truncatedCjk = safeDiagnostic(cjk)
+  assert.ok(Buffer.byteLength(truncatedCjk, 'utf8') <= 4_096)
+  assert.ok(truncatedCjk.endsWith('\n[diagnostic truncated]'))
+  assert.equal(truncatedCjk.includes('\uFFFD'), false)
+
+  const emoji = '🚀'.repeat(1_500)
+  const truncatedEmoji = safeDiagnostic(emoji)
+  assert.ok(Buffer.byteLength(truncatedEmoji, 'utf8') <= 4_096)
+  assert.ok(truncatedEmoji.endsWith('\n[diagnostic truncated]'))
+  assert.equal(truncatedEmoji.includes('\uFFFD'), false)
+
+  const exact = 'a'.repeat(4_096)
+  assert.equal(safeDiagnostic(exact), exact)
 })

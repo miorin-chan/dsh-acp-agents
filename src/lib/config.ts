@@ -132,6 +132,18 @@ function stringRecord(value: unknown, path: string): Readonly<Record<string, str
   return Object.fromEntries(entries)
 }
 
+function sessionOptionsRecord(value: unknown, path: string): Readonly<Record<string, string>> {
+  if (value === undefined) return {}
+  const source = record(value, path)
+  const entries: [string, string][] = []
+  for (const [key, entry] of Object.entries(source)) {
+    if (key.trim() === '') invalid(path, 'option ids must be non-empty strings')
+    if (typeof entry !== 'string' || entry.trim() === '') invalid(`${path}.${key}`, 'must be a non-empty string')
+    entries.push([key, entry])
+  }
+  return Object.fromEntries(entries)
+}
+
 function permission(value: unknown, path: string): PermissionPolicy {
   if (value === undefined) return 'reject'
   if (value === 'allow' || value === 'reject') return value
@@ -157,7 +169,7 @@ function profile(value: unknown, path: string): ProfileConfig {
     command: requiredString(raw.command, `${path}.command`),
     args: stringArray(raw.args, `${path}.args`),
     env: stringRecord(raw.env, `${path}.env`),
-    sessionOptions: stringRecord(raw.sessionOptions, `${path}.sessionOptions`),
+    sessionOptions: sessionOptionsRecord(raw.sessionOptions, `${path}.sessionOptions`),
     permission: permission(raw.permission, `${path}.permission`),
     ...model === undefined ? {} : { model },
     ...effort === undefined ? {} : { effort },

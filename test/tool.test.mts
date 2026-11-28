@@ -12,6 +12,7 @@ interface RecordedCall {
 }
 
 type Tool = {
+  isConcurrencySafe?: (args: unknown) => boolean
   execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>>
   output: { render: (args: unknown, value: unknown) => { type: string, text?: string }[] }
 }
@@ -431,6 +432,18 @@ test('wait:true cleans up caller abort listeners when run finishes', async () =>
   )
   assert.equal(value.state, 'completed')
   assert.equal(activeListeners, 0)
+})
+
+test('declares concurrency safety and uses configured toolName in argument errors', async () => {
+  const { ctx, calls } = fakeContext()
+  const custom = tool(ctx, config({ toolName: 'ask_vendor' }))
+  assert.equal(custom.isConcurrencySafe?.({ profile: 'codex', prompt: 'hi' }), true)
+  await assert.rejects(
+    () => custom.execute('not-an-object', makeExec()),
+    /ask_vendor arguments must be an object/u,
+  )
+  await custom.execute({ profile: 'codex', prompt: 'hi', model: 'm1', effort: 'high' }, makeExec())
+  assert.equal(calls[0]?.agentOptions, undefined)
 })
 
 test('renders the start notice instead of an empty answer', () => {

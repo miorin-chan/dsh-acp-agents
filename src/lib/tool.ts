@@ -13,10 +13,10 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import type { SubagentActivation, SubagentStopReason } from '@deepseek-ai/dsh-subagent'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
+import type { AcpRunOverrides } from './provider.js'
 
 const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
 
@@ -57,7 +57,7 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
 }
 
 function parseCall(args: unknown, config: AcpAgentsConfig): AskAcpCall {
-  if (!isRecord(args)) throw new Error('ask_acp arguments must be an object')
+  if (!isRecord(args)) throw new Error(`${config.toolName} arguments must be an object`)
   if (typeof args.profile !== 'string') throw new Error('profile is required')
   const profile = config.profiles.find((entry) => entry.id === args.profile)
   if (profile === undefined) {
@@ -138,12 +138,17 @@ function outputText(output: readonly ContentBlock[]): string {
 }
 
 /**
- * Build the `ask_acp` tool definition.
+ * Build the configured ACP delegation tool definition.
  * @param ctx - Host context supplying the subagent service.
  * @param config - normalized plugin configuration.
+ * @param overrides - optional private override store shared with this bundle's providers.
  * @returns the tool definition to register.
  */
-export function createTool(ctx: Context, config: AcpAgentsConfig): ToolDefinition {
+export function createTool(
+  ctx: Context,
+  config: AcpAgentsConfig,
+  overrides?: AcpRunOverrides,
+): ToolDefinition {
   const profileIds = config.profiles.map((profile) => profile.id)
   const definition = {
     name: config.toolName,
@@ -224,6 +229,10 @@ export function createTool(ctx: Context, config: AcpAgentsConfig): ToolDefinitio
         return [{ type: 'text', text: text === '' ? '(The ACP agent returned no text.)' : text }]
       },
     },
+    // Every delegation allocates its own prompt, startup controller, timeout,
+    // and subprocess with no shared parent mutation, matching DSH's parallel
+    // tool-call contract.
+    isConcurrencySafe: () => true,
     async execute(args: unknown, exec: ToolRunContext): Promise<AskAcpValue> {
       const call = parseCall(args, config)
       const parent = exec.agent
@@ -277,21 +286,23 @@ export function createTool(ctx: Context, config: AcpAgentsConfig): ToolDefinitio
       }
       exec.signal.addEventListener('abort', onCallerStartupAbort, { once: true })
 
+      const prompt: ContentBlock[] = [{ type: 'text', text: call.prompt }]
+      if (overrides !== undefined && (call.model !== undefined || call.effort !== undefined)) {
+        overrides.set(prompt, {
+          ...call.model === undefined ? {} : { model: call.model },
+          ...call.effort === undefined ? {} : { effort: call.effort },
+        })
+      }
+
       try {
         activation = await ctx.subagents.startActivation({
           provider: `acp:${call.profile.id}`,
           label: `ACP ${call.profile.label}`,
-          prompt: [{ type: 'text', text: call.prompt }],
+          prompt,
           parent,
           signal: startupController.signal,
           delivery: call.wait ? 'caller' : 'parent',
           ...call.cwd === undefined ? {} : { cwd: call.cwd },
-          ...call.model === undefined && call.effort === undefined ? {} : {
-            agentOptions: {
-              ...call.model === undefined ? {} : { model: call.model },
-              ...call.effort === undefined ? {} : { reasoningEffort: call.effort as ReasoningEffortId },
-            },
-          },
         })
       } catch (error) {
         exec.signal.removeEventListener('abort', onCallerStartupAbort)
@@ -303,6 +314,8 @@ export function createTool(ctx: Context, config: AcpAgentsConfig): ToolDefinitio
           throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
         }
         throw new Error(`ACP ${call.profile.id} could not start: ${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        overrides?.delete(prompt)
       }
 
       exec.signal.removeEventListener('abort', onCallerStartupAbort)

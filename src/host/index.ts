@@ -10,7 +10,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeConfig } from '../lib/config.js'
-import { createProvider } from '../lib/provider.js'
+import { createProvider, createRunOverrides } from '../lib/provider.js'
 import { canDelegate, createTool } from '../lib/tool.js'
 
 export const name = 'acp-agents'
@@ -24,17 +24,18 @@ export const inject = ['subagents', 'subprocess', 'tools']
 export function apply(ctx: Context, rawConfig: unknown): void {
   const config = normalizeConfig(rawConfig)
   if (config.profiles.length === 0) {
-    ctx.logger.warn('acp-agents: no profiles configured; the ask_acp tool is not registered')
+    ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
     return
   }
+  const overrides = createRunOverrides()
   for (const profile of config.profiles) {
-    ctx.subagents.registerProvider(createProvider(ctx, profile, config))
+    ctx.subagents.registerProvider(createProvider(ctx, profile, config, overrides))
   }
   if (config.maxDepth === 0) {
-    ctx.logger.warn('acp-agents: maxDepth is 0; the ask_acp tool is not registered')
+    ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
     return
   }
-  ctx.tools.register(createTool(ctx, config), {
+  ctx.tools.register(createTool(ctx, config, overrides), {
     when: ({ agent }) => canDelegate(agent, config.maxDepth),
   })
 }

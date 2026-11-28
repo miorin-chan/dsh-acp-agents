@@ -28,7 +28,8 @@ pnpm install --frozen-lockfile
 然后在 **插件 → 添加插件** 中选择本目录，或把目录交给 `plugin_manager` 的 `install_bundle`。
 插件显示为 **ACP 外部 agent**；在插件列表中停用后，工具与所有 provider 一起移除。
 
-插件默认带一个 OpenCode profile，因此在已安装 OpenCode 的机器上可以直接试：
+插件默认带四个 profile：OpenCode、Codex、Claude Code、Antigravity。
+没有安装对应 CLI 时删除那一项：
 
 ```yaml
 profiles:
@@ -38,9 +39,25 @@ profiles:
     args: [acp]
     permission: reject
     model: opencode/deepseek-v4.1-flash-free
+  - id: codex
+    label: Codex
+    command: npx
+    args: ['-y', '@agentclientprotocol/codex-acp']
+    permission: reject
+  - id: claude
+    label: Claude Code
+    command: npx
+    args: ['-y', '@agentclientprotocol/claude-agent-acp']
+    permission: reject
+  - id: antigravity
+    label: Antigravity
+    command: agy
+    args: [acp]
+    permission: reject
 ```
 
-在 bundle 行的 `config` 中增加其他厂商；没有安装对应 CLI 时，删除或停用该 profile。
+`permission: reject` 是安全默认值。
+要让某个 agent 改文件或跑命令而不逐次询问，把该 profile 改为 `allow`；此时子进程拥有当前用户的完整权限。
 
 ## 配置 profile
 
@@ -64,6 +81,16 @@ profiles:
         args: ['-y', '@agentclientprotocol/codex-acp']
         permission: reject
         effort: high
+      - id: claude
+        label: Claude Code
+        command: npx
+        args: ['-y', '@agentclientprotocol/claude-agent-acp']
+        permission: reject
+      - id: antigravity
+        label: Antigravity
+        command: agy
+        args: [acp]
+        permission: reject
 ```
 
 | 字段 | 含义 |

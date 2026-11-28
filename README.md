@@ -69,6 +69,16 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
         args: ['-y', '@agentclientprotocol/codex-acp']
         permission: reject
         effort: high
+      - id: claude
+        label: Claude Code
+        command: npx
+        args: ['-y', '@agentclientprotocol/claude-agent-acp']
+        permission: reject
+      - id: antigravity
+        label: Antigravity
+        command: agy
+        args: [acp]
+        permission: reject
 ```
 
 | Field | Meaning |

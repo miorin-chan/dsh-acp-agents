@@ -1,6 +1,6 @@
 # Activates the bundle. The Host half registers one ACP subagent provider per
-# configured profile and the model-facing `ask_acp` tool. Replace the default
-# OpenCode profile with the vendors installed on this machine.
+# configured profile and the model-facing `ask_acp` tool. Adjust this list to
+# the vendor CLIs installed on the machine.
 - insert:
     - id: dsh-acp-agents
       name: '@miorin/dsh-acp-agents'
@@ -12,3 +12,18 @@
             args: [acp]
             permission: reject
             model: opencode/deepseek-v4.1-flash-free
+          - id: codex
+            label: Codex
+            command: npx
+            args: ['-y', '@agentclientprotocol/codex-acp']
+            permission: reject
+          - id: claude
+            label: Claude Code
+            command: npx
+            args: ['-y', '@agentclientprotocol/claude-agent-acp']
+            permission: reject
+          - id: antigravity
+            label: Antigravity
+            command: agy
+            args: [acp]
+            permission: reject

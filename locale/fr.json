@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Profils d'agents ACP",
+    "description": "Délègue une tâche à un agent ACP externe avec un profil, un modèle et un niveau de raisonnement. La désactivation supprime l'outil et les fournisseurs."
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "ACP 外部 agent",
+    "description": "把一次任务委派给外部 ACP agent，可选择 profile、模型与推理档位；停用插件会移除工具与 provider。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

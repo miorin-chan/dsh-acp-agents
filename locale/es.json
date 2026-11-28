@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Perfiles de agentes ACP",
+    "description": "Delega una tarea a un agente ACP externo con perfil, modelo y nivel de razonamiento. Al desactivar el plugin se eliminan la herramienta y los proveedores."
+  }
+}

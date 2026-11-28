@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="dsh-acp-agents-hub" x1="23" y1="9" x2="13" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF"/>
+      <stop offset="1" stop-color="#4A65E8"/>
+    </linearGradient>
+  </defs>
+  <path d="M12 12.5 15.3 15.7M24 12.5l-3.3 3.2M18 22.3v2.4" stroke="url(#dsh-acp-agents-hub)" stroke-width="1.8" stroke-linecap="round" opacity="0.55"/>
+  <circle cx="9.8" cy="10.3" r="3.1" fill="url(#dsh-acp-agents-hub)" opacity="0.9"/>
+  <circle cx="26.2" cy="10.3" r="3.1" fill="url(#dsh-acp-agents-hub)" opacity="0.9"/>
+  <circle cx="18" cy="27.4" r="3.1" fill="url(#dsh-acp-agents-hub)" opacity="0.9"/>
+  <circle cx="18" cy="18" r="5" fill="url(#dsh-acp-agents-hub)"/>
+  <circle cx="18" cy="18" r="2" fill="#fff" opacity="0.9"/>
+</svg>

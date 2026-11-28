@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ACP-Agent-Profile",
+    "description": "Delegiert eine Aufgabe an einen externen ACP-Agenten mit Profil, Modell und Denkstufe. Beim Deaktivieren werden Tool und Provider entfernt."
+  }
+}

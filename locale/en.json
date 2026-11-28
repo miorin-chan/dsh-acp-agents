@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "ACP agent profiles",
+    "description": "Delegates one task to an external ACP agent, choosing a profile, model, and reasoning effort. Disabling the plugin removes the tool and its providers.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,184 @@
+/**
+ * Plugin configuration parsing for `dsh-acp-agents`.
+ *
+ * A profile is one external ACP agent plus its launch environment and default
+ * model/effort. The tool exposes the profile ids as an enum, so this module is
+ * the only place that has to reject malformed or ambiguous configuration.
+ *
+ * @module @miorin/dsh-acp-agents/config
+ */
+
+/** How a profile answers ACP permission requests. */
+export type PermissionPolicy = 'reject' | 'allow'
+
+/** One configured external ACP agent. */
+export interface ProfileConfig {
+  /** Stable id exposed in the tool's `profile` enum. */
+  readonly id: string
+  /** Human-readable label; defaults to `id`. */
+  readonly label: string
+  /** Executable spawned for each run. */
+  readonly command: string
+  /** Arguments passed to {@link command}. */
+  readonly args: readonly string[]
+  /** Extra environment entries layered over the scrubbed parent environment. */
+  readonly env: Readonly<Record<string, string>>
+  /** Fixed answer to the child's permission requests. */
+  readonly permission: PermissionPolicy
+  /** Model applied through an ACP model config option, when the agent offers one. */
+  readonly model?: string
+  /** Reasoning level applied through an ACP thought-level config option. */
+  readonly effort?: string
+  /** Exact config option id to use for the model; defaults to semantic discovery. */
+  readonly modelConfigId?: string
+  /** Exact config option id to use for effort; defaults to semantic discovery. */
+  readonly effortConfigId?: string
+  /** Per-profile timeout; defaults to the plugin's `timeoutMs`. */
+  readonly timeoutMs?: number
+}
+
+/** Normalized plugin configuration. */
+export interface AcpAgentsConfig {
+  readonly profiles: readonly ProfileConfig[]
+  readonly toolName: string
+  readonly rootOnly: boolean
+  readonly timeoutMs: number
+  readonly maxOutputChars: number
+}
+
+const PROFILE_KEYS = new Set([
+  'id', 'label', 'command', 'args', 'env', 'permission',
+  'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs',
+])
+const CONFIG_KEYS = new Set(['profiles', 'toolName', 'rootOnly', 'timeoutMs', 'maxOutputChars'])
+const PROFILE_ID = /^[a-z][a-z0-9-]{0,31}$/u
+const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/u
+const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
+const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000
+const DEFAULT_MAX_OUTPUT_CHARS = 100_000
+
+/** A configuration failure with the offending path. */
+function invalid(path: string, message: string): never {
+  throw new Error(`acp-agents config: ${path} ${message}`)
+}
+
+function record(value: unknown, path: string): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) invalid(path, 'must be an object')
+  return value as Record<string, unknown>
+}
+
+function onlyKeys(value: Record<string, unknown>, allowed: ReadonlySet<string>, path: string): void {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) invalid(`${path}.${key}`, 'is not a recognized field')
+  }
+}
+
+function optionalString(value: unknown, path: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.trim() === '') invalid(path, 'must be a non-empty string')
+  return value
+}
+
+function requiredString(value: unknown, path: string): string {
+  const text = optionalString(value, path)
+  if (text === undefined) invalid(path, 'is required')
+  return text
+}
+
+function boolean(value: unknown, path: string, fallback: boolean): boolean {
+  if (value === undefined) return fallback
+  if (typeof value !== 'boolean') invalid(path, 'must be a boolean')
+  return value
+}
+
+function positiveInteger(value: unknown, path: string, fallback: number, max: number): number {
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > max) {
+    invalid(path, `must be a positive integer no greater than ${String(max)}`)
+  }
+  return value
+}
+
+function stringArray(value: unknown, path: string): readonly string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) invalid(path, 'must be an array of strings')
+  return value.map((entry, index) => {
+    if (typeof entry !== 'string') invalid(`${path}[${String(index)}]`, 'must be a string')
+    return entry
+  })
+}
+
+function stringRecord(value: unknown, path: string): Readonly<Record<string, string>> {
+  if (value === undefined) return {}
+  const source = record(value, path)
+  const entries: [string, string][] = []
+  for (const [key, entry] of Object.entries(source)) {
+    if (typeof entry !== 'string') invalid(`${path}.${key}`, 'must be a string')
+    entries.push([key, entry])
+  }
+  return Object.fromEntries(entries)
+}
+
+function permission(value: unknown, path: string): PermissionPolicy {
+  if (value === undefined) return 'reject'
+  if (value === 'allow' || value === 'reject') return value
+  invalid(path, 'must be "allow" or "reject"')
+}
+
+function profile(value: unknown, path: string): ProfileConfig {
+  const raw = record(value, path)
+  onlyKeys(raw, PROFILE_KEYS, path)
+  const id = requiredString(raw.id, `${path}.id`)
+  if (!PROFILE_ID.test(id)) invalid(`${path}.id`, 'must start with a lowercase letter and contain only lowercase letters, digits, or hyphens')
+  const label = optionalString(raw.label, `${path}.label`) ?? id
+  const model = optionalString(raw.model, `${path}.model`)
+  const effort = optionalString(raw.effort, `${path}.effort`)
+  const modelConfigId = optionalString(raw.modelConfigId, `${path}.modelConfigId`)
+  const effortConfigId = optionalString(raw.effortConfigId, `${path}.effortConfigId`)
+  const timeoutMs = raw.timeoutMs === undefined
+    ? undefined
+    : positiveInteger(raw.timeoutMs, `${path}.timeoutMs`, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+  return {
+    id,
+    label,
+    command: requiredString(raw.command, `${path}.command`),
+    args: stringArray(raw.args, `${path}.args`),
+    env: stringRecord(raw.env, `${path}.env`),
+    permission: permission(raw.permission, `${path}.permission`),
+    ...model === undefined ? {} : { model },
+    ...effort === undefined ? {} : { effort },
+    ...modelConfigId === undefined ? {} : { modelConfigId },
+    ...effortConfigId === undefined ? {} : { effortConfigId },
+    ...timeoutMs === undefined ? {} : { timeoutMs },
+  }
+}
+
+/**
+ * Parse and validate the raw plugin config.
+ * @param raw - the Cordis row config, usually `undefined` when the bundle ships no defaults.
+ * @returns normalized configuration; empty profiles keep the plugin inert.
+ */
+export function normalizeConfig(raw: unknown): AcpAgentsConfig {
+  const source = raw === undefined ? {} : record(raw, 'config')
+  onlyKeys(source, CONFIG_KEYS, 'config')
+
+  const rawProfiles = source.profiles === undefined ? [] : source.profiles
+  if (!Array.isArray(rawProfiles)) invalid('config.profiles', 'must be an array')
+  const profiles = rawProfiles.map((entry, index) => profile(entry, `config.profiles[${String(index)}]`))
+  const ids = new Set<string>()
+  for (const entry of profiles) {
+    if (ids.has(entry.id)) invalid(`config.profiles.${entry.id}`, 'is used by more than one profile')
+    ids.add(entry.id)
+  }
+
+  const toolName = optionalString(source.toolName, 'config.toolName') ?? 'ask_acp'
+  if (!TOOL_NAME.test(toolName)) invalid('config.toolName', 'must start with a lowercase letter and contain only lowercase letters, digits, or underscores')
+
+  return {
+    profiles,
+    toolName,
+    rootOnly: boolean(source.rootOnly, 'config.rootOnly', true),
+    timeoutMs: positiveInteger(source.timeoutMs, 'config.timeoutMs', DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS),
+    maxOutputChars: positiveInteger(source.maxOutputChars, 'config.maxOutputChars', DEFAULT_MAX_OUTPUT_CHARS, 1_000_000),
+  }
+}

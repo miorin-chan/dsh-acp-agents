@@ -1,0 +1,14 @@
+# Activates the bundle. The Host half registers one ACP subagent provider per
+# configured profile and the model-facing `ask_acp` tool. Replace the default
+# OpenCode profile with the vendors installed on this machine.
+- insert:
+    - id: dsh-acp-agents
+      name: '@miorin/dsh-acp-agents'
+      config:
+        profiles:
+          - id: opencode
+            label: OpenCode
+            command: opencode
+            args: [acp]
+            permission: reject
+            model: opencode/deepseek-v4.1-flash-free

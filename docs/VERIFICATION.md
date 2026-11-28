@@ -31,7 +31,11 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 - 用 `tools/dsh-web-dev.mts prepare` 在一次性 `DSH_HOME` 中链接插件；
   `dsh plugin --profile web list` 显示 `@miorin/dsh-acp-agents@link:...`。
 - `dsh --profile web --dump-config` 包含 bundle 行及默认 OpenCode profile。
-- `tools/dsh-web-dev.mts serve` 在 `127.0.0.1:47891` 启动成功，未观察到插件加载错误。
+- `tools/dsh-web-dev.mts serve` 在 `127.0.0.1:47892` 启动成功。
+- 用 `tools/dsh-web-drive/cli.mts` 打开 Plugins 页面，能看到 **ACP agent profiles** 与 `Installed`；
+  打开详情页显示版本 `0.1.0`、包名 `@miorin/dsh-acp-agents`、`Running` 状态、源码链接与 `docs/DETAIL.md` 的短文；
+  页面 `consoleErrors`、`exceptions`、`logErrors` 均为空。
+- 详情页的 Components 显示 `1 total · 1 running`，说明 Host 半已实际加载，而不只是链接进 profile。
 
 ## 未验证
 

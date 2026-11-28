@@ -123,6 +123,12 @@ export function canDelegate(agent: Agent | undefined, maxDepth: number): boolean
   return delegationDepth(agent) < maxDepth
 }
 
+function abortError(message: string): Error {
+  const error = new Error(message)
+  error.name = 'AbortError'
+  return error
+}
+
 function outputText(output: readonly ContentBlock[]): string {
   const parts: string[] = []
   for (const block of output) {
@@ -228,24 +234,56 @@ export function createTool(ctx: Context, config: AcpAgentsConfig): ToolDefinitio
           `${config.toolName} is unavailable at delegation depth ${String(depth)}; maxDepth is ${String(config.maxDepth)}`,
         )
       }
+      if (exec.signal.aborted) {
+        throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
+      }
 
-      let timedOut = false
-      const timeoutSignal = AbortSignal.timeout(call.timeoutMs)
-      timeoutSignal.addEventListener('abort', () => { timedOut = true }, { once: true })
-      // A background child outlives this tool call, so it must not inherit the
-      // call's own cancellation signal; only the explicit budget applies.
-      const signal = call.wait ? AbortSignal.any([exec.signal, timeoutSignal]) : timeoutSignal
       const model = call.model ?? call.profile.model
       const effort = call.effort ?? call.profile.effort
 
-      let activation: SubagentActivation
+      // `startActivation`'s signal only owns cancellation before publication;
+      // after publication the manager unbinds it and callers cancel through
+      // `activation.dispose()`. One timer enforces `timeoutMs` across both
+      // phases so background runs keep their budget and never leak timers.
+      let cancelCause: 'timeout' | 'caller' | undefined
+      let activation: SubagentActivation | undefined
+      const startupController = new AbortController()
+      const stopActivation = (target: SubagentActivation): void => {
+        void target.dispose().catch(() => {
+          // Teardown failures are reported by the activation/provider diagnostics.
+        })
+      }
+
+      let timeoutTimer: NodeJS.Timeout | undefined = setTimeout(() => {
+        timeoutTimer = undefined
+        cancelCause ??= 'timeout'
+        if (activation !== undefined) {
+          stopActivation(activation)
+        } else {
+          startupController.abort(new Error(`ACP ${call.profile.id} timed out after ${String(call.timeoutMs)} ms`))
+        }
+      }, call.timeoutMs)
+
+      const clearTimer = (): void => {
+        if (timeoutTimer !== undefined) {
+          clearTimeout(timeoutTimer)
+          timeoutTimer = undefined
+        }
+      }
+
+      const onCallerStartupAbort = (): void => {
+        cancelCause ??= 'caller'
+        startupController.abort(exec.signal.reason)
+      }
+      exec.signal.addEventListener('abort', onCallerStartupAbort, { once: true })
+
       try {
         activation = await ctx.subagents.startActivation({
           provider: `acp:${call.profile.id}`,
           label: `ACP ${call.profile.label}`,
           prompt: [{ type: 'text', text: call.prompt }],
           parent,
-          signal,
+          signal: startupController.signal,
           delivery: call.wait ? 'caller' : 'parent',
           ...call.cwd === undefined ? {} : { cwd: call.cwd },
           ...call.model === undefined && call.effort === undefined ? {} : {
@@ -256,14 +294,37 @@ export function createTool(ctx: Context, config: AcpAgentsConfig): ToolDefinitio
           },
         })
       } catch (error) {
-        if (timedOut) throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
-        if (exec.signal.aborted) throw new Error(`ACP ${call.profile.id} was cancelled before it started`)
+        exec.signal.removeEventListener('abort', onCallerStartupAbort)
+        clearTimer()
+        if (cancelCause === 'timeout') {
+          throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
+        }
+        if (cancelCause === 'caller' || exec.signal.aborted) {
+          throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
+        }
         throw new Error(`ACP ${call.profile.id} could not start: ${error instanceof Error ? error.message : String(error)}`)
+      }
+
+      exec.signal.removeEventListener('abort', onCallerStartupAbort)
+
+      // Handle a timeout or caller abort that raced with publication after the
+      // activation manager detached `startupController.signal`.
+      if (cancelCause === 'timeout') {
+        clearTimer()
+        await activation.dispose().catch(() => {})
+        throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
+      }
+      if (cancelCause === 'caller' || exec.signal.aborted) {
+        clearTimer()
+        await activation.dispose().catch(() => {})
+        throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
       }
 
       if (!call.wait) {
         // The activation manager owns the published run from here, including
-        // its completion notice and disposal; this call only reports the start.
+        // its completion notice and disposal; this call only keeps the timeout
+        // timer until the run settles, and unbinds the caller's tool signal.
+        void activation.result.then(clearTimer, clearTimer)
         return {
           profile: call.profile.id,
           state: 'started',
@@ -273,26 +334,53 @@ export function createTool(ctx: Context, config: AcpAgentsConfig): ToolDefinitio
         }
       }
 
+      const published = activation
+      const onCallerRunAbort = (): void => {
+        cancelCause ??= 'caller'
+        stopActivation(published)
+      }
+      exec.signal.addEventListener('abort', onCallerRunAbort, { once: true })
+
       try {
-        const result = await activation.result
+        let result
+        try {
+          result = await published.result
+        } catch (error) {
+          if (cancelCause === 'timeout') {
+            throw new Error(`ACP ${call.profile.id} did not complete (timed out).`)
+          }
+          if (cancelCause === 'caller' || exec.signal.aborted) {
+            throw abortError(`ACP ${call.profile.id} was cancelled.`)
+          }
+          throw error
+        }
         const text = outputText(result.output)
         if (result.stopReason !== 'completed') {
-          const reason = timedOut && result.stopReason === 'aborted' ? 'timed out' : result.stopReason
           const detail = result.diagnostic === undefined ? '' : ` ${result.diagnostic}`
           const partial = text === '' ? '' : `\n\n${text}`
-          throw new Error(`ACP ${call.profile.id} did not complete (${reason}).${detail}${partial}`)
+          if (result.stopReason === 'aborted') {
+            if (cancelCause === 'timeout') {
+              throw new Error(`ACP ${call.profile.id} did not complete (timed out).${detail}${partial}`)
+            }
+            if (cancelCause === 'caller' || exec.signal.aborted) {
+              throw abortError(`ACP ${call.profile.id} was cancelled.${detail}${partial}`)
+            }
+          }
+          throw new Error(`ACP ${call.profile.id} did not complete (${result.stopReason}).${detail}${partial}`)
         }
         return {
           profile: call.profile.id,
           state: 'completed',
-          name: activation.name,
+          name: published.name,
           text,
           stopReason: result.stopReason,
           ...model === undefined ? {} : { model },
           ...effort === undefined ? {} : { effort },
         }
       } finally {
-        await activation.dispose().catch(() => {
+        clearTimer()
+        exec.signal.removeEventListener('abort', onCallerRunAbort)
+        await published.dispose().catch(() => {
           // The run already settled; disposal problems are reported by the
           // provider's own diagnostics and must not replace the answer.
         })

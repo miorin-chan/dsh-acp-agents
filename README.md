@@ -35,7 +35,8 @@ Then add this directory in **Plugins → Add plugin**, or pass it to `plugin_man
 The bundle appears as **ACP agent profiles**.
 Disable it in **Plugins** to remove the tool and all providers.
 
-The bundle ships one OpenCode profile so a first run works on a machine with OpenCode installed:
+The bundle ships four default profiles in `cordis.patch.yml` (OpenCode, Codex, Claude Code, and Antigravity).
+Remove or edit any entry whose CLI is not installed on the machine:
 
 ```yaml
 profiles:
@@ -45,10 +46,35 @@ profiles:
     args: [acp]
     permission: reject
     model: opencode/deepseek-v4.1-flash-free
+  - id: codex
+    label: Codex
+    command: npx
+    args: ['-y', '@agentclientprotocol/codex-acp']
+    permission: reject
+    sessionOptions:
+      mode: agent
+  - id: claude
+    label: Claude Code
+    command: npx
+    args: ['-y', '@agentclientprotocol/claude-agent-acp']
+    permission: reject
+    sessionOptions:
+      mode: auto
+  - id: antigravity
+    label: Antigravity
+    command: agy
+    args: [acp]
+    permission: reject
+    sessionOptions:
+      mode: auto
 ```
 
-Edit the bundle row's `config` to add vendors.
-Disable or remove the OpenCode profile if that CLI is not installed.
+`permission: reject` only answers incoming `session/request_permission` requests
+that the child agent sends to this plugin.
+It is not a sandbox and does not constrain autonomous session modes such as `mode: auto`
+on Claude Code and Antigravity, or Codex's `mode: agent` (which uses Codex's own workspace sandbox):
+when an agent allows an action inside its own mode policy without sending a permission request,
+`permission: reject` is never invoked.
 
 ## Configure profiles
 
@@ -72,23 +98,29 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
         args: ['-y', '@agentclientprotocol/codex-acp']
         permission: reject
         effort: high
+        sessionOptions:
+          mode: agent
       - id: claude
         label: Claude Code
         command: npx
         args: ['-y', '@agentclientprotocol/claude-agent-acp']
         permission: reject
+        sessionOptions:
+          mode: auto
       - id: antigravity
         label: Antigravity
         command: agy
         args: [acp]
         permission: reject
+        sessionOptions:
+          mode: auto
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `id` | Tool enum value and provider suffix; lowercase letters, digits, hyphens. |
 | `command`, `args`, `env` | Exact child process launch. `env` is layered over the scrubbed parent environment. |
-| `permission` | `reject` (default) answers every `session/request_permission` with `cancelled`; `allow` selects the first `allow_once`/`allow_always` option. |
+| `permission` | Answers incoming `session/request_permission` requests only. `reject` (default) selects `reject_once`/`reject_always` when offered (falling back to `cancelled`); `allow` selects `allow_once`/`allow_always`. During cancellation every request receives `cancelled`. Neither option is a sandbox or constrains autonomous modes. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
 | `sessionOptions` | Other ACP config options applied by exact id, such as `{ mode: auto }`; an id the agent does not advertise fails startup with the available ids. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |
@@ -133,13 +165,15 @@ instead of silently using the default.
 - **One-shot.** The child cannot be continued; every call starts a fresh agent process and session.
 - **Final text only.** Tool calls, plans, reasoning, and usage stay in the child's own session.
   The parent receives the final assistant text.
-- **No human approval.** `permission: reject` can block tasks that need edits or commands;
-  `permission: allow` grants every request.
-  Neither is a sandbox.
+- **No human approval.** `permission: reject` only answers incoming `session/request_permission` requests
+  and can block tasks that ask the client for approval; `permission: allow` grants every incoming request.
+  Neither is a sandbox, and `permission: reject` does not constrain autonomous session modes (such as `mode: auto`
+  or Codex's `mode: agent`) when the child acts without requesting permission.
 - **No global model picker.** Profiles and their models appear in this tool, not in DSH's model selector.
   ACP agents are not LLM routes.
-- **Background by default.** The tool call ends before the child does, so a completion notice carries the answer;
-  cancellation after that point comes from the session or the configured timeout, not from the tool call.
+- **Background by default.** The tool call ends once the child starts, so a completion notice carries the answer;
+  cancellation during startup follows the tool call, while after publication the child runs independently
+  and is bounded by the session lifecycle or the whole-run `timeoutMs` budget.
 - **Vendor-specific options.** Model and effort selection works only when the agent exposes ACP config options.
   Otherwise pin them in the vendor's own command, args, environment, or config file.
 - **Cost is not tracked by DSH.** The parent session does not meter the child's usage;

@@ -31,8 +31,8 @@ pnpm install --frozen-lockfile
 然后在 **插件 → 添加插件** 中选择本目录，或把目录交给 `plugin_manager` 的 `install_bundle`。
 插件显示为 **ACP 外部 agent**；在插件列表中停用后，工具与所有 provider 一起移除。
 
-插件默认带四个 profile：OpenCode、Codex、Claude Code、Antigravity。
-没有安装对应 CLI 时删除那一项：
+插件在 `cordis.patch.yml` 中默认带四个 profile（OpenCode、Codex、Claude Code、Antigravity）及其默认 `sessionOptions`。
+没有安装对应 CLI 时删除或调整那一项：
 
 ```yaml
 profiles:
@@ -47,20 +47,28 @@ profiles:
     command: npx
     args: ['-y', '@agentclientprotocol/codex-acp']
     permission: reject
+    sessionOptions:
+      mode: agent
   - id: claude
     label: Claude Code
     command: npx
     args: ['-y', '@agentclientprotocol/claude-agent-acp']
     permission: reject
+    sessionOptions:
+      mode: auto
   - id: antigravity
     label: Antigravity
     command: agy
     args: [acp]
     permission: reject
+    sessionOptions:
+      mode: auto
 ```
 
-`permission: reject` 是安全默认值。
-要让某个 agent 改文件或跑命令而不逐次询问，把该 profile 改为 `allow`；此时子进程拥有当前用户的完整权限。
+`permission: reject` 只处理子 agent 主动发给本插件的 `session/request_permission` 请求，它不是沙箱，
+也不能约束自治会话模式（例如 Claude Code 与 Antigravity 的 `mode: auto`，或 Codex 在自身沙箱内运行的 `mode: agent`）：
+当子 agent 在自身模式策略内直接执行操作而不发送权限请求时，`permission: reject` 不会生效。
+若改为 `permission: allow`，则所有收到的权限请求都会自动放行，且子进程始终以当前用户身份运行。
 
 ## 配置 profile
 
@@ -84,23 +92,29 @@ profiles:
         args: ['-y', '@agentclientprotocol/codex-acp']
         permission: reject
         effort: high
+        sessionOptions:
+          mode: agent
       - id: claude
         label: Claude Code
         command: npx
         args: ['-y', '@agentclientprotocol/claude-agent-acp']
         permission: reject
+        sessionOptions:
+          mode: auto
       - id: antigravity
         label: Antigravity
         command: agy
         args: [acp]
         permission: reject
+        sessionOptions:
+          mode: auto
 ```
 
 | 字段 | 含义 |
 | --- | --- |
 | `id` | 工具枚举值与 provider 后缀；小写字母、数字、连字符。 |
 | `command`、`args`、`env` | 子进程的精确启动方式；`env` 叠加在已清洗的父进程环境上。 |
-| `permission` | `reject`（默认）用 `cancelled` 回答所有 `session/request_permission`；`allow` 选择第一个 `allow_once`/`allow_always` 选项。 |
+| `permission` | 仅处理收到的 `session/request_permission` 请求。`reject`（默认）优先选择 `reject_once`/`reject_always`（无拒绝项时回退 `cancelled`）；`allow` 优先选择 `allow_once`/`allow_always`。取消进行中无论策略均回 `cancelled`。两者都不是沙箱，也不约束自治模式。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
 | `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，例如 `{ mode: auto }`；agent 没有广告该 id 时启动失败并列出可用 id。 |
 | `modelConfigId`、`effortConfigId` | 自动按 category/id 发现不适用时，显式指定的配置项 id。 |
@@ -142,9 +156,11 @@ ask_acp({
 
 - **一次性。** 子 agent 不能续接；每次调用都会启动新的进程与会话。
 - **只拿最终文本。** 工具调用、计划、思考和 usage 留在子 agent 自己的会话里；父会话只收到最终 assistant 文本。
-- **没有人工审批。** `permission: reject` 可能让需要改文件或跑命令的任务失败；`permission: allow` 会批准所有请求。
-- **默认后台执行。** 工具调用先于子 agent 结束，答案由完成通知带回；此后的取消来自会话或超时预算，而不是这次工具调用。
-  两者都不是沙箱。
+- **没有人工审批。** `permission: reject` 只回答子 agent 发来的 `session/request_permission` 请求，
+  可能让需要向客户端申请权限的任务失败；`permission: allow` 会批准所有收到的请求。
+  两者都不是沙箱，`permission: reject` 也不会约束 `mode: auto` 或 Codex `mode: agent` 等在自身策略内放行的自治模式。
+- **默认后台执行。** 工具调用在子 agent 启动后立即返回，答案由完成通知带回；启动阶段响应本次工具调用取消，
+  发布后脱离调用方信号独立运行，全过程仍受会话生命周期与 `timeoutMs` 预算约束。
 - **不进全局模型选择器。** profile 与模型出现在这个工具里，不出现在 DSH 的模型选择器里；ACP agent 不是 LLM 路由。
 - **厂商选项不统一。** 只有 agent 暴露 ACP 配置项时才能选模型与 effort；否则要在厂商自己的命令、参数、
   环境变量或配置文件里固定。

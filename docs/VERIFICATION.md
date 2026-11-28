@@ -5,19 +5,29 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 ## 夹具测试
 
-`npm run check` 通过：
+`npm run check` 通过（`DSH_INSTALL_DIR` 指向已安装 DSH `0.2.2-rc.5`）：
 
-- `node --test` 共 32 个测试，覆盖 profile 校验、默认值、重复 id、未知字段、已移除的 `rootOnly`、
-  `maxDepth` 与收尾宽限的校验、模型/effort 选择、缺失或不匹配的模型、权限拒绝、取消、本轮之后的 `session/cancel`、
-  协议版本不符、挂起的握手、Host 注册与空配置的惰性行为。
-- 新增的会话选项用例覆盖：按 id 应用 `mode`、agent 没有广告该 id 时报错并列出可用 id。
-- 新增的工具用例覆盖：默认后台启动（`delivery: parent`、不等待、不 dispose）、`wait: true` 同步返回、
-  失败结果带诊断与部分文本、启动失败信息、深度上限拒绝，以及真实的委派深度读取。
-- 收尾阶梯用例：协作退出的子进程只记录 `eof`，忽略 stdin 的子进程记录 `eof` 后升级为 `terminate`；
-  被取消的 run 在子进程退出前就算出 `aborted`。
+- `node --test` 共 62 个真实测试（fake agent 夹具已从 `test/` 移至 `fixtures/fake-agent.mts`，
+  不再被默认测试发现计入用例数），不启动真实子进程。
+- 配置与 Host 接线用例覆盖：profile 校验、默认值、重复 id、未知字段、已移除的 `rootOnly`、`maxDepth` 与收尾宽限校验、
+  空 `sessionOptions` 键值拒绝（同时允许空 `env` 值）、provider 诚实声明 `agentOptions: false`、
+  自定义 `toolName` 的日志与参数错误，以及并发调用通过私有 `WeakMap` 传递各自 `model`/`effort` 覆写。
+- `ask_acp` 工具生命周期用例建模了 `SubagentManager` 发布后解绑启动信号的真实契约，覆盖：
+  并发安全声明 `isConcurrencySafe`、启动期 `wait: false`/`wait: true` 响应调用方取消并抛 `AbortError`、
+  发布后 `wait: false` 脱离调用方信号独立运行且保留全程 `timeoutMs`、
+  发布后 `wait: true` 通过 `activation.dispose()` 响应取消与超时、启动与发布竞态回滚、以及定时器和监听器清理。
+- ACP 客户端用例覆盖：模型/effort/额外 `sessionOptions` 选择、空配置选项时的清晰报错、
+  协议版本不符、已 abort 的 startup 不悬挂、异步 `stdin` `EPIPE` 错误、
+  同步/异步 `spawn` `ENOENT`/`EACCES`（含 stdout 先关闭竞态）不被掩盖、字符串 JSON-RPC 请求 ID、
+  取消中的权限请求一律回 `cancelled`、正常 `reject`/`allow` 策略选择、登录提示仅在适用阶段且认证错误（`-32000`）时出现、
+  流式输出有界截断、`sessionId` 过滤、`messageId` 切换保留最后一条非空消息、`max_turn_requests` 诊断、
+  `clientInfo.version` 与 `package.json` 同步、以及 4096 字节 UTF-8 诊断截断契约。
+- 收尾阶梯用例覆盖：协作退出只记录 `eof`、忽略 stdin 升级 `terminate`、
+  直接子进程 EOF 退出但托管进程范围仍有残留后代时升级 `terminate`、`disposeGraceMs` 后留出 SIGKILL 收割窗口、
+  `waitForExit` 返回 `false` 或抛错时拒绝 `dispose()`、以及直接调用 `run.dispose()` 确定地取消并结算为 `aborted`。
 - `tsc` 类型检查通过；`scripts/build.mjs --check` 确认 `index.js` 与 `lib/` 与源码一致；
-  `sync-types --check` 确认类型依赖钉在 DSH `0.2.2-rc.5` / Cordis `4.1.0`。
-- 测试使用进程内 fake ACP agent（`test/fake-agent.mts`），不启动真实子进程。
+  `sync-types --check` 确认类型依赖钉在 DSH `0.2.2-rc.5` / Cordis `4.1.0`；
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `npm pack --dry-run --json` 通过。
 
 ## 真实 OpenCode（新收尾阶梯）
 
@@ -81,7 +91,9 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 - 用 `tools/dsh-plugin-ts/prepare.mts` 构建并准备插件。
 - 用 `tools/dsh-web-dev.mts prepare` 在一次性 `DSH_HOME` 中链接插件；
   `dsh plugin --profile web list` 显示 `@miorin/dsh-acp-agents@link:...`。
-- `dsh --profile web --dump-config` 包含 bundle 行及默认 OpenCode profile。
+- `dsh --profile web --dump-config` 包含 bundle 行及默认配置（当时 0.1.0 默认仅含 OpenCode，
+  当前 0.1.2 的 `cordis.patch.yml` 默认包含 OpenCode、Codex、Claude Code、
+  Antigravity 四个 profile 及各自 `sessionOptions`）。
 - `tools/dsh-web-dev.mts serve` 在 `127.0.0.1:47892` 启动成功。
 - 用 `tools/dsh-web-drive/cli.mts` 打开 Plugins 页面，能看到 **ACP agent profiles** 与 `Installed`；
   详情页显示版本、包名、`Running` 状态与 `docs/DETAIL.md` 的短文；页面 `consoleErrors`、
@@ -95,6 +107,10 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 - Claude Code 与 Antigravity 适配器本轮没有用新构建重跑；改用 Codex 与 OpenCode 代表两条路径。
 - Gemini CLI 原生 ACP（`gemini --acp`）未安装，未测试。
 - `permission: allow`、Windows 进程树、长时间任务与超时边界。
+- 不同厂商 CLI 在真实触发 `session/request_permission` 时对 `reject_once` / `reject_always` 与 `cancelled`
+  的语义差异尚未逐一实测（此前四家默认配置下均未上报权限请求）。
+- 多会话协议行为未实现也未验证：本插件坚持一次性单进程单会话，仅按 `sessionId` 过滤 `session/update`。
+- 各厂商真实多步工具调用流中 `agent_message_chunk.messageId` 的实际发射方式尚未逐一实测。
 - Codex 的 `agent-full-access` 模式未启用；它等于关掉 Codex 自己的沙箱。
 - ACP 的 `session/set_mode` 未实现：三家都把模式放在 `configOptions` 里，若将来某个适配器只提供 `modes` 字段，
   需要另加一条调用。

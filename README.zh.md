@@ -44,6 +44,8 @@ profiles:
 
 ## 配置 profile
 
+在 profile 的 `cordis.patch.yml` 中加一条按 id 覆盖的配置，或在安装前编辑 bundle 行：
+
 ```yaml
 - id: dsh-acp-agents
   name: '@miorin/dsh-acp-agents'

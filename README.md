@@ -49,6 +49,8 @@ Disable or remove the OpenCode profile if that CLI is not installed.
 
 ## Configure profiles
 
+Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle row before installing:
+
 ```yaml
 - id: dsh-acp-agents
   name: '@miorin/dsh-acp-agents'

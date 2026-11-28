@@ -23,6 +23,8 @@ export interface ProfileConfig {
   readonly args: readonly string[]
   /** Extra environment entries layered over the scrubbed parent environment. */
   readonly env: Readonly<Record<string, string>>
+  /** ACP session config options applied by exact id, such as `mode`. */
+  readonly sessionOptions: Readonly<Record<string, string>>
   /** Fixed answer to the child's permission requests. */
   readonly permission: PermissionPolicy
   /** Model applied through an ACP model config option, when the agent offers one. */
@@ -49,7 +51,7 @@ export interface AcpAgentsConfig {
 }
 
 const PROFILE_KEYS = new Set([
-  'id', 'label', 'command', 'args', 'env', 'permission',
+  'id', 'label', 'command', 'args', 'env', 'permission', 'sessionOptions',
   'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs',
 ])
 const CONFIG_KEYS = new Set([
@@ -155,6 +157,7 @@ function profile(value: unknown, path: string): ProfileConfig {
     command: requiredString(raw.command, `${path}.command`),
     args: stringArray(raw.args, `${path}.args`),
     env: stringRecord(raw.env, `${path}.env`),
+    sessionOptions: stringRecord(raw.sessionOptions, `${path}.sessionOptions`),
     permission: permission(raw.permission, `${path}.permission`),
     ...model === undefined ? {} : { model },
     ...effort === undefined ? {} : { effort },

@@ -25,6 +25,7 @@ test('normalizes profiles and plugin defaults', () => {
     command: 'opencode',
     args: ['acp'],
     env: { OPENCODE_SESSION: 'x' },
+    sessionOptions: {},
     permission: 'reject',
     model: 'opencode/deepseek-v4.1-flash-free',
     effort: 'high',
@@ -60,8 +61,10 @@ test('keeps per-profile timeouts and explicit config ids', () => {
       timeoutMs: 120_000,
       modelConfigId: 'model',
       effortConfigId: 'reasoning_effort',
+      sessionOptions: { mode: 'agent' },
     }],
   })
+  assert.deepEqual(config.profiles[0]?.sessionOptions, { mode: 'agent' })
   assert.equal(config.profiles[0]?.permission, 'allow')
   assert.equal(config.profiles[0]?.timeoutMs, 120_000)
   assert.equal(config.profiles[0]?.modelConfigId, 'model')

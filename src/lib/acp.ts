@@ -64,6 +64,8 @@ export interface AcpRunSpec {
   readonly command: string
   readonly args: readonly string[]
   readonly env: Readonly<Record<string, string>>
+  /** ACP session config options applied by exact id after model and effort. */
+  readonly sessionOptions: Readonly<Record<string, string>>
   readonly permission: PermissionPolicy
   readonly model?: string
   readonly effort?: string
@@ -503,7 +505,7 @@ export async function startAcpRun(
       connection.request('initialize', {
         protocolVersion: 1,
         clientCapabilities: {},
-        clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: '0.1.1' },
+        clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: '0.1.2' },
       }),
       request.signal,
       'initialize',
@@ -548,6 +550,14 @@ export async function startAcpRun(
           : `configured effortConfigId "${spec.effortConfigId}" is not advertised by this agent`)
       }
       options = await selectOption(connection, sessionId, options, option, spec.effort, request.signal)
+    }
+    for (const [id, value] of Object.entries(spec.sessionOptions)) {
+      const option = options.find((entry) => entry.id === id)
+      if (option === undefined) {
+        const available = options.map((entry) => entry.id).join(', ')
+        throw new AcpError('configuration', `this agent does not advertise a "${id}" session option; available: ${available}`)
+      }
+      options = await selectOption(connection, sessionId, options, option, value, request.signal)
     }
   } catch (error) {
     await dispose()

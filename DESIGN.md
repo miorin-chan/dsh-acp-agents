@@ -20,6 +20,7 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 边界：
 
 - 一次性委派，不支持追问、续接或同一子 agent 的多次任务。
+- 三家适配器的权限模式交给各自的会话配置项：Claude 与 Antigravity 默认 `auto`，Codex 默认 `agent`（保留沙箱）。
 - 默认后台委派：工具返回 `started` 与子 agent 名字，答案晚到；`wait: true` 才同步返回。
 - 递归由 `maxDepth` 限制，按调用方真实的委派深度判断，`0` 完全禁止。
 - 只返回最终 assistant 文本；工具调用、计划、思考、usage 留在子 agent 会话内。

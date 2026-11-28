@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Add `sessionOptions`, an id-keyed map of ACP session config options applied after model and effort.
+- Ship `mode: auto` for the Claude Code and Antigravity profiles and `mode: agent` for Codex,
+  so each agent decides inside its own policy instead of stopping at this plugin's fixed answer.
+
 ## 0.1.1
 
 - Delegate in the background by default: the tool returns `started` and the child's name,

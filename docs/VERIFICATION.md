@@ -7,9 +7,10 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 `npm run check` 通过：
 
-- `node --test` 共 31 个测试，覆盖 profile 校验、默认值、重复 id、未知字段、已移除的 `rootOnly`、
+- `node --test` 共 32 个测试，覆盖 profile 校验、默认值、重复 id、未知字段、已移除的 `rootOnly`、
   `maxDepth` 与收尾宽限的校验、模型/effort 选择、缺失或不匹配的模型、权限拒绝、取消、本轮之后的 `session/cancel`、
   协议版本不符、挂起的握手、Host 注册与空配置的惰性行为。
+- 新增的会话选项用例覆盖：按 id 应用 `mode`、agent 没有广告该 id 时报错并列出可用 id。
 - 新增的工具用例覆盖：默认后台启动（`delivery: parent`、不等待、不 dispose）、`wait: true` 同步返回、
   失败结果带诊断与部分文本、启动失败信息、深度上限拒绝，以及真实的委派深度读取。
 - 收尾阶梯用例：协作退出的子进程只记录 `eof`，忽略 stdin 的子进程记录 `eof` 后升级为 `terminate`；
@@ -34,6 +35,28 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 - 结果：`completed`，输出 `OK`。
 - `dispose` 耗时 2011 ms，进程事实只有 `exit`。
   这 2 秒是官方收尾方式给子进程的 flush 窗口；旧实现会在关 stdin 后立即终止它。
+
+## 会话模式（0.1.2）
+
+三家适配器都没有使用 ACP 的 `session/set_mode`，而是把模式暴露成 `session/new` 里的 `category: "mode"` 配置项：
+
+| 适配器 | 可选值 | 默认 | 本插件设置 |
+| --- | --- | --- | --- |
+| Claude | `default`、`acceptEdits`、`plan`、`auto`、`bypassPermissions` | `auto` | `auto` |
+| Antigravity | `default`、`accept-edits`、`auto`、`plan` | `default` | `auto` |
+| Codex | `read-only`、`workspace-write`、`agent`、`agent-full-access` | `agent` | `agent` |
+
+在临时工作目录里各跑一次「创建 `ok.txt`，内容 `OK`」，插件侧 `permission: reject`：
+
+- Antigravity `mode: auto`：`completed`，文件存在（`OK`）。
+- Claude `mode: auto`：`completed`，文件存在（`OK`）。
+- Codex `mode: agent`：`completed`，文件存在（`OK`）；stdout 带一条写本地诊断库失败的警告，是本机环境所致，与插件无关。
+
+三家都没有把写入变成 `session/request_permission`，所以 `reject` 没有挡住任何操作：auto/agent 在各自策略内自行放行，
+我们的固定回答只在它们真正上报请求时才生效。
+
+真实会话里也验证了一次：`ask_acp` 的 `antigravity` profile 在临时目录创建 `ok.txt`，
+`wait: true` 同步返回 `Created ... containing OK`。
 
 ## 真实挂起子进程（升级路径）
 
@@ -72,3 +95,6 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 - Claude Code 与 Antigravity 适配器本轮没有用新构建重跑；改用 Codex 与 OpenCode 代表两条路径。
 - Gemini CLI 原生 ACP（`gemini --acp`）未安装，未测试。
 - `permission: allow`、Windows 进程树、长时间任务与超时边界。
+- Codex 的 `agent-full-access` 模式未启用；它等于关掉 Codex 自己的沙箱。
+- ACP 的 `session/set_mode` 未实现：三家都把模式放在 `configOptions` 里，若将来某个适配器只提供 `modes` 字段，
+  需要另加一条调用。

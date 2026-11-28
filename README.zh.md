@@ -102,6 +102,7 @@ profiles:
 | `command`、`args`、`env` | 子进程的精确启动方式；`env` 叠加在已清洗的父进程环境上。 |
 | `permission` | `reject`（默认）用 `cancelled` 回答所有 `session/request_permission`；`allow` 选择第一个 `allow_once`/`allow_always` 选项。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
+| `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，例如 `{ mode: auto }`；agent 没有广告该 id 时启动失败并列出可用 id。 |
 | `modelConfigId`、`effortConfigId` | 自动按 category/id 发现不适用时，显式指定的配置项 id。 |
 | `timeoutMs` | 每个 profile 的取消预算。 |
 

@@ -20,6 +20,7 @@ function spec(fake: FakeAcp, overrides: Partial<AcpRunSpec> = {}): AcpRunSpec {
     command: 'fake-acp',
     args: [],
     env: {},
+    sessionOptions: {},
     permission: 'reject',
     maxOutputChars: 10_000,
     disposeEofGraceMs: 50,
@@ -101,6 +102,34 @@ test('reports the offered values when a requested model is invalid', async () =>
   await assert.rejects(
     () => startAcpRun(request(new AbortController().signal), spec(fake, { model: 'missing' })),
     /"missing" is not offered.*model-a, model-b/u,
+  )
+})
+
+test('applies extra session options by id and rejects an unknown one', async () => {
+  const selected: { configId: string, value: string }[] = []
+  const fake = createFakeAcp({
+    configOptions: [
+      ...configOptions(),
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default' }, { value: 'auto' }] },
+    ],
+    onSetConfig(params) {
+      selected.push({ configId: String(params.configId), value: String(params.value) })
+      return undefined
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, { sessionOptions: { mode: 'auto' } }))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.deepEqual(selected, [{ configId: 'mode', value: 'auto' }])
+  } finally {
+    await run.dispose()
+  }
+
+  const unknown = createFakeAcp({ configOptions: configOptions() })
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(unknown, { sessionOptions: { mode: 'auto' } })),
+    /does not advertise a "mode" session option; available: model, thought_level/u,
   )
 })
 

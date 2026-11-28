@@ -17,13 +17,21 @@
             command: npx
             args: ['-y', '@agentclientprotocol/codex-acp']
             permission: reject
+            # Codex exposes sandbox levels, not an `auto` mode; `agent` keeps
+            # the workspace sandbox. Use `agent-full-access` to drop it.
+            sessionOptions:
+              mode: agent
           - id: claude
             label: Claude Code
             command: npx
             args: ['-y', '@agentclientprotocol/claude-agent-acp']
             permission: reject
+            sessionOptions:
+              mode: auto
           - id: antigravity
             label: Antigravity
             command: agy
             args: [acp]
             permission: reject
+            sessionOptions:
+              mode: auto

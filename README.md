@@ -90,6 +90,7 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | `command`, `args`, `env` | Exact child process launch. `env` is layered over the scrubbed parent environment. |
 | `permission` | `reject` (default) answers every `session/request_permission` with `cancelled`; `allow` selects the first `allow_once`/`allow_always` option. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
+| `sessionOptions` | Other ACP config options applied by exact id, such as `{ mode: auto }`; an id the agent does not advertise fails startup with the available ids. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |
 | `timeoutMs` | Per-profile cancellation budget. |
 

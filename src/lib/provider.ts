@@ -38,6 +38,7 @@ export function createProvider(ctx: Context, profile: ProfileConfig, config: Acp
         command: profile.command,
         args: profile.args,
         env: profile.env,
+        sessionOptions: profile.sessionOptions,
         permission: profile.permission,
         ...model === undefined ? {} : { model },
         ...effort === undefined ? {} : { effort },

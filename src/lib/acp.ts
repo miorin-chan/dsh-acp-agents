@@ -260,29 +260,36 @@ function stopReason(value: unknown): SubagentStopReason {
   }
 }
 
-interface BoundedText {
-  text: string
-  dropped: number
-}
+class BoundedText {
+  private text = ''
+  private codePoints = 0
+  private endsWithHighSurrogate = false
 
-function appendBounded(buffer: BoundedText, chunk: string, maxChars: number): void {
-  const remaining = maxChars - buffer.text.length
-  if (remaining > 0) {
-    if (chunk.length <= remaining) {
-      buffer.text += chunk
-    } else {
-      buffer.text += chunk.slice(0, remaining)
-      buffer.dropped += chunk.length - remaining
+  constructor(private readonly maxChars: number) {}
+
+  get empty(): boolean { return this.codePoints === 0 }
+
+  append(chunk: string): void {
+    if (chunk === '') return
+    // A peer may split a surrogate pair across two JSON strings. The high surrogate already
+    // counted as one code point, whether it was kept in the prefix or dropped after the limit.
+    const completesPair = this.endsWithHighSurrogate && /^[\uDC00-\uDFFF]/u.test(chunk)
+    let prefixEnd = completesPair && this.codePoints <= this.maxChars ? 1 : 0
+    for (const point of completesPair ? chunk.slice(1) : chunk) {
+      this.codePoints++
+      if (this.codePoints <= this.maxChars) prefixEnd += point.length
     }
-  } else {
-    buffer.dropped += chunk.length
+    this.text += chunk.slice(0, prefixEnd)
+    this.endsWithHighSurrogate = /[\uD800-\uDBFF]$/u.test(chunk)
   }
-}
 
-function formatBounded(buffer: BoundedText): string {
-  return buffer.dropped === 0
-    ? buffer.text
-    : `${buffer.text}\n[truncated ${String(buffer.dropped)} characters]`
+  format(): string {
+    // A truncated or interrupted stream can also end with an unpaired surrogate from the peer.
+    const text = this.text.replace(/\p{Cs}/gu, '\uFFFD')
+    const dropped = this.codePoints - this.maxChars
+    if (dropped <= 0) return text
+    return `${text}\n[truncated ${String(dropped)} characters]`
+  }
 }
 
 /**
@@ -590,8 +597,8 @@ export async function startAcpRun(
   let sessionModel: string | undefined
   let model: string | undefined
   let lastActivity: AcpActivity | undefined
-  let currentMessage: BoundedText = { text: '', dropped: 0 }
-  let lastNonEmptyMessage: BoundedText = { text: '', dropped: 0 }
+  let currentMessage = new BoundedText(spec.maxOutputChars)
+  let lastNonEmptyMessage = currentMessage
   let usage: AcpUsage | undefined
   let toolCalls = 0
   let permissionsDenied = 0
@@ -630,14 +637,12 @@ export async function startAcpRun(
           // updates can interleave with chunks of the same answer.
           const startsMessage = messageId === undefined ? toolCallSinceMessage : messageId !== currentMessageId
           if (startsMessage) {
-            if (currentMessage.text !== '') {
-              lastNonEmptyMessage = currentMessage
-            }
+            if (!currentMessage.empty) lastNonEmptyMessage = currentMessage
             currentMessageId = messageId
-            currentMessage = { text: '', dropped: 0 }
+            currentMessage = new BoundedText(spec.maxOutputChars)
           }
           toolCallSinceMessage = false
-          if (chunk !== undefined) appendBounded(currentMessage, chunk, spec.maxOutputChars)
+          if (chunk !== undefined) currentMessage.append(chunk)
           return
         }
         case 'usage_update': {
@@ -1032,10 +1037,10 @@ export async function startAcpRun(
     settled = true
     toolOrder.length = 0
     reportActivity()
-    const finalMessage = currentMessage.text !== '' ? currentMessage : lastNonEmptyMessage
-    const output: ContentBlock[] = finalMessage.text === ''
+    const finalMessage = currentMessage.empty ? lastNonEmptyMessage : currentMessage
+    const output: ContentBlock[] = finalMessage.empty
       ? []
-      : [{ type: 'text', text: formatBounded(finalMessage) }]
+      : [{ type: 'text', text: finalMessage.format() }]
     const summary = reason === 'aborted' && timeoutError !== undefined ? timeoutError.message : `ACP run ended with ${reason}`
     const diagnostic = reason === 'completed'
       ? undefined

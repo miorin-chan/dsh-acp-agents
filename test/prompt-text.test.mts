@@ -29,6 +29,32 @@ async function promptResult(t: TestContext, options: FakeAgentOptions, signal = 
   return run.result
 }
 
+for (const { name, chunks, expected } of [
+  { name: 'retains an astral character in the final slot', chunks: ['1234567🙂'], expected: '1234567🙂' },
+  { name: 'counts omitted code points in a single chunk', chunks: ['1234567🙂中🚀'], expected: '1234567🙂\n[truncated 2 characters]' },
+  { name: 'joins a surrogate pair split across updates at the limit', chunks: ['1234567\uD83D', '', '\uDE42Z'], expected: '1234567🙂\n[truncated 1 characters]' },
+  { name: 'counts a split pair only once after the limit', chunks: ['12345678\uD83D', '\uDE42🚀'], expected: '12345678\n[truncated 2 characters]' },
+  { name: 'counts astral characters across several updates', chunks: ['🙂🙂🙂🙂', '🙂🙂🙂🙂', '🙂'], expected: '🙂🙂🙂🙂🙂🙂🙂🙂\n[truncated 1 characters]' },
+]) {
+  test(name, async t => {
+    const result = await promptResult(t, { onPrompt(_params, api) {
+      for (const chunk of chunks) text(api, chunk)
+      return 'end_turn'
+    } })
+    assert.deepEqual(result.output, [{ type: 'text', text: expected }])
+  })
+}
+
+test('a message boundary gives the next message its own code point budget', async t => {
+  const result = await promptResult(t, { onPrompt(_params, api) {
+    text(api, '1234567\uD83D')
+    api.update({ sessionUpdate: 'tool_call', toolCallId: 'read' })
+    text(api, '\uDE42🙂🙂🙂🙂🙂🙂🙂Z')
+    return 'end_turn'
+  } })
+  assert.deepEqual(result.output, [{ type: 'text', text: '�🙂🙂🙂🙂🙂🙂🙂\n[truncated 1 characters]' }])
+})
+
 test('an empty prompt response does not return session setup text', async t => {
   const result = await promptResult(t, {
     afterConfigResponse(api) { text(api, 'setup history') },

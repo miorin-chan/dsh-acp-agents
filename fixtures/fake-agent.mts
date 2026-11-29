@@ -52,8 +52,10 @@ export interface FakeAgentOptions {
   readonly closeStdoutBeforeSpawnError?: boolean
   /** Emit an async `'error'` event on `stdin` when the first write arrives (models EPIPE). */
   readonly stdinErrorOnWrite?: Error
-  /** Return replacement configOptions, or undefined to keep the current list. */
-  readonly onSetConfig?: (params: Message, current: readonly unknown[]) => readonly unknown[] | undefined
+  /** Return an alternative to the list with the requested value already applied. */
+  readonly onSetConfig?: (params: Message, applied: readonly unknown[], api: FakeAgentApi) => readonly unknown[] | undefined
+  /** Emit notifications immediately after a configuration or session response. */
+  readonly afterConfigResponse?: (api: FakeAgentApi, selection?: Message) => void
   /** Send updates and return the terminal stop reason. */
   readonly onPrompt?: (params: Message, api: FakeAgentApi) => Promise<string> | string
 }
@@ -117,9 +119,9 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
   const recorded: FakeAgentRecorded[] = []
   const spawnSpecs: SubprocessSpawnSpec[] = []
   const events: string[] = []
-  let pendingOptions = [...options.configOptions ?? []]
-
   function spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
+    const sessionId = options.sessionId ?? 'sess-test'
+    let pendingOptions = options.configOptions ?? []
     spawnSpecs.push(spec)
     const toChild = new PassThrough()
     const fromChild = new PassThrough()
@@ -185,8 +187,11 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
     }
 
     const api: FakeAgentApi = {
-      update(update, overrideSessionId) {
-        write({ method: 'session/update', params: { sessionId: overrideSessionId ?? options.sessionId ?? 'sess-test', update } })
+      update(update, targetSessionId = sessionId) {
+        if (targetSessionId === sessionId && update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
+          pendingOptions = update.configOptions
+        }
+        write({ method: 'session/update', params: { sessionId: targetSessionId, update } })
       },
       requestPermission(params, customId) {
         const id: JsonRpcId = customId ?? nextServerId++
@@ -244,10 +249,11 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               write({
                 id: requestId,
                 result: {
-                  sessionId: options.sessionId ?? 'sess-test',
+                  sessionId,
                   configOptions: pendingOptions,
                 },
               })
+              options.afterConfigResponse?.(api)
               return
             }
             case 'session/set_config_option': {
@@ -255,9 +261,12 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 write({ id: requestId, error: options.setConfigError })
                 return
               }
-              const replacement = options.onSetConfig?.(params as Message, pendingOptions)
-              if (replacement !== undefined) pendingOptions = [...replacement]
+              const selection = params as Message
+              const applied = pendingOptions.map(option => option !== null && typeof option === 'object'
+                && 'id' in option && option.id === selection.configId ? { ...option, currentValue: selection.value } : option)
+              pendingOptions = options.onSetConfig?.(selection, applied, api) ?? applied
               write({ id: requestId, result: { configOptions: pendingOptions } })
+              options.afterConfigResponse?.(api, selection)
               return
             }
             case 'session/prompt': {

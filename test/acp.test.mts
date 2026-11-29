@@ -35,14 +35,14 @@ function textOf(result: SubagentResult): string {
   return result.output.map((block) => block.type === 'text' ? block.text : '').join('')
 }
 
-function configOptions(): unknown[] {
+function configOptions(model = 'model-a', effort = 'low') {
   return [
     {
       id: 'model',
       name: 'Model',
       category: 'model',
       type: 'select',
-      currentValue: 'model-a',
+      currentValue: model,
       options: [{ value: 'model-a' }, { value: 'model-b' }],
     },
     {
@@ -50,7 +50,7 @@ function configOptions(): unknown[] {
       name: 'Reasoning',
       category: 'thought_level',
       type: 'select',
-      currentValue: 'low',
+      currentValue: effort,
       options: [{ value: 'low' }, { value: 'high' }],
     },
   ]
@@ -88,6 +88,87 @@ test('applies model and effort, then returns streamed text', async () => {
   } finally {
     await run.dispose()
   }
+})
+
+test('model and effort take precedence over sessionOptions for the same advertised ids', async () => {
+  const options = configOptions().map(option => ({ ...option, id: `vendor-${option.id}` }))
+  const fake = createFakeAcp({ configOptions: options })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
+    model: 'model-b', effort: 'high',
+    sessionOptions: { 'vendor-model': 'model-a', 'vendor-thought_level': 'low' },
+  }))
+  try {
+    assert.equal((await run.result).stopReason, 'completed')
+    const writes = fake.recorded.filter(call => call.method === 'session/set_config_option')
+    assert.deepEqual(writes.map(call => call.params), [
+      { sessionId: 'sess-test', configId: 'vendor-model', value: 'model-b' },
+      { sessionId: 'sess-test', configId: 'vendor-thought_level', value: 'high' },
+    ])
+  } finally {
+    await run.dispose()
+  }
+})
+
+for (const { name, snapshot, error } of [
+  { name: 'reverted model', snapshot: configOptions('model-a', 'high'), error: /model.*model-b.*model-a/u },
+  { name: 'reverted effort', snapshot: configOptions('model-b', 'low'), error: /thought_level.*high.*low/u },
+  { name: 'removed effort', snapshot: configOptions('model-b').slice(0, 1), error: /thought_level.*high.*not advertised/u },
+]) {
+  test(`rejects a ${name} in the final configuration before sending the prompt`, async () => {
+    const fake = createFakeAcp({
+      configOptions: configOptions(),
+      onSetConfig: ({ configId }) => configId === 'thought_level' ? snapshot : undefined,
+    })
+    await assert.rejects(
+      startAcpRun(request(new AbortController().signal), spec(fake, { model: 'model-b', effort: 'high' })),
+      error,
+    )
+    assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+    assert.deepEqual(fake.events, ['eof'])
+  })
+}
+
+test('uses the most recent response or config_option_update in wire order for this session', async () => {
+  const [model, effort] = configOptions('model-b')
+  const fake = createFakeAcp({
+    configOptions: [],
+    onSetConfig({ configId }, applied, api) {
+      // An older notification must yield to the immediately following response.
+      if (configId === 'thought_level') api.update({ sessionUpdate: 'config_option_update', configOptions: [] })
+      return applied
+    },
+    afterConfigResponse(api, selection) {
+      if (selection === undefined) {
+        api.update({ sessionUpdate: 'config_option_update', configOptions: [configOptions()[0]] })
+      } else if (selection.configId === 'model') {
+        api.update({ sessionUpdate: 'config_option_update', configOptions: [model, effort] })
+      }
+      api.update({ sessionUpdate: 'config_option_update', configOptions: [] }, 'another-session')
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, { model: 'model-b', effort: 'high' }))
+  try {
+    assert.equal((await run.result).stopReason, 'completed')
+    assert.deepEqual(fake.recorded.map(call => call.method), [
+      'initialize', 'session/new', 'session/set_config_option', 'session/set_config_option', 'session/prompt',
+    ])
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('checks a config_option_update received immediately after the final selection response', async () => {
+  const fake = createFakeAcp({
+    configOptions: configOptions(),
+    afterConfigResponse(api, selection) {
+      if (selection !== undefined) {
+        api.update({ sessionUpdate: 'config_option_update', configOptions: configOptions() })
+      }
+    },
+  })
+  await assert.rejects(startAcpRun(request(new AbortController().signal), spec(fake, { model: 'model-b' })), /model.*model-b.*model-a/u)
+  assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+  assert.deepEqual(fake.events, ['eof'])
 })
 
 test('rejects a model the agent does not advertise', async () => {
@@ -545,6 +626,48 @@ test('bounds streamed output during accumulation and ignores updates from other 
     const result = await run.result
     assert.equal(result.stopReason, 'completed')
     assert.equal(textOf(result), '1234567890\n[truncated 6 characters]')
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('extracts the final anonymous text after a tool call with a fresh output budget', async () => {
+  const fake = createFakeAcp({
+    onPrompt(_params, api) {
+      const text = (value: string) => api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
+      text('checking')
+      api.update({ sessionUpdate: 'tool_call', toolCallId: 'read', status: 'pending' })
+      api.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' })
+      text('FI')
+      api.update({ sessionUpdate: 'usage_update', used: 12, size: 100 })
+      text('NAL')
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, { maxOutputChars: 8 }))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(textOf(result), 'FINAL')
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('keeps chunks with the same messageId together across tool activity and trailing empty text', async () => {
+  const fake = createFakeAcp({
+    onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', messageId: 'same', content: { type: 'text', text: 'FI' } })
+      api.update({ sessionUpdate: 'tool_call', toolCallId: 'read' })
+      api.update({ sessionUpdate: 'agent_message_chunk', messageId: 'same', content: { type: 'text', text: 'NAL' } })
+      api.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  try {
+    assert.equal(textOf(await run.result), 'FINAL')
   } finally {
     await run.dispose()
   }

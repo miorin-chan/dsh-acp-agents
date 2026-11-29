@@ -176,6 +176,23 @@ test('old results stay reachable in nested callers and roots without a published
   assert.equal(p.requests.length, 1, 'native catalog and identity updates use the existing Session store')
 })
 
+test('an idle session retries a failed first read, restores history, then stops polling', async t => {
+  const p = page(t)
+  await p.show('past', [FOOTER, DOCK])
+  await act(async () => p.requests[0].resolve(new Response(null, { status: 503 })))
+  await p.tick(8000)
+  assert.equal(p.requests.length, 2, 'both slots share one retry')
+  await act(async () => p.requests[1].resolve(new Response(null, { status: 503 })))
+  await p.tick(8000)
+  assert.equal(p.requests.length, 2, 'consecutive failures back off')
+  await p.tick(8000)
+  assert.equal(p.requests.length, 3)
+  await p.respond(2, [{ ...row('past job', 'completed'), endedAt: Date.now() - 60000 }])
+  assert.match(text(p.tree.root.findByType('li')), /past job/)
+  await p.tick(60000)
+  assert.equal(p.requests.length, 3)
+})
+
 test('a temporarily unavailable background call retries and an access denial clears its rows', async t => {
   const p = page(t)
   await p.show('background', [FOOTER])

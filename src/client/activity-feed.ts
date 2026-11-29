@@ -2,6 +2,7 @@ import type { ActivityRow } from '../lib/activity.js'
 
 const ACTIVE_POLL_MS = 2500
 const DISCOVERY_POLL_MS = 8000
+const MAX_RETRY_MS = 60_000
 const EMPTY: readonly ActivityRow[] = []
 
 const states = new Set<ActivityRow['state']>([
@@ -45,7 +46,7 @@ async function loadRows(sessionId: string, signal: AbortSignal): Promise<readonl
 interface SessionFeed {
   rows: readonly ActivityRow[]
   watchers: Map<() => void, boolean>
-  hasActive: boolean
+  retryDelayMs: number
   request?: AbortController
   timer?: ReturnType<typeof setTimeout>
 }
@@ -68,22 +69,23 @@ export function createActivityFeed() {
     const request = new AbortController()
     feed.request = request
     let rows = EMPTY
-    let hasActive = feed.hasActive
+    let retryDelayMs = 0
     try {
       rows = await loadRows(id, request.signal)
-      hasActive = rows.some(isActive)
     } catch {
-      // Hide stale data on a failed read, but retry a known background call even if the parent is idle.
+      // A failed read tells us nothing about whether the session has background work or history.
+      retryDelayMs = Math.min(MAX_RETRY_MS, feed.retryDelayMs * 2 || DISCOVERY_POLL_MS)
     }
     if (feed.request !== request) return
-    feed.hasActive = hasActive
+    feed.retryDelayMs = retryDelayMs
     feed.request = undefined
     if (feed.rows !== rows) {
       feed.rows = rows
       for (const watcher of feed.watchers.keys()) watcher()
     }
-    if (hasActive || [...feed.watchers.values()].some(Boolean)) {
-      const delay = rows.some(isActive) ? ACTIVE_POLL_MS : DISCOVERY_POLL_MS
+    const hasActive = rows.some(isActive)
+    if (retryDelayMs || hasActive || [...feed.watchers.values()].some(Boolean)) {
+      const delay = retryDelayMs || (hasActive ? ACTIVE_POLL_MS : DISCOVERY_POLL_MS)
       feed.timer = setTimeout(() => { void refresh(id, feed) }, delay)
     }
   }
@@ -101,7 +103,7 @@ export function createActivityFeed() {
       if (!sessions.size) document.addEventListener('visibilitychange', visibilityChanged)
       let feed = sessions.get(id)
       if (!feed) {
-        feed = { rows: EMPTY, watchers: new Map(), hasActive: false }
+        feed = { rows: EMPTY, watchers: new Map(), retryDelayMs: 0 }
         sessions.set(id, feed)
       }
       feed.watchers.set(listener, running)

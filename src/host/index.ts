@@ -36,7 +36,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
     return
   }
-  const store = openActivityStore(ctx)
+  const store = openActivityStore(ctx, config.toolName)
   ctx.tools.register(createTool(ctx, config, overrides, store.publish), {
     when: ({ agent }) => canDelegate(agent, config.maxDepth),
   })

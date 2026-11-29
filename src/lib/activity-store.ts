@@ -1,12 +1,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
+import type { DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { ActivityRow, PublishActivity } from './activity.js'
 
 const HISTORY_LIMIT = 32
 const PENDING_SESSION_LIMIT = 256
+// Allow an immediate reload to recover offline rows without retaining an unmounted bundle indefinitely.
+const OFFLINE_HANDOFF_MS = 30_000
 const terminalStates = ['completed', 'cancelled', 'timeout', 'error', 'refusal', 'max-tokens'] as const
 const rowSchema = z.object({
   id: z.string().min(1), title: z.string(), profile: z.string(), model: z.string().optional(),
@@ -40,11 +42,43 @@ interface Writer {
   forget(key: string): void
 }
 
+interface ActivityState {
+  active: Map<string, Map<string, ActivityRow>>
+  dirty: Map<string, TerminalRow[]>
+  publish: PublishActivity
+}
+
+interface Handoff {
+  state: ActivityState
+  flushing?: Promise<void>
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'acp-agents/claim-activity-v1'(owner: Context, slot: string | undefined): Handoff | undefined
+  }
+}
+
 /** The Host owns live snapshots even while either optional service is absent or opening. */
-export function openActivityStore(ctx: Context): { publish: PublishActivity } {
-  const active = new Map<string, Map<string, ActivityRow>>()
-  // Pending deltas are merged with persisted history at read/write time. Committed rows live in the domain.
-  const dirty = new Map<string, TerminalRow[]>()
+export function openActivityStore(ctx: Context, toolName?: string): { publish: PublishActivity } {
+  // Loader mounts successive bundle fibers from the same Entry context. Programmatic sibling mounts
+  // can additionally distinguish themselves by tool name. The event also works across fresh ESM copies.
+  const owner = ctx.fiber?.parent
+  const slot = ctx.fiber && 'entry' in ctx.fiber && ctx.fiber.entry ? undefined : toolName
+  const claimed = owner?.bail('acp-agents/claim-activity-v1', owner, slot)
+  const state: ActivityState = claimed?.state ?? { active: new Map(), dirty: new Map(), publish: record }
+  const previousFlush = claimed?.flushing
+  const { active, dirty } = state
+  state.publish = record
+  let detached = false
+  let flushing: Promise<void> | undefined
+  let expire: NodeJS.Timeout | undefined
+  const offer = owner?.on('acp-agents/claim-activity-v1', (requester, requestedSlot) => {
+    if (!detached || requester !== owner || requestedSlot !== slot) return
+    clearTimeout(expire)
+    offer?.()
+    return { state, flushing }
+  })
   let writer: Writer | undefined
   let loading: Promise<unknown> | undefined
 
@@ -64,62 +98,88 @@ export function openActivityStore(ctx: Context): { publish: PublishActivity } {
     }
   }
 
-  ctx.inject(['storageDomain'], scope => {
-    scope.effect(async () => {
-      const opening = scope.storageDomain.open(domainSpec).catch(error => {
-        warn('storage open', error)
-        return undefined
+  async function attachStorage(facility: DomainFacility): Promise<() => Promise<void>> {
+    const open = () => facility.open(domainSpec)
+    const opening = (previousFlush ? previousFlush.then(open) : open()).catch(error => {
+      warn('storage open', error)
+      return undefined
+    })
+    loading = opening
+    const domain = await opening
+    if (loading === opening) loading = undefined
+    if (!domain) return async () => {}
+    const table = domain.table('sessions')
+    const queue = new Set<string>()
+    let writing: Promise<void> | undefined
+    let closing: Map<string, TerminalRow[]> | undefined
+
+    async function save(key: string): Promise<void> {
+      const delta = dirty.get(key)
+      if (!delta || (closing && closing.get(key) !== delta)) return
+      try {
+        const rows = mergeHistory(delta, table.get(key) ?? [])
+        await table.put(key, rows)
+        if (dirty.get(key) === delta) dirty.delete(key)
+      } catch (error) {
+        warn('history write', error)
+      }
+    }
+
+    function enqueue(key: string): void {
+      queue.add(key)
+      // At most one queued entry per session, including while a write is in flight.
+      writing ??= Promise.resolve().then(async () => {
+        for (const next of queue) {
+          queue.delete(next)
+          await save(next)
+        }
+        writing = undefined
       })
-      loading = opening
-      const domain = await opening
-      if (loading === opening) loading = undefined
-      if (!domain) return () => {}
-      const table = domain.table('sessions')
-      const queue = new Set<string>()
-      let writing: Promise<void> | undefined
-      let closing: Map<string, TerminalRow[]> | undefined
+    }
 
-      async function save(key: string): Promise<void> {
-        const delta = dirty.get(key)
-        if (!delta || (closing && closing.get(key) !== delta)) return
-        try {
-          const rows = mergeHistory(delta, table.get(key) ?? [])
-          await table.put(key, rows)
-          if (dirty.get(key) === delta) dirty.delete(key)
-        } catch (error) {
-          warn('history write', error)
-        }
+    const attached = { table, enqueue, forget: (key: string) => queue.delete(key) }
+    writer = attached
+    for (const key of dirty.keys()) enqueue(key)
+    return async () => {
+      if (writer === attached) writer = undefined
+      // Finishes arriving during this handle's teardown belong to the next storage attachment.
+      closing = new Map(dirty)
+      await writing
+      for (const key of closing.keys()) await save(key)
+      try {
+        await domain.close()
+      } catch (error) {
+        warn('storage close', error)
       }
+    }
+  }
 
-      function enqueue(key: string): void {
-        queue.add(key)
-        // At most one queued entry per session, including while a write is in flight.
-        writing ??= Promise.resolve().then(async () => {
-          for (const next of queue) {
-            queue.delete(next)
-            await save(next)
-          }
-          writing = undefined
-        })
-      }
+  function finishDetached(): void {
+    if (!dirty.size) {
+      offer?.()
+      return
+    }
+    if (flushing) return
+    // No successor yet. One temporary handle commits finishes from the gap, even if the bundle stays off.
+    // A concurrent successor waits for this close before it opens the same domain name.
+    const facility = ctx.get('storageDomain')
+    flushing = (facility ? attachStorage(facility).then(close => close()) : Promise.resolve())
+      .catch(error => warn('detached storage', error))
+      .finally(() => {
+        if (!dirty.size || state.publish !== record) offer?.()
+        else expire = setTimeout(() => offer?.(), OFFLINE_HANDOFF_MS).unref()
+      })
+  }
 
-      const attached = { table, enqueue, forget: (key: string) => queue.delete(key) }
-      writer = attached
-      for (const key of dirty.keys()) enqueue(key)
-      return async () => {
-        if (writer === attached) writer = undefined
-        // Finishes arriving during this handle's teardown belong to the next storage attachment.
-        closing = new Map(dirty)
-        await writing
-        for (const key of closing.keys()) await save(key)
-        try {
-          await domain.close()
-        } catch (error) {
-          warn('storage close', error)
-        }
-      }
-    }, 'acp-agents: activity storage')
+  const storage = ctx.inject(['storageDomain'], scope => {
+    scope.effect(() => attachStorage(scope.storageDomain), 'acp-agents: activity storage')
   })
+  if (owner) ctx.effect(() => async () => {
+    // Cordis can run sibling disposers concurrently. Await only this attachment, never an ACP run.
+    await storage.dispose()
+    detached = true
+    if (!active.size) finishDetached()
+  }, 'acp-agents: release activity')
 
   ctx.inject(['connection'], scope => {
     try {
@@ -168,9 +228,10 @@ export function openActivityStore(ctx: Context): { publish: PublishActivity } {
       writer?.forget(oldest)
     }
     writer?.enqueue(key)
+    if (detached && !active.size) finishDetached()
   }
 
   return { publish(sessionId, row) {
-    try { record(sessionId, row) } catch (error) { warn('publish', error) }
+    try { state.publish(sessionId, row) } catch (error) { warn('publish', error) }
   } }
 }

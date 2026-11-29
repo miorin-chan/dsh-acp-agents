@@ -5,10 +5,11 @@ import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import * as bundle from '../index.js'
 import { apply, inject } from '../index.js'
 import {
-  RESERVED_COMMAND_NAMES,
+  COMMAND_PREFIX,
   commandMessages,
   commandTaskTitle,
   formatTemplate,
+  profileCommandName,
 } from '../lib/command.js'
 import type { CommandDefinition, CommandResult } from '@deepseek-ai/dsh-commands'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
@@ -239,7 +240,9 @@ test('does not require commands in static inject so headless hosts keep ask_acp 
   assert.equal(host.commands.size, 0)
 })
 
-test('registers one command per configured profile with matching names and input hint', () => {
+test('registers one acp-prefixed command per configured profile with matching names and input hint', () => {
+  assert.equal(COMMAND_PREFIX, 'acp-')
+  assert.equal(profileCommandName('codex'), 'acp-codex')
   const host = fakeHostContext()
   apply(host.ctx as never, {
     profiles: [
@@ -248,9 +251,9 @@ test('registers one command per configured profile with matching names and input
     ],
   })
   assert.equal(host.warnings.length, 0)
-  assert.deepEqual([...host.commands.keys()], ['codex', 'claude'])
-  const codex = host.commands.get('codex')
-  const claude = host.commands.get('claude')
+  assert.deepEqual([...host.commands.keys()], ['acp-codex', 'acp-claude'])
+  const codex = host.commands.get('acp-codex')
+  const claude = host.commands.get('acp-claude')
   assert.ok(codex && claude)
   assert.equal(codex.input?.hint, '<task>')
   assert.equal(codex.input?.attachments, undefined)
@@ -259,20 +262,21 @@ test('registers one command per configured profile with matching names and input
   assert.match(claude.description, /Claude Code/u)
 })
 
-test('skips all reserved command names with a warning while registering remaining profiles and all providers', () => {
+test('registers profiles whose ids match built-in DSH command names under the acp- prefix without warnings', () => {
+  const builtinNames = ['goal', 'plan', 'feedback', 'compact', 'permission', 'export', 'model', 'file']
   const host = fakeHostContext()
   apply(host.ctx as never, {
     profiles: [
-      ...[...RESERVED_COMMAND_NAMES].map((id) => ({ id, command: `cmd-${id}` })),
+      ...builtinNames.map((id) => ({ id, command: `cmd-${id}` })),
       { id: 'codex', label: 'Codex', command: 'codex' },
     ],
   })
-  assert.equal(host.providers.size, RESERVED_COMMAND_NAMES.size + 1)
-  assert.deepEqual([...host.commands.keys()], ['codex'])
-  assert.equal(host.warnings.length, RESERVED_COMMAND_NAMES.size)
-  for (const name of RESERVED_COMMAND_NAMES) {
-    assert.ok(host.warnings.some((warning) => warning.includes(`/${name}`) && warning.includes('reserved')))
-  }
+  assert.equal(host.providers.size, builtinNames.length + 1)
+  assert.deepEqual(
+    [...host.commands.keys()],
+    [...builtinNames.map((id) => `acp-${id}`), 'acp-codex'],
+  )
+  assert.equal(host.warnings.length, 0)
 })
 
 test('does not register commands when profiles are empty or maxDepth is 0', () => {
@@ -293,7 +297,7 @@ test('does not register commands when profiles are empty or maxDepth is 0', () =
 })
 
 test('catches per-command registration errors without affecting other commands, tool, or providers', () => {
-  const host = fakeHostContext({ failRegisterNames: new Set(['codex']) })
+  const host = fakeHostContext({ failRegisterNames: new Set(['acp-codex']) })
   apply(host.ctx as never, {
     profiles: [
       { id: 'codex', label: 'Codex', command: 'codex' },
@@ -302,9 +306,9 @@ test('catches per-command registration errors without affecting other commands, 
   })
   assert.equal(host.providers.size, 2)
   assert.equal(host.tools.length, 1)
-  assert.deepEqual([...host.commands.keys()], ['claude'])
+  assert.deepEqual([...host.commands.keys()], ['acp-claude'])
   assert.equal(host.warnings.length, 1)
-  assert.match(host.warnings[0] ?? '', /\/codex.*duplicate command/u)
+  assert.match(host.warnings[0] ?? '', /\/acp-codex.*duplicate command/u)
 })
 
 test('returns usage, attachment, depth, and startup failure errors cleanly', async () => {
@@ -313,12 +317,12 @@ test('returns usage, attachment, depth, and startup failure errors cleanly', asy
     maxDepth: 1,
     profiles: [{ id: 'codex', label: 'Codex', command: 'codex' }],
   })
-  const codex = host.commands.get('codex')
+  const codex = host.commands.get('acp-codex')
   assert.ok(codex)
 
   const emptyResult = await codex.handler(makeInvocation({ rawInput: '   \n\t  ' }) as never)
   assert.equal(emptyResult.kind, 'error')
-  assert.match(emptyResult.text, /\/codex/u)
+  assert.match(emptyResult.text, /\/acp-codex/u)
   assert.equal(host.activationRequests.length, 0)
 
   const attachResult = await codex.handler(makeInvocation({
@@ -375,7 +379,7 @@ test('starts a delivery:parent activation with profile defaults, delegation cons
       { id: 'codex', label: 'Codex', command: 'fake-codex', model: 'm-default', effort: 'high' },
     ],
   })
-  const codex = host.commands.get('codex')
+  const codex = host.commands.get('acp-codex')
   assert.ok(codex)
 
   const result: CommandResult = await codex.handler(makeInvocation({
@@ -423,7 +427,7 @@ test('uses localized copy from locale/*.json and re-registers on locale change w
   apply(host.ctx as never, {
     profiles: [{ id: 'codex', label: 'Codex', command: 'codex' }],
   })
-  const zhCodex = host.commands.get('codex')
+  const zhCodex = host.commands.get('acp-codex')
   assert.ok(zhCodex)
   assert.match(zhCodex.description, /委派/u)
   assert.equal(zhCodex.input?.hint, '<任务>')
@@ -436,7 +440,7 @@ test('uses localized copy from locale/*.json and re-registers on locale change w
 
   const zhEmpty = await zhCodex.handler(makeInvocation({ rawInput: '   ' }) as never)
   assert.equal(zhEmpty.kind, 'error')
-  assert.match(zhEmpty.text, /用法：\/codex <任务>/u)
+  assert.match(zhEmpty.text, /用法：\/acp-codex <任务>/u)
 
   // Unrelated settings updates do not re-register.
   host.emitSettingsUpdate('other-ns')
@@ -447,15 +451,15 @@ test('uses localized copy from locale/*.json and re-registers on locale change w
   host.setLocale('ja')
   assert.equal(host.disposedCommands.length, 0)
   await Promise.resolve()
-  assert.deepEqual(host.disposedCommands, ['codex'])
-  const jaCodex = host.commands.get('codex')
+  assert.deepEqual(host.disposedCommands, ['acp-codex'])
+  const jaCodex = host.commands.get('acp-codex')
   assert.ok(jaCodex)
   assert.equal(jaCodex.input?.hint, '<タスク>')
   assert.match(jaCodex.description, /バックグラウンドタスク/u)
 
   // Disposing the effect cleans up active commands and ignores later locale updates.
   host.disposeEffects()
-  assert.deepEqual(host.disposedCommands, ['codex', 'codex'])
+  assert.deepEqual(host.disposedCommands, ['acp-codex', 'acp-codex'])
   assert.equal(host.commands.size, 0)
   host.setLocale('fr')
   await Promise.resolve()
@@ -472,7 +476,7 @@ test('all 8 locales provide complete command templates supporting profile, agent
     const rendered = formatTemplate(messages.started, {
       profile: 'Codex',
       agent: 'agent-9',
-      command: '/codex',
+      command: '/acp-codex',
     })
     assert.match(rendered, /Codex/u)
     assert.match(rendered, /agent-9/u)
@@ -521,7 +525,7 @@ test('mounts on real Cordis without commands, activates when commands arrives, a
     },
   })
   await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual([...activeCommands.keys()], ['codex', 'claude'])
+  assert.deepEqual([...activeCommands.keys()], ['acp-codex', 'acp-claude'])
 
   await fork.dispose()
   assert.equal(activeCommands.size, 0)

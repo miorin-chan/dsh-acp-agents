@@ -1,5 +1,19 @@
 # 实现与验证
 
+## 2026-11-29 斜杠命令增加 `acp-` 前缀
+
+`src/lib/command.ts` 新增 `COMMAND_PREFIX`（`'acp-'`）与 `profileCommandName()`，
+将按 profile 注册的斜杠命令名统一改为 `/acp-<profile>`（默认配置下为 `/acp-codex`、`/acp-claude`、`/acp-antigravity`）。
+由于 `acp-` 命名空间本身避开了 DSH 内置及客户端保留命令名，移除原有的 `RESERVED_COMMAND_NAMES` 跳过分支，
+保留单条注册异常的捕获与警告隔离。
+
+`test/command.test.mts` 更新为断言 `acp-` 前缀注册、与内置命令同名的 profile id（如 `goal`、`plan`、
+`model`）可无警告注册为 `/acp-<id>`、`/acp-codex` 冲突隔离、中英文错误提示、语言切换重注册与真实 Cordis 延迟激活清理。
+`npm test`（180 项测试）、`npm run typecheck`、`node scripts/build.mjs --check`、
+`node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `npm pack --dry-run --json`（35 个文件）均通过；
+当前环境未设置 `DSH_INSTALL_DIR`，未运行 `scripts/sync-types.mjs --check`（本轮未修改依赖版本），
+亦未在 DSH 桌面/Web 实际输入框中做实机冒烟。
+
 ## 2026-11-29 按 profile 注册斜杠命令与共享委派生命周期
 
 从 `src/lib/tool.ts` 抽出共享委派生命周期 `src/lib/delegation.ts`，

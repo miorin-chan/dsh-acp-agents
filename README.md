@@ -2,12 +2,12 @@
 
 [简体中文](README.zh.md)
 
-Adds one `ask_acp` tool and per-profile slash commands (`/<profile> <task>`) that delegate a standalone task
-to an external [ACP](https://agentclientprotocol.com) agent.
+Adds one `ask_acp` tool and per-profile slash commands (`/acp-<profile> <task>`)
+that delegate a standalone task to an external [ACP](https://agentclientprotocol.com) agent.
 The tool chooses a configured profile, and optionally a model and reasoning level,
 when that agent exposes ACP session configuration options.
 In interactive UIs that provide DSH's command registry, each configured profile also exposes a slash command (such
-as `/codex <task>`) that launches the same background delegation directly from the composer.
+as `/acp-codex <task>`) that launches the same background delegation directly from the composer.
 
 By default the call starts the child and returns at once; the answer arrives later as a completion notice.
 Pass `wait: true` when you want the final text in the same call.
@@ -109,7 +109,7 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Tool enum value, provider suffix, and slash command name; lowercase letters, digits, hyphens. |
+| `id` | Tool enum value, provider suffix, and slash command suffix (`/acp-<id>`); lowercase letters, digits, hyphens. |
 | `command`, `args`, `env` | Exact child process launch. `env` is layered over the scrubbed parent environment. |
 | `permission` | Answers incoming `session/request_permission` requests only. `reject` (default) selects `reject_once`/`reject_always` when offered (falling back to `cancelled`); `allow` selects `allow_once`/`allow_always`. During cancellation every request receives `cancelled`. Neither option is a sandbox or constrains autonomous modes. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
@@ -190,15 +190,15 @@ If an option disappears or changes, startup reports which selection failed.
 
 ### Slash commands
 
-When DSH provides the `commands` service, each configured profile registers a slash command named after its `id`
-(with the default profiles: `/codex`, `/claude`, and `/antigravity`):
+When DSH provides the `commands` service, each configured profile registers a slash command named `/acp-<id>`
+(with the default profiles: `/acp-codex`, `/acp-claude`, and `/acp-antigravity`):
 
 ```text
-/codex Review this module for race conditions.
+/acp-codex Review this module for race conditions.
 ```
 
-Running `/<profile> <task>` starts a background delegation (`delivery: 'parent'`) directly against `acp:<profile>`
-without creating a model message or switching the active session agent.
+Running `/acp-<profile> <task>` starts a background delegation (`delivery: 'parent'`) directly
+against `acp:<profile>` without creating a model message or switching the active session agent.
 It uses the profile's default `model`, `effort`, and `timeoutMs`, appends the same delegation constraints
 as `ask_acp`, and returns a localized UI receipt naming the profile and assigned child agent
 while the final answer arrives later as a completion notice.
@@ -211,10 +211,10 @@ Slash command rules and limits:
 
 - **Defaults only.** Inline flags (`model`, `effort`, `wait`, `cwd`) and composer attachments are not accepted;
   use `ask_acp` when you need per-call overrides or synchronous `wait: true`.
-- **Reserved names.** Profile ids matching built-in or client commands (`goal`, `plan`,
-  `feedback`, `compact`, `permission`, `export`, `model`, `file`) skip slash command registration
-  with a warning while keeping their `acp:<id>` provider and `ask_acp` entry available.
-  Duplicate registration conflicts also warn and skip only the colliding command.
+- **Prefix and conflicts.** Every command uses the `acp-` prefix (`/acp-<id>`),
+  so profile ids never shadow DSH's built-in or client commands.
+  Duplicate registration conflicts warn and skip only the colliding command while keeping the remaining commands,
+  `ask_acp`, and all providers available.
 - **Headless and depth limits.** Headless hosts without the `commands` service still mount all providers and `ask_acp`.
   Setting `maxDepth: 0` or configuring no profiles skips command registration,
   and nested sessions check `maxDepth` at invocation time.

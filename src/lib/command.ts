@@ -1,7 +1,7 @@
 /**
  * Per-profile slash commands for `dsh-acp-agents`.
  *
- * Registers one global host command (`/<profile.id> <task>`) per configured
+ * Registers one global host command (`/acp-<profile.id> <task>`) per configured
  * ACP profile when the optional `commands` service is present. Each command
  * starts a background (`delivery: 'parent'`) delegation through the shared
  * lifecycle module, using the profile's defaults without creating a model
@@ -27,17 +27,13 @@ const LOCALE_ENTRY = 'locale'
 const MAX_TITLE_CHARS = 80
 const SUPPORTED_LOCALES: readonly CommandLocale[] = ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']
 
-/** Built-in and client command names that a profile id must never shadow. */
-export const RESERVED_COMMAND_NAMES: ReadonlySet<string> = new Set([
-  'goal',
-  'plan',
-  'feedback',
-  'compact',
-  'permission',
-  'export',
-  'model',
-  'file',
-])
+/** Prefix applied to every per-profile slash command name. */
+export const COMMAND_PREFIX = 'acp-'
+
+/** Return the registered slash command name (without leading `/`) for a profile id. */
+export function profileCommandName(profileId: string): string {
+  return `${COMMAND_PREFIX}${profileId}`
+}
 
 const FALLBACK_MESSAGES: CommandLocaleMessages = {
   description: 'Delegate one background task to ACP {profile}',
@@ -151,13 +147,14 @@ export function createProfileCommand(
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,
 ): CommandDefinition {
-  const command = `/${profile.id}`
+  const commandName = profileCommandName(profile.id)
+  const command = `/${commandName}`
   const hint = formatTemplate(messages.hint, { profile: profile.label, command })
   const usage = formatTemplate(messages.usage, { profile: profile.label, command, hint })
   const baseVars: TemplateVars = { profile: profile.label, command, hint, usage }
 
   return {
-    name: profile.id,
+    name: commandName,
     description: formatTemplate(messages.description, baseVars),
     input: { hint },
     async handler(invocation: CommandInvocation): Promise<CommandResult> {
@@ -211,28 +208,20 @@ function registerBatch(
   scope: Context,
   config: AcpAgentsConfig,
   locale: CommandLocale,
-  warnReserved: boolean,
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,
 ): (() => void)[] {
   const messages = commandMessages(locale)
   const disposers: (() => void)[] = []
   for (const profile of config.profiles) {
-    if (RESERVED_COMMAND_NAMES.has(profile.id)) {
-      if (warnReserved) {
-        scope.logger.warn(
-          `acp-agents: skipping slash command /${profile.id} because "${profile.id}" is a reserved DSH command name`,
-        )
-      }
-      continue
-    }
+    const commandName = profileCommandName(profile.id)
     try {
       disposers.push(scope.commands.register(
         createProfileCommand(scope, profile, config, messages, overrides, publish),
       ))
     } catch (error) {
       scope.logger.warn(
-        `acp-agents: could not register slash command /${profile.id}: ${error instanceof Error ? error.message : String(error)}`,
+        `acp-agents: could not register slash command /${commandName}: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
   }
@@ -264,7 +253,7 @@ export function registerProfileCommands(
   ctx.inject(['commands'], (scope) => {
     scope.effect(() => {
       let locale = readLocale(scope)
-      let disposers = registerBatch(scope, config, locale, true, overrides, publish)
+      let disposers = registerBatch(scope, config, locale, overrides, publish)
       let disposed = false
       let scheduled = false
 
@@ -279,7 +268,7 @@ export function registerProfileCommands(
             const nextLocale = readLocale(scope)
             if (nextLocale === locale) return
             disposeAll(scope, disposers)
-            disposers = registerBatch(scope, config, nextLocale, false, overrides, publish)
+            disposers = registerBatch(scope, config, nextLocale, overrides, publish)
             locale = nextLocale
           })
         })

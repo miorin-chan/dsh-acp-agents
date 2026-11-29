@@ -3,7 +3,7 @@ Pick a configured profile, and optionally a model or reasoning level when that a
 
 By default the call returns as soon as the child starts, and the answer arrives later as a completion notice.
 Pass `wait: true` to get the final text in the same call.
-In interactive UIs, each configured profile also registers a `/<profile> <task>` slash command
+In interactive UIs, each configured profile also registers a `/acp-<profile> <task>` slash command
 that launches the same background delegation with the profile defaults without creating a model message.
 
 Use `title` to name the task.

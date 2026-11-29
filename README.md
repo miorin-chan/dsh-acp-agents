@@ -121,7 +121,7 @@ Plugin-wide fields:
 | `toolName` | `ask_acp` | Model-facing tool name. |
 | `maxDepth` | `1` | Deepest delegation depth allowed to call the tool; `0` removes it. |
 | `timeoutMs` | 15 minutes | Default cancellation budget. |
-| `maxOutputChars` | 100000 | Cap on the final text returned to the parent. |
+| `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the final answer. |
 | `disposeEofGraceMs` | 6000 | Grace before forced termination. On cancellation, this includes time to answer in-flight permission requests before closing stdin. |
 | `disposeGraceMs` | 3000 | Bound for the terminal escalation and the managed-range wait. |
 
@@ -150,6 +150,9 @@ During a run, expand the line above the composer or open the subagent menu to se
 by the agent, current tool, tool count, and elapsed time.
 The clock stops when the task settles.
 You can revisit the latest 32 outcomes for this session, including cancellations, timeouts, and failures.
+Running tasks keep updating history when the same plugin entry reloads.
+If storage is unavailable and the plugin stays disabled, pending history is available
+in memory for 30 seconds from the last task's completion.
 In a nested session or after a first launch fails, open ACP tasks above the composer to see the history.
 
 `timeoutMs` covers startup and the prompt.
@@ -166,6 +169,7 @@ or the background notice reports `error`.
 Both include the cleanup diagnostic and any answer already received.
 
 `model` and `effort` take precedence over matching ids in `sessionOptions`.
+If `sessionOptions` selects the model, the plugin validates `effort` against that model's advertised levels.
 Before sending the prompt, the plugin checks every effective selection against the agent's latest configuration.
 If an option disappears or changes, startup reports which selection failed.
 `maxDepth` uses the caller's real delegation depth, so a nested subagent only sees the tool when the cap allows it.
@@ -182,9 +186,9 @@ If an option disappears or changes, startup reports which selection failed.
   or Codex's `mode: agent`) when the child acts without requesting permission.
 - **No global model picker.** Profiles and their models appear in this tool, not in DSH's model selector.
   ACP agents are not LLM routes.
-- **Background by default.** The tool call ends once the child starts, so a completion notice carries the answer;
-  cancellation during startup follows the tool call, while after publication the child runs independently
-  and is bounded by the session lifecycle or the whole-run `timeoutMs` budget.
+- **Background by default.** Cancelling the tool call during startup stops the launch.
+  After publication the child runs independently of the caller under the parent session's lifecycle.
+  DSH delivers the completion notice after the plugin checks process cleanup.
 - **Vendor-specific options.** Model and effort selection works only when the agent exposes ACP config options.
   Otherwise pin them in the vendor's own command, args, environment, or config file.
 - **Cost is not tracked by DSH.** The parent session does not meter the child's usage;

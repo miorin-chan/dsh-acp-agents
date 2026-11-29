@@ -225,6 +225,41 @@ test('background timeout delivers its diagnostic and partial text to the parent'
   assert.deepEqual(h.fake.events, ['eof'])
 })
 
+for (const wait of [true, false]) {
+  for (const reason of ['end_turn', 'refusal'] as const) {
+    test(`wait:${wait} reports failed process cleanup after ${reason} and keeps the answer`, async (t) => {
+      const answer = 'reply before EOF'
+      const h = await host(t, {
+        waitForExitError: new Error('fixture observation unavailable'),
+        onPrompt(_params, api) {
+          api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } })
+          return reason
+        },
+      }, { globalMs: 1_000 })
+      const checkDetail = (text: string) => {
+        assert.match(text, /could not verify ACP agent process range exited/u)
+        assert.ok(text.includes(answer), text)
+        if (reason === 'refusal') assert.match(text, /refusal/u)
+      }
+      if (wait) {
+        await assert.rejects(h.ask({ wait }), (error: unknown) => {
+          assert.ok(error instanceof Error)
+          checkDetail(error.message)
+          return true
+        })
+      } else {
+        assert.equal((await h.ask({ wait })).state, 'started')
+        const message = await h.notice()
+        assert.equal(message.source.kind, 'subagent-settled')
+        assert.equal(message.source.stopReason, 'error')
+        checkDetail(message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'))
+      }
+      assert.deepEqual(h.fake.events, ['eof', 'terminate'])
+      assert.equal(h.fake.recorded.some(call => call.method === 'session/cancel'), false)
+    })
+  }
+}
+
 test('disposing a direct provider run before its deadline reports ordinary cancellation', async (t) => {
   const h = await host(t, stalledPrompt, { profileMs: 1_000, globalMs: 20 })
   const run = await h.start()

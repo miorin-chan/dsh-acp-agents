@@ -58,6 +58,7 @@ function fakeContext(options: {
   readonly manualResult?: boolean
   /** Optional delay before `dispose()` resolves. */
   readonly disposeDelayMs?: number
+  readonly disposeError?: Error
 } = {}) {
   const calls: RecordedCall[] = []
   let disposed = 0
@@ -130,6 +131,7 @@ function fakeContext(options: {
                 await new Promise((resolve) => setTimeout(resolve, options.disposeDelayMs))
               }
               handle.resolve({ output: [], stopReason: 'aborted' })
+              if (options.disposeError !== undefined) throw options.disposeError
             })()
             return closing
           },
@@ -189,6 +191,17 @@ test('wait:true observes caller cancellation until disposal finishes even with a
   controller.abort()
   t.mock.timers.tick(50)
   await assert.rejects(pending, { name: 'AbortError', message: /was cancelled\.\n\nanswer$/u })
+})
+
+test('wait:true reports activation cleanup failure with its already delivered answer', async () => {
+  const { ctx } = fakeContext({ disposeError: new Error('cleanup failed') })
+  await assert.rejects(tool(ctx).execute({ profile: 'codex', prompt: 'review', wait: true }, makeExec()),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /cleanup/iu)
+      assert.match(error.message, /\n\nanswer$/u)
+      return true
+    })
 })
 
 test('reports a failed wait with the diagnostic and partial text', async () => {

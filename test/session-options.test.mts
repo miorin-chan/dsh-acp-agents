@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+import { createFakeAcp, type FakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
+import { startAcpRun, type AcpRunSpec } from '../lib/acp.js'
+
+const mode = { id: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default' }, { value: 'auto' }] }
+const format = { id: 'format', type: 'select', currentValue: 'text', options: [{ value: 'text' }, { value: 'json' }] }
+
+type Selections = Pick<AcpRunSpec, 'sessionOptions' | 'model' | 'effort'>
+
+async function start(t: TestContext, fake: FakeAcp, selections: Selections) {
+  const run = await startAcpRun({
+    cwd: process.cwd(), prompt: [{ type: 'text', text: 'test' }], parent: { id: 'parent' } as never,
+    signal: new AbortController().signal,
+  }, {
+    command: 'fake-acp', args: [], env: {}, spawn: fake.spawn, permission: 'reject',
+    maxOutputChars: 1000, disposeEofGraceMs: 50, disposeGraceMs: 50, ...selections,
+  })
+  t.after(() => run.dispose())
+  return run
+}
+
+const failures: {
+  name: string
+  sessionOptions: Record<string, string>
+  agent: FakeAgentOptions
+  error: RegExp
+}[] = [
+  {
+    name: 'its receipt reports a different value',
+    sessionOptions: { mode: 'auto' },
+    agent: { configOptions: [mode], onSetConfig: () => [mode] },
+    error: /"mode".*"auto".*"default"/u,
+  },
+  {
+    name: 'the next option resets it',
+    sessionOptions: { mode: 'auto', format: 'json' },
+    agent: {
+      configOptions: [mode, format],
+      onSetConfig: ({ configId }) => configId === 'format' ? [mode, { ...format, currentValue: 'json' }] : undefined,
+    },
+    error: /"mode".*"auto".*"default"/u,
+  },
+  {
+    name: 'a configuration update removes it after its receipt',
+    sessionOptions: { mode: 'auto' },
+    agent: {
+      configOptions: [mode],
+      afterConfigResponse(api, selection) {
+        if (selection?.configId === 'mode') api.update({ sessionUpdate: 'config_option_update', configOptions: [] })
+      },
+    },
+    error: /"mode".*"auto".*not advertised/u,
+  },
+]
+
+for (const { name, sessionOptions, agent, error } of failures) {
+  test(`rejects a session option before prompting when ${name}`, async (t) => {
+    const fake = createFakeAcp(agent)
+    await assert.rejects(start(t, fake, { sessionOptions }), { name: 'AcpError', stage: 'configuration', message: error })
+    assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+    assert.deepEqual(fake.events, ['eof'])
+  })
+}
+
+test('verifies extra session options alongside the higher-priority model and effort', async (t) => {
+  const fake = createFakeAcp({ configOptions: [
+    { id: 'engine', category: 'model', type: 'select', currentValue: 'a', options: [{ value: 'a' }, { value: 'b' }] },
+    { id: 'depth', category: 'thought_level', type: 'select', currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }] },
+    mode,
+  ] })
+  const run = await start(t, fake, { model: 'b', effort: 'high', sessionOptions: { engine: 'a', depth: 'low', mode: 'auto' } })
+  assert.equal((await run.result).stopReason, 'completed')
+  const writes = fake.recorded.filter(call => call.method === 'session/set_config_option')
+  assert.deepEqual(writes.map(call => call.params), [
+    { sessionId: 'sess-test', configId: 'engine', value: 'b' },
+    { sessionId: 'sess-test', configId: 'depth', value: 'high' },
+    { sessionId: 'sess-test', configId: 'mode', value: 'auto' },
+  ])
+})

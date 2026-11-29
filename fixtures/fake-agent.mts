@@ -60,6 +60,8 @@ export interface FakeAgentOptions {
   readonly afterConfigResponse?: (api: FakeAgentApi, selection?: Message) => void
   /** Send updates and return the terminal stop reason. */
   readonly onPrompt?: (params: Message, api: FakeAgentApi) => Promise<string> | string
+  /** Write more notifications immediately after the prompt result or error on the same stream. */
+  readonly afterPromptResponse?: (api: FakeAgentApi) => void
 }
 
 export interface FakeAgentApi {
@@ -293,6 +295,8 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
           }
         } catch (error) {
           write({ id: requestId, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } })
+        } finally {
+          if (method === 'session/prompt') options.afterPromptResponse?.(api)
         }
       })()
     }

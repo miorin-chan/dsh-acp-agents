@@ -159,6 +159,13 @@ Its menu opens once a catalog entry or shared task is available.
 A first inline call (`wait: true`) or failed launch can therefore return its answer or error in the conversation
 before there is a menu to open.
 
+Every delegation appends two constraints to the task: run git and build commands inside the workspace
+without requesting an unsandboxed bypass (for example Antigravity's `BypassSandbox`),
+and after a denied permission request continue with what remains and finish
+with a written report naming the denial and the remaining work.
+If the child still ends with empty text after a denied request, the result carries a diagnostic with the denial
+and observed tool counts instead of a silent empty completion.
+
 `timeoutMs` covers startup and the prompt.
 The tool starts the clock when called, including time spent waiting for DSH to start the provider.
 Direct `acp:<profile>` calls start the clock when the provider is invoked.
@@ -188,6 +195,7 @@ If an option disappears or changes, startup reports which selection failed.
   and can block tasks that ask the client for approval; `permission: allow` grants every incoming request.
   Neither is a sandbox, and `permission: reject` does not constrain autonomous session modes (such as `mode: auto`
   or Codex's `mode: agent`) when the child acts without requesting permission.
+  A denied request followed by empty text now leaves a denial diagnostic on the result.
 - **No global model picker.** Profiles and their models appear in this tool, not in DSH's model selector.
   ACP agents are not LLM routes.
 - **Background by default.** Cancelling the tool call during startup stops the launch.

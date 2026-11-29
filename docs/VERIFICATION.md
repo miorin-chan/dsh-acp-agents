@@ -1,5 +1,19 @@
 # 实现与验证
 
+## 2026-11-29 权限拒绝后的空完成诊断与委派约束
+
+2026-11-29 的 Antigravity 委派在请求 `BypassSandbox` 提交文档时被 `permission: reject` 拒绝。
+Antigravity 把权限拒绝作为该步骤的错误，以 `end_turn` 结束且未产生 `agent_message_chunk`；
+`settle()` 原先在 `completed` 下不写诊断，父会话只收到「没有留下消息」。
+
+现在 `settle()` 在 `completed`、输出为空且 `permissionsDenied > 0` 时返回
+`ACP run completed without a final message; N permission request(s) denied...` 诊断。
+每条委派 prompt 末尾自动附加约束：工作区内的 git 与构建命令不要请求绕过沙箱；权限被拒后继续可做的部分并写文字报告。
+
+进程内 ACP 夹具覆盖三种情况：拒权后空完成保留诊断、拒权但有最终文本时不写诊断、无拒权的空完成不加诊断。
+工具入口的用例确认约束确实进入子进程 prompt，原任务文本仍位于开头。
+`npm test` 与 `npm run check` 通过 169 项测试；类型、生成物、DSH 类型钉住、脚手架与打包清单检查通过。
+
 ## 2026-11-29 多智能体菜单中的 ACP 展开卡
 
 当前桌面版 DSH `0.2.2-rc.5` 重新启用本地插件后，Client Inspect 确认 `acp-activity` 位于根会话目录的 footer，

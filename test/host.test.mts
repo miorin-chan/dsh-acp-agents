@@ -115,7 +115,7 @@ test('passes concurrent per-call model and effort overrides privately without ho
     },
     onPrompt(params, api) {
       const prompt = (params.prompt as { text?: string }[])[0]?.text ?? ''
-      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply:${prompt}` } })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply:${prompt.split('\n')[0]}` } })
       return 'end_turn'
     },
   })

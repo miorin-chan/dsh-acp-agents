@@ -7,6 +7,7 @@ import type { ActivityRow } from '../src/lib/activity.ts'
 
 interface RecordedCall {
   readonly provider?: unknown
+  readonly prompt?: readonly { readonly type: string, readonly text?: string }[]
   readonly label?: unknown
   readonly delivery?: unknown
   readonly signal?: AbortSignal
@@ -171,6 +172,19 @@ test('starts the child in the background by default and returns the name', async
   assert.equal(calls[0]?.label, 'ACP Codex')
   assert.equal(calls[0]?.delivery, 'parent')
   assert.equal(disposed(), 0)
+})
+
+test('appends the delegation constraints to the child prompt', async () => {
+  const { ctx, calls } = fakeContext()
+  await tool(ctx).execute({ profile: 'codex', prompt: 'review this' }, makeExec())
+  const prompt = calls[0]?.prompt
+  const text = Array.isArray(prompt)
+    ? prompt.flatMap(block => block.type === 'text' ? [block.text ?? ''] : []).join('')
+    : ''
+  assert.match(text, /^review this/u)
+  assert.match(text, /Delegation constraints:/u)
+  assert.match(text, /BypassSandbox/u)
+  assert.match(text, /permission request is denied/u)
 })
 
 test('waits for the answer inline when wait is true', async () => {

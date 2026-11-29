@@ -335,6 +335,52 @@ test('answers permission requests with the configured reject policy', async () =
   }
 })
 
+test('reports a denied permission request when the run completes without a final message', async () => {
+  const fake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      await api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { toolCallId: 'call-commit', title: 'Run git commit' },
+        options: [{ optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+      })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.deepEqual(result.output, [])
+    assert.match(result.diagnostic ?? '', /completed without a final message/u)
+    assert.match(result.diagnostic ?? '', /1 permission request\(s\) denied/u)
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('keeps a completed run with a final message free of the denial diagnostic', async () => {
+  const fake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      await api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { toolCallId: 'call-commit', title: 'Run git commit' },
+        options: [{ optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+      })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'committed what I could' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(textOf(result), 'committed what I could')
+    assert.equal(result.diagnostic, undefined)
+  } finally {
+    await run.dispose()
+  }
+})
+
 test('turns a cancelled prompt into an aborted result', async () => {
   const fake = createFakeAcp({
     onPrompt: async (_params, api) => {

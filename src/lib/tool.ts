@@ -23,6 +23,17 @@ import { createAcpDeadline } from './deadline.js'
 
 const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
 
+/**
+ * Constraints appended to every delegated prompt. A child that requests an
+ * unsandboxed bypass and then receives a denial may otherwise stop without a
+ * final message; the report keeps the reason visible in the parent session.
+ */
+const DELEGATION_CONSTRAINTS = [
+  'Delegation constraints:',
+  '- Run git and build commands inside the workspace without requesting an unsandboxed bypass (for example Antigravity `BypassSandbox`).',
+  '- If a permission request is denied, continue with the remaining steps you can complete and finish with a written report naming what was denied and what remains.',
+].join('\n')
+
 interface AskAcpCall {
   readonly profile: ProfileConfig
   readonly title: string
@@ -171,6 +182,7 @@ export function createTool(
       'pass `wait: true` to hold this call open and get the final answer inline.',
       'Choose `profile` for the vendor; `model` and `effort` override its defaults only when the agent exposes ACP model or thought-level options.',
       'The child runs once and cannot be continued.',
+      'Every prompt carries delegation constraints: no unsandboxed bypass for workspace git or build commands, and a written report after a denied permission request.',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -310,7 +322,7 @@ export function createTool(
       }
       exec.signal.addEventListener('abort', onCallerStartupAbort, { once: true })
 
-      const prompt: ContentBlock[] = [{ type: 'text', text: call.prompt }]
+      const prompt: ContentBlock[] = [{ type: 'text', text: `${call.prompt}\n\n${DELEGATION_CONSTRAINTS}` }]
       overrides?.set(prompt, {
         deadline,
         deadlineIncludesCleanup: call.wait,

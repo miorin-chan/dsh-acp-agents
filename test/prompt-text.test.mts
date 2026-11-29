@@ -61,6 +61,7 @@ test('an empty prompt response does not return session setup text', async t => {
   })
   assert.equal(result.stopReason, 'completed')
   assert.deepEqual(result.output, [])
+  assert.equal(result.diagnostic, undefined)
 })
 
 test('only chunks from the current prompt consume its output budget', async t => {

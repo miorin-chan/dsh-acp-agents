@@ -1074,8 +1074,12 @@ export async function startAcpRun(
       ? []
       : [{ type: 'text', text: finalMessage.format() }]
     const summary = reason === 'aborted' && timeoutError !== undefined ? timeoutError.message : `ACP run ended with ${reason}`
+    // A denied permission request can end the child's turn without a final message; keep the
+    // denial visible instead of returning a silent empty completion.
     const diagnostic = reason === 'completed'
-      ? undefined
+      ? output.length === 0 && permissionsDenied > 0
+        ? safeDiagnostic(`ACP run completed without a final message${permissionNote()}`)
+        : undefined
       : safeDiagnostic(detail ?? `${summary}${permissionNote()}`)
     return {
       output,

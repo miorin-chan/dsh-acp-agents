@@ -163,7 +163,7 @@ export function createTool(
   const definition = {
     name: config.toolName,
     description: [
-      'Delegate one self-contained task to an external ACP agent (Claude Code, Codex, OpenCode, Gemini, and others).',
+      'Delegate one self-contained task to a configured external ACP agent.',
       'Give the task a short title in the user’s language so they can identify it in the subagent menu.',
       'The child has its own tools, model, and context; it does not see this conversation.',
       'By default the call returns as soon as the child starts, and its answer arrives later as a completion notice;',

@@ -17,8 +17,8 @@ and runtime model selection through `session/set_config_option` with profile def
 ## Requirements
 
 - DSH `0.2.2-rc.5`.
-- At least one ACP agent installed and signed in on the host, for example `opencode acp`,
-  `npx -y @agentclientprotocol/codex-acp`, or `npx -y @agentclientprotocol/claude-agent-acp`.
+- At least one ACP agent installed and signed in on the host, for example `npx -y @agentclientprotocol/codex-acp`
+  or `npx -y @agentclientprotocol/claude-agent-acp`.
 
 The child agent runs as your user account.
 It is not sandboxed by this plugin, and DSH's permission preset does not apply to it.
@@ -35,17 +35,11 @@ Then add this directory in **Plugins → Add plugin**, or pass it to `plugin_man
 The bundle appears as **ACP agent profiles**.
 Disable it in **Plugins** to remove the tool and all providers.
 
-The bundle ships four default profiles in `cordis.patch.yml` (OpenCode, Codex, Claude Code, and Antigravity).
+The bundle ships three default profiles in `cordis.patch.yml` (Codex, Claude Code, and Antigravity).
 Remove or edit any entry whose CLI is not installed on the machine:
 
 ```yaml
 profiles:
-  - id: opencode
-    label: OpenCode
-    command: opencode
-    args: [acp]
-    permission: reject
-    model: opencode/deepseek-v4.1-flash-free
   - id: codex
     label: Codex
     command: npx
@@ -86,12 +80,6 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
   config:
     toolName: ask_acp
     profiles:
-      - id: opencode
-        label: OpenCode
-        command: opencode
-        args: [acp]
-        permission: reject
-        model: opencode/deepseek-v4.1-flash-free
       - id: codex
         label: Codex
         command: npx

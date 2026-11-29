@@ -167,9 +167,8 @@ Host 的终态记录含该标题、模型、`completed`、一次工具调用，�
 - 用 `tools/dsh-plugin-ts/prepare.mts` 构建并准备插件。
 - 用 `tools/dsh-web-dev.mts prepare` 在一次性 `DSH_HOME` 中链接插件；
   `dsh plugin --profile web list` 显示 `@miorin/dsh-acp-agents@link:...`。
-- `dsh --profile web --dump-config` 包含 bundle 行及默认配置（当时 0.1.0 默认仅含 OpenCode，
-  当前 0.1.2 的 `cordis.patch.yml` 默认包含 OpenCode、Codex、Claude Code、
-  Antigravity 四个 profile 及各自 `sessionOptions`）。
+- `dsh --profile web --dump-config` 包含 bundle 行及默认配置。
+  此次安装使用的 0.1.0 默认仅含 OpenCode。
 - `tools/dsh-web-dev.mts serve` 在 `127.0.0.1:47892` 启动成功。
 - 用 `tools/dsh-web-drive/cli.mts` 打开 Plugins 页面，能看到 **ACP agent profiles** 与 `Installed`；
   详情页显示版本、包名、`Running` 状态与 `docs/DETAIL.md` 的短文；页面 `consoleErrors`、

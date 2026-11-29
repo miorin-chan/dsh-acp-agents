@@ -6,12 +6,6 @@
       name: '@miorin/dsh-acp-agents'
       config:
         profiles:
-          - id: opencode
-            label: OpenCode
-            command: opencode
-            args: [acp]
-            permission: reject
-            model: opencode/deepseek-v4.1-flash-free
           - id: codex
             label: Codex
             command: npx

@@ -15,8 +15,8 @@ DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`
 ## 依赖
 
 - DSH `0.2.2-rc.5`。
-- 至少一个已安装并登录的 ACP agent，例如 `opencode acp`、
-  `npx -y @agentclientprotocol/codex-acp` 或 `npx -y @agentclientprotocol/claude-agent-acp`。
+- 至少一个已安装并登录的 ACP agent，
+  例如 `npx -y @agentclientprotocol/codex-acp` 或 `npx -y @agentclientprotocol/claude-agent-acp`。
 
 子 agent 以当前用户身份运行，本插件不为它提供沙箱，DSH 的权限预设也不会约束它。
 
@@ -31,17 +31,11 @@ pnpm install --frozen-lockfile
 然后在 **插件 → 添加插件** 中选择本目录，或把目录交给 `plugin_manager` 的 `install_bundle`。
 插件显示为 **ACP 外部 agent**；在插件列表中停用后，工具与所有 provider 一起移除。
 
-插件在 `cordis.patch.yml` 中默认带四个 profile（OpenCode、Codex、Claude Code、Antigravity）及其默认 `sessionOptions`。
+插件在 `cordis.patch.yml` 中默认带三个 profile（Codex、Claude Code、Antigravity）及其默认 `sessionOptions`。
 没有安装对应 CLI 时删除或调整那一项：
 
 ```yaml
 profiles:
-  - id: opencode
-    label: OpenCode
-    command: opencode
-    args: [acp]
-    permission: reject
-    model: opencode/deepseek-v4.1-flash-free
   - id: codex
     label: Codex
     command: npx
@@ -80,12 +74,6 @@ profiles:
   config:
     toolName: ask_acp
     profiles:
-      - id: opencode
-        label: OpenCode
-        command: opencode
-        args: [acp]
-        permission: reject
-        model: opencode/deepseek-v4.1-flash-free
       - id: codex
         label: Codex
         command: npx

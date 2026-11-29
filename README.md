@@ -160,6 +160,9 @@ Direct `acp:<profile>` calls start the clock when the provider is invoked.
 Both use the profile timeout or the plugin default.
 A tool call can override it in either direction.
 If a background prompt times out, the parent notice includes the effective time limit and any partial text.
+With `wait: true`, the budget also covers the wait for the child to exit.
+If the deadline expires or the caller cancels after the answer arrives, the tool finishes cleanup
+and returns the error with the answer attached.
 
 `model` and `effort` take precedence over matching ids in `sessionOptions`.
 The plugin follows the agent's configuration updates as it applies each selection.

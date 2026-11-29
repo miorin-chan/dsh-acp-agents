@@ -7,7 +7,7 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 `npm run check` 通过（`DSH_INSTALL_DIR` 指向已安装 DSH `0.2.2-rc.5`）：
 
-- `node --test` 共 90 个测试，覆盖进程内 ACP 夹具和 DSH 子代理运行时。
+- `node --test` 共 94 个测试，覆盖进程内 ACP 夹具和 DSH 子代理运行时。
 - 模型与 effort 的回归用例覆盖同 id 的 `sessionOptions`、后续设置重置已选值、
   选项消失及配置回执缺失；失败时检查 prompt 未发送。
   另验证配置响应前后紧邻的 `config_option_update` 按到达顺序替换当前会话的配置，其他会话的更新不参与选择。
@@ -28,6 +28,11 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
   另一个后台调用经父会话 `steer` 收到 `subagent-settled` 消息，含 `aborted`、
   65 ms 超时诊断、部分文本和 `17 tokens used`。
   手动取消仍报告普通取消。
+- `wait: true` 收尾回归通过 `SubagentRuntime` 启动立即答复的 ACP 夹具，等到 stdin 的 EOF 后推进虚拟时钟。
+  在 80 ms 退出宽限内分别让 20 ms 超时和调用方取消先发生。
+  工具等进程回收后按首个原因拒绝，两种错误均附完整答案。
+  对照组的 100 ms 预算长于退出宽限，清理完成后正常返回。
+  工具层另覆盖结果先兑现、`dispose()` 仍在等待时的取消。
 - ACP 客户端用例覆盖：模型/effort/额外 `sessionOptions` 选择、空配置选项时的清晰报错、
   协议版本不符、已 abort 的 startup 不悬挂、异步 `stdin` `EPIPE` 错误、
   同步/异步 `spawn` `ENOENT`/`EACCES`（含 stdout 先关闭竞态）不被掩盖、字符串 JSON-RPC 请求 ID、

@@ -346,32 +346,35 @@ export function createTool(
       }
       exec.signal.addEventListener('abort', onCallerRunAbort, { once: true })
 
+      const checkWaitCancellation = (detail = '', output = ''): void => {
+        if (cancelCause === 'timeout') {
+          const limit = detail === '' ? ` after ${String(call.timeoutMs)} ms` : ''
+          throw new Error(`ACP ${call.profile.id} did not complete (timed out)${limit}.${detail}${output}`)
+        }
+        if (cancelCause === 'caller' || exec.signal.aborted) {
+          throw abortError(`ACP ${call.profile.id} was cancelled.${detail}${output}`)
+        }
+      }
+
       try {
         let result
         try {
-          result = await published.result
+          result = await published.result.finally(() => published.dispose().catch(() => {
+            // The provider reports disposal failures separately from its answer.
+          }))
         } catch (error) {
-          if (cancelCause === 'timeout') {
-            throw new Error(`ACP ${call.profile.id} did not complete (timed out).`)
-          }
-          if (cancelCause === 'caller' || exec.signal.aborted) {
-            throw abortError(`ACP ${call.profile.id} was cancelled.`)
-          }
+          checkWaitCancellation()
           throw error
         }
         const text = outputText(result.output)
+        const detail = result.diagnostic === undefined ? '' : ` ${result.diagnostic}`
+        const output = text === '' ? '' : `\n\n${text}`
+        // DSH captures the provider result before EOF teardown and delivers it after cleanup.
+        if (result.stopReason === 'completed' || result.stopReason === 'aborted') {
+          checkWaitCancellation(detail, output)
+        }
         if (result.stopReason !== 'completed') {
-          const detail = result.diagnostic === undefined ? '' : ` ${result.diagnostic}`
-          const partial = text === '' ? '' : `\n\n${text}`
-          if (result.stopReason === 'aborted') {
-            if (cancelCause === 'timeout') {
-              throw new Error(`ACP ${call.profile.id} did not complete (timed out).${detail}${partial}`)
-            }
-            if (cancelCause === 'caller' || exec.signal.aborted) {
-              throw abortError(`ACP ${call.profile.id} was cancelled.${detail}${partial}`)
-            }
-          }
-          throw new Error(`ACP ${call.profile.id} did not complete (${result.stopReason}).${detail}${partial}`)
+          throw new Error(`ACP ${call.profile.id} did not complete (${result.stopReason}).${detail}${output}`)
         }
         return {
           profile: call.profile.id,
@@ -385,10 +388,6 @@ export function createTool(
       } finally {
         deadline.clear()
         exec.signal.removeEventListener('abort', onCallerRunAbort)
-        await published.dispose().catch(() => {
-          // The run already settled; disposal problems are reported by the
-          // provider's own diagnostics and must not replace the answer.
-        })
       }
     },
   } as unknown as ToolDefinition

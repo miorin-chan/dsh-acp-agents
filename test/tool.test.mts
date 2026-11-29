@@ -179,6 +179,18 @@ test('waits for the answer inline when wait is true', async () => {
   assert.equal(disposed(), 1)
 })
 
+test('wait:true observes caller cancellation until disposal finishes even with a resolved result', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fake = fakeContext({ disposeDelayMs: 50 })
+  const controller = new AbortController()
+  const pending = tool(fake.ctx).execute({ profile: 'codex', prompt: 'review', wait: true }, makeExec(controller))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fake.disposed(), 1)
+  controller.abort()
+  t.mock.timers.tick(50)
+  await assert.rejects(pending, { name: 'AbortError', message: /was cancelled\.\n\nanswer$/u })
+})
+
 test('reports a failed wait with the diagnostic and partial text', async () => {
   const { ctx } = fakeContext({
     result: {

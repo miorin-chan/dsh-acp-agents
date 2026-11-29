@@ -9,10 +9,9 @@
 
 `test/command.test.mts` 更新为断言 `acp-` 前缀注册、与内置命令同名的 profile id（如 `goal`、`plan`、
 `model`）可无警告注册为 `/acp-<id>`、`/acp-codex` 冲突隔离、中英文错误提示、语言切换重注册与真实 Cordis 延迟激活清理。
-`npm test`（180 项测试）、`npm run typecheck`、`node scripts/build.mjs --check`、
+`npm run check`（180 项测试、`tsc`、构建产物与设置 `DSH_INSTALL_DIR` 后的类型 pin）、
 `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `npm pack --dry-run --json`（35 个文件）均通过；
-当前环境未设置 `DSH_INSTALL_DIR`，未运行 `scripts/sync-types.mjs --check`（本轮未修改依赖版本），
-亦未在 DSH 桌面/Web 实际输入框中做实机冒烟。
+未在 DSH 桌面/Web 实际输入框中做实机冒烟。
 
 ## 2026-11-29 按 profile 注册斜杠命令与共享委派生命周期
 

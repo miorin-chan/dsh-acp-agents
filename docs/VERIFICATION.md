@@ -7,8 +7,12 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 `npm run check` 通过（`DSH_INSTALL_DIR` 指向已安装 DSH `0.2.2-rc.5`）：
 
-- `node --test` 共 62 个真实测试（fake agent 夹具已从 `test/` 移至 `fixtures/fake-agent.mts`，
-  不再被默认测试发现计入用例数），不启动真实子进程。
+- `node --test` 共 72 个测试，使用进程内 ACP 夹具。
+- 模型与 effort 的回归用例覆盖同 id 的 `sessionOptions`、后续设置重置已选值、
+  选项消失及配置回执缺失；失败时检查 prompt 未发送。
+  另验证配置响应前后紧邻的 `config_option_update` 按到达顺序替换当前会话的配置，其他会话的更新不参与选择。
+- 无 `messageId` 时，依次发送 `checking`、工具调用、`FI`、`NAL`，输出上限为 8，父调用收到 `FINAL`。
+  其他用例覆盖显式 id 跨工具调用、工具状态更新穿插文本，以及结尾空消息。
 - 配置与 Host 接线用例覆盖：profile 校验、默认值、重复 id、未知字段、已移除的 `rootOnly`、`maxDepth` 与收尾宽限校验、
   空 `sessionOptions` 键值拒绝（同时允许空 `env` 值）、provider 诚实声明 `agentOptions: false`、
   自定义 `toolName` 的日志与参数错误，以及并发调用通过私有 `WeakMap` 传递各自 `model`/`effort` 覆写。

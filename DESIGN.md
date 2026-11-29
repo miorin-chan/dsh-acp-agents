@@ -35,6 +35,8 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 | 配置两个厂商并各委派一次 | 工具返回各自最终文本，provider 名分别为 `acp:<profile>` |
 | 运行时选模型 | `session/new` 后按 `category: model` 找到选项，`set_config_option` 成功，prompt 使用新模型 |
 | 运行时选 effort | 按 `category: thought_level` 或显式 id 找到选项并设置；没有该选项时在 prompt 前失败并说明 |
+| 同时选择模型与 effort | 两项优先于 profile 的同名 `sessionOptions`；发送 prompt 前以 agent 最新配置核对，任何一项失效都报告失败 |
+| 工具调用前后都有助手文本，且没有 `messageId` | 父会话收到工具调用后的最后一条非空助手文本，先前的进度文字不占其长度额度 |
 | 请求不存在的模型 | 返回该 agent 实际提供的值列表，不静默使用默认模型 |
 | 子 agent 要求权限 | 按 `reject`/`allow` 固定策略回答；取消时回 `cancelled`，不悬挂 |
 | 后台委派 | 立即返回 `started` 与子 agent 名字，答案随后以完成通知到达，不阻塞当前轮 |

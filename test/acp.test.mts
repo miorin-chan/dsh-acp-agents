@@ -171,6 +171,25 @@ test('checks a config_option_update received immediately after the final selecti
   assert.deepEqual(fake.events, ['eof'])
 })
 
+test('requires a configuration receipt even when the original model matches', async () => {
+  const fake = createFakeAcp({ configOptions: configOptions(), setConfigResult: {} })
+  await assert.rejects(startAcpRun(request(new AbortController().signal), spec(fake, { model: 'model-a' })), /did not return configOptions.*model/u)
+  assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+  assert.deepEqual(fake.events, ['eof'])
+})
+
+test('rechecks selections after applying other profile options', async () => {
+  const mode = { id: 'mode', currentValue: 'default', type: 'select', options: [{ value: 'default' }, { value: 'auto' }] }
+  const fake = createFakeAcp({
+    configOptions: [...configOptions(), mode],
+    onSetConfig: ({ configId }) => configId === 'mode' ? [...configOptions(), { ...mode, currentValue: 'auto' }] : undefined,
+  })
+  await assert.rejects(startAcpRun(request(new AbortController().signal), spec(fake, {
+    model: 'model-b', sessionOptions: { mode: 'auto' },
+  })), /model.*model-b.*model-a/u)
+  assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+})
+
 test('rejects a model the agent does not advertise', async () => {
   const fake = createFakeAcp({ configOptions: [] })
   await assert.rejects(
@@ -640,7 +659,10 @@ test('extracts the final anonymous text after a tool call with a fresh output bu
       api.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' })
       text('FI')
       api.update({ sessionUpdate: 'usage_update', used: 12, size: 100 })
+      api.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', title: 'Read complete' })
       text('NAL')
+      api.update({ sessionUpdate: 'tool_call', toolCallId: 'last' })
+      text('')
       return 'end_turn'
     },
   })

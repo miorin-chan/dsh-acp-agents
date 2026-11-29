@@ -154,11 +154,11 @@ ask_acp({
 The result is `started` plus the child's name, and the child's answer arrives later as a completion notice.
 Add `wait: true` to hold the call open and get the final text inline instead.
 
-`model` and `effort` are applied after `session/new` by finding the advertised config option
-and calling `session/set_config_option`.
+`model` and `effort` take precedence over matching ids in `sessionOptions`.
+The plugin follows the agent's configuration updates as it applies each selection.
+Before sending the prompt, it checks that both requested values are still active.
+If an option disappears or changes, startup reports which selection failed.
 `maxDepth` uses the caller's real delegation depth, so a nested subagent only sees the tool when the cap allows it.
-If the agent does not advertise the requested option, the run fails before the prompt with the available values,
-instead of silently using the default.
 
 ## Limits
 

@@ -42,6 +42,8 @@ export interface FakeAgentOptions {
   readonly onInitialize?: () => void
   /** Scripted JSON-RPC error returned for `session/new`. */
   readonly sessionNewError?: { readonly code: number, readonly message: string }
+  /** Override the entire configuration response to model an incomplete receipt. */
+  readonly setConfigResult?: unknown
   /** Scripted JSON-RPC error returned for `session/set_config_option`. */
   readonly setConfigError?: { readonly code: number, readonly message: string }
   /** Scripted JSON-RPC error returned for `session/prompt`. */
@@ -262,10 +264,14 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 return
               }
               const selection = params as Message
-              const applied = pendingOptions.map(option => option !== null && typeof option === 'object'
-                && 'id' in option && option.id === selection.configId ? { ...option, currentValue: selection.value } : option)
+              const applied = pendingOptions.map(option => {
+                if (option !== null && typeof option === 'object' && 'id' in option && option.id === selection.configId) {
+                  return { ...option, currentValue: selection.value }
+                }
+                return option
+              })
               pendingOptions = options.onSetConfig?.(selection, applied, api) ?? applied
-              write({ id: requestId, result: { configOptions: pendingOptions } })
+              write({ id: requestId, result: options.setConfigResult ?? { configOptions: pendingOptions } })
               options.afterConfigResponse?.(api, selection)
               return
             }

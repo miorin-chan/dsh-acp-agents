@@ -148,8 +148,10 @@ ask_acp({
 结果是 `started` 与子 agent 的名字，答案稍后以完成通知到达。
 需要同一次调用拿到最终文本时加 `wait: true`。
 
-`model` 与 `effort` 在 `session/new` 之后应用：先找到 agent 广告的配置项，再调用 `session/set_config_option`。
-如果 agent 没有广告对应选项，任务会在 prompt 之前失败，并列出可用值，而不是静默使用默认值。
+`model` 与 `effort` 优先于 `sessionOptions` 中相同 id 的设置。
+插件依次应用选择，同时接收 agent 的配置更新。
+发送 prompt 前，插件核对请求的模型和 effort 是否仍然生效。
+选项消失或值被改写时，启动失败并指出对应选项。
 `maxDepth` 按调用方真实的委派深度判断，嵌套子代理只在层级允许时看到该工具。
 
 ## 限制

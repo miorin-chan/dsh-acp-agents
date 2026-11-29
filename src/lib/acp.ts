@@ -65,7 +65,7 @@ export interface AcpRunSpec {
   readonly command: string
   readonly args: readonly string[]
   readonly env: Readonly<Record<string, string>>
-  /** ACP session config options applied by exact id after model and effort. */
+  /** Additional options applied by exact id, with model and effort taking precedence. */
   readonly sessionOptions: Readonly<Record<string, string>>
   readonly permission: PermissionPolicy
   readonly model?: string
@@ -351,11 +351,23 @@ class AcpConnection {
     this.failAll(new AcpError('process', `could not read from the ACP agent stdout${detail}`))
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  // Apply response state before reading the next line, even when a notification
+  // shares the same stdout chunk and will run before an awaiting caller resumes.
+  request(method: string, params: unknown, onResult?: (result: unknown) => void): Promise<unknown> {
     if (this.closed) return Promise.reject(new AcpError('process', 'the ACP connection is closed'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      this.pending.set(id, {
+        resolve(result) {
+          try {
+            onResult?.(result)
+            resolve(result)
+          } catch (error) {
+            reject(error)
+          }
+        },
+        reject,
+      })
       try {
         this.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
       } catch (error) {
@@ -500,8 +512,10 @@ export async function startAcpRun(
   }
 
   let sessionId: string | undefined
+  let options: AcpConfigOption[] = []
   let authMethodNames: readonly string[] = []
   let currentMessageId: string | undefined
+  let toolCallSinceMessage = false
   let currentMessage: BoundedText = { text: '', dropped: 0 }
   let lastNonEmptyMessage: BoundedText = { text: '', dropped: 0 }
   let usage: AcpUsage | undefined
@@ -525,18 +539,26 @@ export async function startAcpRun(
       if (sessionId === undefined || params.sessionId !== sessionId) return
       const update = params.update
       switch (update.sessionUpdate) {
+        case 'config_option_update': {
+          options = readOptions(update.configOptions) ?? options
+          return
+        }
         case 'agent_message_chunk': {
           const chunk = textOf(update.content)
           const messageId = typeof update.messageId === 'string' && update.messageId !== ''
             ? update.messageId
             : undefined
-          if (messageId !== undefined && messageId !== currentMessageId) {
+          // A new tool call separates anonymous messages. Later tool status
+          // updates can interleave with chunks of the same answer.
+          const startsMessage = messageId === undefined ? toolCallSinceMessage : messageId !== currentMessageId
+          if (startsMessage) {
             if (currentMessage.text !== '') {
               lastNonEmptyMessage = currentMessage
             }
             currentMessageId = messageId
             currentMessage = { text: '', dropped: 0 }
           }
+          toolCallSinceMessage = false
           if (chunk !== undefined) appendBounded(currentMessage, chunk, spec.maxOutputChars)
           return
         }
@@ -554,6 +576,7 @@ export async function startAcpRun(
           return
         }
         case 'tool_call': {
+          toolCallSinceMessage = true
           toolCalls += 1
           return
         }
@@ -709,22 +732,24 @@ export async function startAcpRun(
     if (cancelled || cancelController.signal.aborted) {
       throw new AcpError('session', 'the ACP run was cancelled while opening its session')
     }
-    const session = await awaitStartup(
-      connection.request('session/new', { cwd: request.cwd, mcpServers: [] }),
+    await awaitStartup(
+      connection.request('session/new', { cwd: request.cwd, mcpServers: [] }, (session) => {
+        if (!isRecord(session) || typeof session.sessionId !== 'string') {
+          throw new AcpError('session', 'the agent did not return an ACP session id')
+        }
+        sessionId = session.sessionId
+        options = readOptions(session.configOptions) ?? []
+      }),
       cancelController.signal,
       'session',
       'the ACP run was cancelled while opening its session',
     )
-    if (!isRecord(session) || typeof session.sessionId !== 'string') {
-      throw new AcpError('session', 'the agent did not return an ACP session id')
-    }
-    sessionId = session.sessionId
     if (cancelled || cancelController.signal.aborted) {
       throw new AcpError('session', 'the ACP run was cancelled before its session opened')
     }
 
     startupStage = 'configuration'
-    let options = readOptions(session.configOptions) ?? []
+    const selections: { id: string, value: string }[] = []
     if (spec.model !== undefined) {
       const option = findOption(options, spec.modelConfigId, 'model', ['model'])
       if (option === undefined) {
@@ -732,7 +757,8 @@ export async function startAcpRun(
           ? 'profile does not expose a model option; pin the model in its command or args'
           : `configured modelConfigId "${spec.modelConfigId}" is not advertised by this agent`)
       }
-      options = await selectOption(connection, sessionId, options, option, spec.model, cancelController.signal)
+      selections.push({ id: option.id, value: spec.model })
+      await selectOption(option, spec.model)
     }
     if (spec.effort !== undefined) {
       const option = findOption(options, spec.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])
@@ -741,9 +767,11 @@ export async function startAcpRun(
           ? 'profile does not expose a reasoning-level option'
           : `configured effortConfigId "${spec.effortConfigId}" is not advertised by this agent`)
       }
-      options = await selectOption(connection, sessionId, options, option, spec.effort, cancelController.signal)
+      selections.push({ id: option.id, value: spec.effort })
+      await selectOption(option, spec.effort)
     }
     for (const [id, value] of Object.entries(spec.sessionOptions)) {
+      if (selections.some(selection => selection.id === id)) continue
       const option = options.find((entry) => entry.id === id)
       if (option === undefined) {
         const available = options.map((entry) => entry.id).join(', ')
@@ -754,7 +782,14 @@ export async function startAcpRun(
             : `this agent does not advertise a "${id}" session option; available: ${available}`,
         )
       }
-      options = await selectOption(connection, sessionId, options, option, value, cancelController.signal)
+      await selectOption(option, value)
+    }
+    for (const { id, value } of selections) {
+      const actual = options.find(option => option.id === id)
+      if (actual?.currentValue === value) continue
+      const reported = actual === undefined ? 'not advertised' : typeof actual.currentValue === 'string'
+        ? `"${actual.currentValue}"` : 'no select value reported'
+      throw new AcpError('configuration', `session option "${id}" requested "${value}", final state: ${reported}`)
     }
   } catch (error) {
     const wasCancelled = cancelled || request.signal.aborted
@@ -861,39 +896,33 @@ export async function startAcpRun(
     }
   }
 
+  async function selectOption(option: AcpConfigOption, value: string): Promise<void> {
+    if (option.type !== undefined && option.type !== 'select') {
+      throw new AcpError('configuration', `the agent exposes "${option.id}" as ${option.type}, not a select option`)
+    }
+    const values = optionValues(option)
+    if (values.length > 0 && !values.includes(value)) {
+      const shown = values.slice(0, 20).join(', ')
+      const suffix = values.length > 20 ? `, … (${String(values.length)} total)` : ''
+      throw new AcpError('configuration', `"${value}" is not offered by "${option.id}"; available values: ${shown}${suffix}`)
+    }
+    await awaitStartup(
+      connection.request('session/set_config_option', { sessionId, configId: option.id, value }, (response) => {
+        const snapshot = readOptions(isRecord(response) ? response.configOptions : undefined)
+        if (snapshot === undefined) {
+          throw new AcpError('configuration', `the agent did not return configOptions after setting "${option.id}"`)
+        }
+        options = snapshot
+      }),
+      cancelController.signal,
+      'configuration',
+      'the ACP run was cancelled while applying its configuration',
+    )
+  }
+
   return {
     id: randomUUID() as SessionId,
     result,
     dispose,
   }
-}
-
-async function selectOption(
-  connection: AcpConnection,
-  sessionId: string,
-  options: readonly AcpConfigOption[],
-  option: AcpConfigOption,
-  value: string,
-  signal: AbortSignal,
-): Promise<AcpConfigOption[]> {
-  if (option.type !== undefined && option.type !== 'select') {
-    throw new AcpError('configuration', `the agent exposes "${option.id}" as ${option.type}, not a select option`)
-  }
-  const values = optionValues(option)
-  if (values.length > 0 && !values.includes(value)) {
-    const shown = values.slice(0, 20).join(', ')
-    const suffix = values.length > 20 ? `, … (${String(values.length)} total)` : ''
-    throw new AcpError('configuration', `"${value}" is not offered by "${option.id}"; available values: ${shown}${suffix}`)
-  }
-  const response = await awaitStartup(
-    connection.request('session/set_config_option', {
-      sessionId,
-      configId: option.id,
-      value,
-    }),
-    signal,
-    'configuration',
-    'the ACP run was cancelled while applying its configuration',
-  )
-  return readOptions(isRecord(response) ? response.configOptions : undefined) ?? [...options]
 }

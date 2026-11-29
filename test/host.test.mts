@@ -120,7 +120,7 @@ test('passes concurrent per-call model and effort overrides privately without ho
   })
   const { ctx, tools, activationRequests } = fakeContext((spec) => fake.spawn(spec as never))
   apply(ctx as never, {
-    profiles: [{ id: 'codex', command: 'fake-codex', model: 'm1', effort: 'low' }],
+    profiles: [{ id: 'codex', command: 'fake-codex', model: 'm1', effort: 'low', sessionOptions: { model: 'm1', effort: 'low' } }],
   })
   const definition = tools[0]?.definition as { execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }
   const exec = { agent: { session: { header: {} } }, signal: new AbortController().signal }
@@ -128,9 +128,10 @@ test('passes concurrent per-call model and effort overrides privately without ho
     definition.execute({ profile: 'codex', prompt: 'one', model: 'm2', effort: 'high', wait: true }, exec),
     definition.execute({ profile: 'codex', prompt: 'two', wait: true }, exec),
   ])
-  assert.equal(first.text, 'reply:one')
-  assert.equal(second.text, 'reply:two')
+  assert.deepEqual([first.model, first.effort, first.text], ['m2', 'high', 'reply:one'])
+  assert.deepEqual([second.model, second.effort, second.text], ['m1', 'low', 'reply:two'])
   assert.equal(activationRequests.length, 2)
+  assert.equal(selected.length, 4)
   assert.ok(selected.some((item) => item.configId === 'model' && item.value === 'm2'))
   assert.ok(selected.some((item) => item.configId === 'effort' && item.value === 'high'))
   assert.ok(selected.some((item) => item.configId === 'model' && item.value === 'm1'))

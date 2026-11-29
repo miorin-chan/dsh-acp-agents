@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
@@ -25,11 +25,12 @@ const stalledPrompt: FakeAgentOptions = {
 type Ask = (args: unknown, exec: unknown) => Promise<{ state: string, text?: string }>
 
 async function host(t: TestContext, acp: FakeAgentOptions, options: {
-  globalMs: number, profileMs?: number, ensureDirectory?: () => Promise<string>
+  globalMs: number, profileMs?: number, disposeEofGraceMs?: number, ensureDirectory?: () => Promise<string>
 }) {
   const ctx = new Context()
   const fake = createFakeAcp(acp)
   const notice = Promise.withResolvers<UserMessage>()
+  const eof = Promise.withResolvers<void>()
   const caller = new AbortController()
   const cwd = process.cwd()
   const parent = {
@@ -43,6 +44,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   ctx.provide('subprocess', {
     spawn(spec: SubprocessSpawnSpec) {
       child = fake.spawn(spec)
+      child.stdin?.once('finish', eof.resolve)
       return child
     },
   })
@@ -66,6 +68,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   await bounded(ctx.plugin(SubagentRuntime))
   apply(ctx, {
     timeoutMs: options.globalMs,
+    disposeEofGraceMs: options.disposeEofGraceMs,
     profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs }],
   })
   const provider = ctx.subagents.getProvider('acp:probe')
@@ -77,6 +80,8 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   return {
     fake,
     bounded,
+    cancel: () => caller.abort(),
+    eof: () => bounded(eof.promise),
     async start() {
       const run = await bounded(start({
         cwd, parent: parent as never, signal: caller.signal, prompt: [{ type: 'text', text: 'test' }],
@@ -162,6 +167,48 @@ test('a shorter tool timeout spends one budget across host admission and the pro
   })
   assert.equal(h.fake.recorded.filter(({ method }) => method === 'session/cancel').length, 1)
 })
+
+for (const first of ['timeout', 'caller cancellation', 'process exit'] as const) {
+  test(`wait:true receives the answer before ${first} during EOF grace`, async (t) => {
+    const answer = 'the finished answer'
+    const h = await host(t, {
+      exitsOnEof: false,
+      onPrompt(_params, api) {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } })
+        return 'end_turn'
+      },
+    }, { globalMs: 1_000, disposeEofGraceMs: 80 })
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+    const pending = h.ask({ wait: true, timeoutMs: first === 'process exit' ? 100 : 20 })
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    await h.eof()
+    assert.deepEqual(h.fake.events, ['eof'])
+    if (first === 'caller cancellation') h.cancel()
+    t.mock.timers.tick(20)
+    if (first === 'timeout') h.cancel()
+    await nextTurn()
+    assert.equal(settled, false, 'the tool is still waiting for process cleanup')
+    assert.deepEqual(h.fake.events, ['eof'])
+    t.mock.timers.tick(60)
+    if (first === 'process exit') {
+      const result = await pending
+      assert.equal(result.state, 'completed')
+      assert.equal(result.text, answer)
+    } else {
+      await assert.rejects(pending, (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.equal(error.name, first === 'timeout' ? 'Error' : 'AbortError')
+        assert.match(error.message, first === 'timeout' ? /timed out/u : /cancelled/u)
+        if (first === 'timeout') assert.match(error.message, /\b20 ms\b/u)
+        assert.ok(error.message.includes(answer), error.message)
+        return true
+      })
+    }
+    assert.deepEqual(h.fake.events, ['eof', 'terminate'])
+    assert.equal(h.fake.recorded.some(call => call.method === 'session/cancel'), false)
+  })
+}
 
 test('background timeout delivers its diagnostic and partial text to the parent', async (t) => {
   const h = await host(t, stalledPrompt, { profileMs: 8_000, globalMs: 10_000 })

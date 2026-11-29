@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { safeDiagnostic, startAcpRun } from '../lib/acp.js'
@@ -36,6 +37,72 @@ function spec(fake: FakeAcp, overrides: Partial<AcpRunSpec> = {}): AcpRunSpec {
 function textOf(result: SubagentResult): string {
   return result.output.map((block) => block.type === 'text' ? block.text : '').join('')
 }
+
+function textFrame(text: string): string {
+  return JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-test',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+    },
+  })
+}
+
+async function runWithPromptBytes(writeFrames: (stdout: PassThrough) => void): Promise<SubagentResult> {
+  let stdout: PassThrough
+  const fake = createFakeAcp({
+    onPrompt() {
+      writeFrames(stdout)
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
+    spawn(launch) {
+      const child = fake.spawn(launch)
+      assert.ok(child.stdout instanceof PassThrough)
+      stdout = child.stdout
+      return child
+    },
+  }))
+  try {
+    return await run.result
+  } finally {
+    await run.dispose()
+  }
+}
+
+test('preserves literal Unicode separators and split UTF-8 characters in one LF frame', async () => {
+  const text = 'A\u2028B\u2029C\u0085中🙂'
+  const result = await runWithPromptBytes(stdout => {
+    const bytes = Buffer.from(`${textFrame(text)}\n`)
+    for (let i = 0; i < bytes.length; i++) stdout.write(bytes.subarray(i, i + 1))
+  })
+  assert.equal(result.stopReason, 'completed')
+  assert.equal(textOf(result), text)
+})
+
+test('reads coalesced LF and CRLF frames containing JSON-escaped separators in order', async () => {
+  const first = textFrame('A\u2028').replace('\u2028', '\\u2028')
+  const second = textFrame('B\u2029').replace('\u2029', '\\u2029')
+  const result = await runWithPromptBytes(stdout => { stdout.write(`${first}\r\n${second}\n`) })
+  assert.equal(result.stopReason, 'completed')
+  assert.equal(textOf(result), 'A\u2028B\u2029')
+})
+
+test('rejects two JSON objects separated by a bare CR within one LF frame', async () => {
+  const result = await runWithPromptBytes(stdout => { stdout.write(`${textFrame('first')}\r${textFrame('second')}\n`) })
+  assert.equal(result.stopReason, 'error')
+  assert.match(result.diagnostic ?? '', /non-JSON line/u)
+  assert.equal(textOf(result), '')
+})
+
+test('reports malformed trailing JSON at EOF and keeps previously received text', async () => {
+  const result = await runWithPromptBytes(stdout => { stdout.end(`${textFrame('received')}\n{"id":`) })
+  assert.equal(result.stopReason, 'error')
+  assert.match(result.diagnostic ?? '', /non-JSON line/u)
+  assert.equal(textOf(result), 'received')
+})
 
 function configOptions(model = 'model-a', effort = 'low') {
   return [

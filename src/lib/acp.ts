@@ -18,7 +18,6 @@
 
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -324,22 +323,47 @@ export function safeDiagnostic(value: string): string {
 class AcpConnection {
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
-  private readonly lines: ReturnType<typeof createInterface>
+  private partialLine = ''
   private closed = false
 
   constructor(
     private readonly stdin: Writable,
-    stdout: Readable,
+    private readonly stdout: Readable,
     private readonly onNotification: (method: string, params: unknown) => void,
     private readonly onRequest: (method: string, params: unknown) => RequestOutcome,
   ) {
     // Always observe async stdin/stdout errors (for example EPIPE on a dead or
     // failed child) so they fail pending RPCs instead of crashing the host process.
     this.stdin.on('error', this.onStdinError)
-    this.lines = createInterface({ input: stdout, crlfDelay: Infinity })
-    this.lines.on('error', this.onStdoutError)
-    this.lines.on('line', (line) => { this.handleLine(line) })
-    this.lines.on('close', () => { this.failAll(new AcpError('process', 'the agent closed its ACP stream')) })
+    stdout.on('error', this.onStdoutError)
+    stdout.once('end', this.onStdoutEnd)
+    stdout.once('close', this.onStdoutClose)
+    // The stream decoder carries incomplete UTF-8 sequences across byte chunks.
+    stdout.setEncoding('utf8').on('data', this.onStdoutData)
+  }
+
+  private readonly onStdoutData = (chunk: string): void => {
+    if (this.closed) return
+    // ACP delimits messages with LF. U+2028 and U+2029 can occur inside JSON strings.
+    let start = 0
+    for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
+      const line = this.partialLine + chunk.slice(start, end)
+      this.partialLine = ''
+      this.handleLine(line)
+      if (this.closed) return
+      start = end + 1
+    }
+    this.partialLine += chunk.slice(start)
+  }
+
+  private readonly onStdoutEnd = (): void => {
+    // Preserve the final unterminated line on orderly EOF.
+    this.handleLine(this.partialLine)
+    this.onStdoutClose()
+  }
+
+  private readonly onStdoutClose = (): void => {
+    this.close(new AcpError('process', 'the agent closed its ACP stream'))
   }
 
   private readonly onStdinError = (error: unknown): void => {
@@ -408,7 +432,11 @@ class AcpConnection {
 
   close(error?: Error): void {
     this.failAll(error ?? new AcpError('process', 'the ACP connection was closed'))
-    this.lines.close()
+    this.partialLine = ''
+    this.stdout.off('data', this.onStdoutData)
+    this.stdout.off('end', this.onStdoutEnd)
+    this.stdout.off('close', this.onStdoutClose)
+    this.stdout.pause()
   }
 
   private respond(id: JsonRpcId, outcome: RequestOutcome): void {

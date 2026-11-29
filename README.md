@@ -161,12 +161,14 @@ Both use the profile timeout or the plugin default.
 A tool call can override it in either direction.
 If a background prompt times out, the parent notice includes the effective time limit and any partial text.
 With `wait: true`, the budget also covers the wait for the child to exit.
-If the deadline expires or the caller cancels after the answer arrives, the tool finishes cleanup
-and returns the error with the answer attached.
+If the deadline expires or the caller cancels after the answer arrives,
+the tool finishes cleanup and returns the error with the answer attached.
+If the plugin cannot confirm that the child processes have exited, the inline call fails
+or the background notice reports `error`.
+Both include the cleanup diagnostic and any answer already received.
 
 `model` and `effort` take precedence over matching ids in `sessionOptions`.
-The plugin follows the agent's configuration updates as it applies each selection.
-Before sending the prompt, it checks that both requested values are still active.
+Before sending the prompt, the plugin checks every effective selection against the agent's latest configuration.
 If an option disappears or changes, startup reports which selection failed.
 `maxDepth` uses the caller's real delegation depth, so a nested subagent only sees the tool when the cap allows it.
 

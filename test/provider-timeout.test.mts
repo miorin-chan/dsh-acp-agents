@@ -25,7 +25,8 @@ const stalledPrompt: FakeAgentOptions = {
 type Ask = (args: unknown, exec: unknown) => Promise<{ state: string, text?: string }>
 
 async function host(t: TestContext, acp: FakeAgentOptions, options: {
-  globalMs: number, profileMs?: number, disposeEofGraceMs?: number, ensureDirectory?: () => Promise<string>
+  globalMs: number, profileMs?: number, disposeEofGraceMs?: number, ensureDirectory?: () => Promise<string>,
+  sessionOptions?: Record<string, string>
 }) {
   const ctx = new Context()
   const fake = createFakeAcp(acp)
@@ -69,7 +70,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   apply(ctx, {
     timeoutMs: options.globalMs,
     disposeEofGraceMs: options.disposeEofGraceMs,
-    profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs }],
+    profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs, sessionOptions: options.sessionOptions }],
   })
   const provider = ctx.subagents.getProvider('acp:probe')
   assert.ok(provider?.start)
@@ -224,6 +225,39 @@ test('background timeout delivers its diagnostic and partial text to the parent'
   assert.match(text, /\b65 ms\b/u)
   assert.deepEqual(h.fake.events, ['eof'])
 })
+
+for (const accepted of [true, false]) {
+  test(`ask_acp with a ${accepted ? 'confirmed' : 'reverted'} profile option`, async t => {
+    const mode = { id: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'plan' }, { value: 'default' }] }
+    const h = await host(t, {
+      configOptions: [mode],
+      onSetConfig: (_selection, applied) => accepted ? applied : [mode],
+      afterConfigResponse(api) {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'opening session' } })
+      },
+      onPrompt(_params, api) {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'checking' } })
+        api.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'in_progress' })
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FI' } })
+        api.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' })
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'NAL' } })
+        return 'end_turn'
+      },
+      afterPromptResponse(api) {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'closing session' } })
+      },
+    }, { globalMs: 1_000, sessionOptions: { mode: 'plan' } })
+    if (accepted) {
+      const value = await h.ask({ wait: true })
+      assert.equal(value.state, 'completed')
+      assert.equal(value.text, 'FINAL')
+    } else {
+      await assert.rejects(h.ask({}), /"mode".*"plan".*"default"/u)
+    }
+    assert.equal(h.fake.recorded.some(call => call.method === 'session/prompt'), accepted)
+    assert.deepEqual(h.fake.events, ['eof'])
+  })
+}
 
 for (const wait of [true, false]) {
   for (const reason of ['end_turn', 'refusal'] as const) {

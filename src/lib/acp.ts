@@ -89,6 +89,7 @@ interface AcpUsage {
 }
 
 interface Pending {
+  readonly method: string
   readonly resolve: (value: unknown) => void
   readonly reject: (error: Error) => void
 }
@@ -353,6 +354,14 @@ class AcpConnection {
     this.failAll(new AcpError('process', `could not read from the ACP agent stdout${detail}`))
   }
 
+  // A response (including an RPC error) removes its request before the next line is handled.
+  hasPendingRequest(method: string): boolean {
+    for (const request of this.pending.values()) {
+      if (request.method === method) return true
+    }
+    return false
+  }
+
   // Apply response state before reading the next line, even when a notification
   // shares the same stdout chunk and will run before an awaiting caller resumes.
   request(method: string, params: unknown, onResult?: (result: unknown) => void): Promise<unknown> {
@@ -360,6 +369,7 @@ class AcpConnection {
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, {
+        method,
         resolve(result) {
           try {
             onResult?.(result)
@@ -526,6 +536,7 @@ export async function startAcpRun(
   let authMethodNames: readonly string[] = []
   let currentMessageId: string | undefined
   let toolCallSinceMessage = false
+  const seenToolCallIds = new Set<string>()
   let currentMessage: BoundedText = { text: '', dropped: 0 }
   let lastNonEmptyMessage: BoundedText = { text: '', dropped: 0 }
   let usage: AcpUsage | undefined
@@ -550,11 +561,12 @@ export async function startAcpRun(
       if (method !== 'session/update' || !isRecord(params) || !isRecord(params.update)) return
       if (sessionId === undefined || params.sessionId !== sessionId) return
       const update = params.update
+      if (update.sessionUpdate === 'config_option_update') {
+        options = readOptions(update.configOptions) ?? options
+        return
+      }
+      if (cancelled || !connection.hasPendingRequest('session/prompt')) return
       switch (update.sessionUpdate) {
-        case 'config_option_update': {
-          options = readOptions(update.configOptions) ?? options
-          return
-        }
         case 'agent_message_chunk': {
           const chunk = textOf(update.content)
           const messageId = typeof update.messageId === 'string' && update.messageId !== ''
@@ -587,7 +599,15 @@ export async function startAcpRun(
           }
           return
         }
-        case 'tool_call': {
+        case 'tool_call':
+        case 'tool_call_update': {
+          const id = update.toolCallId
+          if (typeof id === 'string' && id !== '') {
+            if (seenToolCallIds.has(id)) return
+            seenToolCallIds.add(id)
+          } else if (update.sessionUpdate === 'tool_call_update') {
+            return
+          }
           toolCallSinceMessage = true
           toolCalls += 1
           return
@@ -804,6 +824,7 @@ export async function startAcpRun(
             : `this agent does not advertise a "${id}" session option; available: ${available}`,
         )
       }
+      selections.push({ id, value })
       await selectOption(option, value)
     }
     for (const { id, value } of selections) {

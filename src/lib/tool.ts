@@ -358,23 +358,25 @@ export function createTool(
 
       try {
         let result
+        let cleanupDetail = ''
         try {
           result = await published.result.finally(() => published.dispose().catch(() => {
-            // The provider reports disposal failures separately from its answer.
+            cleanupDetail = ' ACP activation cleanup failed.'
           }))
         } catch (error) {
-          checkWaitCancellation()
+          checkWaitCancellation(cleanupDetail)
+          if (cleanupDetail) throw new Error(`ACP ${call.profile.id} result failed.${cleanupDetail}`, { cause: error })
           throw error
         }
         const text = outputText(result.output)
-        const detail = result.diagnostic === undefined ? '' : ` ${result.diagnostic}`
+        const detail = cleanupDetail + (result.diagnostic === undefined ? '' : ` ${result.diagnostic}`)
         const output = text === '' ? '' : `\n\n${text}`
-        // DSH captures the provider result before EOF teardown and delivers it after cleanup.
         if (result.stopReason === 'completed' || result.stopReason === 'aborted') {
           checkWaitCancellation(detail, output)
         }
-        if (result.stopReason !== 'completed') {
-          throw new Error(`ACP ${call.profile.id} did not complete (${result.stopReason}).${detail}${output}`)
+        if (result.stopReason !== 'completed' || cleanupDetail) {
+          const reason = cleanupDetail ? 'error' : result.stopReason
+          throw new Error(`ACP ${call.profile.id} did not complete (${reason}).${detail}${output}`)
         }
         return {
           profile: call.profile.id,

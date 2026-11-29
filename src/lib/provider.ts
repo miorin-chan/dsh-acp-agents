@@ -12,9 +12,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
+import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
-import { startAcpRun } from './acp.js'
+import { AcpError, safeDiagnostic, startAcpRun } from './acp.js'
 import { createAcpDeadline, type AcpDeadline } from './deadline.js'
 
 /** The tool's running deadline and any per-invocation model or effort selection. */
@@ -46,6 +46,19 @@ export function createRunOverrides(): AcpRunOverrides {
     delete(prompt) {
       entries.delete(prompt)
     },
+  }
+}
+
+/** DSH delivers the provider's result to the parent even if its later disposal fails. */
+async function resultAfterCleanup(run: SubagentRun): Promise<SubagentResult> {
+  const result = await run.result
+  try {
+    await run.dispose()
+    return result
+  } catch (error) {
+    const cleanup = error instanceof AcpError ? error.message : 'ACP agent process cleanup failed'
+    const diagnostic = result.diagnostic === undefined ? cleanup : `${cleanup}\n${result.diagnostic}`
+    return { ...result, stopReason: 'error', diagnostic: safeDiagnostic(diagnostic) }
   }
 }
 
@@ -94,13 +107,12 @@ export function createProvider(
         spawn: (spec) => ctx.subprocess.spawn(spec),
         onDiagnostic: (message) => { ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`) },
       })
-      if (override !== undefined) return starting
-      // A direct caller has no tool activation to release its deadline.
       return starting.then(run => {
-        void run.result.then(deadline.clear, deadline.clear)
-        return run
+        // The tool owns its deadline through activation teardown. Direct calls time only the prompt and startup.
+        if (override === undefined) void run.result.then(deadline.clear, deadline.clear)
+        return { ...run, result: resultAfterCleanup(run) }
       }, (error: unknown) => {
-        deadline.clear()
+        if (override === undefined) deadline.clear()
         throw error
       })
     },

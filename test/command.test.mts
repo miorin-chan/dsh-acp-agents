@@ -202,15 +202,18 @@ function fakeHostContext(options: FakeContextOptions = {}) {
   }
 }
 
-function makeInvocation(overrides: Partial<{
-  commandId: string
-  rawInput: string
-  attachments: readonly unknown[]
-  signal: AbortSignal
-  depth: number
-  runtimeDepth: number
-  sessionId: string
-}> = {}) {
+function makeInvocation(
+  overrides: Partial<{
+    commandId: string
+    rawInput: string
+    attachments: readonly unknown[]
+    signal: AbortSignal
+    depth: number
+    runtimeDepth: number
+    sessionId: string
+  }> = {},
+  injected: unknown[] = [],
+) {
   return {
     commandId: overrides.commandId ?? 'cmd-1',
     agent: {
@@ -219,6 +222,7 @@ function makeInvocation(overrides: Partial<{
         header: overrides.depth === undefined ? {} : { delegationDepth: overrides.depth },
       },
       options: overrides.runtimeDepth === undefined ? {} : { subagentDepth: overrides.runtimeDepth },
+      inject(message: unknown) { injected.push(message) },
     },
     rawInput: overrides.rawInput ?? 'Check module concurrency',
     attachments: overrides.attachments ?? [],
@@ -382,15 +386,35 @@ test('starts a delivery:parent activation with profile defaults, delegation cons
   const codex = host.commands.get('acp-codex')
   assert.ok(codex)
 
+  const injected: unknown[] = []
   const result: CommandResult = await codex.handler(makeInvocation({
     commandId: 'exec-42',
     rawInput: '  Audit parser frames\nSecond line details  ',
-  }) as never)
+  }, injected) as never)
 
   assert.equal(result.kind, 'success')
   assert.match(result.text ?? '', /Codex/u)
   assert.match(result.text ?? '', /agent-7/u)
   assert.match(result.text ?? '', /completion notice/iu)
+
+  assert.equal(injected.length, 1)
+  const notice = injected[0] as {
+    role?: string
+    content?: readonly { type: string, text?: string }[]
+    source?: Record<string, unknown>
+  }
+  assert.equal(notice.role, 'user')
+  const noticeText = (notice.content ?? []).map(block => block.text ?? '').join('')
+  assert.match(noticeText, /Audit parser frames/u)
+  assert.match(noticeText, /acp-codex/u)
+  assert.match(noticeText, /agent-7/u)
+  assert.match(noticeText, /Delegated task:/u)
+  assert.equal(notice.source?.kind, 'acp-command')
+  assert.equal(notice.source?.form, 'notice')
+  assert.equal(notice.source?.command, '/acp-codex')
+  assert.equal(notice.source?.profile, 'codex')
+  assert.equal(notice.source?.agent, 'agent-7')
+  assert.match(String(notice.source?.summary), /agent-7/u)
 
   assert.equal(host.activationRequests.length, 1)
   const req = host.activationRequests[0]
@@ -432,11 +456,20 @@ test('uses localized copy from locale/*.json and re-registers on locale change w
   assert.match(zhCodex.description, /委派/u)
   assert.equal(zhCodex.input?.hint, '<任务>')
 
-  const zhStarted = await zhCodex.handler(makeInvocation({ commandId: 'zh-1', rawInput: '检查边界' }) as never)
+  const zhInjected: unknown[] = []
+  const zhStarted = await zhCodex.handler(makeInvocation({ commandId: 'zh-1', rawInput: '检查边界' }, zhInjected) as never)
   assert.equal(zhStarted.kind, 'success')
   assert.match(zhStarted.text ?? '', /Codex/u)
   assert.match(zhStarted.text ?? '', /agent-3/u)
   assert.match(zhStarted.text ?? '', /通知/u)
+  const zhNotice = zhInjected[0] as {
+    content?: readonly { type: string, text?: string }[]
+    source?: Record<string, unknown>
+  }
+  const zhNoticeText = (zhNotice.content ?? []).map(block => block.text ?? '').join('')
+  assert.match(zhNoticeText, /委派的任务/u)
+  assert.match(zhNoticeText, /检查边界/u)
+  assert.match(String(zhNotice.source?.summary), /已启动/u)
 
   const zhEmpty = await zhCodex.handler(makeInvocation({ rawInput: '   ' }) as never)
   assert.equal(zhEmpty.kind, 'error')
@@ -464,6 +497,22 @@ test('uses localized copy from locale/*.json and re-registers on locale change w
   host.setLocale('fr')
   await Promise.resolve()
   assert.equal(host.commands.size, 0)
+})
+
+test('keeps the command successful when the start notice cannot be injected', async () => {
+  const host = fakeHostContext({ agentName: 'agent-2' })
+  apply(host.ctx as never, {
+    profiles: [{ id: 'codex', label: 'Codex', command: 'codex' }],
+  })
+  const codex = host.commands.get('acp-codex')
+  assert.ok(codex)
+
+  const invocation = makeInvocation({ commandId: 'inject-fail', rawInput: 'review' })
+  invocation.agent.inject = () => { throw new Error('inbox closed') }
+  const result = await codex.handler(invocation as never)
+  assert.equal(result.kind, 'success')
+  assert.match(result.text ?? '', /agent-2/u)
+  assert.match(host.warnings.at(-1) ?? '', /start notice.*inbox closed/u)
 })
 
 test('all 8 locales provide complete command templates supporting profile, agent, and command placeholders', () => {

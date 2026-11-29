@@ -28,6 +28,8 @@
     "empty": "{profile} に渡すタスクを入力してください。{usage}",
     "noAttachments": "{command} は添付ファイルを受け付けません。{usage}",
     "started": "ACP {profile} を {agent} として開始しました。結果は完了通知で届きます。",
+    "context": "ユーザーが {command} で ACP {profile}（{agent}）を起動しました。\n\n委任されたタスク：\n{task}",
+    "contextSummary": "{command} で ACP {profile}（{agent}）を起動しました",
     "depth": "現在の委任深度は {depth}（上限 {maxDepth}）のため、{command} は使用できません。",
     "failure": "ACP {profile} を開始できませんでした：{reason}"
   }

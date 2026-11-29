@@ -29,6 +29,8 @@
     "empty": "Provide a task for {profile}. {usage}",
     "noAttachments": "{command} does not accept attachments. {usage}",
     "started": "Started ACP {profile} as {agent}. Its answer arrives as a completion notice.",
+    "context": "The user started ACP {profile} as {agent} with {command}.\n\nDelegated task:\n{task}",
+    "contextSummary": "Started ACP {profile} as {agent} via {command}",
     "depth": "{command} is unavailable at delegation depth {depth}; maxDepth is {maxDepth}.",
     "failure": "Could not start ACP {profile}: {reason}"
   }

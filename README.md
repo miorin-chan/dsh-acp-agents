@@ -204,6 +204,10 @@ as `ask_acp`, and returns a localized UI receipt naming the profile and assigned
 while the final answer arrives later as a completion notice.
 The run appears in the subagent menu's ACP activity card, using the sanitized first line
 of the task (up to 80 characters, falling back to `ACP <label>`) as its title.
+The command also injects a model-facing context notice into the current session:
+it names the profile, command, assigned child agent, and the delegated task.
+The notice does not wake an idle model; it joins the next request, normally the one carrying the completion notice.
+Pending context can be discarded if the session is cancelled or disposed before that step.
 Command descriptions and replies follow the DSH interface language and update automatically
 when the locale setting changes.
 

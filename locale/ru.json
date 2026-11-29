@@ -28,6 +28,8 @@
     "empty": "Укажите задачу для {profile}. {usage}",
     "noAttachments": "{command} не принимает вложения. {usage}",
     "started": "ACP {profile} запущен как {agent}. Ответ придёт уведомлением о завершении.",
+    "context": "Пользователь запустил ACP {profile} как {agent} с помощью {command}.\n\nДелегированная задача:\n{task}",
+    "contextSummary": "ACP {profile} запущен как {agent} через {command}",
     "depth": "{command} недоступна на глубине делегирования {depth} (maxDepth: {maxDepth}).",
     "failure": "Не удалось запустить ACP {profile}: {reason}"
   }

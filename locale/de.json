@@ -28,6 +28,8 @@
     "empty": "Gib eine Aufgabe für {profile} an. {usage}",
     "noAttachments": "{command} akzeptiert keine Anhänge. {usage}",
     "started": "ACP {profile} wurde als {agent} gestartet. Die Antwort trifft als Abschlussmeldung ein.",
+    "context": "Der Benutzer hat ACP {profile} als {agent} mit {command} gestartet.\n\nDelegierte Aufgabe:\n{task}",
+    "contextSummary": "ACP {profile} als {agent} über {command} gestartet",
     "depth": "{command} ist bei Delegierungstiefe {depth} nicht verfügbar (maxDepth: {maxDepth}).",
     "failure": "ACP {profile} konnte nicht gestartet werden: {reason}"
   }

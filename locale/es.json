@@ -28,6 +28,8 @@
     "empty": "Indica una tarea para {profile}. {usage}",
     "noAttachments": "{command} no admite archivos adjuntos. {usage}",
     "started": "Se inició ACP {profile} como {agent}. La respuesta llegará como aviso de finalización.",
+    "context": "El usuario inició ACP {profile} como {agent} con {command}.\n\nTarea delegada:\n{task}",
+    "contextSummary": "ACP {profile} iniciado como {agent} mediante {command}",
     "depth": "{command} no está disponible en la profundidad de delegación {depth} (maxDepth: {maxDepth}).",
     "failure": "No se pudo iniciar ACP {profile}: {reason}"
   }

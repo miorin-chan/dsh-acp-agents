@@ -10,9 +10,12 @@
  * @module @miorin/dsh-acp-agents/command
  */
 
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandDefinition, CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
+import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 import type enLocale from '../../locale/en.json'
 import { singleLineTitle, type PublishActivity } from './activity.js'
@@ -42,6 +45,8 @@ const FALLBACK_MESSAGES: CommandLocaleMessages = {
   empty: 'Provide a task for {profile}. {usage}',
   noAttachments: '{command} does not accept attachments. {usage}',
   started: 'Started ACP {profile} as {agent}. Its answer arrives as a completion notice.',
+  context: 'The user started ACP {profile} as {agent} with {command}.\n\nDelegated task:\n{task}',
+  contextSummary: 'Started ACP {profile} as {agent} via {command}',
   depth: '{command} is unavailable at delegation depth {depth}; maxDepth is {maxDepth}.',
   failure: 'Could not start ACP {profile}: {reason}',
 }
@@ -52,6 +57,7 @@ interface TemplateVars {
   readonly hint?: string
   readonly usage?: string
   readonly agent?: string
+  readonly task?: string
   readonly depth?: string
   readonly maxDepth?: string
   readonly reason?: string
@@ -104,7 +110,7 @@ export function commandMessages(preference: unknown): CommandLocaleMessages {
 /** Interpolate `{profile}`, `{agent}`, `{command}`, and contextual placeholders. */
 export function formatTemplate(template: string, vars: TemplateVars): string {
   return template.replace(
-    /\{(profile|agent|command|hint|usage|depth|maxDepth|reason)\}/gu,
+    /\{(profile|agent|command|hint|usage|task|depth|maxDepth|reason)\}/gu,
     (match, key: keyof TemplateVars) => vars[key] ?? match,
   )
 }
@@ -134,6 +140,87 @@ function formatStartFailureReason(profileId: string, error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
   const prefix = `ACP ${profileId} could not start: `
   return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw
+}
+
+/**
+ * Durable attribution for the context notice a slash command injects when it
+ * starts a background delegation. It tells the receiving Agent what the user
+ * launched without waking an idle Agent.
+ */
+export interface AcpCommandContextSource {
+  readonly kind: 'acp-command'
+  readonly form: 'notice'
+  /** One-line account shown on the collapsed context row. */
+  readonly summary: string
+  /** Slash command that started the delegation, including the leading slash. */
+  readonly command: string
+  /** Profile id, not its display label. */
+  readonly profile: string
+  /** DSH-assigned child name, when startup succeeded. */
+  readonly agent?: string
+}
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'acp-command': AcpCommandContextSource
+  }
+}
+
+/** Mirrors `boundContextSummary` in `@deepseek-ai/dsh-llm` 0.2.2-rc.5 without a runtime dependency. */
+const CONTEXT_SUMMARY_MAX_CHARS = 120
+
+function boundContextSummary(summary: string): string {
+  return summary.length <= CONTEXT_SUMMARY_MAX_CHARS
+    ? summary
+    : `${summary.slice(0, CONTEXT_SUMMARY_MAX_CHARS - 1)}…`
+}
+
+/**
+ * Tell the receiving Agent that the user started a delegation, without waking
+ * an idle driver. The notice lands in the next admitted step, normally the one
+ * that also carries the child's completion notice.
+ */
+function announceStart(
+  ctx: Context,
+  agent: Agent,
+  profile: ProfileConfig,
+  command: string,
+  task: string,
+  agentName: string,
+  messages: CommandLocaleMessages,
+): void {
+  const summary = boundContextSummary(formatTemplate(messages.contextSummary, {
+    profile: profile.label,
+    command,
+    agent: agentName,
+  }))
+  const text = formatTemplate(messages.context, {
+    profile: profile.label,
+    command,
+    agent: agentName,
+    task,
+  })
+  const message: UserMessage = Object.freeze({
+    id: randomUUID() as MessageId,
+    role: 'user' as const,
+    content: Object.freeze([{ type: 'text' as const, text }]),
+    source: Object.freeze({
+      kind: 'acp-command' as const,
+      form: 'notice' as const,
+      summary,
+      command,
+      profile: profile.id,
+      agent: agentName,
+    }),
+  })
+  try {
+    agent.inject(message)
+  } catch (error) {
+    ctx.logger.warn(
+      `acp-agents: could not inject the start notice for ${command}: `
+        + `${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
 }
 
 /**
@@ -189,6 +276,7 @@ export function createProfileCommand(
           signal: invocation.signal,
           wait: false,
         }, { overrides, publish })
+        announceStart(ctx, invocation.agent, profile, command, task, started.name, messages)
         return {
           kind: 'success',
           text: formatTemplate(messages.started, { ...baseVars, agent: started.name }),

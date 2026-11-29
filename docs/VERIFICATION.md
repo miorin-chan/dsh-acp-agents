@@ -1,5 +1,16 @@
 # 实现与验证
 
+## 2026-11-29 斜杠命令启动时通知父 Agent
+
+`src/lib/command.ts` 在委派启动成功后通过 `agent.inject()` 注入一条 user-role context：
+source 为 `acp-command`、`form: 'notice'`，内容含命令、profile 标签、子 agent 名和完整任务，summary 截断到 120 字符。
+`inject()` 不唤醒空闲 driver，notice 在下一个 pre-step 进入模型上下文；注入失败只记警告，不影响命令的成功回执。
+8 个 locale 增加 `context` 与 `contextSummary` 文案。
+
+`test/command.test.mts` 增加启动 notice 的 source 形状与内容、中文文案、以及 `inject()` 抛错降级的断言。
+`npm run check` 通过：181/181 测试、`tsc`、构建产物与设置 `DSH_INSTALL_DIR` 后的类型 pin；
+未在 DSH 桌面/Web 输入框中做实机冒烟。
+
 ## 2026-11-29 斜杠命令增加 `acp-` 前缀
 
 `src/lib/command.ts` 新增 `COMMAND_PREFIX`（`'acp-'`）与 `profileCommandName()`，

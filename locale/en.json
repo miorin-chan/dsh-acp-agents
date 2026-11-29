@@ -21,5 +21,15 @@
     "error": "Failed",
     "refusal": "Declined",
     "max-tokens": "Token limit reached"
+  },
+  "command": {
+    "description": "Delegate one background task to ACP {profile}",
+    "hint": "<task>",
+    "usage": "Usage: {command} {hint}",
+    "empty": "Provide a task for {profile}. {usage}",
+    "noAttachments": "{command} does not accept attachments. {usage}",
+    "started": "Started ACP {profile} as {agent}. Its answer arrives as a completion notice.",
+    "depth": "{command} is unavailable at delegation depth {depth}; maxDepth is {maxDepth}.",
+    "failure": "Could not start ACP {profile}: {reason}"
   }
 }

@@ -20,5 +20,15 @@
     "error": "Fallida",
     "refusal": "Rechazada",
     "max-tokens": "Límite de tokens alcanzado"
+  },
+  "command": {
+    "description": "Delegar una tarea en segundo plano a ACP {profile}",
+    "hint": "<tarea>",
+    "usage": "Uso: {command} {hint}",
+    "empty": "Indica una tarea para {profile}. {usage}",
+    "noAttachments": "{command} no admite archivos adjuntos. {usage}",
+    "started": "Se inició ACP {profile} como {agent}. La respuesta llegará como aviso de finalización.",
+    "depth": "{command} no está disponible en la profundidad de delegación {depth} (maxDepth: {maxDepth}).",
+    "failure": "No se pudo iniciar ACP {profile}: {reason}"
   }
 }

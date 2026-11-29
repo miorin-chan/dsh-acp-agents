@@ -21,5 +21,15 @@
     "error": "失败",
     "refusal": "已拒绝",
     "max-tokens": "已达 token 上限"
+  },
+  "command": {
+    "description": "向 ACP {profile} 委派一次后台任务",
+    "hint": "<任务>",
+    "usage": "用法：{command} {hint}",
+    "empty": "请输入要交给 {profile} 的任务。{usage}",
+    "noAttachments": "{command} 不接受附件。{usage}",
+    "started": "已启动 ACP {profile}（{agent}），答案将在完成后以通知返回。",
+    "depth": "当前委派深度为 {depth}（上限 {maxDepth}），无法使用 {command}。",
+    "failure": "无法启动 ACP {profile}：{reason}"
   }
 }

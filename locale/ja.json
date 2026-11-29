@@ -20,5 +20,15 @@
     "error": "失敗",
     "refusal": "拒否",
     "max-tokens": "トークン上限に到達"
+  },
+  "command": {
+    "description": "ACP {profile} にバックグラウンドタスクを 1 件委任する",
+    "hint": "<タスク>",
+    "usage": "使い方：{command} {hint}",
+    "empty": "{profile} に渡すタスクを入力してください。{usage}",
+    "noAttachments": "{command} は添付ファイルを受け付けません。{usage}",
+    "started": "ACP {profile} を {agent} として開始しました。結果は完了通知で届きます。",
+    "depth": "現在の委任深度は {depth}（上限 {maxDepth}）のため、{command} は使用できません。",
+    "failure": "ACP {profile} を開始できませんでした：{reason}"
   }
 }

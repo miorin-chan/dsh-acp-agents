@@ -1,5 +1,25 @@
 # 实现与验证
 
+## 2026-11-29 按 profile 注册斜杠命令与共享委派生命周期
+
+从 `src/lib/tool.ts` 抽出共享委派生命周期 `src/lib/delegation.ts`，
+由 `createTool` 与新增的 `src/lib/command.ts` 共用，保留 `ask_acp` 原有可观察行为。
+Host 在 `apply` 中通过可选 `ctx.inject(['commands'], ...)` 注册每个 profile 的同名命令，
+不在静态 `inject` 中声明 `commands`，确保无命令服务的无头宿主照常挂载 provider 与 `ask_acp`。
+
+8 个 `locale/*.json` 新增 `command` 段，Host 从可选 `settings` 服务的 `locale` 命名空间读取语言，
+并监听 `settings/document-updated` 经 `queueMicrotask` 重新注册（先释放旧 disposer）。
+命令运行共用 `openActivityStore`，以 `command:<commandId>` 发布进度卡片，标题取首行（最多 80 个 Unicode 码点，
+空则 `ACP <label>`）。
+
+`test/command.test.mts` 覆盖 11 项用例：无 `commands` 服务时工具与 provider 正常挂载、
+双 profile 注册、8 个保留名跳过并警告、`profiles: []` 与 `maxDepth: 0` 跳过、单条注册异常隔离、
+空输入/附件/深度满/启动失败报错、`delivery: 'parent'` 后台启动与 profile 默认项/约束/活动卡片、标题截断与回退、
+中/日/8 语言本地化与语言切换重注册不泄漏 disposer，以及真实 Cordis `Context` 上的延迟激活与卸载清理。
+全部 180 项单元测试、`npm run typecheck`、`node scripts/build.mjs --check`、`node scripts/sync-types.mjs --check`（在
+设置 `DSH_INSTALL_DIR` 的 DSH shell 中）与 `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 通过。
+未在 DSH 桌面/Web 实际输入框中做实机交互冒烟测试；两项新 devDependency 已按 `0.2.2-rc.5` 离线安装并写入锁文件。
+
 ## 2026-11-29 权限拒绝后的空完成诊断与委派约束
 
 2026-11-29 的 Antigravity 委派在请求 `BypassSandbox` 提交文档时被 `permission: reject` 拒绝。

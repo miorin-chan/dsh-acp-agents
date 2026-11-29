@@ -2,8 +2,11 @@
 
 [English](README.md)
 
-新增一个 `ask_acp` 工具，把独立任务委派给外部 [ACP](https://agentclientprotocol.com) agent。
+新增一个 `ask_acp` 工具，以及按 profile 注册的斜杠命令（`/<profile> <任务>`），
+把独立任务委派给外部 [ACP](https://agentclientprotocol.com) agent。
 工具按配置选择 profile；当目标 agent 暴露 ACP 会话配置项时，还可以在调用时选择模型与推理档位。
+在提供 DSH 命令服务的交互式界面中，每个已配置的 profile 还会注册同名斜杠命令（例如 `/codex <任务>`），
+可直接从输入框发起后台委派。
 
 默认情况下，调用启动子 agent 后立即返回，答案稍后以完成通知到达。
 需要同一次调用里拿到最终文本时，传 `wait: true`。
@@ -100,7 +103,7 @@ profiles:
 
 | 字段 | 含义 |
 | --- | --- |
-| `id` | 工具枚举值与 provider 后缀；小写字母、数字、连字符。 |
+| `id` | 工具枚举值、provider 后缀与斜杠命令名；小写字母、数字、连字符。 |
 | `command`、`args`、`env` | 子进程的精确启动方式；`env` 叠加在已清洗的父进程环境上。 |
 | `permission` | 仅处理收到的 `session/request_permission` 请求。`reject`（默认）优先选择 `reject_once`/`reject_always`（无拒绝项时回退 `cancelled`）；`allow` 优先选择 `allow_once`/`allow_always`。取消进行中无论策略均回 `cancelled`。两者都不是沙箱，也不约束自治模式。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
@@ -113,7 +116,7 @@ profiles:
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
 | `toolName` | `ask_acp` | 模型可见的工具名。 |
-| `maxDepth` | `1` | 允许调用该工具的最深委派层级；`0` 表示不注册该工具。 |
+| `maxDepth` | `1` | 允许调用该工具与斜杠命令的最深委派层级；`0` 表示两者均不注册。 |
 | `timeoutMs` | 15 分钟 | 默认取消预算。 |
 | `maxOutputChars` | 100000 | 最终答案保留的 Unicode 码点数上限。 |
 | `disposeEofGraceMs` | 6000 | 强制终止前的退出宽限。取消时，在这段时间内先应答在途权限请求，再关闭 stdin 等待退出。 |
@@ -167,6 +170,32 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 发送 prompt 前，插件用 agent 的最新配置逐项核对所有最终请求值。
 选项消失或值被改写时，启动失败并指出对应选项。
 `maxDepth` 按调用方真实的委派深度判断，嵌套子代理只在层级允许时看到该工具。
+
+### 斜杠命令
+
+当 DSH 提供 `commands` 服务时，每个已配置的 profile 都会注册一条以其 `id` 命名的斜杠命令（默认配置下为 `/codex`、
+`/claude` 与 `/antigravity`）：
+
+```text
+/codex 检查这个模块的并发行为。
+```
+
+执行 `/<profile> <任务>` 会直接向 `acp:<profile>` 发起一次后台委派（`delivery: 'parent'`），
+不会产生模型消息，也不会切换当前会话运行的 agent。
+它使用该 profile 的默认 `model`、`effort` 与 `timeoutMs`，末尾附加与 `ask_acp` 相同的委派约束，
+立即返回含 profile 名与子 agent 名字的本地化回执；最终答案稍后以完成通知到达父会话。
+本次运行也会出现在多智能体菜单的 ACP 活动卡片中，标题取任务首行（单行、最多 80 字符，空则回退为 `ACP <label>`）。
+命令描述与返回文案跟随 DSH 界面语言，并在语言设置变更时自动刷新。
+
+斜杠命令规则与限制：
+
+- **仅使用默认配置。** 不支持内联参数（`model`、`effort`、`wait`、`cwd`）也不接受附件；
+  需要单次覆盖参数或同步 `wait: true` 时请使用 `ask_acp`。
+- **保留名与冲突。** 若 profile 的 `id` 命中内置或客户端保留命令（`goal`、`plan`、`feedback`、`compact`、`permission`、
+  `export`、`model`、`file`），插件会记录警告并跳过该命令注册，对应的 `acp:<id>` provider 与 `ask_acp` 仍正常可用。
+  单条注册发生冲突时同样只警告并跳过该条，不影响其余命令、工具与 provider。
+- **无头宿主与深度限制。** 没有 `commands` 服务的无头宿主仍会正常挂载所有 provider 与 `ask_acp`。
+  未配置 profile 或 `maxDepth: 0` 时不注册命令；嵌套会话在执行命令时会再次校验 `maxDepth`。
 
 ## 限制
 

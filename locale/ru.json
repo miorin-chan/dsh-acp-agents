@@ -20,5 +20,15 @@
     "error": "Ошибка",
     "refusal": "Отклонена",
     "max-tokens": "Достигнут лимит токенов"
+  },
+  "command": {
+    "description": "Передать фоновую задачу в ACP {profile}",
+    "hint": "<задача>",
+    "usage": "Использование: {command} {hint}",
+    "empty": "Укажите задачу для {profile}. {usage}",
+    "noAttachments": "{command} не принимает вложения. {usage}",
+    "started": "ACP {profile} запущен как {agent}. Ответ придёт уведомлением о завершении.",
+    "depth": "{command} недоступна на глубине делегирования {depth} (maxDepth: {maxDepth}).",
+    "failure": "Не удалось запустить ACP {profile}: {reason}"
   }
 }

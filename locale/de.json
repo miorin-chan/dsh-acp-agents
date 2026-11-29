@@ -20,5 +20,15 @@
     "error": "Fehlgeschlagen",
     "refusal": "Abgelehnt",
     "max-tokens": "Token-Limit erreicht"
+  },
+  "command": {
+    "description": "Eine Hintergrundaufgabe an ACP {profile} delegieren",
+    "hint": "<Aufgabe>",
+    "usage": "Verwendung: {command} {hint}",
+    "empty": "Gib eine Aufgabe für {profile} an. {usage}",
+    "noAttachments": "{command} akzeptiert keine Anhänge. {usage}",
+    "started": "ACP {profile} wurde als {agent} gestartet. Die Antwort trifft als Abschlussmeldung ein.",
+    "depth": "{command} ist bei Delegierungstiefe {depth} nicht verfügbar (maxDepth: {maxDepth}).",
+    "failure": "ACP {profile} konnte nicht gestartet werden: {reason}"
   }
 }

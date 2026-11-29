@@ -20,5 +20,15 @@
     "error": "Échec",
     "refusal": "Refusée",
     "max-tokens": "Limite de tokens atteinte"
+  },
+  "command": {
+    "description": "Déléguer une tâche en arrière-plan à ACP {profile}",
+    "hint": "<tâche>",
+    "usage": "Utilisation : {command} {hint}",
+    "empty": "Indiquez une tâche pour {profile}. {usage}",
+    "noAttachments": "{command} n’accepte pas de pièces jointes. {usage}",
+    "started": "ACP {profile} a été lancé en tant que {agent}. La réponse arrivera par notification de fin.",
+    "depth": "{command} est indisponible à la profondeur de délégation {depth} (maxDepth : {maxDepth}).",
+    "failure": "Impossible de démarrer ACP {profile} : {reason}"
   }
 }

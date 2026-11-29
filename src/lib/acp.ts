@@ -864,18 +864,24 @@ export async function startAcpRun(
 
     startupStage = 'configuration'
     const selections: { id: string, value: string }[] = []
-    if (spec.model !== undefined) {
-      const option = findOption(options, spec.modelConfigId, 'model', ['model'])
-      if (option === undefined) {
+    const modelOption = findOption(options, spec.modelConfigId, 'model', ['model'])
+    const effortOption = () => findOption(options, spec.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])
+    // Only promote an ordinary model setting when a dedicated effort depends on it.
+    // The other ordinary settings keep their profile order. Dedicated fields still own their ids.
+    const sessionOptions = new Map(Object.entries(spec.sessionOptions))
+    const modelValue = spec.model ?? (spec.effort !== undefined && modelOption && modelOption.id !== effortOption()?.id
+      ? sessionOptions.get(modelOption.id) : undefined)
+    if (modelValue !== undefined) {
+      if (modelOption === undefined) {
         throw new AcpError('configuration', spec.modelConfigId === undefined
           ? 'profile does not expose a model option; pin the model in its command or args'
           : `configured modelConfigId "${spec.modelConfigId}" is not advertised by this agent`)
       }
-      selections.push({ id: option.id, value: spec.model })
-      await selectOption(option, spec.model)
+      selections.push({ id: modelOption.id, value: modelValue })
+      await selectOption(modelOption, modelValue)
     }
     if (spec.effort !== undefined) {
-      const option = findOption(options, spec.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])
+      const option = effortOption()
       if (option === undefined) {
         throw new AcpError('configuration', spec.effortConfigId === undefined
           ? 'profile does not expose a reasoning-level option'
@@ -884,7 +890,7 @@ export async function startAcpRun(
       selections.push({ id: option.id, value: spec.effort })
       await selectOption(option, spec.effort)
     }
-    for (const [id, value] of Object.entries(spec.sessionOptions)) {
+    for (const [id, value] of sessionOptions) {
       if (selections.some(selection => selection.id === id)) continue
       const option = options.find((entry) => entry.id === id)
       if (option === undefined) {

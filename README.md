@@ -146,14 +146,18 @@ Add `wait: true` to hold the call open and get the final text inline instead.
 Give `title` a short description in the user's language (up to 80 characters).
 The subagent menu shows it next to the assigned name.
 Omitting it keeps the `ACP <profile label>` title.
-During a run, expand the line above the composer or open the subagent menu to see the model reported
-by the agent, current tool, tool count, and elapsed time.
-The clock stops when the task settles.
+Open the root session's subagent menu at the top of the conversation.
+Below the catalog, expand the ACP card with the matching task title and agent name to see its status,
+model, current tool, tool count, and elapsed time.
+The clock stops when the task settles. Older records may have only a task title.
 You can revisit the latest 32 outcomes for this session, including cancellations, timeouts, and failures.
 Running tasks keep updating history when the same plugin entry reloads.
 If storage is unavailable and the plugin stays disabled, pending history is available
 in memory for 30 seconds from the last task's completion.
-In a nested session or after a first launch fails, open ACP tasks above the composer to see the history.
+DSH 0.2.2-rc.5 exposes these cards for the root session's own delegations.
+Its menu opens once a catalog entry or shared task is available.
+A first inline call (`wait: true`) or failed launch can therefore return its answer or error in the conversation
+before there is a menu to open.
 
 `timeoutMs` covers startup and the prompt.
 The tool starts the clock when called, including time spent waiting for DSH to start the provider.

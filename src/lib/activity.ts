@@ -13,6 +13,8 @@ export interface ActivityRow {
   readonly id: string
   readonly title: string
   readonly profile: string
+  /** DSH assigns the catalog name when startup succeeds. Older records can omit it. */
+  readonly agentName?: string
   readonly model?: string
   readonly startedAt: number
   readonly endedAt?: number
@@ -28,10 +30,13 @@ export function startActivity(initial: Pick<ActivityRow, 'id' | 'title' | 'profi
   let row: ActivityRow = { ...initial, startedAt: Date.now(), state: 'starting', toolCalls: 0 }
   publish(row)
   return {
-    running(update?: AcpActivity) {
+    published(agentName: string) {
+      row = { ...row, state: 'running', agentName }
+      publish(row)
+    },
+    running(update: AcpActivity) {
       if (row.endedAt !== undefined) return
-      if (row.state === 'running' && update === undefined) return
-      row = update === undefined ? { ...row, state: 'running' } : {
+      row = {
         ...row, state: 'running', model: update.model,
         currentTool: update.currentTool, toolCalls: update.toolCalls,
       }

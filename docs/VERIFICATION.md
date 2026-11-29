@@ -1,5 +1,23 @@
 # 实现与验证
 
+## 2026-11-29 多智能体菜单中的 ACP 展开卡
+
+当前桌面版 DSH `0.2.2-rc.5` 重新启用本地插件后，Client Inspect 确认 `acp-activity` 位于根会话目录的 footer，
+顺序为 `-10`，排在共享任务前。
+输入区 `conversation.input.dock` 的条目中已没有 ACP。
+桌面版的 external 目录行保持只读，插件卡片显示在目录下方。
+
+独立 Chrome 158 浏览器夹具加载构建的 `client.js`、React DOM 18.3.1 和桌面版主题 CSS，模拟 footer 与活动响应。
+在 360px 和 288px 两种菜单宽度分别验证了浅色与深色。
+Tab 可聚焦卡头，Enter 和空格可开合；打开第二张同名卡会收起第一张。
+长标题、名字、模型和工具名可换行，四组均无横向溢出或浏览器异常。
+
+![浏览器夹具中的 ACP 卡片展开示例](assets/acp-activity-menu-card.png)
+
+`npm test` 和 `npm run check` 均通过 166 项测试，包括同名并发任务、运行转终态、
+父会话转为空闲、权限变化、历史恢复和父会话答案投递。
+构建产物、TypeScript、DSH 版本钉住和八种语言清单均通过检查。
+
 ## 2026-11-29 后台收尾、历史恢复与 ACP 配置回归
 
 测试使用 DSH `0.2.2-rc.5` 的 `SubagentRuntime`、Cordis `4.1.0` 和进程内 ACP 夹具。

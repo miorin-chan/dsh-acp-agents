@@ -1,34 +1,33 @@
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react'
-import type { PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ActivityRow } from '../lib/activity.js'
 import { isActive, type ActivityFeed } from './activity-feed.js'
 import type { NS } from './locale.js'
 
 type Translate = TranslateNS<typeof NS>
-const RECENT_MS = 30000
 const CSS = `
-.acp-activity { min-width: 0; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.45; }
-.acp-activity-footer { border-block-start: 1px solid var(--dsw-alias-border-l1); margin-block-start: 6px; padding: 8px; }
-.acp-activity h3 { margin: 0 0 4px; font-size: inherit; font-weight: 600; }
+.acp-activity { min-width: 0; margin-block-start: 6px; padding: 6px 2px 2px; border-block-start: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.45; }
+.acp-activity h3 { margin: 4px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; }
 .acp-activity ol { margin: 0; padding: 0; list-style: none; }
-.acp-activity li { padding-block: 6px; overflow-wrap: anywhere; }
-.acp-activity li + li { border-block-start: 1px solid var(--dsw-alias-border-l1); }
-.acp-activity-title { font-weight: 550; }
-.acp-activity-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--dsw-alias-label-secondary); }
-.acp-activity-meta > span { min-width: 0; }
-.acp-activity-time { font-variant-numeric: tabular-nums; }
-.acp-activity [data-live=true] { color: var(--dsw-alias-brand-primary); }
-.acp-activity [data-state=error], .acp-activity [data-state=timeout] { color: var(--dsw-alias-state-error-primary); }
-.acp-activity summary { cursor: pointer; color: var(--dsw-alias-label-secondary); padding-block: 4px; }
-.acp-activity-dock { margin: 0 4px 2px; }
-.acp-activity-toggle { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 5px 8px; font: inherit; color: inherit; background: transparent; border: 0; border-radius: var(--dsw-radius-sm); cursor: pointer; text-align: start; }
-.acp-activity-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.acp-activity-toggle:focus-visible, .acp-activity summary:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
-.acp-activity-toggle svg { flex: none; }
-.acp-activity-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
-.acp-activity-summary { min-width: 0; flex: 1; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.acp-activity-summary-tools { color: var(--dsw-alias-label-secondary); }
-.acp-activity-body { overflow-y: auto; max-height: min(32vh, 20rem); padding-inline: 8px; }
+.acp-card { border: 1px solid transparent; border-radius: var(--dsw-radius-md); margin-block: 2px; }
+.acp-card[data-open=true] { border-color: var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); }
+.acp-activity button { padding: 8px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.acp-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; width: 100%; }
+.acp-card-title, .acp-card-caption, .acp-card dd, .acp-card dt { min-width: 0; overflow-wrap: anywhere; }
+.acp-card-title { font-size: 13px; font-weight: 550; }
+.acp-card-caption { grid-column: 1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; color: var(--dsw-alias-label-secondary); }
+.acp-card-name { font-variant-numeric: tabular-nums; }
+.acp-card-state::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-end: 5px; vertical-align: 1px; border-radius: 50%; background: currentColor; }
+.acp-card-state[data-state=starting], .acp-card-state[data-state=running] { color: var(--dsw-alias-state-business-primary); }
+.acp-card-state[data-state=timeout], .acp-card-state[data-state=error], .acp-card-state[data-state=refusal], .acp-card-state[data-state=max-tokens] { color: var(--dsw-alias-state-error-primary); }
+.acp-card-chevron { grid-column: 2; grid-row: 1 / span 2; width: 6px; height: 6px; margin-inline: 4px; border: solid var(--dsw-alias-label-secondary); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.acp-card[data-open=true] .acp-card-chevron { transform: rotate(45deg); }
+.acp-card dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 4px 12px; margin: 0 8px; padding: 8px 0; border-block-start: 1px solid var(--dsw-alias-border-l1); }
+.acp-card dt, .acp-activity .acp-history { color: var(--dsw-alias-label-secondary); }
+.acp-card dd { margin: 0; font-variant-numeric: tabular-nums; }
+.acp-history { width: 100%; }
+@media (hover: hover) { .acp-activity button:hover { background: var(--dsw-alias-interactive-bg-hover); } }
+.acp-activity button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
 `
 
 /** While active, the duration uses the local clock. Settled calls use the Host's two timestamps. */
@@ -42,110 +41,100 @@ export function duration(row: ActivityRow, now: number): string | undefined {
   return `${hours ? `${hours}:${pad(minutes)}` : minutes}:${pad(seconds % 60)}`
 }
 
-function useClock(active: boolean, expiresAt: number) {
+function useClock(active: boolean) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
+    if (!active) return
     let timer: ReturnType<typeof setTimeout> | undefined
     function update() {
       clearTimeout(timer)
       if (document.hidden) return
-      const time = Date.now()
-      setNow(time)
-      if (active) timer = setTimeout(update, 1000)
-      else if (expiresAt > time) timer = setTimeout(update, expiresAt - time)
+      setNow(Date.now())
+      timer = setTimeout(update, 1000)
     }
     update()
-    if (!active && expiresAt <= Date.now()) return
     document.addEventListener('visibilitychange', update)
     return () => {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', update)
     }
-  }, [active, expiresAt])
+  }, [active])
   return now
 }
 
-function Time({ row, now, t }: { row: ActivityRow; now: number; t: Translate }) {
-  const value = duration(row, now)
-  if (value === undefined) return null
-  const label = t('elapsed', { time: value })
-  return <span className="acp-activity-time" title={label} aria-label={label}>{value}</span>
+function RunDetails({ row, t }: { row: ActivityRow; t: Translate }) {
+  const now = useClock(isActive(row))
+  const elapsed = duration(row, now)
+  return <dl>
+    {row.profile && <><dt>{t('profile')}</dt><dd>{row.profile}</dd></>}
+    {row.model && <><dt>{t('model')}</dt><dd>{row.model}</dd></>}
+    {isActive(row) && row.currentTool && <><dt>{t('currentTool')}</dt><dd>{row.currentTool}</dd></>}
+    <dt>{t('toolCalls')}</dt><dd>{row.toolCalls}</dd>
+    {elapsed && <><dt>{t('duration')}</dt><dd>{elapsed}</dd></>}
+  </dl>
 }
 
-function TaskList({ rows, now, t }: { rows: readonly ActivityRow[]; now: number; t: Translate }) {
-  return <ol>{rows.map(row => <li key={row.id}>
-    <div className="acp-activity-title">{row.title || row.profile || t('heading')}</div>
-    <div className="acp-activity-meta">
-      <span data-state={row.state} data-live={isActive(row)}>{t(row.state)}</span>
-      <Time row={row} now={now} t={t} />
-      {row.profile && <span>{row.profile}</span>}
-      {row.model && <span>{row.model}</span>}
-      {isActive(row) && row.currentTool && <span>{t('usingTool', { tool: row.currentTool })}</span>}
-      <span>{t('tools', { count: row.toolCalls })}</span>
-    </div>
-  </li>)}</ol>
+interface RunCardProps {
+  row: ActivityRow
+  identity?: string
+  open: boolean
+  toggle(): void
+  onFocus(): void
+  onBlur(): void
+  t: Translate
 }
 
-type PanelProps = { rows: readonly ActivityRow[]; t: Translate }
-
-function ActivityPanel({ rows, dock = false, hasCatalog = false, t }: PanelProps & { dock?: boolean; hasCatalog?: boolean }) {
-  const [expanded, setExpanded] = useState(false)
-  const listId = useId()
-  // The Host returns every active call first and sorts recent results by completion time.
-  const activeCount = rows.filter(isActive).length
-  const first = rows[0]
-  const expiresAt = dock && !activeCount && first.endedAt !== undefined ? first.endedAt + RECENT_MS : 0
-  const now = useClock(activeCount > 0, expiresAt)
-  const historyOnly = dock && !activeCount && now >= expiresAt
-  if (historyOnly && hasCatalog && !expanded) return null
-
-  const visibleCount = activeCount + 3
-  const list = <>
-    <TaskList rows={rows.slice(0, visibleCount)} now={now} t={t} />
-    {rows.length > visibleCount && <details>
-      <summary>{t('more', { count: rows.length - visibleCount })}</summary>
-      <TaskList rows={rows.slice(visibleCount)} now={now} t={t} />
-    </details>}
-  </>
-  if (!dock) return <section className="acp-activity acp-activity-footer" aria-label={t('heading')}>
-    <style>{CSS}</style><h3>{t('heading')}</h3>{list}
-  </section>
-  const state = activeCount > 1 ? t('activeCount', { count: activeCount }) : t(first.state)
-  return <section className="acp-activity acp-activity-dock" aria-label={t('heading')}>
-    <style>{CSS}</style>
-    <button type="button" className="acp-activity-toggle" aria-expanded={expanded} aria-controls={listId}
-      onClick={() => setExpanded(open => !open)}>
-      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.75 7.75 6 4.5 9.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      {historyOnly ? <span className="acp-activity-summary-tools">{t('heading')}</span> : <>
-        <span className="acp-activity-summary">
-          <span data-live={activeCount > 0} data-state={first.state}>ACP · {state}</span>
-          {isActive(first) && first.currentTool && <> · {t('usingTool', { tool: first.currentTool })}</>}
-          {first.title && <> · {first.title}</>}
-        </span>
-        <span className="acp-activity-summary-tools">{t('tools', { count: first.toolCalls })}</span>
-        <Time row={first} now={now} t={t} />
-      </>}
+function RunCard({ row, identity, open, toggle, onFocus, onBlur, t }: RunCardProps) {
+  const id = useId()
+  return <li className="acp-card" data-open={open}>
+    <button className="acp-card-head" type="button" id={`${id}-head`} aria-expanded={open} aria-controls={id}
+      onClick={toggle} onFocus={onFocus} onBlur={onBlur}>
+      <span className="acp-card-title">{row.title || row.profile || t('heading')}</span>
+      <span className="acp-card-caption">
+        {identity && <span className="acp-card-name">{identity}</span>}
+        <span className="acp-card-state" data-state={row.state}>{t(row.state)}</span>
+      </span>
+      <span className="acp-card-chevron" aria-hidden="true" />
     </button>
-    <div id={listId} className="acp-activity-body" hidden={!expanded}>{expanded && list}</div>
-  </section>
+    <div id={id} role="region" aria-labelledby={`${id}-head`} hidden={!open}>
+      {open && <RunDetails row={row} t={t} />}
+    </div>
+  </li>
 }
 
-type DockSession = Pick<PropsRuntime<'conversation.input.dock'>, 'sessionId' | 'useSession' | 'useSessions'>
-
-/** The native footer is reachable from a populated root catalog. These selectors only mount for Sessions with ACP rows. */
-function DockPanel({ sessionId, useSession, useSessions, rows, t }: DockSession & PanelProps) {
-  const addressedChild = useSession(s => s.subagent !== null)
-  const hasRootCatalog = useSessions(s => s.byId[sessionId]?.origin !== 'subagent'
-    && (s.projectionsBySession[sessionId]?.values.subagentCatalog?.length ?? 0) > 0)
-  return <ActivityPanel rows={rows} dock hasCatalog={!addressedChild && hasRootCatalog} t={t} />
-}
-
-export function ActivityView({ feed, sessionId, running, dock, t }: {
-  feed: ActivityFeed; sessionId: string; running: boolean; dock?: DockSession; t: Translate
+export function ActivityView({ feed, sessionId, running, t }: {
+  feed: ActivityFeed; sessionId: string; running: boolean; t: Translate
 }) {
-  const subscribe = useCallback((notify: () => void) => feed.subscribe(sessionId, running, notify), [feed, sessionId, running])
+  const subscribe = useCallback((notify: () => void) => feed.subscribe(sessionId, notify), [feed, sessionId])
   const read = useCallback(() => feed.get(sessionId), [feed, sessionId])
   const rows = useSyncExternalStore(subscribe, read, read)
+  useEffect(() => { feed.setRunning(sessionId, running) }, [feed, sessionId, running])
+  const [expanded, setExpanded] = useState<string>()
+  const [focused, setFocused] = useState<string>()
+  const [history, setHistory] = useState(false)
   if (!rows.length) return null
-  return dock ? <DockPanel key={sessionId} {...dock} rows={rows} t={t} /> : <ActivityPanel rows={rows} t={t} />
+  const cutoff = rows.filter(isActive).length + 3
+  const earlier = rows.slice(cutoff)
+  // A new result can push the card being read past the cutoff. Preserve the card and keyboard focus.
+  const showEarlier = history || earlier.some(row => row.id === expanded || row.id === focused)
+  const visible = showEarlier ? rows : rows.slice(0, cutoff)
+  const cards = visible.map(row => {
+    const unnamedDuplicate = !row.agentName && rows.some(other => other.id !== row.id && other.title === row.title)
+    return <RunCard key={`run-${row.id}`} row={row} identity={row.agentName || (unnamedDuplicate ? row.id : undefined)}
+      open={row.id === expanded} t={t} onFocus={() => setFocused(row.id)} onBlur={() => setFocused(undefined)}
+      toggle={() => setExpanded(current => current === row.id ? undefined : row.id)} />
+  })
+  if (earlier.length) {
+    function toggleHistory() {
+      if (showEarlier && earlier.some(row => row.id === expanded)) setExpanded(undefined)
+      setHistory(!showEarlier)
+    }
+    cards.splice(cutoff, 0, <li key="history"><button type="button" className="acp-history" aria-expanded={showEarlier}
+      onClick={toggleHistory}>{showEarlier ? t('less') : t('more', { count: earlier.length })}</button></li>)
+  }
+  return <section className="acp-activity" aria-label={t('heading')}>
+    <style>{CSS}</style>
+    <h3>{t('heading')}</h3>
+    <ol>{cards}</ol>
+  </section>
 }

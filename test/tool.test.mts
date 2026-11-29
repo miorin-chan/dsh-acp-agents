@@ -525,8 +525,9 @@ test('tracks one background call from negotiation through its final result', asy
   notify({ model: 'negotiated', currentTool: 'Read file', toolCalls: 1 })
   assert.equal((await pending).state, 'started')
   controller.abort()
-  assert.deepEqual(rows.map(r => [r.id, r.state, r.model]), [
-    ['call', 'starting', undefined], ['call', 'running', 'negotiated'],
+  assert.deepEqual(rows.map(r => [r.id, r.state, r.model, r.agentName]), [
+    ['call', 'starting', undefined, undefined], ['call', 'running', 'negotiated', undefined],
+    ['call', 'running', 'negotiated', 'agent-1'],
   ])
   assert.equal(rows[1].currentTool, 'Read file')
   fake.resolveResult()
@@ -537,7 +538,8 @@ test('tracks one background call from negotiation through its final result', asy
   assert.equal(rows.at(-1)?.toolCalls, 1)
   assert.ok(rows.at(-1)!.endedAt! >= rows[0].startedAt)
   notify({ model: 'late', currentTool: 'Late update', toolCalls: 2 })
-  assert.equal(rows.length, 3)
+  assert.equal(rows.at(-1)?.agentName, 'agent-1')
+  assert.equal(rows.length, 4)
 })
 
 test('the activity row records the actual startup, run and cleanup outcome', async () => {

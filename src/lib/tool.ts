@@ -341,6 +341,8 @@ export function createTool(
 
       exec.signal.removeEventListener('abort', onCallerStartupAbort)
 
+      activity.published(activation.name)
+
       // Handle a timeout or caller abort that raced with publication after the
       // activation manager detached `startupController.signal`.
       if (startupController.signal.aborted) {
@@ -349,7 +351,6 @@ export function createTool(
         rejectCancelledStartup(cleanup)
       }
 
-      activity.running()
       if (!call.wait) {
         // The manager sends the provider's result to the parent after cleanup.
         // Use that result for history as well.

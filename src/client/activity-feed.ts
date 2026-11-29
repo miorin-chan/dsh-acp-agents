@@ -22,6 +22,7 @@ function isRow(value: unknown): value is ActivityRow {
   const row = value as Partial<ActivityRow>
   return typeof row.id === 'string' && row.id.length > 0
     && typeof row.title === 'string' && typeof row.profile === 'string'
+    && (row.agentName === undefined || typeof row.agentName === 'string')
     && (row.model === undefined || typeof row.model === 'string')
     && row.state !== undefined && states.has(row.state)
     && timestamp(row.startedAt) && (row.endedAt === undefined || timestamp(row.endedAt))
@@ -45,13 +46,15 @@ async function loadRows(sessionId: string, signal: AbortSignal): Promise<readonl
 
 interface SessionFeed {
   rows: readonly ActivityRow[]
-  watchers: Map<() => void, boolean>
+  watchers: Set<() => void>
+  running: boolean
+  refreshAfterRequest: boolean
   retryDelayMs: number
   request?: AbortController
   timer?: ReturnType<typeof setTimeout>
 }
 
-/** Both slots retain one request per Session. Idle Sessions have no polling timer. */
+/** Menu subscribers share a request per session. Closing the menu releases its feed. */
 export function createActivityFeed() {
   const sessions = new Map<string, SessionFeed>()
 
@@ -68,7 +71,8 @@ export function createActivityFeed() {
     feed.timer = undefined
     const request = new AbortController()
     feed.request = request
-    let rows = EMPTY
+    feed.refreshAfterRequest = false
+    let rows = feed.rows
     let retryDelayMs = 0
     try {
       rows = await loadRows(id, request.signal)
@@ -78,13 +82,18 @@ export function createActivityFeed() {
     }
     if (feed.request !== request) return
     feed.retryDelayMs = retryDelayMs
-    feed.request = undefined
     if (feed.rows !== rows) {
       feed.rows = rows
-      for (const watcher of feed.watchers.keys()) watcher()
+      for (const watcher of feed.watchers) watcher()
+      if (feed.request !== request) return
+    }
+    feed.request = undefined
+    if (feed.refreshAfterRequest && !retryDelayMs) {
+      void refresh(id, feed)
+      return
     }
     const hasActive = rows.some(isActive)
-    if (retryDelayMs || hasActive || [...feed.watchers.values()].some(Boolean)) {
+    if (retryDelayMs || hasActive || feed.running) {
       const delay = retryDelayMs || (hasActive ? ACTIVE_POLL_MS : DISCOVERY_POLL_MS)
       feed.timer = setTimeout(() => { void refresh(id, feed) }, delay)
     }
@@ -99,15 +108,26 @@ export function createActivityFeed() {
 
   return {
     get(id: string) { return sessions.get(id)?.rows ?? EMPTY },
-    subscribe(id: string, running: boolean, listener: () => void) {
+    setRunning(id: string, running: boolean) {
+      const feed = sessions.get(id)
+      if (!feed || feed.running === running) return
+      feed.running = running
+      // A read started during the parent's turn can predate its last delegation.
+      if (feed.request) {
+        if (!running) feed.refreshAfterRequest = true
+      } else if (!feed.retryDelayMs) {
+        void refresh(id, feed)
+      }
+    },
+    subscribe(id: string, listener: () => void) {
       if (!sessions.size) document.addEventListener('visibilitychange', visibilityChanged)
       let feed = sessions.get(id)
       if (!feed) {
-        feed = { rows: EMPTY, watchers: new Map(), retryDelayMs: 0 }
+        feed = { rows: EMPTY, watchers: new Set(), running: false, refreshAfterRequest: false, retryDelayMs: 0 }
         sessions.set(id, feed)
       }
-      feed.watchers.set(listener, running)
-      void refresh(id, feed)
+      feed.watchers.add(listener)
+      if (feed.watchers.size === 1) void refresh(id, feed)
       return () => {
         feed.watchers.delete(listener)
         if (feed.watchers.size) return

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
+import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
+import type { ActivityRow } from '../src/lib/activity.ts'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
@@ -35,10 +37,15 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   const caller = new AbortController()
   const cwd = process.cwd()
   const parent = {
-    ctx, id: 'parent', status: 'running', session: { header: {}, append() {} }, steer: notice.resolve,
+    ctx, id: 'parent', status: 'running', session: { id: 'parent', header: {}, append() {} }, steer: notice.resolve,
   }
   let child: SubprocessHandle | undefined
   let execute: Ask | undefined
+  let route: ConnectionFetchRoute | undefined
+  ctx.provide('connection', { fetch: { register(value: ConnectionFetchRoute) {
+    route = value
+    return () => { route = undefined }
+  } } })
   ctx.provide('agents', { get: (id: string) => id === parent.id ? parent : undefined })
   ctx.provide('sessionProjections', { register: () => ({ stateOf: () => ({}) }) })
   ctx.provide('workingDirectory', { ensure: options.ensureDirectory ?? (async () => cwd) })
@@ -91,9 +98,17 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
       return run
     },
     ask: (args: Record<string, unknown>) => bounded(ask(
-      { profile: 'probe', prompt: 'test', ...args }, { agent: parent, signal: caller.signal },
+      { profile: 'probe', prompt: 'test', ...args }, { agent: parent, signal: caller.signal, callId: 'test-call' },
     )),
     notice: () => bounded(notice.promise),
+    async history(): Promise<ActivityRow[]> {
+      // The host resolves the activation's result after sending the parent notice.
+      await nextTurn()
+      assert.ok(route)
+      const response = await route.fetch(new Request(`http://fixture.invalid${route.path}?sessionId=parent`))
+      assert.equal(response.status, 200)
+      return (await response.json()).rows
+    },
   }
 }
 
@@ -211,6 +226,30 @@ for (const first of ['timeout', 'caller cancellation', 'process exit'] as const)
   })
 }
 
+for (const [reply, noticeReason, historyState] of [
+  ['end_turn', 'completed', 'completed'], ['cancelled', 'aborted', 'cancelled'],
+] as const) {
+  test(`background ${reply} keeps its prompt outcome through slow cleanup`, async t => {
+    const h = await host(t, {
+      exitsOnEof: false,
+      onPrompt(_params, api) {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: partial } })
+        return reply
+      },
+    }, { globalMs: 20, disposeEofGraceMs: 80 })
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+    assert.equal((await h.ask({})).state, 'started')
+    await h.eof()
+    t.mock.timers.tick(80)
+    const message = await h.notice()
+    assert.equal(message.source.kind, 'subagent-settled')
+    assert.equal(message.source.stopReason, noticeReason)
+    assert.ok(message.content.some(block => block.type === 'text' && block.text === partial))
+    assert.deepEqual((await h.history()).map(row => row.state), [historyState])
+    assert.deepEqual(h.fake.events, ['eof', 'terminate'])
+  })
+}
+
 test('background timeout delivers its diagnostic and partial text to the parent', async (t) => {
   const h = await host(t, stalledPrompt, { profileMs: 8_000, globalMs: 10_000 })
   assert.equal((await h.ask({ timeoutMs: 65 })).state, 'started')
@@ -223,6 +262,7 @@ test('background timeout delivers its diagnostic and partial text to the parent'
   assert.match(text, /17 tokens used/u)
   assert.match(text, timeoutMessage)
   assert.match(text, /\b65 ms\b/u)
+  assert.deepEqual((await h.history()).map(row => row.state), ['timeout'])
   assert.deepEqual(h.fake.events, ['eof'])
 })
 

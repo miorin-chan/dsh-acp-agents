@@ -20,6 +20,7 @@ import { createAcpDeadline, type AcpDeadline } from './deadline.js'
 /** The tool's running deadline and any per-invocation model or effort selection. */
 export interface AcpRunOverride {
   readonly deadline: AcpDeadline
+  readonly deadlineIncludesCleanup: boolean
   readonly onActivity?: (activity: AcpActivity) => void
   readonly model?: string
   readonly effort?: string
@@ -110,8 +111,8 @@ export function createProvider(
         onDiagnostic: (message) => { ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`) },
       })
       return starting.then(run => {
-        // The tool owns its deadline through activation teardown. Direct calls time only the prompt and startup.
-        if (override === undefined) void run.result.then(deadline.clear, deadline.clear)
+        // Inline callers also time the wait for cleanup. Background and direct calls time the prompt.
+        if (!override?.deadlineIncludesCleanup) void run.result.then(deadline.clear, deadline.clear)
         return { ...run, result: resultAfterCleanup(run) }
       }, (error: unknown) => {
         if (override === undefined) deadline.clear()

@@ -276,9 +276,8 @@ export function createTool(
       const activity = startActivity({ id: exec.callId, title: call.title, profile: call.profile.id },
         row => publish?.(parent.session.id, row))
       const terminalState = (reason: SubagentStopReason): TerminalState => {
-        if (reason !== 'completed' && reason !== 'aborted') return reason
-        if (cancelCause === 'timeout') return 'timeout'
-        return cancelCause === 'caller' || reason === 'aborted' ? 'cancelled' : 'completed'
+        if (reason !== 'aborted') return reason
+        return cancelCause === 'timeout' ? 'timeout' : 'cancelled'
       }
       const startupController = new AbortController()
       const stopActivation = (target: SubagentActivation): void => {
@@ -304,6 +303,7 @@ export function createTool(
       const prompt: ContentBlock[] = [{ type: 'text', text: call.prompt }]
       overrides?.set(prompt, {
         deadline,
+        deadlineIncludesCleanup: call.wait,
         onActivity: activity.running,
         ...call.model === undefined ? {} : { model: call.model },
         ...call.effort === undefined ? {} : { effort: call.effort },
@@ -355,15 +355,14 @@ export function createTool(
 
       activity.running()
       if (!call.wait) {
-        // The activation manager owns the published run from here, including
-        // its completion notice and disposal; this call only keeps the timeout
-        // timer until the run settles, and unbinds the caller's tool signal.
+        // The manager sends the provider's result to the parent after cleanup.
+        // Use that result for history as well.
         void activation.result.then(result => {
           deadline.clear()
           activity.finish(terminalState(result.stopReason))
         }, () => {
           deadline.clear()
-          activity.finish(cancelCause ? terminalState('aborted') : 'error')
+          activity.finish('error')
         })
         return {
           profile: call.profile.id,

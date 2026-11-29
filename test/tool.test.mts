@@ -354,6 +354,24 @@ test('disposes a published activation when caller abort races with publication',
   assert.equal(fake.disposed(), 1)
 })
 
+test('reports cleanup failure when cancellation races with publication', async () => {
+  const gate = deferred<void>()
+  const fake = fakeContext({ startupGate: gate.promise, ignoreStartupAbort: true, disposeError: new Error('private') })
+  const controller = new AbortController()
+  const pending = tool(fake.ctx).execute({ profile: 'codex', prompt: 'review' }, makeExec(controller))
+  controller.abort()
+  gate.resolve()
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.equal(error.name, 'AbortError')
+    assert.match(error.message, /cancelled before it started/u)
+    assert.match(error.message, /activation cleanup failed/u)
+    assert.doesNotMatch(error.message, /private/u)
+    return true
+  })
+  assert.equal(fake.disposed(), 1)
+})
+
 test('disposes a published activation when timeout races with publication', async () => {
   const gate = deferred<void>()
   const fake = fakeContext({ startupGate: gate.promise, ignoreStartupAbort: true, manualResult: true })

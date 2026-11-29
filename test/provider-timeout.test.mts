@@ -144,6 +144,33 @@ for (const [source, options] of [
   })
 }
 
+for (const cause of ['timeout', 'caller cancellation'] as const) {
+  test(`startup rollback keeps the ${cause} and safe cleanup diagnostic`, async t => {
+    const initializing = Promise.withResolvers<void>()
+    const h = await host(t, {
+      onInitialize: initializing.resolve,
+      silentSessionNew: true,
+      waitForExitError: new Error('private fixture diagnostic'),
+    }, { globalMs: 1000 })
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+    const pending = h.ask({ timeoutMs: 40 })
+    await initializing.promise
+    await nextTurn()
+    if (cause === 'timeout') t.mock.timers.tick(40)
+    else h.cancel()
+    await assert.rejects(pending, (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.name, cause === 'timeout' ? 'Error' : 'AbortError')
+      assert.match(error.message, cause === 'timeout' ? /did not start within 40 ms/u : /cancelled before it started/u)
+      assert.match(error.message, /could not verify ACP agent process range exited/u)
+      assert.doesNotMatch(error.message, /private fixture diagnostic/u)
+      return true
+    })
+    assert.deepEqual(h.fake.events, ['eof', 'terminate'])
+    assert.equal(h.fake.recorded.some(call => call.method === 'session/prompt'), false)
+  })
+}
+
 test('a longer tool timeout lets a prompt finish past both configured defaults', async (t) => {
   const h = await host(t, {
     async onPrompt(_params, api) {

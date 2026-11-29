@@ -1,7 +1,13 @@
 /** A run exceeded its configured execution budget. */
 export class AcpTimeoutError extends Error {
-  constructor(profileId: string, timeoutMs: number) {
-    super(`ACP ${profileId} timed out after ${String(timeoutMs)} ms`)
+  constructor(profileId: string, timeoutMs: number)
+  constructor(timeout: AcpTimeoutError, cleanup: string)
+  constructor(profileOrTimeout: string | AcpTimeoutError, detail: number | string) {
+    if (typeof profileOrTimeout === 'string') {
+      super(`ACP ${profileOrTimeout} timed out after ${String(detail)} ms`)
+    } else {
+      super(`${profileOrTimeout.message}\n${detail}`, { cause: profileOrTimeout })
+    }
     this.name = 'AcpTimeoutError'
   }
 }

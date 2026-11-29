@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { safeDiagnostic, startAcpRun } from '../lib/acp.js'
+import { safeDiagnostic, startAcpRun, startupCleanupDiagnostic } from '../lib/acp.js'
 import { AcpTimeoutError } from '../lib/deadline.js'
 import type { AcpRunSpec } from '../lib/acp.js'
 import type { ResolvedSubagentStartRequest, SubagentResult } from '@deepseek-ai/dsh-subagent'
@@ -459,6 +459,68 @@ test('an already disposing run keeps its original cancellation reason when the b
   assert.equal(result.diagnostic, 'ACP run ended with aborted')
   await disposal
   assert.deepEqual(fake.events, ['eof'])
+})
+
+for (const reason of ['configuration', 'timeout', 'cancellation'] as const) {
+  test(`a ${reason} startup failure retains its cause and reports failed rollback`, async () => {
+    const controller = new AbortController()
+    const timeout = new AcpTimeoutError('fixture', 80)
+    const fake = createFakeAcp({
+      configOptions: configOptions(),
+      waitForExitError: new Error('private operating system detail'),
+      onInitialize() {
+        if (reason === 'timeout') controller.abort(timeout)
+        if (reason === 'cancellation') controller.abort()
+      },
+    })
+    const originalMessage = reason === 'configuration' ? /"missing" is not offered/u
+      : reason === 'timeout' ? /timed out after 80 ms/u : /cancelled before it started/u
+    await assert.rejects(startAcpRun(request(controller.signal), spec(fake, { model: 'missing' })), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, originalMessage)
+      assert.match(error.message, /could not verify ACP agent process range exited/u)
+      assert.doesNotMatch(error.message, /private operating system detail/u)
+      const diagnostic = startupCleanupDiagnostic(new Error('host startup failed', { cause: error }))
+      assert.equal(diagnostic, 'ACP startup cleanup failed: could not verify ACP agent process range exited during teardown')
+      assert.ok(error.cause instanceof Error)
+      assert.equal(startupCleanupDiagnostic(error.cause), undefined)
+      assert.match(error.cause.message, originalMessage)
+      assert.doesNotMatch(error.cause.message, /cleanup|teardown/u)
+      if (reason === 'timeout') {
+        assert.ok(error instanceof AcpTimeoutError)
+        assert.equal(error.cause, timeout)
+      } else {
+        assert.equal(error.name, 'AcpError')
+        assert.equal((error as { stage?: string }).stage, reason === 'configuration' ? 'configuration' : 'spawn')
+      }
+      return true
+    })
+    assert.deepEqual(fake.events, ['eof', 'terminate'])
+    assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+  })
+}
+
+test('replaces an unexpected process cleanup exception with a safe caller diagnostic', async () => {
+  const fake = createFakeAcp({ protocolVersion: 2, exitsOnEof: false })
+  await assert.rejects(startAcpRun(request(new AbortController().signal), spec(fake, {
+    spawn(launch) {
+      const child = fake.spawn(launch)
+      return {
+        ...child,
+        terminate() {
+          child.terminate()
+          throw new Error('private process detail')
+        },
+      }
+    },
+  })), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /protocol version 1/u)
+    assert.equal(startupCleanupDiagnostic(error), 'ACP startup cleanup failed: could not verify ACP agent process exit')
+    assert.doesNotMatch(error.message, /private process detail/u)
+    return true
+  })
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
 })
 
 test('does not cancel a session that never received a prompt', async () => {

@@ -37,10 +37,28 @@ export type AcpFailureStage = 'spawn' | 'initialize' | 'session' | 'configuratio
 
 /** A provider-owned ACP failure with a curated message. */
 export class AcpError extends Error {
-  constructor(readonly stage: AcpFailureStage, message: string) {
-    super(message)
+  constructor(readonly stage: AcpFailureStage, message: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'AcpError'
   }
+}
+
+class AcpCleanupError extends AcpError {
+  constructor(message: string) { super('process', message) }
+}
+
+const cleanupDiagnostics = new WeakMap<Error, string>()
+
+/** Read the protocol client's safe rollback diagnostic through Host startup error wrappers. */
+export function startupCleanupDiagnostic(error: unknown): string | undefined {
+  const seen = new Set<Error>()
+  while (error instanceof Error && !seen.has(error)) {
+    const diagnostic = cleanupDiagnostics.get(error)
+    if (diagnostic !== undefined) return diagnostic
+    seen.add(error)
+    error = error.cause
+  }
+  return undefined
 }
 
 /** One ACP error response; only the code is safe to expose. */
@@ -804,11 +822,11 @@ export async function startAcpRun(
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error)
         spec.onDiagnostic?.(`ACP agent process range could not be observed during teardown: ${detail}`)
-        throw new AcpError('process', 'could not verify ACP agent process range exited during teardown')
+        throw new AcpCleanupError('could not verify ACP agent process range exited during teardown')
       }
       if (!finalQuiet) {
         spec.onDiagnostic?.('ACP agent process range did not exit within the teardown grace period')
-        throw new AcpError('process', 'the ACP agent process range did not exit within the teardown grace period')
+        throw new AcpCleanupError('the ACP agent process range did not exit within the teardown grace period')
       }
     } finally {
       connection.close()
@@ -919,15 +937,29 @@ export async function startAcpRun(
     }
   } catch (error) {
     const wasCancelled = cancelled || request.signal.aborted
-    await dispose().catch((cleanupError) => {
-      spec.onDiagnostic?.(`ACP startup cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`)
-    })
-    request.signal.removeEventListener('abort', onAbort)
-    if (timeoutError !== undefined) throw timeoutError
-    if (wasCancelled) throw new AcpError('spawn', 'the ACP run was cancelled before it started')
+    let cleanup: string | undefined
+    try {
+      await dispose()
+    } catch (cleanupError) {
+      const detail = cleanupError instanceof AcpCleanupError ? cleanupError.message : 'could not verify ACP agent process exit'
+      cleanup = `ACP startup cleanup failed: ${detail}`
+      spec.onDiagnostic?.(cleanup)
+    }
+    const primary = classifyStartupFailure(error, wasCancelled)
+    if (cleanup === undefined) throw primary
+    const failure = primary instanceof AcpTimeoutError
+      ? new AcpTimeoutError(primary, cleanup)
+      : new AcpError(primary.stage, `${primary.message}\n${cleanup}`, { cause: primary })
+    cleanupDiagnostics.set(failure, cleanup)
+    throw failure
+  }
+
+  function classifyStartupFailure(error: unknown, wasCancelled: boolean): AcpError | AcpTimeoutError {
+    if (timeoutError !== undefined) return timeoutError
+    if (wasCancelled) return new AcpError('spawn', 'the ACP run was cancelled before it started')
     if (childFailure !== undefined) {
       const spawnError = classifySpawnError(childFailure, spec.command)
-      if (spawnError !== undefined) throw spawnError
+      if (spawnError !== undefined) return spawnError
     }
     if (error instanceof AcpRpcError) {
       const hint = error.code === ACP_AUTH_REQUIRED_CODE
@@ -940,10 +972,10 @@ export async function startAcpRun(
         : startupStage === 'configuration'
           ? 'session configuration'
           : 'session setup'
-      throw new AcpError(startupStage, `the agent rejected ${label} (ACP code ${String(error.code)})${hint}`)
+      return new AcpError(startupStage, `the agent rejected ${label} (ACP code ${String(error.code)})${hint}`)
     }
-    if (error instanceof AcpError) throw error
-    throw new AcpError(startupStage, 'the ACP session could not be established')
+    if (error instanceof AcpError) return error
+    return new AcpError(startupStage, 'the ACP session could not be established')
   }
 
   const result = (async (): Promise<SubagentResult> => {

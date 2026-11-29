@@ -17,6 +17,7 @@ import type { SubagentActivation, SubagentStopReason } from '@deepseek-ai/dsh-su
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import type { AcpRunOverrides } from './provider.js'
+import { startupCleanupDiagnostic } from './acp.js'
 import { singleLineTitle, startActivity, type PublishActivity, type TerminalState } from './activity.js'
 import { createAcpDeadline } from './deadline.js'
 
@@ -279,6 +280,15 @@ export function createTool(
         if (reason !== 'aborted') return reason
         return cancelCause === 'timeout' ? 'timeout' : 'cancelled'
       }
+      const rejectCancelledStartup = (cleanup?: string): never => {
+        const detail = cleanup ? `\n${cleanup}` : ''
+        if (cancelCause === 'timeout') {
+          activity.finish('timeout')
+          throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms${detail}`)
+        }
+        activity.finish('cancelled')
+        throw abortError(`ACP ${call.profile.id} was cancelled before it started${detail}`)
+      }
       const startupController = new AbortController()
       const stopActivation = (target: SubagentActivation): void => {
         void target.dispose().catch(() => {
@@ -322,14 +332,7 @@ export function createTool(
       } catch (error) {
         exec.signal.removeEventListener('abort', onCallerStartupAbort)
         deadline.clear()
-        if (cancelCause === 'timeout') {
-          activity.finish('timeout')
-          throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
-        }
-        if (cancelCause === 'caller' || exec.signal.aborted) {
-          activity.finish('cancelled')
-          throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
-        }
+        if (startupController.signal.aborted) rejectCancelledStartup(startupCleanupDiagnostic(error))
         activity.finish('error')
         throw new Error(`ACP ${call.profile.id} could not start: ${error instanceof Error ? error.message : String(error)}`)
       } finally {
@@ -340,17 +343,10 @@ export function createTool(
 
       // Handle a timeout or caller abort that raced with publication after the
       // activation manager detached `startupController.signal`.
-      if (cancelCause === 'timeout') {
+      if (startupController.signal.aborted) {
         deadline.clear()
-        await activation.dispose().catch(() => {})
-        activity.finish('timeout')
-        throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
-      }
-      if (cancelCause === 'caller' || exec.signal.aborted) {
-        deadline.clear()
-        await activation.dispose().catch(() => {})
-        activity.finish('cancelled')
-        throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
+        const cleanup = await activation.dispose().then(() => undefined, () => 'ACP activation cleanup failed.')
+        rejectCancelledStartup(cleanup)
       }
 
       activity.running()

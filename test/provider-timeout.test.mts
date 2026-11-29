@@ -355,6 +355,7 @@ for (const wait of [true, false]) {
         assert.equal(message.source.stopReason, 'error')
         checkDetail(message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'))
       }
+      assert.deepEqual((await h.history()).map(row => row.state), ['error'])
       assert.deepEqual(h.fake.events, ['eof', 'terminate'])
       assert.equal(h.fake.recorded.some(call => call.method === 'session/cancel'), false)
     })

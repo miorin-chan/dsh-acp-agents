@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { normalizeConfig } from '../lib/config.js'
 import { canDelegate, createTool, delegationDepth } from '../lib/tool.js'
+import { createRunOverrides } from '../lib/provider.js'
+import type { ActivityRow } from '../src/lib/activity.ts'
 
 interface RecordedCall {
   readonly provider?: unknown
@@ -469,6 +471,77 @@ test('declares concurrency safety and uses configured toolName in argument error
   )
   await custom.execute({ profile: 'codex', prompt: 'hi', model: 'm1', effort: 'high' }, makeExec())
   assert.equal(calls[0]?.agentOptions, undefined)
+})
+
+test('uses a single-line task title, keeps the prompt private, and rejects invalid titles before startup', async () => {
+  const { ctx, calls } = fakeContext()
+  const current = tool(ctx)
+  for (const title of ['', '\u001b[0m', '\u202e', '💡'.repeat(81), 42]) {
+    await assert.rejects(current.execute({ profile: 'codex', prompt: 'private', title }, makeExec()), /title/u)
+  }
+  assert.equal(calls.length, 0)
+  await current.execute({ profile: 'codex', prompt: 'private', title: ' 核对\u2028分帧 ' }, makeExec())
+  await current.execute({ profile: 'codex', prompt: 'private', title: '💡'.repeat(80) }, makeExec())
+  assert.deepEqual(calls.map(call => call.label), ['核对 分帧', '💡'.repeat(80)])
+})
+
+function observedTool(ctx: unknown) {
+  const rows: ActivityRow[] = []
+  const overrides = createRunOverrides()
+  const tool = createTool(ctx as never, config(), overrides, (sessionId: string, row: ActivityRow) => {
+    assert.equal(sessionId, 'parent')
+    rows.push(row)
+  }) as unknown as Tool
+  const controller = new AbortController()
+  const exec = { signal: controller.signal, agent: { session: { id: 'parent', header: {} } }, callId: 'call' }
+  return { rows, overrides, controller, ask: (args: Record<string, unknown>) =>
+    tool.execute({ profile: 'codex', prompt: 'private', title: '任务', ...args }, exec) }
+}
+
+test('tracks one background call from negotiation through its final result', async () => {
+  const fake = fakeContext({ manualResult: true })
+  const { rows, overrides, controller, ask } = observedTool(fake.ctx)
+  const pending = ask({ model: 'requested' })
+  const request = fake.calls[0] as RecordedCall & { prompt: unknown[] }
+  const notify = overrides.take(request.prompt).onActivity
+  notify({ model: 'negotiated', currentTool: 'Read file', toolCalls: 1 })
+  assert.equal((await pending).state, 'started')
+  controller.abort()
+  assert.deepEqual(rows.map(r => [r.id, r.state, r.model]), [
+    ['call', 'starting', undefined], ['call', 'running', 'negotiated'],
+  ])
+  assert.equal(rows[1].currentTool, 'Read file')
+  fake.resolveResult()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rows.at(-1)?.state, 'completed')
+  assert.equal(rows.at(-1)?.title, '任务')
+  assert.equal(rows.at(-1)?.currentTool, undefined)
+  assert.equal(rows.at(-1)?.toolCalls, 1)
+  assert.ok(rows.at(-1)!.endedAt! >= rows[0].startedAt)
+  notify({ model: 'late', currentTool: 'Late update', toolCalls: 2 })
+  assert.equal(rows.length, 3)
+})
+
+test('the activity row records the actual startup, run and cleanup outcome', async () => {
+  for (const stopReason of ['refusal', 'max-tokens', 'aborted', 'error']) {
+    const fake = fakeContext({ result: { stopReason } })
+    const { ask, rows } = observedTool(fake.ctx)
+    await assert.rejects(ask({ wait: true }), /did not complete/u)
+    assert.equal(rows.at(-1)?.state, stopReason === 'aborted' ? 'cancelled' : stopReason)
+  }
+  const cleanup = observedTool(fakeContext({ disposeError: new Error('cleanup') }).ctx)
+  await assert.rejects(cleanup.ask({ wait: true }), /cleanup/u)
+  assert.equal(cleanup.rows.at(-1)?.state, 'error')
+  const abortedCleanup = observedTool(fakeContext({ result: { stopReason: 'aborted' }, disposeError: new Error('cleanup') }).ctx)
+  await assert.rejects(abortedCleanup.ask({ wait: true }), /did not complete \(error\)/u)
+  assert.equal(abortedCleanup.rows.at(-1)?.state, 'error')
+  const failed = observedTool(fakeContext({ startError: new Error('handshake') }).ctx)
+  await assert.rejects(failed.ask({ model: 'unconfirmed' }), /handshake/u)
+  assert.deepEqual(failed.rows.map(r => r.state), ['starting', 'error'])
+  assert.equal(failed.rows.at(-1)?.model, undefined)
+  const timeout = observedTool(fakeContext({ manualResult: true }).ctx)
+  await assert.rejects(timeout.ask({ wait: true, timeoutMs: 20 }), /timed out/u)
+  assert.equal(timeout.rows.at(-1)?.state, 'timeout')
 })
 
 test('renders the start notice instead of an empty answer', () => {

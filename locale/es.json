@@ -2,5 +2,21 @@
   "meta": {
     "title": "Perfiles de agentes ACP",
     "description": "Delega una tarea a un agente ACP externo con perfil, modelo y nivel de razonamiento. Al desactivar el plugin se eliminan la herramienta y los proveedores."
+  },
+  "activity": {
+    "heading": "Tareas ACP",
+    "activeCount": "En curso: {count}",
+    "more": "Tareas anteriores ({count})",
+    "tools": "Llamadas a herramientas: {count}",
+    "elapsed": "Tiempo transcurrido: {time}",
+    "usingTool": "Usando {tool}",
+    "starting": "Iniciando",
+    "running": "En curso",
+    "completed": "Completada",
+    "cancelled": "Cancelada",
+    "timeout": "Tiempo agotado",
+    "error": "Fallida",
+    "refusal": "Rechazada",
+    "max-tokens": "Límite de tokens alcanzado"
   }
 }

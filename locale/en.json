@@ -3,5 +3,21 @@
     "title": "ACP agent profiles",
     "description": "Delegates one task to an external ACP agent, choosing a profile, model, and reasoning effort. Disabling the plugin removes the tool and its providers.",
     "detail": "docs/DETAIL.md"
+  },
+  "activity": {
+    "heading": "ACP tasks",
+    "activeCount": "Active: {count}",
+    "more": "Earlier tasks ({count})",
+    "tools": "Tool calls: {count}",
+    "elapsed": "Elapsed time: {time}",
+    "usingTool": "Using {tool}",
+    "starting": "Starting",
+    "running": "Running",
+    "completed": "Completed",
+    "cancelled": "Cancelled",
+    "timeout": "Timed out",
+    "error": "Failed",
+    "refusal": "Declined",
+    "max-tokens": "Token limit reached"
   }
 }

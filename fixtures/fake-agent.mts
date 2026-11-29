@@ -23,6 +23,7 @@ export interface FakeAgentOptions {
   readonly protocolVersion?: number
   readonly authMethods?: readonly { id: string, name: string }[]
   readonly configOptions?: readonly unknown[]
+  readonly models?: { readonly currentModelId: string }
   readonly sessionId?: string
   /** Exit when stdin closes, like a cooperative agent. Defaults to true. */
   readonly exitsOnEof?: boolean
@@ -258,6 +259,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 result: {
                   sessionId,
                   configOptions: pendingOptions,
+                  models: options.models,
                 },
               })
               options.afterConfigResponse?.(api)

@@ -2,5 +2,21 @@
   "meta": {
     "title": "Profils d'agents ACP",
     "description": "Délègue une tâche à un agent ACP externe avec un profil, un modèle et un niveau de raisonnement. La désactivation supprime l'outil et les fournisseurs."
+  },
+  "activity": {
+    "heading": "Tâches ACP",
+    "activeCount": "En cours : {count}",
+    "more": "Tâches précédentes ({count})",
+    "tools": "Appels d’outils : {count}",
+    "elapsed": "Durée : {time}",
+    "usingTool": "Utilise {tool}",
+    "starting": "Démarrage",
+    "running": "En cours",
+    "completed": "Terminée",
+    "cancelled": "Annulée",
+    "timeout": "Délai dépassé",
+    "error": "Échec",
+    "refusal": "Refusée",
+    "max-tokens": "Limite de tokens atteinte"
   }
 }

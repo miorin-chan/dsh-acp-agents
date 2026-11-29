@@ -9,6 +9,7 @@ function fakeContext(spawn?: (spec: unknown) => unknown) {
   const warnings: string[] = []
   const activationRequests: Record<string, unknown>[] = []
   const ctx = {
+    inject() {}, // These tests exercise delegation with the optional Web services absent.
     logger: { warn: (message: string) => { warnings.push(message) } },
     subagents: {
       registerProvider(provider: { name: string, capabilities: Record<string, boolean>, start: (req: unknown) => Promise<{ id: string, result: Promise<unknown>, dispose: () => Promise<void> }> }) {

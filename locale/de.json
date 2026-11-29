@@ -2,5 +2,21 @@
   "meta": {
     "title": "ACP-Agent-Profile",
     "description": "Delegiert eine Aufgabe an einen externen ACP-Agenten mit Profil, Modell und Denkstufe. Beim Deaktivieren werden Tool und Provider entfernt."
+  },
+  "activity": {
+    "heading": "ACP-Aufgaben",
+    "activeCount": "Aktiv: {count}",
+    "more": "Frühere Aufgaben ({count})",
+    "tools": "Tool-Aufrufe: {count}",
+    "elapsed": "Dauer: {time}",
+    "usingTool": "Verwendet {tool}",
+    "starting": "Startet",
+    "running": "Läuft",
+    "completed": "Abgeschlossen",
+    "cancelled": "Abgebrochen",
+    "timeout": "Zeitüberschreitung",
+    "error": "Fehlgeschlagen",
+    "refusal": "Abgelehnt",
+    "max-tokens": "Token-Limit erreicht"
   }
 }

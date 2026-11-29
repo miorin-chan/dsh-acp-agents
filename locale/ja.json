@@ -2,5 +2,21 @@
   "meta": {
     "title": "ACP エージェントプロファイル",
     "description": "外部 ACP エージェントに 1 つのタスクを委任し、プロファイル・モデル・推論レベルを選択します。プラグインを無効にするとツールとプロバイダーが削除されます。"
+  },
+  "activity": {
+    "heading": "ACP タスク",
+    "activeCount": "実行中 {count} 件",
+    "more": "以前のタスク（{count} 件）",
+    "tools": "ツール呼び出し {count} 回",
+    "elapsed": "経過時間 {time}",
+    "usingTool": "{tool} を使用中",
+    "starting": "起動中",
+    "running": "実行中",
+    "completed": "完了",
+    "cancelled": "キャンセル済み",
+    "timeout": "タイムアウト",
+    "error": "失敗",
+    "refusal": "拒否",
+    "max-tokens": "トークン上限に到達"
   }
 }

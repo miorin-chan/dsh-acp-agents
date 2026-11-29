@@ -17,12 +17,14 @@ import type { SubagentActivation, SubagentStopReason } from '@deepseek-ai/dsh-su
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import type { AcpRunOverrides } from './provider.js'
+import { singleLineTitle, startActivity, type PublishActivity, type TerminalState } from './activity.js'
 import { createAcpDeadline } from './deadline.js'
 
 const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
 
 interface AskAcpCall {
   readonly profile: ProfileConfig
+  readonly title: string
   readonly prompt: string
   readonly model?: string
   readonly effort?: string
@@ -66,6 +68,11 @@ function parseCall(args: unknown, config: AcpAgentsConfig): AskAcpCall {
     throw new Error(`unknown profile "${args.profile}"; available profiles: ${available}`)
   }
   if (typeof args.prompt !== 'string' || args.prompt.trim() === '') throw new Error('prompt is required')
+  const suppliedTitle = optionalText(args.title, 'title')
+  const title = suppliedTitle === undefined ? undefined : singleLineTitle(suppliedTitle)
+  if (title !== undefined && (title === '' || Array.from(title).length > 80)) {
+    throw new Error('title must contain 1 to 80 characters')
+  }
   const model = optionalText(args.model, 'model')
   const effort = optionalText(args.effort, 'effort')
   const cwd = optionalText(args.cwd, 'cwd')
@@ -78,6 +85,7 @@ function parseCall(args: unknown, config: AcpAgentsConfig): AskAcpCall {
   }
   return {
     profile,
+    title: title ?? `ACP ${profile.label}`,
     prompt: args.prompt,
     ...model === undefined ? {} : { model },
     ...effort === undefined ? {} : { effort },
@@ -149,12 +157,14 @@ export function createTool(
   ctx: Context,
   config: AcpAgentsConfig,
   overrides?: AcpRunOverrides,
+  publish?: PublishActivity,
 ): ToolDefinition {
   const profileIds = config.profiles.map((profile) => profile.id)
   const definition = {
     name: config.toolName,
     description: [
       'Delegate one self-contained task to an external ACP agent (Claude Code, Codex, OpenCode, Gemini, and others).',
+      'Give the task a short title in the user’s language so they can identify it in the subagent menu.',
       'The child has its own tools, model, and context; it does not see this conversation.',
       'By default the call returns as soon as the child starts, and its answer arrives later as a completion notice;',
       'pass `wait: true` to hold this call open and get the final answer inline.',
@@ -170,6 +180,12 @@ export function createTool(
           type: 'string',
           enum: profileIds,
           description: 'Configured ACP profile to run.',
+        },
+        title: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 80,
+          description: 'Short task title in the user’s language for the subagent list, e.g. “Check Unicode framing”.',
         },
         prompt: {
           type: 'string',
@@ -257,6 +273,13 @@ export function createTool(
       // phases so background runs keep their budget and never leak timers.
       let cancelCause: 'timeout' | 'caller' | undefined
       let activation: SubagentActivation | undefined
+      const activity = startActivity({ id: exec.callId, title: call.title, profile: call.profile.id },
+        row => publish?.(parent.session.id, row))
+      const terminalState = (reason: SubagentStopReason): TerminalState => {
+        if (reason !== 'completed' && reason !== 'aborted') return reason
+        if (cancelCause === 'timeout') return 'timeout'
+        return cancelCause === 'caller' || reason === 'aborted' ? 'cancelled' : 'completed'
+      }
       const startupController = new AbortController()
       const stopActivation = (target: SubagentActivation): void => {
         void target.dispose().catch(() => {
@@ -281,6 +304,7 @@ export function createTool(
       const prompt: ContentBlock[] = [{ type: 'text', text: call.prompt }]
       overrides?.set(prompt, {
         deadline,
+        onActivity: activity.running,
         ...call.model === undefined ? {} : { model: call.model },
         ...call.effort === undefined ? {} : { effort: call.effort },
       })
@@ -288,7 +312,7 @@ export function createTool(
       try {
         activation = await ctx.subagents.startActivation({
           provider: `acp:${call.profile.id}`,
-          label: `ACP ${call.profile.label}`,
+          label: call.title,
           prompt,
           parent,
           signal: startupController.signal,
@@ -299,11 +323,14 @@ export function createTool(
         exec.signal.removeEventListener('abort', onCallerStartupAbort)
         deadline.clear()
         if (cancelCause === 'timeout') {
+          activity.finish('timeout')
           throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
         }
         if (cancelCause === 'caller' || exec.signal.aborted) {
+          activity.finish('cancelled')
           throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
         }
+        activity.finish('error')
         throw new Error(`ACP ${call.profile.id} could not start: ${error instanceof Error ? error.message : String(error)}`)
       } finally {
         overrides?.delete(prompt)
@@ -316,19 +343,28 @@ export function createTool(
       if (cancelCause === 'timeout') {
         deadline.clear()
         await activation.dispose().catch(() => {})
+        activity.finish('timeout')
         throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
       }
       if (cancelCause === 'caller' || exec.signal.aborted) {
         deadline.clear()
         await activation.dispose().catch(() => {})
+        activity.finish('cancelled')
         throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
       }
 
+      activity.running()
       if (!call.wait) {
         // The activation manager owns the published run from here, including
         // its completion notice and disposal; this call only keeps the timeout
         // timer until the run settles, and unbinds the caller's tool signal.
-        void activation.result.then(deadline.clear, deadline.clear)
+        void activation.result.then(result => {
+          deadline.clear()
+          activity.finish(terminalState(result.stopReason))
+        }, () => {
+          deadline.clear()
+          activity.finish(cancelCause ? terminalState('aborted') : 'error')
+        })
         return {
           profile: call.profile.id,
           state: 'started',
@@ -348,10 +384,12 @@ export function createTool(
 
       const checkWaitCancellation = (detail = '', output = ''): void => {
         if (cancelCause === 'timeout') {
+          activity.finish('timeout')
           const limit = detail === '' ? ` after ${String(call.timeoutMs)} ms` : ''
           throw new Error(`ACP ${call.profile.id} did not complete (timed out)${limit}.${detail}${output}`)
         }
         if (cancelCause === 'caller' || exec.signal.aborted) {
+          activity.finish('cancelled')
           throw abortError(`ACP ${call.profile.id} was cancelled.${detail}${output}`)
         }
       }
@@ -365,6 +403,7 @@ export function createTool(
           }))
         } catch (error) {
           checkWaitCancellation(cleanupDetail)
+          activity.finish('error')
           if (cleanupDetail) throw new Error(`ACP ${call.profile.id} result failed.${cleanupDetail}`, { cause: error })
           throw error
         }
@@ -374,6 +413,7 @@ export function createTool(
         if (result.stopReason === 'completed' || result.stopReason === 'aborted') {
           checkWaitCancellation(detail, output)
         }
+        activity.finish(cleanupDetail ? 'error' : terminalState(result.stopReason))
         if (result.stopReason !== 'completed' || cleanupDetail) {
           const reason = cleanupDetail ? 'error' : result.stopReason
           throw new Error(`ACP ${call.profile.id} did not complete (${reason}).${detail}${output}`)

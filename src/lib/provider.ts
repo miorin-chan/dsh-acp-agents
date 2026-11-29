@@ -5,7 +5,7 @@
  * external ACP child does not implement DSH host-Agent LLM routes or
  * `maxTokens`, the provider advertises `agentOptions: false` so external
  * callers are never accepted-then-ignored. A private prompt-keyed WeakMap
- * passes the tool's deadline and any `model` or `effort` selection to the provider.
+ * passes the tool's deadline, activity observer, and any `model` or `effort` selection to the provider.
  *
  * @module @miorin/dsh-acp-agents/provider
  */
@@ -14,12 +14,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
-import { AcpError, safeDiagnostic, startAcpRun } from './acp.js'
+import { AcpError, safeDiagnostic, startAcpRun, type AcpActivity } from './acp.js'
 import { createAcpDeadline, type AcpDeadline } from './deadline.js'
 
 /** The tool's running deadline and any per-invocation model or effort selection. */
 export interface AcpRunOverride {
   readonly deadline: AcpDeadline
+  readonly onActivity?: (activity: AcpActivity) => void
   readonly model?: string
   readonly effort?: string
 }
@@ -92,6 +93,7 @@ export function createProvider(
       const deadline = override?.deadline ?? createAcpDeadline(profile.id, profile.timeoutMs ?? config.timeoutMs)
       const signal = AbortSignal.any([request.signal, deadline.signal])
       const starting = startAcpRun({ ...request, signal }, {
+        onActivity: override?.onActivity,
         command: profile.command,
         args: profile.args,
         env: profile.env,

@@ -19,6 +19,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Readable, Writable } from 'node:stream'
+import { singleLineTitle } from './activity.js'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {
@@ -60,6 +61,13 @@ export interface AcpConfigOption {
   readonly options?: readonly unknown[]
 }
 
+/** Display metadata from this prompt's current ACP session. */
+export interface AcpActivity {
+  readonly model?: string
+  readonly currentTool?: string
+  readonly toolCalls: number
+}
+
 /** Everything the provider needs to drive one child agent. */
 export interface AcpRunSpec {
   readonly command: string
@@ -79,6 +87,13 @@ export interface AcpRunSpec {
   readonly disposeGraceMs: number
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly onDiagnostic?: (message: string) => void
+  /** Receives a full snapshot after negotiation and whenever the displayed activity changes. */
+  readonly onActivity?: (activity: AcpActivity) => void
+}
+
+interface ToolActivity {
+  title?: string
+  finished: boolean
 }
 
 interface AcpUsage {
@@ -182,6 +197,12 @@ function escalationWaitMs(disposeGraceMs: number): number {
 
 function textOf(value: unknown): string | undefined {
   return isRecord(value) && value.type === 'text' && typeof value.text === 'string' ? value.text : undefined
+}
+
+/** Keep the peer's display title on one line, including at the UTF-16 length limit. */
+function activityTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  return singleLineTitle(value).slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() || undefined
 }
 
 function readOptions(value: unknown): AcpConfigOption[] | undefined {
@@ -564,7 +585,11 @@ export async function startAcpRun(
   let authMethodNames: readonly string[] = []
   let currentMessageId: string | undefined
   let toolCallSinceMessage = false
-  const seenToolCallIds = new Set<string>()
+  const toolsById = new Map<string, ToolActivity>()
+  const toolOrder: ToolActivity[] = []
+  let sessionModel: string | undefined
+  let model: string | undefined
+  let lastActivity: AcpActivity | undefined
   let currentMessage: BoundedText = { text: '', dropped: 0 }
   let lastNonEmptyMessage: BoundedText = { text: '', dropped: 0 }
   let usage: AcpUsage | undefined
@@ -591,6 +616,7 @@ export async function startAcpRun(
       const update = params.update
       if (update.sessionUpdate === 'config_option_update') {
         options = readOptions(update.configOptions) ?? options
+        if (!cancelled && connection.hasPendingRequest('session/prompt')) reportModel()
         return
       }
       if (cancelled || !connection.hasPendingRequest('session/prompt')) return
@@ -630,14 +656,29 @@ export async function startAcpRun(
         case 'tool_call':
         case 'tool_call_update': {
           const id = update.toolCallId
-          if (typeof id === 'string' && id !== '') {
-            if (seenToolCallIds.has(id)) return
-            seenToolCallIds.add(id)
-          } else if (update.sessionUpdate === 'tool_call_update') {
-            return
+          const identified = typeof id === 'string' && id !== ''
+          if (!identified && update.sessionUpdate === 'tool_call_update') return
+          let tool = identified ? toolsById.get(id) : undefined
+          if (tool === undefined) {
+            toolCallSinceMessage = true
+            toolCalls += 1
+            // An anonymous start counts but cannot be matched to a later status.
+            if (identified) {
+              tool = { finished: false }
+              toolsById.set(id, tool)
+              if (spec.onActivity) toolOrder.push(tool)
+            }
           }
-          toolCallSinceMessage = true
-          toolCalls += 1
+          if (spec.onActivity && tool && !tool.finished) {
+            if (update.status === 'completed' || update.status === 'failed') {
+              tool.finished = true
+              delete tool.title
+              while (toolOrder.at(-1)?.finished) toolOrder.pop()
+            } else {
+              tool.title = activityTitle(update.title) ?? tool.title
+            }
+          }
+          reportActivity()
           return
         }
         default:
@@ -809,6 +850,9 @@ export async function startAcpRun(
         }
         sessionId = session.sessionId
         options = readOptions(session.configOptions) ?? []
+        if (isRecord(session.models) && typeof session.models.currentModelId === 'string') {
+          sessionModel = session.models.currentModelId
+        }
       }),
       cancelController.signal,
       'session',
@@ -892,6 +936,7 @@ export async function startAcpRun(
   }
 
   const result = (async (): Promise<SubagentResult> => {
+    reportModel()
     if (cancelled || cancelController.signal.aborted) return settle('aborted')
     promptSent = true
     promptResponse = connection.request('session/prompt', {
@@ -940,6 +985,34 @@ export async function startAcpRun(
     return settle(stopReason(rawReason))
   })()
 
+  function reportModel(): void {
+    if (!spec.onActivity) return
+    const option = findOption(options, spec.modelConfigId, 'model', ['model'])
+    // A negotiated option supersedes the legacy model reported by session/new.
+    if (option !== undefined) sessionModel = undefined
+    const value = option?.currentValue ?? sessionModel
+    model = typeof value === 'string' && value.trim() !== '' ? value : undefined
+    reportActivity()
+  }
+
+  function reportActivity(): void {
+    if (!spec.onActivity) return
+    const currentTool = toolOrder.at(-1)?.title
+    if (lastActivity?.toolCalls === toolCalls && lastActivity.model === model && lastActivity.currentTool === currentTool) {
+      return
+    }
+    lastActivity = Object.freeze({
+      toolCalls,
+      ...model === undefined ? {} : { model },
+      ...currentTool === undefined ? {} : { currentTool },
+    })
+    try {
+      void Promise.resolve(spec.onActivity(lastActivity)).catch(() => {})
+    } catch {
+      // An observer must not interrupt the prompt or its teardown.
+    }
+  }
+
   function permissionNote(): string {
     const parts: string[] = []
     if (permissionsDenied > 0) parts.push(`${String(permissionsDenied)} permission request(s) denied`)
@@ -951,6 +1024,8 @@ export async function startAcpRun(
 
   function settle(reason: SubagentStopReason, detail?: string): SubagentResult {
     settled = true
+    toolOrder.length = 0
+    reportActivity()
     const finalMessage = currentMessage.text !== '' ? currentMessage : lastNonEmptyMessage
     const output: ContentBlock[] = finalMessage.text === ''
       ? []

@@ -9,6 +9,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { openActivityStore } from '../lib/activity-store.js'
 import { normalizeConfig } from '../lib/config.js'
 import { createProvider, createRunOverrides } from '../lib/provider.js'
 import { canDelegate, createTool } from '../lib/tool.js'
@@ -35,7 +36,8 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
     return
   }
-  ctx.tools.register(createTool(ctx, config, overrides), {
+  const store = openActivityStore(ctx)
+  ctx.tools.register(createTool(ctx, config, overrides, store.publish), {
     when: ({ agent }) => canDelegate(agent, config.maxDepth),
   })
 }

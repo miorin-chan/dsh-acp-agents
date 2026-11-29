@@ -2,5 +2,21 @@
   "meta": {
     "title": "Perfis de agentes ACP",
     "description": "Delega uma tarefa a um agente ACP externo com perfil, modelo e nível de raciocínio. Desativar o plugin remove a ferramenta e os provedores."
+  },
+  "activity": {
+    "heading": "Tarefas ACP",
+    "activeCount": "Em andamento: {count}",
+    "more": "Tarefas anteriores ({count})",
+    "tools": "Chamadas de ferramentas: {count}",
+    "elapsed": "Tempo decorrido: {time}",
+    "usingTool": "Usando {tool}",
+    "starting": "Iniciando",
+    "running": "Em andamento",
+    "completed": "Concluída",
+    "cancelled": "Cancelada",
+    "timeout": "Tempo esgotado",
+    "error": "Falhou",
+    "refusal": "Recusada",
+    "max-tokens": "Limite de tokens atingido"
   }
 }

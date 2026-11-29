@@ -7,7 +7,7 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
 
 `npm run check` 通过（`DSH_INSTALL_DIR` 指向已安装 DSH `0.2.2-rc.5`）：
 
-- `node --test` 共 72 个测试，使用进程内 ACP 夹具。
+- `node --test` 共 90 个测试，覆盖进程内 ACP 夹具和 DSH 子代理运行时。
 - 模型与 effort 的回归用例覆盖同 id 的 `sessionOptions`、后续设置重置已选值、
   选项消失及配置回执缺失；失败时检查 prompt 未发送。
   另验证配置响应前后紧邻的 `config_option_update` 按到达顺序替换当前会话的配置，其他会话的更新不参与选择。
@@ -20,18 +20,37 @@ DSH 桌面版 `0.2.2-rc.5`；OpenCode 2.3.2。
   并发安全声明 `isConcurrencySafe`、启动期 `wait: false`/`wait: true` 响应调用方取消并抛 `AbortError`、
   发布后 `wait: false` 脱离调用方信号独立运行且保留全程 `timeoutMs`、
   发布后 `wait: true` 通过 `activation.dispose()` 响应取消与超时、启动与发布竞态回滚、以及定时器和监听器清理。
+- 通过本版本 DSH 的 `SubagentRuntime` 注册并直接调用 provider。
+  握手停在 `initialize` 或 `session/new`、以及 prompt 已产出部分文本时，均受 profile 或插件默认的 40 ms 预算约束。
+  用虚拟时钟检查成功和启动失败后的定时器清理。
+- 同一测试通过 `ask_acp` 延长与缩短预算。
+  一个 500 ms 的调用在宿主准入和 prompt 各耗时不足 500 ms 时仍按总时限取消。
+  另一个后台调用经父会话 `steer` 收到 `subagent-settled` 消息，含 `aborted`、
+  65 ms 超时诊断、部分文本和 `17 tokens used`。
+  手动取消仍报告普通取消。
 - ACP 客户端用例覆盖：模型/effort/额外 `sessionOptions` 选择、空配置选项时的清晰报错、
   协议版本不符、已 abort 的 startup 不悬挂、异步 `stdin` `EPIPE` 错误、
   同步/异步 `spawn` `ENOENT`/`EACCES`（含 stdout 先关闭竞态）不被掩盖、字符串 JSON-RPC 请求 ID、
   取消中的权限请求一律回 `cancelled`、正常 `reject`/`allow` 策略选择、登录提示仅在适用阶段且认证错误（`-32000`）时出现、
   流式输出有界截断、`sessionId` 过滤、`messageId` 切换保留最后一条非空消息、`max_turn_requests` 诊断、
   `clientInfo.version` 与 `package.json` 同步、以及 4096 字节 UTF-8 诊断截断契约。
+- 立即调用 `dispose()` 时，已收到和取消后才送达的权限请求都得到 `cancelled`。
+  虚拟时钟验证不响应的子进程在原 40 ms 宽限内先收到 EOF，再被强制终止。
+  EOF 后送达的权限帧不会触发写入。
 - 收尾阶梯用例覆盖：协作退出只记录 `eof`、忽略 stdin 升级 `terminate`、
   直接子进程 EOF 退出但托管进程范围仍有残留后代时升级 `terminate`、`disposeGraceMs` 后留出 SIGKILL 收割窗口、
   `waitForExit` 返回 `false` 或抛错时拒绝 `dispose()`、以及直接调用 `run.dispose()` 确定地取消并结算为 `aborted`。
 - `tsc` 类型检查通过；`scripts/build.mjs --check` 确认 `index.js` 与 `lib/` 与源码一致；
   `sync-types --check` 确认类型依赖钉在 DSH `0.2.2-rc.5` / Cordis `4.1.0`；
   `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `npm pack --dry-run --json` 通过。
+
+## 系统管道上的取消与超时
+
+本轮另用构建后的 provider 直连一个本地 Node.js 测试进程，走操作系统 stdin/stdout 管道。
+子进程先发送 `partial`，在收到 `session/cancel` 后等 15 ms，再发权限请求。
+只有收到 `cancelled` 应答并读到 EOF 才以 0 退出。
+使用 250 ms 运行预算和 500 ms 退出宽限时，结果为 `aborted`，诊断为 `ACP pipe timed out after 250 ms`，
+保留 `partial`，子进程退出码为 0，强制终止次数为 0。
 
 ## 真实 OpenCode（新收尾阶梯）
 

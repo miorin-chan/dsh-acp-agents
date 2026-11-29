@@ -30,6 +30,7 @@ import type {
 } from '@deepseek-ai/dsh-subagent'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { PermissionPolicy } from './config.js'
+import { AcpTimeoutError } from './deadline.js'
 
 /** Where an ACP run failed; safe to expose in a diagnostic. */
 export type AcpFailureStage = 'spawn' | 'initialize' | 'session' | 'configuration' | 'prompt' | 'process'
@@ -73,7 +74,7 @@ export interface AcpRunSpec {
   readonly modelConfigId?: string
   readonly effortConfigId?: string
   readonly maxOutputChars: number
-  /** How long a cooperative child gets to exit on stdin EOF before escalation. */
+  /** Budget for a live turn's cancel reply and cooperative exit on stdin EOF. */
   readonly disposeEofGraceMs: number
   /** Bound for the terminal escalation and the managed-range exit wait. */
   readonly disposeGraceMs: number
@@ -99,6 +100,7 @@ interface RequestOutcome {
 
 const ACP_AUTH_REQUIRED_CODE = -32000
 const MAX_TIMER_DELAY_MS = 2_147_483_647
+const MAX_CANCEL_REPLY_MS = 1_000
 const MIN_SIGKILL_REAP_MS = 100
 const MAX_SIGKILL_REAP_MS = 2_000
 const MAX_DIAGNOSTIC_BYTES = 4_096
@@ -328,7 +330,7 @@ class AcpConnection {
     private readonly stdin: Writable,
     stdout: Readable,
     private readonly onNotification: (method: string, params: unknown) => void,
-    private readonly onRequest: (method: string, params: unknown) => Promise<RequestOutcome>,
+    private readonly onRequest: (method: string, params: unknown) => RequestOutcome,
   ) {
     // Always observe async stdin/stdout errors (for example EPIPE on a dead or
     // failed child) so they fail pending RPCs instead of crashing the host process.
@@ -354,7 +356,7 @@ class AcpConnection {
   // Apply response state before reading the next line, even when a notification
   // shares the same stdout chunk and will run before an awaiting caller resumes.
   request(method: string, params: unknown, onResult?: (result: unknown) => void): Promise<unknown> {
-    if (this.closed) return Promise.reject(new AcpError('process', 'the ACP connection is closed'))
+    if (this.closed || !this.stdin.writable) return Promise.reject(new AcpError('process', 'the ACP connection is closed'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, {
@@ -378,7 +380,7 @@ class AcpConnection {
   }
 
   notify(method: string, params: unknown): void {
-    if (this.closed) return
+    if (this.closed || !this.stdin.writable) return
     try {
       this.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
     } catch {
@@ -400,7 +402,6 @@ class AcpConnection {
   }
 
   private respond(id: JsonRpcId, outcome: RequestOutcome): void {
-    if (!isJsonRpcId(id) || this.closed) return
     const message = outcome.error === undefined
       ? { jsonrpc: '2.0', id, result: outcome.result ?? {} }
       : { jsonrpc: '2.0', id, error: outcome.error }
@@ -435,11 +436,17 @@ class AcpConnection {
         return
       }
       if (!isJsonRpcId(message.id)) return
-      const requestId = message.id
-      void this.onRequest(message.method, message.params).then(
-        (outcome) => { this.respond(requestId, outcome) },
-        () => { this.respond(requestId, { error: { code: -32603, message: 'client request handler failed' } }) },
-      )
+      const { id, method, params } = message
+      // Select the outcome when writing the queued reply: cancellation may
+      // have started since the permission request arrived.
+      queueMicrotask(() => {
+        if (this.closed || !this.stdin.writable) return
+        try {
+          this.respond(id, this.onRequest(method, params))
+        } catch {
+          this.respond(id, { error: { code: -32603, message: 'client request handler failed' } })
+        }
+      })
       return
     }
 
@@ -477,7 +484,10 @@ export async function startAcpRun(
   request: ResolvedSubagentStartRequest,
   spec: AcpRunSpec,
 ): Promise<SubagentRun> {
-  if (request.signal.aborted) throw new AcpError('spawn', 'the ACP run was cancelled before it started')
+  if (request.signal.aborted) {
+    if (request.signal.reason instanceof AcpTimeoutError) throw request.signal.reason
+    throw new AcpError('spawn', 'the ACP run was cancelled before it started')
+  }
 
   const promptText = request.prompt.map((block) => {
     const text = textOf(block)
@@ -522,9 +532,11 @@ export async function startAcpRun(
   let toolCalls = 0
   let permissionsDenied = 0
   let cancelled = false
+  let timeoutError: AcpTimeoutError | undefined
   let disposed = false
   let settled = false
   let promptSent = false
+  let promptResponse: Promise<unknown>
   let cancelSent = false
   let escalated = false
   let childFailure: unknown
@@ -584,7 +596,7 @@ export async function startAcpRun(
           return
       }
     },
-    async (method, params) => {
+    (method, params) => {
       if (method !== 'session/request_permission') {
         return { error: { code: -32601, message: `unsupported client method: ${method}` } }
       }
@@ -642,10 +654,11 @@ export async function startAcpRun(
   }
 
   /** Settle local cancellation once and notify the child if a prompt is live. */
-  const requestCancel = (): void => {
+  const requestCancel = (reason?: unknown): void => {
     if (cancelled) return
     cancelled = true
-    if (sessionId !== undefined && promptSent && !settled && !cancelSent) {
+    if (reason instanceof AcpTimeoutError) timeoutError = reason
+    if (sessionId !== undefined && promptSent && !settled) {
       cancelSent = true
       connection.notify('session/cancel', { sessionId })
     }
@@ -654,20 +667,28 @@ export async function startAcpRun(
 
   /**
    * The teardown ladder, following the stdin-EOF-first shape the subprocess
-   * seam documents: settle local cancellation, cancel any live turn, close
-   * stdin so a cooperative agent can flush and exit, verify the whole managed
-   * process range is quiet within the EOF grace, escalate if anything remains,
+   * seam documents: cancel any live turn, allow its final permission replies,
+   * close stdin so a cooperative agent can flush and exit, verify the whole
+   * managed process range is quiet within the grace, escalate if anything remains,
    * and wait through `disposeGraceMs` plus a SIGKILL reaping window. Failing
    * to observe quiescence rejects `dispose()` instead of claiming false quiet.
    */
   const dispose = (): Promise<void> => (disposal ??= (async () => {
     disposed = true
     request.signal.removeEventListener('abort', onAbort)
+    const eofDeadline = Date.now() + spec.disposeEofGraceMs
     requestCancel()
-    connection.closeInput()
     try {
-      const eofDeadline = Date.now() + spec.disposeEofGraceMs
-      const directExited = await waitWithin(processExit, spec.disposeEofGraceMs)
+      if (cancelSent) {
+        // Flush replies already queued, even at the minimum 1 ms budget. A
+        // reentrant abort during the prompt write also sees promptResponse assigned here.
+        await Promise.resolve()
+        const replyDeadline = eofDeadline - Math.ceil(spec.disposeEofGraceMs / 2)
+        const replyGraceMs = Math.min(MAX_CANCEL_REPLY_MS, replyDeadline - Date.now())
+        if (replyGraceMs > 0) await waitWithin(promptResponse, replyGraceMs)
+      }
+      connection.closeInput()
+      const directExited = await waitWithin(processExit, Math.max(0, eofDeadline - Date.now()))
       let rangeQuiet = false
       if (directExited) {
         const remaining = Math.max(1, eofDeadline - Date.now())
@@ -702,7 +723,8 @@ export async function startAcpRun(
 
   const onAbort = (): void => {
     if (disposed) return
-    requestCancel()
+    requestCancel(request.signal.reason)
+    if (timeoutError !== undefined) void dispose().catch(() => { /* teardown reports its own diagnostics */ })
   }
   if (request.signal.aborted) onAbort()
   else request.signal.addEventListener('abort', onAbort, { once: true })
@@ -797,6 +819,7 @@ export async function startAcpRun(
       spec.onDiagnostic?.(`ACP startup cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`)
     })
     request.signal.removeEventListener('abort', onAbort)
+    if (timeoutError !== undefined) throw timeoutError
     if (wasCancelled) throw new AcpError('spawn', 'the ACP run was cancelled before it started')
     if (childFailure !== undefined) {
       const spawnError = classifySpawnError(childFailure, spec.command)
@@ -822,12 +845,9 @@ export async function startAcpRun(
   const result = (async (): Promise<SubagentResult> => {
     if (cancelled || cancelController.signal.aborted) return settle('aborted')
     promptSent = true
-    const pending = connection.request('session/prompt', {
+    promptResponse = connection.request('session/prompt', {
       sessionId,
       prompt: [{ type: 'text', text: promptText }],
-    })
-    void pending.catch(() => {
-      // The race below reports the failure, or an abort already ended the run.
     })
     let releaseAbort: (() => void) | undefined
     const aborted = new Promise<'aborted'>((resolve) => {
@@ -841,7 +861,7 @@ export async function startAcpRun(
     let outcome: { kind: 'response', value: unknown } | { kind: 'failure', error: unknown } | { kind: 'aborted' }
     try {
       outcome = await Promise.race([
-        pending.then(
+        promptResponse.then(
           (value) => ({ kind: 'response' as const, value }),
           (error: unknown) => ({ kind: 'failure' as const, error }),
         ),
@@ -886,9 +906,10 @@ export async function startAcpRun(
     const output: ContentBlock[] = finalMessage.text === ''
       ? []
       : [{ type: 'text', text: formatBounded(finalMessage) }]
+    const summary = reason === 'aborted' && timeoutError !== undefined ? timeoutError.message : `ACP run ended with ${reason}`
     const diagnostic = reason === 'completed'
       ? undefined
-      : safeDiagnostic(detail ?? `ACP run ended with ${reason}${permissionNote()}`)
+      : safeDiagnostic(detail ?? `${summary}${permissionNote()}`)
     return {
       output,
       ...diagnostic === undefined ? {} : { diagnostic },

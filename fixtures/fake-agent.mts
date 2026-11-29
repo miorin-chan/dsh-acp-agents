@@ -67,6 +67,8 @@ export interface FakeAgentApi {
   update(update: Message, sessionId?: string): void
   /** Send `session/request_permission` and await the client's outcome. */
   requestPermission(params: Message, id?: JsonRpcId): Promise<unknown>
+  /** Close ACP stdout while the process can still wait for stdin EOF. */
+  closeOutput(): void
   /** Resolve when the client sends `session/cancel` for this session. */
   readonly cancelled: Promise<void>
 }
@@ -202,6 +204,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
         write({ id, method: 'session/request_permission', params })
         return response.promise
       },
+      closeOutput() { fromChild.end() },
       cancelled: cancel.promise,
     }
 

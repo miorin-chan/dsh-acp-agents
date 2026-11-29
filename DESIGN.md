@@ -38,9 +38,11 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 | 同时选择模型与 effort | 两项优先于 profile 的同名 `sessionOptions`；发送 prompt 前以 agent 最新配置核对，任何一项失效都报告失败 |
 | 工具调用前后都有助手文本，且没有 `messageId` | 父会话收到工具调用后的最后一条非空助手文本，先前的进度文字不占其长度额度 |
 | 请求不存在的模型 | 返回该 agent 实际提供的值列表，不静默使用默认模型 |
-| 子 agent 要求权限 | 按 `reject`/`allow` 固定策略回答；取消时回 `cancelled`，不悬挂 |
+| 子 agent 要求权限 | 按 `reject`/`allow` 固定策略回答。取消时，在宽限内给在途请求回 `cancelled`，再关闭 stdin |
 | 后台委派 | 立即返回 `started` 与子 agent 名字，答案随后以完成通知到达，不阻塞当前轮 |
 | 同步委派 | `wait: true` 时工具保持打开并返回最终文本，不发完成通知 |
+| 直接调用已注册的 provider | 握手和 prompt 共用同一份 `timeoutMs` 预算，优先取 profile 值，缺省时取插件默认值 |
+| 后台 prompt 超时 | 父会话收到 `aborted` 通知，含超时原因、实际时限和已产生的文本 |
 | 递归上限 | 深度达 `maxDepth` 的调用方看不到该工具，直接调用也被拒绝 |
 | 取消长任务 | 先发 `session/cancel`，关闭 stdin 等子进程自行退出，超过 EOF 宽限再逐级终止；结果为 `aborted`，不留进程 |
 | 子进程忽略 stdin 关闭 | EOF 宽限后升级终止，`waitForExit` 等到进程范围静默 |

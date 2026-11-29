@@ -134,7 +134,7 @@ Plugin-wide fields:
 | `maxDepth` | `1` | Deepest delegation depth allowed to call the tool; `0` removes it. |
 | `timeoutMs` | 15 minutes | Default cancellation budget. |
 | `maxOutputChars` | 100000 | Cap on the final text returned to the parent. |
-| `disposeEofGraceMs` | 6000 | How long a child may take to exit after stdin closes. |
+| `disposeEofGraceMs` | 6000 | Grace before forced termination. On cancellation, this includes time to answer in-flight permission requests before closing stdin. |
 | `disposeGraceMs` | 3000 | Bound for the terminal escalation and the managed-range wait. |
 
 ## Use
@@ -153,6 +153,13 @@ ask_acp({
 
 The result is `started` plus the child's name, and the child's answer arrives later as a completion notice.
 Add `wait: true` to hold the call open and get the final text inline instead.
+
+`timeoutMs` covers startup and the prompt.
+The tool starts the clock when called, including time spent waiting for DSH to start the provider.
+Direct `acp:<profile>` calls start the clock when the provider is invoked.
+Both use the profile timeout or the plugin default.
+A tool call can override it in either direction.
+If a background prompt times out, the parent notice includes the effective time limit and any partial text.
 
 `model` and `effort` take precedence over matching ids in `sessionOptions`.
 The plugin follows the agent's configuration updates as it applies each selection.

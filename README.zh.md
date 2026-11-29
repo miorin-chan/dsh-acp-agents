@@ -128,7 +128,7 @@ profiles:
 | `maxDepth` | `1` | 允许调用该工具的最深委派层级；`0` 表示不注册该工具。 |
 | `timeoutMs` | 15 分钟 | 默认取消预算。 |
 | `maxOutputChars` | 100000 | 返回给父会话的最终文本上限。 |
-| `disposeEofGraceMs` | 6000 | 关闭 stdin 后等待子进程自行退出的宽限。 |
+| `disposeEofGraceMs` | 6000 | 强制终止前的退出宽限。取消时，在这段时间内先应答在途权限请求，再关闭 stdin 等待退出。 |
 | `disposeGraceMs` | 3000 | 逐级终止与等待进程范围静默的上限。 |
 
 ## 使用
@@ -147,6 +147,11 @@ ask_acp({
 
 结果是 `started` 与子 agent 的名字，答案稍后以完成通知到达。
 需要同一次调用拿到最终文本时加 `wait: true`。
+
+`timeoutMs` 覆盖启动和 prompt 执行。工具从调用时开始计时，包括等待 DSH 启动 provider 的时间。
+直接调用 `acp:<profile>` 时，从进入 provider 开始计时。
+两种入口都优先使用 profile 配置，缺省时采用插件默认值。
+单次工具调用可以缩短或延长预算。后台 prompt 超时后，父会话的通知会列出实际时限，并附上已收到的文本。
 
 `model` 与 `effort` 优先于 `sessionOptions` 中相同 id 的设置。
 插件依次应用选择，同时接收 agent 的配置更新。

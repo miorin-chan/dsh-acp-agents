@@ -17,6 +17,7 @@ import type { SubagentActivation, SubagentStopReason } from '@deepseek-ai/dsh-su
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import type { AcpRunOverrides } from './provider.js'
+import { createAcpDeadline } from './deadline.js'
 
 const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
 
@@ -263,36 +264,26 @@ export function createTool(
         })
       }
 
-      let timeoutTimer: NodeJS.Timeout | undefined = setTimeout(() => {
-        timeoutTimer = undefined
-        cancelCause ??= 'timeout'
-        if (activation !== undefined) {
-          stopActivation(activation)
-        } else {
-          startupController.abort(new Error(`ACP ${call.profile.id} timed out after ${String(call.timeoutMs)} ms`))
-        }
-      }, call.timeoutMs)
-
-      const clearTimer = (): void => {
-        if (timeoutTimer !== undefined) {
-          clearTimeout(timeoutTimer)
-          timeoutTimer = undefined
-        }
-      }
+      const deadline = createAcpDeadline(call.profile.id, call.timeoutMs, reason => {
+        if (cancelCause !== undefined) return
+        cancelCause = 'timeout'
+        if (activation !== undefined) stopActivation(activation)
+        else startupController.abort(reason)
+      })
 
       const onCallerStartupAbort = (): void => {
         cancelCause ??= 'caller'
+        deadline.clear()
         startupController.abort(exec.signal.reason)
       }
       exec.signal.addEventListener('abort', onCallerStartupAbort, { once: true })
 
       const prompt: ContentBlock[] = [{ type: 'text', text: call.prompt }]
-      if (overrides !== undefined && (call.model !== undefined || call.effort !== undefined)) {
-        overrides.set(prompt, {
-          ...call.model === undefined ? {} : { model: call.model },
-          ...call.effort === undefined ? {} : { effort: call.effort },
-        })
-      }
+      overrides?.set(prompt, {
+        deadline,
+        ...call.model === undefined ? {} : { model: call.model },
+        ...call.effort === undefined ? {} : { effort: call.effort },
+      })
 
       try {
         activation = await ctx.subagents.startActivation({
@@ -306,7 +297,7 @@ export function createTool(
         })
       } catch (error) {
         exec.signal.removeEventListener('abort', onCallerStartupAbort)
-        clearTimer()
+        deadline.clear()
         if (cancelCause === 'timeout') {
           throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
         }
@@ -323,12 +314,12 @@ export function createTool(
       // Handle a timeout or caller abort that raced with publication after the
       // activation manager detached `startupController.signal`.
       if (cancelCause === 'timeout') {
-        clearTimer()
+        deadline.clear()
         await activation.dispose().catch(() => {})
         throw new Error(`ACP ${call.profile.id} did not start within ${String(call.timeoutMs)} ms`)
       }
       if (cancelCause === 'caller' || exec.signal.aborted) {
-        clearTimer()
+        deadline.clear()
         await activation.dispose().catch(() => {})
         throw abortError(`ACP ${call.profile.id} was cancelled before it started`)
       }
@@ -337,7 +328,7 @@ export function createTool(
         // The activation manager owns the published run from here, including
         // its completion notice and disposal; this call only keeps the timeout
         // timer until the run settles, and unbinds the caller's tool signal.
-        void activation.result.then(clearTimer, clearTimer)
+        void activation.result.then(deadline.clear, deadline.clear)
         return {
           profile: call.profile.id,
           state: 'started',
@@ -350,6 +341,7 @@ export function createTool(
       const published = activation
       const onCallerRunAbort = (): void => {
         cancelCause ??= 'caller'
+        deadline.clear()
         stopActivation(published)
       }
       exec.signal.addEventListener('abort', onCallerRunAbort, { once: true })
@@ -391,7 +383,7 @@ export function createTool(
           ...effort === undefined ? {} : { effort },
         }
       } finally {
-        clearTimer()
+        deadline.clear()
         exec.signal.removeEventListener('abort', onCallerRunAbort)
         await published.dispose().catch(() => {
           // The run already settled; disposal problems are reported by the

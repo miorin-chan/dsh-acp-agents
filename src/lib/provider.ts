@@ -4,8 +4,8 @@
  * Each profile registers its own provider under `acp:<id>`. Because an
  * external ACP child does not implement DSH host-Agent LLM routes or
  * `maxTokens`, the provider advertises `agentOptions: false` so external
- * callers are never accepted-then-ignored. Per-call ACP `model` and `effort`
- * overrides from the bundle's own tool ride a private prompt-keyed WeakMap.
+ * callers are never accepted-then-ignored. A private prompt-keyed WeakMap
+ * passes the tool's deadline and any `model` or `effort` selection to the provider.
  *
  * @module @miorin/dsh-acp-agents/provider
  */
@@ -15,9 +15,11 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import { startAcpRun } from './acp.js'
+import { createAcpDeadline, type AcpDeadline } from './deadline.js'
 
-/** Per-invocation ACP model and effort overrides passed from this bundle's tool. */
+/** The tool's running deadline and any per-invocation model or effort selection. */
 export interface AcpRunOverride {
+  readonly deadline: AcpDeadline
   readonly model?: string
   readonly effort?: string
 }
@@ -74,7 +76,9 @@ export function createProvider(
       const override = overrides?.take(request.prompt)
       const model = override?.model ?? profile.model
       const effort = override?.effort ?? profile.effort
-      return startAcpRun(request, {
+      const deadline = override?.deadline ?? createAcpDeadline(profile.id, profile.timeoutMs ?? config.timeoutMs)
+      const signal = AbortSignal.any([request.signal, deadline.signal])
+      const starting = startAcpRun({ ...request, signal }, {
         command: profile.command,
         args: profile.args,
         env: profile.env,
@@ -89,6 +93,15 @@ export function createProvider(
         disposeGraceMs: config.disposeGraceMs,
         spawn: (spec) => ctx.subprocess.spawn(spec),
         onDiagnostic: (message) => { ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`) },
+      })
+      if (override !== undefined) return starting
+      // A direct caller has no tool activation to release its deadline.
+      return starting.then(run => {
+        void run.result.then(deadline.clear, deadline.clear)
+        return run
+      }, (error: unknown) => {
+        deadline.clear()
+        throw error
       })
     },
   }

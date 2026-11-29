@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { safeDiagnostic, startAcpRun } from '../lib/acp.js'
+import { AcpTimeoutError } from '../lib/deadline.js'
 import type { AcpRunSpec } from '../lib/acp.js'
 import type { ResolvedSubagentStartRequest, SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
@@ -284,7 +286,8 @@ test('turns a cancelled prompt into an aborted result', async () => {
   }
 })
 
-test('closes stdin first and lets a cooperative child exit without escalation', async () => {
+test('closes stdin first and lets a cooperative child exit without escalation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const fake = createFakeAcp({})
   const run = await startAcpRun(request(new AbortController().signal), spec(fake))
   await run.result
@@ -333,6 +336,62 @@ test('stops waiting for a handshake that never answers', async () => {
   )
   controller.abort()
   await assert.rejects(() => pending, /cancelled before it started/u)
+})
+
+test('preserves the timeout cause before spawn and while waiting for initialize', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fake = createFakeAcp({ silentInitialize: true })
+  const timeout = new AcpTimeoutError('fake', 123)
+  await assert.rejects(startAcpRun(request(AbortSignal.abort(timeout)), spec(fake)), error => error === timeout)
+  assert.equal(fake.spawnSpecs.length, 0)
+
+  const controller = new AbortController()
+  const starting = startAcpRun(request(controller.signal), spec(fake))
+  controller.abort(timeout)
+  await assert.rejects(starting, error => error === timeout)
+  assert.deepEqual(fake.events, ['eof'])
+  assert.deepEqual(fake.recorded.map(call => call.method), ['initialize'])
+})
+
+test('timeout preserves partial output and diagnostics and disposes the child automatically', async () => {
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } })
+      api.update({ sessionUpdate: 'tool_call', toolCallId: 'tool' })
+      await api.cancelled
+      return 'cancelled'
+    },
+  })
+  const controller = new AbortController()
+  const run = await startAcpRun(request(controller.signal), spec(fake))
+  controller.abort(new AcpTimeoutError('fake', 123))
+  const result = await run.result
+  assert.equal(result.stopReason, 'aborted')
+  assert.equal(textOf(result), 'partial')
+  assert.equal(result.diagnostic, 'ACP fake timed out after 123 ms; 1 tool call(s) observed')
+  await nextTurn()
+  assert.deepEqual(fake.events, ['eof'])
+  await run.dispose()
+  assert.equal(fake.recorded.filter(call => call.method === 'session/cancel').length, 1)
+  assert.deepEqual(fake.events, ['eof'])
+})
+
+test('an already disposing run keeps its original cancellation reason when the budget expires', async () => {
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      await api.cancelled
+      return 'cancelled'
+    },
+  })
+  const controller = new AbortController()
+  const run = await startAcpRun(request(controller.signal), spec(fake))
+  const disposal = run.dispose()
+  controller.abort(new AcpTimeoutError('fake', 123))
+  const result = await run.result
+  assert.equal(result.stopReason, 'aborted')
+  assert.equal(result.diagnostic, 'ACP run ended with aborted')
+  await disposal
+  assert.deepEqual(fake.events, ['eof'])
 })
 
 test('does not cancel a session that never received a prompt', async () => {
@@ -404,6 +463,59 @@ test('rejects dispose when waitForExit throws an observation error', async () =>
     /could not verify ACP agent process range exited/u,
   )
   assert.deepEqual(fake.events, ['eof', 'terminate'])
+})
+
+test('bounds the wait for a cancelled prompt and reserves time for EOF within the teardown budget', { timeout: 2_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let sendLatePermission!: () => Promise<unknown>
+  let writes!: () => number
+  const fake = createFakeAcp({
+    exitsOnEof: false,
+    onPrompt(_params, api) {
+      sendLatePermission = () => api.requestPermission({ sessionId: 'sess-test', options: [] })
+      return new Promise(() => {})
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
+    disposeEofGraceMs: 40,
+    spawn(spec) {
+      const child = fake.spawn(spec)
+      const write = t.mock.method(child.stdin!, 'write')
+      writes = () => write.mock.callCount()
+      return child
+    },
+  }))
+  const disposal = run.dispose()
+  assert.equal((await run.result).stopReason, 'aborted')
+  await nextTurn()
+  assert.deepEqual(fake.events, [])
+  t.mock.timers.tick(20)
+  await nextTurn()
+  assert.deepEqual(fake.events, ['eof'])
+  const writesAtEof = writes()
+  void sendLatePermission()
+  t.mock.timers.tick(19)
+  await nextTurn()
+  assert.equal(writes(), writesAtEof, 'a permission reply attempted to write after EOF')
+  assert.deepEqual(fake.events, ['eof'])
+  t.mock.timers.tick(1)
+  await disposal
+  assert.deepEqual(fake.events, ['eof', 'terminate'])
+})
+
+test('ends stdin when a cancelling agent closes ACP stdout without replying to the prompt', { timeout: 2_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      await api.cancelled
+      api.closeOutput()
+      return new Promise(() => {})
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  await run.dispose()
+  assert.equal((await run.result).stopReason, 'aborted')
+  assert.deepEqual(fake.events, ['eof'])
 })
 
 test('direct dispose deterministically cancels and settles result as aborted', async () => {
@@ -517,7 +629,7 @@ test('responds to string JSON-RPC request IDs and selects reject_once under reje
   }
 })
 
-test('prefers allow_once under allow policy and answers cancelled when cancelling', async () => {
+test('prefers allow_once under allow policy', async () => {
   let allowedOutcome: unknown
   const allowFake = createFakeAcp({
     onPrompt: async (_params, api) => {
@@ -540,31 +652,53 @@ test('prefers allow_once under allow policy and answers cancelled when cancellin
   } finally {
     await allowRun.dispose()
   }
-
-  let cancelledOutcome: unknown
-  const cancelFake = createFakeAcp({
-    onPrompt: async (_params, api) => {
-      await api.cancelled
-      cancelledOutcome = await api.requestPermission({
-        sessionId: 'sess-test',
-        toolCall: { toolCallId: 'call-late', title: 'Late request during cancel' },
-        options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }],
-      }, 'perm-during-cancel')
-      return 'cancelled'
-    },
-  })
-  const controller = new AbortController()
-  const cancelRun = await startAcpRun(request(controller.signal), spec(cancelFake, { permission: 'allow' }))
-  try {
-    controller.abort()
-    const result = await cancelRun.result
-    await new Promise((resolve) => setTimeout(resolve, 15))
-    assert.equal(result.stopReason, 'aborted')
-    assert.deepEqual(cancelledOutcome, { outcome: { outcome: 'cancelled' } })
-  } finally {
-    await cancelRun.dispose()
-  }
 })
+
+for (const [delivery, disposeEofGraceMs] of [
+  ['already received', 1], ['already received', 500], ['delayed until after dispose starts', 500],
+] as const) {
+  test(`delivers a cancelled permission reply for a request ${delivery} with ${disposeEofGraceMs} ms grace`, async () => {
+    let sendPermission!: () => void
+    let outcome: unknown
+    let eventsAtPromptReply: string[] | undefined
+    const fake = createFakeAcp({
+      async onPrompt(_params, api) {
+        const reply = new Promise<unknown>(resolve => {
+          sendPermission = () => resolve(api.requestPermission({
+            sessionId: 'sess-test',
+            toolCall: { toolCallId: 'call-late', title: 'Late request during cancel' },
+            options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }],
+          }, 'perm-during-cancel'))
+        })
+        if (delivery !== 'already received') {
+          await api.cancelled
+          await nextTurn()
+          sendPermission()
+        }
+        outcome = await reply
+        await nextTurn()
+        eventsAtPromptReply = [...fake.events]
+        return 'cancelled'
+      },
+    })
+    const controller = new AbortController()
+    const run = await startAcpRun(request(controller.signal), spec(fake, { permission: 'allow', disposeEofGraceMs }))
+    if (delivery === 'already received') {
+      // The pipe dispatches the request now. Cancel before its reply microtask.
+      sendPermission()
+    } else {
+      controller.abort()
+      assert.equal((await run.result).stopReason, 'aborted')
+    }
+    const disposal = run.dispose()
+    assert.equal((await run.result).stopReason, 'aborted')
+    await disposal
+    assert.deepEqual(outcome, { outcome: { outcome: 'cancelled' } })
+    if (disposeEofGraceMs > 1) assert.deepEqual(eventsAtPromptReply, [])
+    assert.deepEqual(fake.events, ['eof'])
+    assert.equal(fake.recorded.filter(call => call.method === 'session/cancel').length, 1)
+  })
+}
 
 test('shows sign-in hint only for auth-required (-32000) errors in applicable stages', async () => {
   const authMethods = [{ id: 'oauth', name: 'OAuth Login' }]

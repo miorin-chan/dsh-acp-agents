@@ -42,13 +42,12 @@ Check whether new behavior belongs in its own bundle.
 ## Structure
 
 - Use TypeScript for plugin source unless otherwise specified.
-  This bundle is Host-only; there is no Client half.
-  Put the plugin entry in `src/host/index.ts` and private modules in `src/lib/`.
+  Put the Host entry in `src/host/`, the Web progress view in `src/client/`, and private modules in `src/lib/`.
   `npm run build:tools` compiles `scripts/*.mts` to adjacent `.mjs` files for the build and version checks.
-  The build generates `index.js` and `lib/*.js` from the TypeScript entries.
+  The build generates `index.js`, `client.js`, and `lib/*.js` from the TypeScript entries.
   Git ignores the generated files.
   Include the runtime files in the npm package.
-- Keep Plugin Manager metadata in `locale/*.json`.
+- Keep Plugin Manager metadata and progress labels in `locale/*.json`.
 - Node.js 22.18 or newer runs the `.test.mts` files directly.
   The host test uses a fake `ctx` to check registration and cleanup; the ACP tests use an in-process fake agent instead
   of a real child process.

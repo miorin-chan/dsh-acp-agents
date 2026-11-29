@@ -36,7 +36,8 @@
     "docs/DETAIL.md",
     "docs/DETAIL.zh.md",
     "CHANGELOG.md",
-    "docs/VERIFICATION.md"
+    "docs/VERIFICATION.md",
+    "docs/assets/acp-activity-*.png"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.2.2-rc.6"

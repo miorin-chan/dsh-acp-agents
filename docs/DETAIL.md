@@ -4,7 +4,8 @@ Pick a configured profile, and optionally a model or reasoning level when that a
 By default the call returns as soon as the child starts, and the answer arrives later as a completion notice.
 Pass `wait: true` to get the final text in the same call.
 
-The child runs once. It has its own tools and context; this plugin does not show its tool calls or meter its cost.
+Use `title` to name the task. Open the subagent menu for its model, elapsed time, current tool, and outcome.
+The child runs once and uses its own tools and context.
 Permission requests are answered by the profile's fixed `reject` or `allow` policy, not by a sandbox.
 
 Requires DSH 0.2.2-rc.5 and a signed-in vendor CLI.

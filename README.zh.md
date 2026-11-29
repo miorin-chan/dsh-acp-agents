@@ -138,6 +138,7 @@ profiles:
 ```text
 ask_acp({
   profile: "codex",
+  title: "检查模块的并发行为",
   model: "gpt-5.4",
   effort: "high",
   prompt: "Review this module for race conditions.",
@@ -147,6 +148,12 @@ ask_acp({
 
 结果是 `started` 与子 agent 的名字，答案稍后以完成通知到达。
 需要同一次调用拿到最终文本时加 `wait: true`。
+
+`title` 可用用户的语言简述任务，最多 80 个字符。
+子代理菜单在分配的名字旁显示标题，省略时沿用 `ACP <profile 标签>`。
+运行期间，展开输入框上方的进度行，或打开子代理菜单，可看到 agent 报告的模型、当前工具、调用次数和耗时。
+任务结束后耗时固定，可回看本会话最近 32 条终态，包括取消、超时和失败。
+嵌套会话或首次启动失败时，从输入框上方的「ACP 任务」展开历史。
 
 `timeoutMs` 覆盖启动和 prompt 执行。工具从调用时开始计时，包括等待 DSH 启动 provider 的时间。
 直接调用 `acp:<profile>` 时，从进入 provider 开始计时。
@@ -165,7 +172,8 @@ ask_acp({
 ## 限制
 
 - **一次性。** 子 agent 不能续接；每次调用都会启动新的进程与会话。
-- **只拿最终文本。** 工具调用、计划、思考和 usage 留在子 agent 自己的会话里；父会话只收到最终 assistant 文本。
+- **最终答复。** 父会话收到子 agent 的最终文本。
+  进度区可见工具标题和次数，工具参数、输出、计划和思考保留在子 agent 内。
 - **没有人工审批。** `permission: reject` 只回答子 agent 发来的 `session/request_permission` 请求，
   可能让需要向客户端申请权限的任务失败；`permission: allow` 会批准所有收到的请求。
   两者都不是沙箱，`permission: reject` 也不会约束 `mode: auto` 或 Codex `mode: agent` 等在自身策略内放行的自治模式。

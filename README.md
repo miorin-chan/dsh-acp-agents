@@ -144,6 +144,7 @@ The parent model calls one tool. By default it returns as soon as the child star
 ```text
 ask_acp({
   profile: "codex",
+  title: "Review module concurrency",
   model: "gpt-5.4",
   effort: "high",
   prompt: "Review this module for race conditions.",
@@ -153,6 +154,15 @@ ask_acp({
 
 The result is `started` plus the child's name, and the child's answer arrives later as a completion notice.
 Add `wait: true` to hold the call open and get the final text inline instead.
+
+Give `title` a short description in the user's language (up to 80 characters).
+The subagent menu shows it next to the assigned name.
+Omitting it keeps the `ACP <profile label>` title.
+During a run, expand the line above the composer or open the subagent menu to see the model reported
+by the agent, current tool, tool count, and elapsed time.
+The clock stops when the task settles.
+You can revisit the latest 32 outcomes for this session, including cancellations, timeouts, and failures.
+In a nested session or after a first launch fails, open ACP tasks above the composer to see the history.
 
 `timeoutMs` covers startup and the prompt.
 The tool starts the clock when called, including time spent waiting for DSH to start the provider.
@@ -175,8 +185,9 @@ If an option disappears or changes, startup reports which selection failed.
 ## Limits
 
 - **One-shot.** The child cannot be continued; every call starts a fresh agent process and session.
-- **Final text only.** Tool calls, plans, reasoning, and usage stay in the child's own session.
-  The parent receives the final assistant text.
+- **Final answer.** The parent receives the child's final assistant text.
+  The progress view shows tool titles and counts.
+  Tool arguments, results, plans, and reasoning stay with the external agent.
 - **No human approval.** `permission: reject` only answers incoming `session/request_permission` requests
   and can block tasks that ask the client for approval; `permission: allow` grants every incoming request.
   Neither is a sandbox, and `permission: reject` does not constrain autonomous session modes (such as `mode: auto`

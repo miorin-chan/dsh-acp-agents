@@ -1,5 +1,34 @@
 # 实现与验证
 
+## 2026-11-29 委派进度与 Unicode 分帧
+
+当前桌面 profile 重新启用本地链接的插件后，Client Inspect 在子代理菜单页脚和输入框上方均返回活动的 `acp-activity` 条目。
+通过本会话的 `ask_acp` 后台委派「核对 Unicode 分隔符」，选择 `codex`、`gpt-6.2-astra` 和 `low`。
+Astra 调用一次工具，最终返回 `0x22, 0x41, 0x2028, 0x42, 0x2029, 0x43, 0x22`。
+Host 的终态记录含该标题、模型、`completed`、一次工具调用，起止时间相差 22.919 秒。
+
+另在一次性 DSH Web profile 中由脚本驱动父模型发出 `ask_acp`，子代理使用默认 Codex ACP 适配器连接真实 `gpt-6.2-astra`。
+任务「核验 Unicode 换行」在原生子代理菜单中保留 `agent-1` 名称。
+菜单的「ACP 任务」同时显示模型、进行中的 `node frame-check.mjs` 和 1 次工具调用，计时从 `0:06` 变为 `0:07`。
+20.511 秒后，同一条目变为「已完成」，刷新再打开菜单仍显示 `0:20`。
+父会话收到子代理的完成通知 `LF_FRAMES=1; LITERAL_SEPARATORS=2`。
+
+| 运行中 | 已完成 |
+| --- | --- |
+| ![Astra 正在执行 Unicode 检查](assets/acp-activity-running.png) | ![同一任务完成后的耗时和工具次数](assets/acp-activity-completed.png) |
+
+分帧测试通过进程管道夹具控制实际字节边界。
+包含原始 U+2028、U+2029、U+0085、中文和 emoji 的 JSON 逐字节写入，断言最终文本逐字符一致。
+另将使用 JSON 转义 `\u2028` 和 `\u2029` 的两个帧合并在同一块，分别使用 CRLF 和 LF 结尾，断言顺序和内容。
+坏的尾帧会保留之前的有效文本。单独的 CR 不构成消息边界。
+
+`npm test` 与 `npm run check` 各通过 139 项测试。
+类型包与 DSH `0.2.2-rc.5`、Cordis `4.1.0` 一致。脚手架检查涵盖 manifest、补丁、图标与八种语言。
+`npm pack --dry-run --json` 列出 32 项，包含 Host、Web 入口、活动存储模块和两张截图。
+另用真实 Cordis 作用域、Connection、Storage Domain 和 JSON 后端延迟打开存储，
+通过 `ask_acp` 调用和进程内 ACP 夹具完成短任务。
+重开 Host 后，所有者能读取已完成记录，在途状态已清除；访客读取返回 403。
+
 ## 2026-11-29 委派回归
 
 本轮使用 DSH `0.2.2-rc.5` 的 `SubagentRuntime` 和进程内 ACP 夹具。

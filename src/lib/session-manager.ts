@@ -650,6 +650,7 @@ export class AcpSessionManager {
         if (staged.promoted && staged.sink.record !== undefined && this.runtimes.get(staged.sink.record.id) === process) {
           staged.sink.record.configOptions = cloneConfigOptions(process.configOptions)
           this.bump(staged.sink.record, { touchTime: false, immediate: true, catalog: false })
+          void this.persist(staged.sink.record.id)
           return
         }
         throw new AcpError('session', 'the pre-loaded ACP client disconnected while applying configuration')
@@ -727,7 +728,9 @@ export class AcpSessionManager {
         this.runtimes.set(record.id, process)
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
-        record.configOptions = cloneConfigOptions(process.configOptions)
+        if (process.configOptions.length > 0) {
+          record.configOptions = cloneConfigOptions(process.configOptions)
+        }
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
         void this.persist(record.id)
@@ -876,7 +879,9 @@ export class AcpSessionManager {
           disposeEofGraceMs: this.config.disposeEofGraceMs,
           disposeGraceMs: this.config.disposeGraceMs,
           spawn: this.spawn,
-          ...resumeSessionId === undefined ? {} : { resumeSessionId },
+          ...resumeSessionId === undefined
+            ? {}
+            : { resumeSessionId, restoreConfigOptions: cloneConfigOptions(record.configOptions) },
           ...profile.model === undefined ? {} : { model: profile.model },
           ...profile.effort === undefined ? {} : { effort: profile.effort },
           ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
@@ -904,7 +909,9 @@ export class AcpSessionManager {
         this.runtimes.set(id, process)
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
-        record.configOptions = cloneConfigOptions(process.configOptions)
+        if (process.configOptions.length > 0 || resumeSessionId === undefined) {
+          record.configOptions = cloneConfigOptions(process.configOptions)
+        }
         if (announceFresh) {
           record.entries.push({
             id: newId(),
@@ -1425,8 +1432,11 @@ export class AcpSessionManager {
       }
       case 'config_option_update': {
         const options = parseConfigOptions(update.configOptions)
-        if (options.length > 0) record.configOptions = cloneConfigOptions(options)
-        this.bump(record, { touchTime: false, immediate: true, catalog: false })
+        if (options.length > 0) {
+          record.configOptions = cloneConfigOptions(options)
+          this.bump(record, { touchTime: false, immediate: true, catalog: false })
+          void this.persist(record.id)
+        }
         return
       }
       case 'current_mode_update': {
@@ -1435,6 +1445,7 @@ export class AcpSessionManager {
         record.configOptions = record.configOptions.map(option =>
           option.id === 'mode' || option.category === 'mode' ? { ...option, currentValue: mode } : option)
         this.bump(record, { touchTime: false, immediate: true, catalog: false })
+        void this.persist(record.id)
         return
       }
       case 'usage_update': {

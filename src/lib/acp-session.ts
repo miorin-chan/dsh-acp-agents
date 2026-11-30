@@ -20,6 +20,7 @@ import {
   authRequiredHint,
   awaitStartup,
   classifySpawnError,
+  findOption,
   formatStartupRpcError,
   initializeAcpConnection,
   isRecord,
@@ -95,6 +96,8 @@ export interface AcpSessionLaunch {
   readonly startupTimeoutMs?: number
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly resumeSessionId?: string
+  /** Previously established session config options to restore after `session/load`. */
+  readonly restoreConfigOptions?: readonly AcpConfigOption[]
   readonly model?: string
   readonly effort?: string
   readonly modelConfigId?: string
@@ -249,6 +252,92 @@ function readPermissionOptions(params: Record<string, unknown>): AcpPermissionOp
     })
   }
   return read
+}
+
+function cloneConfigOption(option: AcpConfigOption): AcpConfigOption {
+  return {
+    id: option.id,
+    name: option.name,
+    ...option.description === undefined ? {} : { description: option.description },
+    ...option.category === undefined ? {} : { category: option.category },
+    type: option.type,
+    currentValue: option.currentValue,
+    ...option.options === undefined ? {} : { options: option.options.map(choice => ({ ...choice })) },
+    ...option.groups === undefined ? {} : {
+      groups: option.groups.map(group => ({
+        ...group.group === undefined ? {} : { group: group.group },
+        name: group.name,
+        options: group.options.map(choice => ({ ...choice })),
+      })),
+    },
+  }
+}
+
+function isModeConfigOption(option: { readonly id: string; readonly category?: string }): boolean {
+  return option.id === 'mode' || option.category === 'mode'
+}
+
+/**
+ * Order saved config options for post-`session/load` restoration:
+ * model -> effort -> other options -> mode (permission mode last so earlier
+ * changes such as model switches cannot clobber it).
+ */
+function orderDesiredRestoreOptions(
+  saved: readonly AcpConfigOption[],
+  launch: Pick<AcpSessionLaunch, 'modelConfigId' | 'effortConfigId'>,
+): readonly { readonly id: string; readonly value: AcpConfigValue }[] {
+  const ordered: { readonly id: string; readonly value: AcpConfigValue }[] = []
+  const seen = new Set<string>()
+  const push = (option: AcpConfigOption | undefined): void => {
+    if (option === undefined || seen.has(option.id)) return
+    seen.add(option.id)
+    ordered.push({ id: option.id, value: option.currentValue })
+  }
+  push(findOption(saved, launch.modelConfigId, 'model', ['model']))
+  push(findOption(saved, launch.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level']))
+  for (const option of saved) {
+    if (!isModeConfigOption(option)) push(option)
+  }
+  for (const option of saved) {
+    if (isModeConfigOption(option)) push(option)
+  }
+  return ordered
+}
+
+/**
+ * Fallback desired defaults when resuming a legacy record that had no saved
+ * `configOptions` snapshot.
+ */
+function legacyResumeProfileDefaults(
+  liveOptions: readonly AcpConfigOption[],
+  launch: Pick<AcpSessionLaunch, 'model' | 'effort' | 'modelConfigId' | 'effortConfigId' | 'sessionOptions'>,
+): readonly { readonly id: string; readonly value: AcpConfigValue }[] {
+  const ordered: { readonly id: string; readonly value: AcpConfigValue }[] = []
+  const seen = new Set<string>()
+  const push = (id: string | undefined, value: AcpConfigValue | undefined): void => {
+    if (id === undefined || value === undefined || seen.has(id)) return
+    seen.add(id)
+    ordered.push({ id, value })
+  }
+  if (launch.model !== undefined) {
+    push(findOption(liveOptions, launch.modelConfigId, 'model', ['model'])?.id, launch.model)
+  }
+  if (launch.effort !== undefined) {
+    push(
+      findOption(liveOptions, launch.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])?.id,
+      launch.effort,
+    )
+  }
+  const extraEntries = Object.entries(launch.sessionOptions ?? {})
+  for (const [id, value] of extraEntries) {
+    const live = liveOptions.find(option => option.id === id)
+    if (live !== undefined && !isModeConfigOption(live)) push(id, value)
+  }
+  for (const [id, value] of extraEntries) {
+    const live = liveOptions.find(option => option.id === id)
+    if (live !== undefined && isModeConfigOption(live)) push(id, value)
+  }
+  return ordered
 }
 
 function formatTimeoutDuration(ms: number): string {
@@ -512,23 +601,33 @@ export class AcpSessionProcess {
         throw new AcpError('session', 'the ACP agent did not return a session id')
       }
 
+      const applyOptionRpc = async (configId: string, value: AcpConfigValue): Promise<boolean> => {
+        let receivedOptions = false
+        await runStartupRpc(
+          'configuration',
+          connection.request('session/set_config_option', {
+            sessionId,
+            configId,
+            value,
+          }, (response) => {
+            const next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
+            if (next.length > 0) {
+              options = next
+              receivedOptions = true
+            } else {
+              options = options.map(opt => opt.id === configId ? { ...opt, currentValue: value } : opt)
+            }
+          }),
+        )
+        return receivedOptions
+      }
+
       if (!resumed) {
         startupStage = 'configuration'
         await negotiateSessionOptions({
           getOptions: () => options,
           applyOption: async (option, value) => {
-            await runStartupRpc(
-              'configuration',
-              connection.request('session/set_config_option', {
-                sessionId,
-                configId: option.id,
-                value,
-              }, (response) => {
-                const next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
-                if (next.length > 0) options = next
-                else options = options.map(opt => opt.id === option.id ? { ...opt, currentValue: value } : opt)
-              }),
-            )
+            await applyOptionRpc(option.id, value)
           },
           model: launch.model,
           effort: launch.effort,
@@ -536,6 +635,62 @@ export class AcpSessionProcess {
           effortConfigId: launch.effortConfigId,
           sessionOptions: launch.sessionOptions,
         })
+      } else {
+        const saved = launch.restoreConfigOptions ?? []
+        let advertisedOnLoad = options.length > 0
+        if (!advertisedOnLoad && saved.length > 0) {
+          options = saved.map(cloneConfigOption)
+        }
+        const desired = saved.length > 0
+          ? orderDesiredRestoreOptions(saved, launch)
+          : (advertisedOnLoad ? legacyResumeProfileDefaults(options, launch) : [])
+
+        if (desired.length > 0) {
+          startupStage = 'configuration'
+          const expected: { readonly id: string; readonly value: AcpConfigValue }[] = []
+          for (const entry of desired) {
+            const live = options.find(opt => opt.id === entry.id)
+            if (live === undefined) {
+              launch.onDiagnostic?.(`resumed ACP session no longer advertises config option "${entry.id}"`)
+              continue
+            }
+            if (advertisedOnLoad && live.currentValue === entry.value) {
+              expected.push(entry)
+              continue
+            }
+            try {
+              validateConfigOptionValue(live, entry.value)
+            } catch (error) {
+              launch.onDiagnostic?.(
+                `skipped restoring config option "${entry.id}"="${String(entry.value)}": ${error instanceof Error ? error.message : String(error)}`,
+              )
+              continue
+            }
+            try {
+              const receivedOptions = await applyOptionRpc(live.id, entry.value)
+              if (receivedOptions) advertisedOnLoad = true
+              expected.push(entry)
+            } catch (error) {
+              if (!advertisedOnLoad && error instanceof AcpRpcError && error.code === -32601) {
+                launch.onDiagnostic?.(
+                  'ACP agent does not support session/set_config_option after session/load; keeping saved config options',
+                )
+                break
+              }
+              throw error
+            }
+          }
+          for (const { id, value } of expected) {
+            const actual = options.find(opt => opt.id === id)
+            if (actual?.currentValue === value) continue
+            const reported = actual === undefined
+              ? 'not advertised'
+              : typeof actual.currentValue === 'string' || typeof actual.currentValue === 'boolean'
+                ? `"${String(actual.currentValue)}"`
+                : 'no select value reported'
+            throw new AcpError('configuration', `session option "${id}" requested "${String(value)}", final state: ${reported}`)
+          }
+        }
       }
 
       if (signal.aborted) throw new AcpError('session', 'ACP session startup was cancelled')

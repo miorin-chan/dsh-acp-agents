@@ -1399,3 +1399,237 @@ test('interactive sessions impose no default prompt timeout and let sessionTimeo
     'override ok',
   )
 })
+
+test('restores saved permission mode, model, and effort across hibernation and session/load wakeups', async t => {
+  const defaultOptions = (model = 'm-fast', effort = 'low', mode = 'ask') => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: [
+        { value: 'm-fast', name: 'Fast' },
+        { value: 'm-deep', name: 'Deep' },
+      ],
+    },
+    {
+      id: 'thought_level',
+      name: 'Reasoning effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: effort,
+      options: model === 'm-deep'
+        ? [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }]
+        : [{ value: 'low', name: 'Low' }],
+    },
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: mode,
+      options: [
+        { value: 'ask', name: 'Ask' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'full-access', name: 'Full Access' },
+      ],
+    },
+  ]
+
+  const onSetConfig = (params: Record<string, unknown>, applied: readonly unknown[]) => {
+    const map = new Map(
+      (applied as { id: string; currentValue: string }[]).map(opt => [opt.id, opt.currentValue]),
+    )
+    const model = map.get('model') ?? 'm-fast'
+    const effort = params.configId === 'model' && model !== 'm-deep'
+      ? 'low'
+      : (map.get('thought_level') ?? 'low')
+    const mode = map.get('mode') ?? 'ask'
+    return defaultOptions(model, effort, mode)
+  }
+
+  const h = makeHarness(t, spawnIndex => ({
+    loadSession: true,
+    sessionId: 'acp-persist-perm-1',
+    configOptions: defaultOptions('m-fast', 'low', 'ask'),
+    loadSessionReplayUpdates: spawnIndex === 1
+      ? [{ sessionUpdate: 'current_mode_update', currentModeId: 'plan' }]
+      : undefined,
+    onSetConfig,
+    async onPrompt(_p, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `turn-${String(spawnIndex)}` } })
+      return 'end_turn'
+    },
+  }), {}, { sessionIdleTimeoutMs: 40 })
+  await h.ready
+
+  const id = (await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'start' }))!
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  // User changes model, effort (only valid on m-deep), and permission mode before hibernation.
+  await h.manager.act({ action: 'config', id, optionId: 'model', value: 'm-deep' })
+  await h.manager.act({ action: 'config', id, optionId: 'thought_level', value: 'high' })
+  await h.manager.act({ action: 'config', id, optionId: 'mode', value: 'full-access' })
+  assert.equal(h.manager.conversation(id)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'full-access')
+
+  // Idle hibernation stops the process while preserving saved configOptions in memory/storage.
+  await waitUntil(() => h.manager.conversation(id)?.live === false, 1_500)
+  assert.equal(h.manager.conversation(id)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'full-access')
+
+  // Spawn 1: waking on prompt must restore model -> effort -> mode BEFORE sending prompt,
+  // even though session/load replays stale mode 'plan' and returns factory defaults ('ask', 'm-fast', 'low').
+  await h.manager.act({ action: 'prompt', id, text: 'after sleep' })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  const spawn1 = h.acps[1]!
+  const configCalls1 = spawn1.recorded
+    .filter(call => call.method === 'session/set_config_option')
+    .map(call => call.params as { configId: string; value: unknown })
+  assert.deepEqual(configCalls1, [
+    { sessionId: 'acp-persist-perm-1', configId: 'model', value: 'm-deep' },
+    { sessionId: 'acp-persist-perm-1', configId: 'thought_level', value: 'high' },
+    { sessionId: 'acp-persist-perm-1', configId: 'mode', value: 'full-access' },
+  ])
+  const lastConfigIdx = spawn1.recorded.map(c => c.method).lastIndexOf('session/set_config_option')
+  const promptIdx = spawn1.recorded.findIndex(c => c.method === 'session/prompt')
+  assert.ok(lastConfigIdx >= 0 && promptIdx > lastConfigIdx)
+
+  const afterWake = h.manager.conversation(id)!
+  assert.equal(afterWake.configOptions.find(o => o.id === 'model')?.currentValue, 'm-deep')
+  assert.equal(afterWake.configOptions.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(afterWake.configOptions.find(o => o.id === 'mode')?.currentValue, 'full-access')
+
+  // Second hibernation: waking via setConfig on a DIFFERENT option (model) must NOT revert mode to default!
+  await waitUntil(() => h.manager.conversation(id)?.live === false, 1_500)
+  await h.manager.act({ action: 'config', id, optionId: 'model', value: 'm-fast' })
+  assert.equal(h.manager.conversation(id)?.live, true)
+  assert.equal(h.manager.conversation(id)?.configOptions.find(o => o.id === 'model')?.currentValue, 'm-fast')
+  assert.equal(h.manager.conversation(id)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'full-access')
+
+  // Disconnect + explicit wake (restart fresh=false) also preserves mode.
+  await h.manager.act({ action: 'disconnect', id })
+  await h.manager.act({ action: 'restart', id, fresh: false })
+  assert.equal(h.manager.conversation(id)?.live, true)
+  assert.equal(h.manager.conversation(id)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'full-access')
+})
+
+test('persists live mode updates across restart, handles omitted session/load configOptions, skips stale choices, and rejects reverted mode on wake', async t => {
+  // 1. Live current_mode_update persists across restart and survives a session/load that omits configOptions.
+  const first = makeHarness(t, {
+    loadSession: true,
+    sessionId: 'acp-live-mode-1',
+    configOptions: [
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] },
+    ],
+    async onPrompt(_p, api) {
+      api.update({ sessionUpdate: 'current_mode_update', currentModeId: 'auto' })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'switched' } })
+      return 'end_turn'
+    },
+  })
+  await first.ready
+
+  const id = (await first.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'hi' }))!
+  await waitUntil(() => first.manager.conversation(id)?.status === 'idle')
+  assert.equal(first.manager.conversation(id)?.configOptions[0]?.currentValue, 'auto')
+  await first.manager.dispose()
+
+  const restarted = makeHarness(t, {
+    loadSession: true,
+    sessionId: 'acp-live-mode-1',
+    // Simulate an agent whose session/load returns empty configOptions (`[]`) yet accepts set_config_option.
+    configOptions: [],
+    setConfigResult: {},
+    async onPrompt(_p, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'resumed' } })
+      return 'end_turn'
+    },
+  }, {}, {}, first.domains)
+  await restarted.ready
+
+  await restarted.manager.act({ action: 'prompt', id, text: 'after restart' })
+  await waitUntil(() => restarted.manager.conversation(id)?.status === 'idle')
+  assert.equal(restarted.manager.conversation(id)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'auto')
+  assert.ok(
+    restarted.acps[0]?.recorded.some(call =>
+      call.method === 'session/set_config_option'
+      && (call.params as { configId?: string; value?: unknown }).configId === 'mode'
+      && (call.params as { configId?: string; value?: unknown }).value === 'auto',
+    ),
+  )
+
+  // 2. When session/load already matches saved values, zero redundant set_config_option calls are sent;
+  //    when a saved model choice was removed after an agent upgrade, it is skipped cleanly while mode still restores.
+  const upgraded = makeHarness(t, spawnIndex => {
+    if (spawnIndex === 0) {
+      return {
+        loadSession: true,
+        sessionId: 'acp-upgrade-1',
+        configOptions: [
+          { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm-old', options: [{ value: 'm-old', name: 'Old' }] },
+          { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] },
+        ],
+      }
+    }
+    if (spawnIndex === 1) {
+      // Already matches saved values -> zero set_config_option calls.
+      return {
+        loadSession: true,
+        sessionId: 'acp-upgrade-1',
+        configOptions: [
+          { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm-old', options: [{ value: 'm-old', name: 'Old' }] },
+          { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] },
+        ],
+      }
+    }
+    if (spawnIndex === 2) {
+      // Model m-old removed after upgrade; mode defaulted to ask -> stale model skipped, mode still restored!
+      return {
+        loadSession: true,
+        sessionId: 'acp-upgrade-1',
+        configOptions: [
+          { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm-new', options: [{ value: 'm-new', name: 'New' }] },
+          { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] },
+        ],
+      }
+    }
+    // Spawn 3: rejected counterpart — agent silently reverts restored mode back to 'ask'.
+    return {
+      loadSession: true,
+      sessionId: 'acp-upgrade-1',
+      configOptions: [
+        { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] },
+      ],
+      onSetConfig(_params, applied) {
+        return applied.map(opt => (opt as { id: string }).id === 'mode' ? { ...(opt as object), currentValue: 'ask' } : opt)
+      },
+    }
+  })
+  await upgraded.ready
+
+  const upId = (await upgraded.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'init' }))!
+  await waitUntil(() => upgraded.manager.conversation(upId)?.status === 'idle')
+  await upgraded.manager.act({ action: 'config', id: upId, optionId: 'mode', value: 'auto' })
+
+  // Spawn 1: already matching -> zero redundant set_config_option RPCs.
+  await upgraded.manager.act({ action: 'disconnect', id: upId })
+  await upgraded.manager.act({ action: 'restart', id: upId, fresh: false })
+  assert.equal(upgraded.acps[1]?.recorded.filter(c => c.method === 'session/set_config_option').length, 0)
+
+  // Spawn 2: stale model skipped with diagnostic, mode still restored to 'auto'.
+  await upgraded.manager.act({ action: 'disconnect', id: upId })
+  await upgraded.manager.act({ action: 'restart', id: upId, fresh: false })
+  assert.equal(upgraded.manager.conversation(upId)?.configOptions.find(o => o.id === 'model')?.currentValue, 'm-new')
+  assert.equal(upgraded.manager.conversation(upId)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'auto')
+
+  // Spawn 3: agent silently ignores restoring mode -> wake fails honestly without orphaned user entry!
+  await upgraded.manager.act({ action: 'disconnect', id: upId })
+  const entriesBefore = upgraded.manager.conversation(upId)!.entries.length
+  await assert.rejects(
+    () => upgraded.manager.act({ action: 'prompt', id: upId, text: 'must not run in default mode' }),
+    /session option "mode" requested "auto", final state: "ask"/,
+  )
+  assert.equal(upgraded.manager.conversation(upId)?.live, false)
+  assert.equal(upgraded.manager.conversation(upId)?.entries.length, entriesBefore)
+})

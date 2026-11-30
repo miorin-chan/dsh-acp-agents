@@ -56,6 +56,8 @@ function streamEvents(
       let closed = false
       let lastStateRevision = -1
       let lastConvRevision = -1
+      let needsFullConv = true
+      const dirtyEntryIds = new Set<string>()
       let deletedSent = false
       let coalesceTimer: ReturnType<typeof setTimeout> | undefined
       let keepaliveTimer: ReturnType<typeof setInterval> | undefined
@@ -82,14 +84,34 @@ function streamEvents(
           if (conversation === undefined) {
             if (lastConvRevision !== -1 && !deletedSent) {
               const payload = encoder.encode(`event: deleted\ndata: ${JSON.stringify({ id: watchId })}\n\n`)
-              if (enqueue(payload)) deletedSent = true
+              if (enqueue(payload)) {
+                deletedSent = true
+                needsFullConv = true
+                dirtyEntryIds.clear()
+              }
             }
           } else if (conversation.revision !== lastConvRevision) {
+            if (!needsFullConv && lastConvRevision !== -1 && dirtyEntryIds.size > 0) {
+              const deltaEntries = conversation.entries.filter(entry => dirtyEntryIds.has(entry.id))
+              if (deltaEntries.length === dirtyEntryIds.size) {
+                const payload = encoder.encode(
+                  `event: entries\ndata: ${JSON.stringify({ id: watchId, revision: conversation.revision, entries: deltaEntries })}\n\n`,
+                )
+                if (enqueue(payload)) {
+                  lastConvRevision = conversation.revision
+                  dirtyEntryIds.clear()
+                  deletedSent = false
+                }
+                return
+              }
+            }
             const payload = encoder.encode(
               `event: conversation\ndata: ${JSON.stringify({ revision: conversation.revision, conversation })}\n\n`,
             )
             if (enqueue(payload)) {
               lastConvRevision = conversation.revision
+              needsFullConv = false
+              dirtyEntryIds.clear()
               deletedSent = false
             }
           }
@@ -99,6 +121,22 @@ function streamEvents(
 
       const onChange = (change: SessionChange): void => {
         if (closed) return
+        if (change.kind === 'entries') {
+          if (watchId === undefined || change.id !== watchId) return
+          for (const entryId of change.entryIds) dirtyEntryIds.add(entryId)
+        } else if (change.kind === 'conversation') {
+          if (watchId !== undefined && change.id === watchId) {
+            needsFullConv = true
+            dirtyEntryIds.clear()
+          } else if (manager.state().revision === lastStateRevision) {
+            return
+          }
+        } else if (change.kind === 'deleted') {
+          if (watchId !== undefined && change.id === watchId) {
+            needsFullConv = true
+            dirtyEntryIds.clear()
+          }
+        }
         if (change.immediate) {
           if (coalesceTimer !== undefined) {
             clearTimeout(coalesceTimer)

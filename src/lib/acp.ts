@@ -27,25 +27,27 @@ import type {
 } from '@deepseek-ai/dsh-subagent'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import {
-  ACP_AUTH_REQUIRED_CODE,
   AcpCleanupError,
   AcpConnection,
   AcpError,
   AcpRpcError,
+  authRequiredHint,
   awaitStartup,
   BoundedText,
   classifySpawnError,
-  CLIENT_VERSION,
   findOption,
   findPermissionOption,
+  formatStartupRpcError,
+  initializeAcpConnection,
   isRecord,
-  optionValues,
+  negotiateSessionOptions,
   readOptions,
   readUsage,
   safeDiagnostic,
   teardownChildProcess,
   textOf,
   type AcpConfigOption,
+  type AcpConfigValue,
   type AcpFailureStage,
   type AcpUsage,
   type RequestOutcome,
@@ -378,24 +380,13 @@ export async function startAcpRun(
 
   let startupStage: AcpFailureStage = 'initialize'
   try {
-    const initialized = await awaitStartup(
-      connection.request('initialize', {
-        protocolVersion: 1,
-        clientCapabilities: {},
-        clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: CLIENT_VERSION },
-      }),
+    const initialized = await initializeAcpConnection(connection, pending => awaitStartup(
+      pending,
       cancelController.signal,
       'initialize',
       'the ACP run was cancelled during initialize',
-    )
-    if (!isRecord(initialized) || initialized.protocolVersion !== 1) {
-      throw new AcpError('initialize', 'the agent does not support ACP protocol version 1')
-    }
-    authMethodNames = Array.isArray(initialized.authMethods)
-      ? initialized.authMethods
-        .filter((method) => isRecord(method) && typeof method.name === 'string')
-        .map((method) => (method as Record<string, string>).name)
-      : []
+    ))
+    authMethodNames = initialized.authMethodNames
 
     startupStage = 'session'
     if (cancelled || cancelController.signal.aborted) {
@@ -421,55 +412,15 @@ export async function startAcpRun(
     }
 
     startupStage = 'configuration'
-    const selections: { id: string, value: string }[] = []
-    const modelOption = findOption(options, spec.modelConfigId, 'model', ['model'])
-    const effortOption = () => findOption(options, spec.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])
-    // Only promote an ordinary model setting when a dedicated effort depends on it.
-    // The other ordinary settings keep their profile order. Dedicated fields still own their ids.
-    const sessionOptions = new Map(Object.entries(spec.sessionOptions))
-    const modelValue = spec.model ?? (spec.effort !== undefined && modelOption && modelOption.id !== effortOption()?.id
-      ? sessionOptions.get(modelOption.id) : undefined)
-    if (modelValue !== undefined) {
-      if (modelOption === undefined) {
-        throw new AcpError('configuration', spec.modelConfigId === undefined
-          ? 'profile does not expose a model option; pin the model in its command or args'
-          : `configured modelConfigId "${spec.modelConfigId}" is not advertised by this agent`)
-      }
-      selections.push({ id: modelOption.id, value: modelValue })
-      await selectOption(modelOption, modelValue)
-    }
-    if (spec.effort !== undefined) {
-      const option = effortOption()
-      if (option === undefined) {
-        throw new AcpError('configuration', spec.effortConfigId === undefined
-          ? 'profile does not expose a reasoning-level option'
-          : `configured effortConfigId "${spec.effortConfigId}" is not advertised by this agent`)
-      }
-      selections.push({ id: option.id, value: spec.effort })
-      await selectOption(option, spec.effort)
-    }
-    for (const [id, value] of sessionOptions) {
-      if (selections.some(selection => selection.id === id)) continue
-      const option = options.find((entry) => entry.id === id)
-      if (option === undefined) {
-        const available = options.map((entry) => entry.id).join(', ')
-        throw new AcpError(
-          'configuration',
-          available === ''
-            ? `this agent does not advertise any session options (requested "${id}")`
-            : `this agent does not advertise a "${id}" session option; available: ${available}`,
-        )
-      }
-      selections.push({ id, value })
-      await selectOption(option, value)
-    }
-    for (const { id, value } of selections) {
-      const actual = options.find(option => option.id === id)
-      if (actual?.currentValue === value) continue
-      const reported = actual === undefined ? 'not advertised' : typeof actual.currentValue === 'string'
-        ? `"${actual.currentValue}"` : 'no select value reported'
-      throw new AcpError('configuration', `session option "${id}" requested "${value}", final state: ${reported}`)
-    }
+    await negotiateSessionOptions({
+      getOptions: () => options,
+      applyOption: selectOption,
+      model: spec.model,
+      effort: spec.effort,
+      modelConfigId: spec.modelConfigId,
+      effortConfigId: spec.effortConfigId,
+      sessionOptions: spec.sessionOptions,
+    })
   } catch (error) {
     const wasCancelled = cancelled || request.signal.aborted
     let cleanup: string | undefined
@@ -497,17 +448,7 @@ export async function startAcpRun(
       if (spawnError !== undefined) return spawnError
     }
     if (error instanceof AcpRpcError) {
-      const hint = error.code === ACP_AUTH_REQUIRED_CODE
-        && startupStage === 'session'
-        && authMethodNames.length > 0
-        ? `; sign in with the agent first (${authMethodNames.join(', ')})`
-        : ''
-      const label = startupStage === 'initialize'
-        ? 'initialization'
-        : startupStage === 'configuration'
-          ? 'session configuration'
-          : 'session setup'
-      return new AcpError(startupStage, `the agent rejected ${label} (ACP code ${String(error.code)})${hint}`)
+      return formatStartupRpcError(startupStage, error, authMethodNames, startupStage === 'session')
     }
     if (error instanceof AcpError) return error
     return new AcpError(startupStage, 'the ACP session could not be established')
@@ -547,9 +488,7 @@ export async function startAcpRun(
     if (outcome.kind === 'failure') {
       const error = outcome.error
       if (error instanceof AcpRpcError) {
-        const hint = error.code === ACP_AUTH_REQUIRED_CODE && authMethodNames.length > 0
-          ? `; sign in with the agent first (${authMethodNames.join(', ')})`
-          : ''
+        const hint = authRequiredHint(error.code, authMethodNames)
         return settle('error', `ACP prompt failed (code ${String(error.code)})${hint}${permissionNote()}`)
       }
       if (error instanceof AcpError) {
@@ -624,16 +563,7 @@ export async function startAcpRun(
     }
   }
 
-  async function selectOption(option: AcpConfigOption, value: string): Promise<void> {
-    if (option.type !== undefined && option.type !== 'select') {
-      throw new AcpError('configuration', `the agent exposes "${option.id}" as ${option.type}, not a select option`)
-    }
-    const values = optionValues(option)
-    if (values.length > 0 && !values.includes(value)) {
-      const shown = values.slice(0, 20).join(', ')
-      const suffix = values.length > 20 ? `, … (${String(values.length)} total)` : ''
-      throw new AcpError('configuration', `"${value}" is not offered by "${option.id}"; available values: ${shown}${suffix}`)
-    }
+  async function selectOption(option: AcpConfigOption, value: AcpConfigValue): Promise<void> {
     await awaitStartup(
       connection.request('session/set_config_option', { sessionId, configId: option.id, value }, (response) => {
         const snapshot = readOptions(isRecord(response) ? response.configOptions : undefined)

@@ -17,7 +17,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-working-directory'
-import { AcpError, isRecord, parseConfigOptions, readUsage, textOf } from './acp-core.js'
+import { AcpError, isRecord, parseConfigOptions, readUsage, textOf, truncateSafe } from './acp-core.js'
 import { AcpSessionProcess, extractToolFields, type AcpPermissionRequest } from './acp-session.js'
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import type {
@@ -41,26 +41,27 @@ interface RuntimeStart {
   readonly ready: Promise<AcpSessionProcess>
 }
 
-export interface SessionChange {
-  readonly kind: 'state' | 'conversation' | 'deleted'
-  readonly id?: string
-  readonly immediate: boolean
-}
+export type SessionChange =
+  | { readonly kind: 'state'; readonly immediate: boolean }
+  | { readonly kind: 'conversation'; readonly id: string; readonly immediate: boolean }
+  | { readonly kind: 'entries'; readonly id: string; readonly entryIds: readonly string[]; readonly immediate: boolean }
+  | { readonly kind: 'deleted'; readonly id: string; readonly immediate: boolean }
 
 function newId(): string {
   return randomUUID()
 }
 
+function findLastEntry<T>(entries: readonly T[], predicate: (entry: T) => boolean): T | undefined {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!
+    if (predicate(entry)) return entry
+  }
+  return undefined
+}
+
 function firstLine(text: string): string {
   const line = text.trim().split(/\r?\n/, 1)[0]?.trim() ?? ''
   return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line
-}
-
-function truncateSafe(text: string, limit: number): string {
-  if (text.length <= limit) return text
-  let cut = limit
-  if (cut > 0 && /[\uD800-\uDBFF]/u.test(text[cut - 1] ?? '')) cut -= 1
-  return `${text.slice(0, cut)}\n…`
 }
 
 function appendBoundedText(entry: { text: string }, chunk: string): void {
@@ -117,7 +118,7 @@ export class AcpSessionManager {
   private domain: Domain<typeof conversationDomain> | undefined
   private table: KvTable<string, ConversationRecord> | undefined
   private storageFork: { dispose(): Promise<void> } | undefined
-  private revision = 0
+  private catalogRevision = 0
   private disposal: Promise<void> | undefined
 
   constructor(
@@ -192,10 +193,10 @@ export class AcpSessionManager {
           interrupted.push(id)
         }
         this.records.set(id, record)
-        this.revision = Math.max(this.revision, record.revision)
+        this.catalogRevision = Math.max(this.catalogRevision, record.revision)
       }
       if (loadedAny || interrupted.length > 0) {
-        this.revision += 1
+        this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
       }
       const toPersist = new Set([...interrupted, ...preExisting])
@@ -215,7 +216,7 @@ export class AcpSessionManager {
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .map(record => this.summaryOf(record))
     return {
-      revision: this.revision,
+      revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
       profiles: this.config.profiles.map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
@@ -345,7 +346,7 @@ export class AcpSessionManager {
       ...trimmedTitle === '' ? {} : { titlePinned: true },
     }
     this.records.set(record.id, record)
-    this.revision += 1
+    this.catalogRevision += 1
     this.emit({ kind: 'state', immediate: true })
     try {
       await this.startRuntime(record, profile, false)
@@ -358,7 +359,7 @@ export class AcpSessionManager {
     } catch (error) {
       if (this.records.get(record.id) === record && record.status === 'starting') {
         this.records.delete(record.id)
-        this.revision += 1
+        this.catalogRevision += 1
         this.emit({ kind: 'deleted', id: record.id, immediate: true })
       }
       throw error
@@ -591,7 +592,7 @@ export class AcpSessionManager {
   private async answerPermission(id: string, requestId: string, optionId: string | undefined): Promise<void> {
     const record = this.recordOf(id)
     const process = this.runtimes.get(id)
-    const entry = [...record.entries].reverse().find(candidate => candidate.kind === 'permission' && candidate.requestId === requestId)
+    const entry = findLastEntry(record.entries, candidate => candidate.kind === 'permission' && candidate.requestId === requestId)
     if (process === undefined || entry?.kind !== 'permission' || entry.status !== 'pending') {
       throw new AcpError('session', 'the ACP permission request is no longer pending')
     }
@@ -681,7 +682,7 @@ export class AcpSessionManager {
   private async delete(id: string): Promise<void> {
     const existed = this.records.delete(id)
     if (existed) {
-      this.revision += 1
+      this.catalogRevision += 1
       this.emit({ kind: 'deleted', id, immediate: true })
     }
     await this.stopRuntime(id)
@@ -717,18 +718,20 @@ export class AcpSessionManager {
         const last = record.entries.at(-1)
         if (last?.kind === 'assistant' && last.streaming && (messageId === undefined || last.messageId === undefined || last.messageId === messageId)) {
           appendBoundedText(last, text)
+          this.bumpEntries(record, [last.id], { immediate: false })
         } else {
-          this.finishStreaming(record)
-          record.entries.push({
+          const sealed = this.finishStreaming(record)
+          const created = {
             id: newId(),
             at: Date.now(),
-            kind: 'assistant',
+            kind: 'assistant' as const,
             text: truncateSafe(text, TEXT_LIMIT),
             ...messageId === undefined ? {} : { messageId },
             streaming: true,
-          })
+          }
+          record.entries.push(created)
+          this.bumpEntries(record, [...sealed, created.id], { immediate: false })
         }
-        this.bump(record, { touchTime: false, immediate: false })
         return
       }
       case 'agent_thought_chunk': {
@@ -737,17 +740,19 @@ export class AcpSessionManager {
         const last = record.entries.at(-1)
         if (last?.kind === 'thought' && last.streaming) {
           appendBoundedText(last, text)
+          this.bumpEntries(record, [last.id], { immediate: false })
         } else {
-          this.finishStreaming(record)
-          record.entries.push({
+          const sealed = this.finishStreaming(record)
+          const created = {
             id: newId(),
             at: Date.now(),
-            kind: 'thought',
+            kind: 'thought' as const,
             text: truncateSafe(text, TEXT_LIMIT),
             streaming: true,
-          })
+          }
+          record.entries.push(created)
+          this.bumpEntries(record, [...sealed, created.id], { immediate: false })
         }
-        this.bump(record, { touchTime: false, immediate: false })
         return
       }
       case 'tool_call':
@@ -756,7 +761,7 @@ export class AcpSessionManager {
         if (toolCallId === undefined) return
         const fields = extractToolFields(update)
         const nextStatus = toolStatus(update.status)
-        const existing = [...record.entries].reverse().find(entry => entry.kind === 'tool' && entry.toolCallId === toolCallId)
+        const existing = findLastEntry(record.entries, entry => entry.kind === 'tool' && entry.toolCallId === toolCallId)
         if (existing !== undefined && existing.kind === 'tool') {
           if (fields.title !== undefined) existing.title = fields.title
           if (nextStatus !== undefined) existing.status = nextStatus
@@ -768,12 +773,13 @@ export class AcpSessionManager {
           if (fields.locations !== undefined) existing.locations = [...fields.locations]
           if (fields.rawInput !== undefined) existing.rawInput = fields.rawInput
           if (fields.detail !== undefined) existing.detail = fields.detail
+          this.bumpEntries(record, [existing.id], { immediate: true })
         } else {
-          this.finishStreaming(record)
-          record.entries.push({
+          const sealed = this.finishStreaming(record)
+          const created = {
             id: newId(),
             at: Date.now(),
-            kind: 'tool',
+            kind: 'tool' as const,
             toolCallId,
             title: fields.title ?? toolCallId,
             ...fields.toolKind === undefined ? {} : { toolKind: fields.toolKind },
@@ -785,9 +791,10 @@ export class AcpSessionManager {
             ...fields.locations === undefined ? {} : { locations: [...fields.locations] },
             ...fields.rawInput === undefined ? {} : { rawInput: fields.rawInput },
             ...fields.detail === undefined ? {} : { detail: fields.detail },
-          })
+          }
+          record.entries.push(created)
+          this.bumpEntries(record, [...sealed, created.id], { immediate: true })
         }
-        this.bump(record, { touchTime: false, immediate: true })
         return
       }
       case 'plan': {
@@ -799,16 +806,21 @@ export class AcpSessionManager {
               ...typeof item.priority === 'string' ? { priority: item.priority } : {},
             }]
           : [])
-        const existing = [...record.entries].reverse().find(entry => entry.kind === 'plan')
-        if (existing !== undefined && existing.kind === 'plan') existing.entries = entries
-        else record.entries.push({ id: newId(), at: Date.now(), kind: 'plan', entries })
-        this.bump(record, { touchTime: false, immediate: true })
+        const existing = findLastEntry(record.entries, entry => entry.kind === 'plan')
+        if (existing !== undefined && existing.kind === 'plan') {
+          existing.entries = entries
+          this.bumpEntries(record, [existing.id], { immediate: true })
+        } else {
+          const created = { id: newId(), at: Date.now(), kind: 'plan' as const, entries }
+          record.entries.push(created)
+          this.bumpEntries(record, [created.id], { immediate: true })
+        }
         return
       }
       case 'config_option_update': {
         const options = parseConfigOptions(update.configOptions)
         if (options.length > 0) record.configOptions = cloneConfigOptions(options)
-        this.bump(record, { touchTime: false, immediate: true })
+        this.bump(record, { touchTime: false, immediate: true, catalog: false })
         return
       }
       case 'current_mode_update': {
@@ -816,21 +828,21 @@ export class AcpSessionManager {
         if (mode === undefined) return
         record.configOptions = record.configOptions.map(option =>
           option.id === 'mode' || option.category === 'mode' ? { ...option, currentValue: mode } : option)
-        this.bump(record, { touchTime: false, immediate: true })
+        this.bump(record, { touchTime: false, immediate: true, catalog: false })
         return
       }
       case 'usage_update': {
         const parsed = readUsage(update)
         if (parsed !== undefined) {
           record.usage = parsed
-          this.bump(record, { touchTime: false, immediate: true })
+          this.bump(record, { touchTime: false, immediate: true, catalog: false })
         }
         return
       }
       case 'session_info_update': {
         if (!record.titlePinned && typeof update.title === 'string' && update.title.trim() !== '') {
           record.title = truncateSafe(update.title.trim(), TITLE_LIMIT)
-          this.bump(record, { touchTime: false, immediate: true })
+          this.bump(record, { touchTime: false, immediate: true, catalog: true })
         }
         return
       }
@@ -845,10 +857,15 @@ export class AcpSessionManager {
     }
   }
 
-  private finishStreaming(record: ConversationRecord): void {
+  private finishStreaming(record: ConversationRecord): string[] {
+    const sealed: string[] = []
     for (const entry of record.entries) {
-      if (entry.kind === 'assistant' || entry.kind === 'thought') entry.streaming = false
+      if ((entry.kind === 'assistant' || entry.kind === 'thought') && entry.streaming) {
+        entry.streaming = false
+        sealed.push(entry.id)
+      }
     }
+    return sealed
   }
 
   private errorEntry(message: string, code?: string): AcpErrorEntry {
@@ -861,11 +878,23 @@ export class AcpSessionManager {
     }
   }
 
-  private bump(record: ConversationRecord, options: { readonly touchTime: boolean; readonly immediate: boolean }): void {
+  private bump(
+    record: ConversationRecord,
+    options: { readonly touchTime: boolean; readonly immediate: boolean; readonly catalog?: boolean },
+  ): void {
     record.revision += 1
-    this.revision += 1
     if (options.touchTime) record.updatedAt = Date.now()
+    if (options.catalog !== false) this.catalogRevision += 1
     this.emit({ kind: 'conversation', id: record.id, immediate: options.immediate })
+  }
+
+  private bumpEntries(
+    record: ConversationRecord,
+    entryIds: readonly string[],
+    options: { readonly immediate: boolean },
+  ): void {
+    record.revision += 1
+    this.emit({ kind: 'entries', id: record.id, entryIds, immediate: options.immediate })
   }
 
   private persist(id: string): Promise<void> {

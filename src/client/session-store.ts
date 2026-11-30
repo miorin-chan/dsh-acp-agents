@@ -13,6 +13,7 @@ import type {
   AcpConfigValue,
   AcpConversationDetail,
   AcpConversationView,
+  AcpEntriesDelta,
   AcpStateView,
 } from '../lib/session-protocol.js'
 import {
@@ -90,6 +91,7 @@ export class AcpSessionStore {
   private mainRefs = 0
   private eventSource: EventSource | undefined
   private streamKey: string | undefined
+  private streamConnected = false
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
   private reconnectDelay = MIN_RECONNECT_MS
   private stateRequest: AbortController | undefined
@@ -202,7 +204,7 @@ export class AcpSessionStore {
     try {
       await runAction({ action: 'prompt', id: active.id, text: trimmed }, new AbortController().signal)
       this.setDraft(active.id, '')
-      await this.refreshConversation(true)
+      if (!this.hasLiveStream) await this.refreshConversation(true)
       return true
     } catch (error) {
       this.update({ error: messageOf(error) })
@@ -275,7 +277,7 @@ export class AcpSessionStore {
     try {
       this.update({ error: undefined })
       await runAction({ action: 'rename', id, title: title.trim() }, new AbortController().signal)
-      await this.refresh()
+      if (!this.hasLiveStream) await this.refresh()
       return true
     } catch (error) {
       this.update({ error: messageOf(error) })
@@ -295,7 +297,7 @@ export class AcpSessionStore {
     } else {
       this.update({ drafts: nextDrafts })
     }
-    await this.refreshState(true)
+    if (!this.hasLiveStream) await this.refreshState(true)
   }
 
   async setConfig(optionId: string, value: AcpConfigValue): Promise<void> {
@@ -328,11 +330,17 @@ export class AcpSessionStore {
     if (this.snapshot.error !== undefined) this.update({ error: undefined })
   }
 
+  private get hasLiveStream(): boolean {
+    if (!this.streamConnected || this.eventSource === undefined) return false
+    const expectedKey = this.mainRefs > 0 ? (this.snapshot.activeId ?? '__state__') : '__state__'
+    return this.streamKey === expectedKey
+  }
+
   private async act(request: Parameters<typeof runAction>[0]): Promise<void> {
     this.update({ error: undefined })
     try {
       await runAction(request, new AbortController().signal)
-      await this.refresh()
+      if (!this.hasLiveStream) await this.refresh()
     } catch (error) {
       this.update({ error: messageOf(error) })
     }
@@ -393,6 +401,7 @@ export class AcpSessionStore {
 
     source.addEventListener('open', () => {
       if (this.eventSource !== source) return
+      this.streamConnected = true
       this.reconnectDelay = MIN_RECONNECT_MS
     })
 
@@ -411,6 +420,16 @@ export class AcpSessionStore {
       try {
         const detail = JSON.parse((event as MessageEvent<string>).data) as AcpConversationDetail
         this.applyConversation(detail.conversation)
+      } catch {
+        // Ignore malformed frame.
+      }
+    })
+
+    source.addEventListener('entries', (event: Event) => {
+      if (this.eventSource !== source) return
+      try {
+        const delta = JSON.parse((event as MessageEvent<string>).data) as AcpEntriesDelta
+        this.applyEntriesDelta(delta)
       } catch {
         // Ignore malformed frame.
       }
@@ -449,6 +468,7 @@ export class AcpSessionStore {
       this.eventSource = undefined
     }
     this.streamKey = undefined
+    this.streamConnected = false
   }
 
   private stop(): void {
@@ -495,6 +515,30 @@ export class AcpSessionStore {
       cancellingIds: conversation.status === 'running'
         ? this.snapshot.cancellingIds
         : this.snapshot.cancellingIds.filter(id => id !== conversation.id),
+    })
+  }
+
+  private applyEntriesDelta(delta: AcpEntriesDelta): void {
+    const prev = this.snapshot.active
+    if (prev === undefined || prev.id !== delta.id || delta.id !== this.snapshot.activeId) return
+    if (delta.revision <= prev.revision) return
+    const byId = new Map(delta.entries.map(entry => [entry.id, entry]))
+    const matched = new Set<string>()
+    const nextEntries = prev.entries.map(entry => {
+      const updated = byId.get(entry.id)
+      if (updated === undefined) return entry
+      matched.add(entry.id)
+      return updated
+    })
+    for (const entry of delta.entries) {
+      if (!matched.has(entry.id)) nextEntries.push(entry)
+    }
+    this.update({
+      active: {
+        ...prev,
+        revision: delta.revision,
+        entries: nextEntries,
+      },
     })
   }
 

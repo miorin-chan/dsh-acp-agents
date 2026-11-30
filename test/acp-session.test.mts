@@ -130,6 +130,23 @@ test('extractToolFields parses diffs, terminal command/output/exitCode, location
   assert.match(fields.output ?? '', /all pass/)
   assert.match(fields.output ?? '', /warning/)
   assert.equal(fields.exitCode, 2)
+
+  // Oversized diffs and excess diff count are bounded without splitting surrogate pairs
+  const emojiBoundary = `${'x'.repeat(63_999)}🐳tail`
+  const manyDiffs = Array.from({ length: 25 }, (_, i) => ({
+    type: 'diff',
+    path: `src/file-${String(i)}.ts`,
+    oldText: i === 0 ? emojiBoundary : 'o'.repeat(20_000),
+    newText: i === 0 ? 'n'.repeat(100_000) : 'n'.repeat(20_000),
+  }))
+  const bounded = extractToolFields({ title: 'Huge edit', kind: 'edit', content: manyDiffs })
+  assert.ok(bounded.diffs !== undefined && bounded.diffs.length > 0 && bounded.diffs.length <= 20)
+  assert.ok(bounded.diffs[0]!.oldText!.endsWith('\n…'))
+  assert.equal(/\p{Cs}/u.test(bounded.diffs[0]!.oldText!), false)
+  assert.ok(bounded.diffs[0]!.newText.length <= 64_002)
+  assert.ok(bounded.diffs[0]!.newText.endsWith('\n…'))
+  const totalDiffChars = bounded.diffs.reduce((sum, d) => sum + (d.oldText?.length ?? 0) + d.newText.length, 0)
+  assert.ok(totalDiffChars <= 210_000)
 })
 
 test('manages multi-turn conversation, initialPrompt, rename, persistence restore, and delete', async t => {
@@ -446,6 +463,38 @@ test('preserves grouped configOptions, distinguishes boolean vs string true/fals
 
   await assert.rejects(() => manager.act({ action: 'config', id, optionId: 'model', value: 'nonexistent' }))
   await assert.rejects(() => manager.act({ action: 'config', id, optionId: 'verbose', value: 'true' }))
+
+  // Shared startup negotiation verifies final option state (rejects reverted effort/model)
+  const reverted = createFakeAcp({
+    configOptions: [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm-fast', options: [{ value: 'm-fast', name: 'Fast' }, { value: 'm-deep', name: 'Deep' }] },
+      { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] },
+    ],
+    onSetConfig(params, applied) {
+      if (params.configId === 'mode') {
+        return applied.map(opt => (opt as { id?: string }).id === 'effort' ? { ...(opt as object), currentValue: 'low' } : opt)
+      }
+      return applied
+    },
+  })
+  await assert.rejects(
+    () => AcpSessionProcess.start({
+      command: 'fake',
+      args: [],
+      env: {},
+      cwd: process.cwd(),
+      disposeEofGraceMs: 40,
+      disposeGraceMs: 25,
+      spawn: reverted.spawn,
+      model: 'm-deep',
+      effort: 'high',
+      sessionOptions: { mode: 'auto' },
+    }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal),
+    (err: unknown) => err instanceof AcpError
+      && err.stage === 'configuration'
+      && /"effort".*"high".*final state: "low"/.test(err.message),
+  )
 })
 
 test('enforces TEXT_LIMIT across chunks, protocolVersion v1, auth hint, prompt timeout disposal, and EOF teardown', async t => {
@@ -848,4 +897,93 @@ test('HTTP and SSE routes serve initial events, coalesce streams, return 204 for
 
   sseAbort.abort()
   await pump
+})
+
+test('SSE separates catalogRevision from streaming deltas and emits incremental entries frames', async t => {
+  let step: (() => void) | undefined
+  const gate = () => new Promise<void>(resolve => { step = resolve })
+
+  const { manager, routes, ready } = makeHarness(t, {
+    async onPrompt(_p, api) {
+      await gate()
+      api.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } })
+      await gate()
+      api.update({ sessionUpdate: 'tool_call', toolCallId: 'tc-delta', title: 'List files', status: 'in_progress' })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello ' } })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'delta' } })
+      await gate()
+      return 'end_turn'
+    },
+  })
+  await ready
+
+  const getEvents = routes.get(`${SESSION_API_PREFIX}/events`)!
+  const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd() }))!
+
+  const watchAbort = new AbortController()
+  const sidebarAbort = new AbortController()
+  const watchRes = await getEvents.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/events?id=${id}`, { signal: watchAbort.signal }))
+  const sidebarRes = await getEvents.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/events`, { signal: sidebarAbort.signal }))
+
+  const watchFrames: { event: string; data: string }[] = []
+  const sidebarFrames: { event: string; data: string }[] = []
+  const pumpStream = async (res: Response, out: { event: string; data: string }[]) => {
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      for (let idx = buffer.indexOf('\n\n'); idx !== -1; idx = buffer.indexOf('\n\n')) {
+        const block = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 2)
+        const eventLine = block.split('\n').find(line => line.startsWith('event: '))
+        const dataLine = block.split('\n').find(line => line.startsWith('data: '))
+        if (eventLine && dataLine) {
+          out.push({ event: eventLine.slice(7), data: dataLine.slice(6) })
+        }
+      }
+    }
+  }
+  const watchPump = pumpStream(watchRes, watchFrames)
+  const sidebarPump = pumpStream(sidebarRes, sidebarFrames)
+
+  await waitUntil(() => watchFrames.some(f => f.event === 'conversation') && sidebarFrames.some(f => f.event === 'state'))
+
+  await manager.act({ action: 'prompt', id, text: 'start streaming' })
+  await waitUntil(() => watchFrames.filter(f => f.event === 'conversation').length >= 2)
+  await waitUntil(() => sidebarFrames.length >= 2)
+
+  const catalogRevBeforeStream = manager.state().revision
+  const sidebarCountBeforeStream = sidebarFrames.length
+  const fullConvCountBeforeStream = watchFrames.filter(f => f.event === 'conversation').length
+
+  // Emit thought chunk -> incremental `entries` frame, NO catalog revision bump, NO sidebar push.
+  step?.()
+  await waitUntil(() => watchFrames.some(f => f.event === 'entries' && f.data.includes('thinking')))
+  assert.equal(manager.state().revision, catalogRevBeforeStream)
+  assert.equal(sidebarFrames.length, sidebarCountBeforeStream)
+  assert.equal(watchFrames.filter(f => f.event === 'conversation').length, fullConvCountBeforeStream)
+
+  // Emit tool_call + coalesced assistant chunks -> incremental `entries` frames only (including sealed thought).
+  step?.()
+  await waitUntil(() => watchFrames.some(f => f.event === 'entries' && f.data.includes('hello delta')))
+  assert.equal(manager.state().revision, catalogRevBeforeStream)
+  assert.equal(sidebarFrames.length, sidebarCountBeforeStream)
+  assert.equal(watchFrames.filter(f => f.event === 'conversation').length, fullConvCountBeforeStream)
+  const toolDelta = watchFrames.find(f => f.event === 'entries' && f.data.includes('List files'))
+  assert.ok(toolDelta !== undefined)
+  const parsedToolDelta = JSON.parse(toolDelta.data) as { entries: { kind: string; streaming?: boolean }[] }
+  assert.equal(parsedToolDelta.entries.find(e => e.kind === 'thought')?.streaming, false)
+
+  // Finishing the turn bumps catalogRevision and emits full conversation + state.
+  step?.()
+  await waitUntil(() => watchFrames.filter(f => f.event === 'conversation').length > fullConvCountBeforeStream)
+  await waitUntil(() => sidebarFrames.length > sidebarCountBeforeStream)
+  assert.ok(manager.state().revision > catalogRevBeforeStream)
+
+  watchAbort.abort()
+  sidebarAbort.abort()
+  await Promise.all([watchPump, sidebarPump])
 })

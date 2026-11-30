@@ -337,6 +337,196 @@ export function findOption<T extends { readonly id: string; readonly category?: 
     ?? fallbackIds.map((id) => options.find((option) => option.id === id)).find((option) => option !== undefined)
 }
 
+/** Truncate text to at most `limit` UTF-16 units without splitting a surrogate pair. */
+export function truncateSafe(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  let cut = limit
+  if (cut > 0 && /[\uD800-\uDBFF]/u.test(text[cut - 1] ?? '')) cut -= 1
+  return `${text.slice(0, cut)}\n…`
+}
+
+/** Extract human-readable auth method names from an ACP `initialize` response. */
+export function extractAuthMethodNames(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((method): method is Record<string, unknown> & { readonly name: string } =>
+      isRecord(method) && typeof method.name === 'string')
+    .map(method => method.name)
+}
+
+/** Format the `-32000` sign-in hint when the agent advertised auth methods. */
+export function authRequiredHint(code: number, authMethodNames: readonly string[]): string {
+  return code === ACP_AUTH_REQUIRED_CODE && authMethodNames.length > 0
+    ? `; sign in with the agent first (${authMethodNames.join(', ')})`
+    : ''
+}
+
+/** Format an ACP JSON-RPC rejection during `initialize`, `session`, or `configuration`. */
+export function formatStartupRpcError(
+  stage: AcpFailureStage,
+  error: AcpRpcError,
+  authMethodNames: readonly string[],
+  allowAuthHint = true,
+): AcpError {
+  const hint = allowAuthHint ? authRequiredHint(error.code, authMethodNames) : ''
+  const label = stage === 'initialize'
+    ? 'initialization'
+    : stage === 'configuration'
+      ? 'session configuration'
+      : 'session setup'
+  return new AcpError(stage, `the agent rejected ${label} (ACP code ${String(error.code)})${hint}`)
+}
+
+export interface AcpInitializeResult {
+  readonly authMethodNames: readonly string[]
+  readonly canLoadSession: boolean
+}
+
+/**
+ * Send ACP v1 `initialize`, enforce `protocolVersion === 1`, and extract
+ * `authMethods` and `agentCapabilities.loadSession`.
+ */
+export async function initializeAcpConnection(
+  connection: AcpConnection,
+  runRpc: <T>(pending: Promise<T>) => Promise<T>,
+): Promise<AcpInitializeResult> {
+  const initialized = await runRpc(
+    connection.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+      },
+      clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: CLIENT_VERSION },
+    }),
+  )
+  if (!isRecord(initialized) || initialized.protocolVersion !== 1) {
+    throw new AcpError('initialize', 'the agent does not support ACP protocol version 1')
+  }
+  const authMethodNames = extractAuthMethodNames(initialized.authMethods)
+  const canLoadSession = isRecord(initialized.agentCapabilities)
+    && initialized.agentCapabilities.loadSession === true
+  return { authMethodNames, canLoadSession }
+}
+
+/** Minimal option shape accepted by {@link negotiateSessionOptions}. */
+export interface NegotiableConfigOption {
+  readonly id: string
+  readonly category?: string
+  readonly type?: string
+  readonly currentValue?: unknown
+  readonly options?: readonly unknown[]
+  readonly groups?: readonly AcpConfigOptionGroup[]
+}
+
+export interface NegotiateSessionOptionsSpec<T extends NegotiableConfigOption> {
+  readonly getOptions: () => readonly T[]
+  readonly applyOption: (option: T, value: AcpConfigValue) => Promise<void>
+  readonly model?: string
+  readonly effort?: string
+  readonly modelConfigId?: string
+  readonly effortConfigId?: string
+  readonly sessionOptions?: Readonly<Record<string, string>>
+}
+
+/** Validate one requested option value against the agent's advertised type and choices. */
+export function validateConfigOptionValue(option: NegotiableConfigOption, value: AcpConfigValue): void {
+  if (option.type === 'boolean') {
+    if (typeof value !== 'boolean') {
+      throw new AcpError('configuration', `the agent exposes "${option.id}" as boolean, not ${typeof value}`)
+    }
+    return
+  }
+  if (option.type !== undefined && option.type !== 'select') {
+    throw new AcpError('configuration', `the agent exposes "${option.id}" as ${option.type}, not a select option`)
+  }
+  if (typeof value !== 'string') {
+    throw new AcpError('configuration', `the agent exposes "${option.id}" as select, not ${typeof value}`)
+  }
+  const values = optionValues(option)
+  if (values.length > 0 && !values.includes(value)) {
+    const shown = values.slice(0, 20).join(', ')
+    const suffix = values.length > 20 ? `, … (${String(values.length)} total)` : ''
+    throw new AcpError('configuration', `"${value}" is not offered by "${option.id}"; available values: ${shown}${suffix}`)
+  }
+}
+
+/**
+ * Negotiate model, effort, and profile `sessionOptions` in deterministic order
+ * and verify every requested option retained its value in the final snapshot.
+ */
+export async function negotiateSessionOptions<T extends NegotiableConfigOption>(
+  spec: NegotiateSessionOptionsSpec<T>,
+): Promise<void> {
+  const selections: { readonly id: string; readonly value: AcpConfigValue }[] = []
+  const modelOption = findOption(spec.getOptions(), spec.modelConfigId, 'model', ['model'])
+  const effortOption = () => findOption(
+    spec.getOptions(),
+    spec.effortConfigId,
+    'thought_level',
+    ['reasoning_effort', 'effort', 'thought_level'],
+  )
+  // Only promote an ordinary model setting when a dedicated effort depends on it.
+  // The other ordinary settings keep their profile order. Dedicated fields still own their ids.
+  const extraOptions = new Map(Object.entries(spec.sessionOptions ?? {}))
+  const modelValue = spec.model ?? (spec.effort !== undefined && modelOption && modelOption.id !== effortOption()?.id
+    ? extraOptions.get(modelOption.id)
+    : undefined)
+
+  const select = async (option: T, value: AcpConfigValue): Promise<void> => {
+    validateConfigOptionValue(option, value)
+    selections.push({ id: option.id, value })
+    await spec.applyOption(option, value)
+  }
+
+  if (modelValue !== undefined) {
+    if (modelOption === undefined) {
+      throw new AcpError('configuration', spec.modelConfigId === undefined
+        ? 'profile does not expose a model option; pin the model in its command or args'
+        : `configured modelConfigId "${spec.modelConfigId}" is not advertised by this agent`)
+    }
+    await select(modelOption, modelValue)
+  }
+
+  if (spec.effort !== undefined) {
+    const option = effortOption()
+    if (option === undefined) {
+      throw new AcpError('configuration', spec.effortConfigId === undefined
+        ? 'profile does not expose a reasoning-level option'
+        : `configured effortConfigId "${spec.effortConfigId}" is not advertised by this agent`)
+    }
+    await select(option, spec.effort)
+  }
+
+  for (const [id, value] of extraOptions) {
+    if (selections.some(selection => selection.id === id)) continue
+    const current = spec.getOptions()
+    const option = current.find(entry => entry.id === id)
+    if (option === undefined) {
+      const available = current.map(entry => entry.id).join(', ')
+      throw new AcpError(
+        'configuration',
+        available === ''
+          ? `this agent does not advertise any session options (requested "${id}")`
+          : `this agent does not advertise a "${id}" session option; available: ${available}`,
+      )
+    }
+    await select(option, value)
+  }
+
+  const finalOptions = spec.getOptions()
+  for (const { id, value } of selections) {
+    const actual = finalOptions.find(option => option.id === id)
+    if (actual?.currentValue === value) continue
+    const reported = actual === undefined
+      ? 'not advertised'
+      : typeof actual.currentValue === 'string' || typeof actual.currentValue === 'boolean'
+        ? `"${String(actual.currentValue)}"`
+        : 'no select value reported'
+    throw new AcpError('configuration', `session option "${id}" requested "${String(value)}", final state: ${reported}`)
+  }
+}
+
 /** Bounded UTF-16 accumulator preserving surrogate pairs at the character limit. */
 export class BoundedText {
   private text = ''

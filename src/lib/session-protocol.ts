@@ -216,6 +216,13 @@ export interface AcpConversationDetail {
   readonly conversation: AcpConversationView
 }
 
+/** Incremental entry updates pushed over SSE for an active conversation. */
+export interface AcpEntriesDelta {
+  readonly id: string
+  readonly revision: number
+  readonly entries: readonly AcpEntry[]
+}
+
 /** Requests the browser sends to the Host action route. */
 export type AcpActionRequest =
   | {

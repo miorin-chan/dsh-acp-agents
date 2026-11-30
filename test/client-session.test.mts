@@ -166,6 +166,7 @@ function harness(t: TestContext, options: {
   const workspaceSnapshot = { phase: 'ready' as const, items: options.workspaces ?? [] }
 
   let stateFetchCount = 0
+  let convFetchCount = 0
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://host.invalid/harness/')
     if (url.pathname.endsWith('/api/acp-agents/sessions/state')) {
@@ -176,6 +177,7 @@ function harness(t: TestContext, options: {
       return Response.json(state)
     }
     if (url.pathname.endsWith('/api/acp-agents/sessions/conversation')) {
+      convFetchCount += 1
       const id = url.searchParams.get('id') ?? ''
       const conv = conversations[id]
       if (conv === undefined) return new Response(null, { status: 404 })
@@ -332,6 +334,9 @@ function harness(t: TestContext, options: {
     mount,
     get stateFetchCount() {
       return stateFetchCount
+    },
+    get convFetchCount() {
+      return convFetchCount
     },
     get eventSources() {
       return MockEventSource.instances
@@ -943,4 +948,94 @@ test('handles Host sessions:false (404) without SSE reconnect loop or error Toas
   const secondPage = second.mount('main', { useWorkspaces: undefined })
   await secondPage.render({ useWorkspaces: undefined })
   assert.equal(secondPage.tree.root.findByType('textarea').props.value, '')
+})
+
+test('applies SSE entries deltas cleanly and skips redundant HTTP refreshes while SSE is open', async t => {
+  const conv: AcpConversationView = {
+    id: 'conv-delta',
+    title: 'Delta Test',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1000,
+    updatedAt: 2000,
+    revision: 3,
+    status: 'idle',
+    live: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [],
+    entries: [
+      { id: 'u-1', at: 1, kind: 'user', text: 'First question' },
+      { id: 'a-1', at: 2, kind: 'assistant', text: 'Initial text', streaming: true },
+    ],
+  }
+  const h = harness(t, {
+    initialState: {
+      revision: 3,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: conv.id,
+        title: conv.title,
+        profileId: conv.profileId,
+        profileLabel: conv.profileLabel,
+        cwd: conv.cwd,
+        status: conv.status,
+        live: conv.live,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: conv.updatedAt,
+        revision: conv.revision,
+      }],
+    },
+    conversations: { [conv.id]: conv },
+  })
+  const sidebar = h.mount('sidebar.footer.action', { wide: true })
+  await sidebar.render({ wide: true })
+  await act(async () => { sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' }).props.onClick() })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // Simulate live EventSource connection opening
+  const activeStream = h.eventSources.at(-1)!
+  await act(async () => { activeStream.dispatchEvent(new Event('open')) })
+
+  // Apply incremental entries delta: updates a-1 and appends a-2
+  await act(async () => {
+    h.emitSse('entries', {
+      id: conv.id,
+      revision: 4,
+      entries: [
+        { id: 'a-1', at: 2, kind: 'assistant', text: 'Initial text + streamed', streaming: false },
+        { id: 'a-2', at: 3, kind: 'assistant', text: 'Second paragraph', streaming: true },
+      ],
+    })
+  })
+  const transcriptText = textContent(page.tree.root.findByProps({ className: 'acp-column' }))
+  assert.match(transcriptText, /First question/)
+  assert.match(transcriptText, /Initial text \+ streamed/)
+  assert.match(transcriptText, /Second paragraph/)
+
+  // Stale delta (revision <= current) is ignored
+  await act(async () => {
+    h.emitSse('entries', {
+      id: conv.id,
+      revision: 4,
+      entries: [{ id: 'a-2', at: 3, kind: 'assistant', text: 'STALE OVERWRITE', streaming: false }],
+    })
+  })
+  assert.doesNotMatch(textContent(page.tree.root.findByProps({ className: 'acp-column' })), /STALE OVERWRITE/)
+
+  // With SSE open, send and rename do not trigger redundant GET /state or GET /conversation refreshes
+  const stateFetchesBefore = h.stateFetchCount
+  const convFetchesBefore = h.convFetchCount
+
+  const textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Follow up' } }) })
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-send' }).props.onClick() })
+  assert.equal(h.actionCalls.some(c => c.action === 'prompt' && c.text === 'Follow up'), true)
+  assert.equal(h.stateFetchCount, stateFetchesBefore)
+  assert.equal(h.convFetchCount, convFetchesBefore)
 })

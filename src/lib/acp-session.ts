@@ -13,20 +13,22 @@
 import { randomUUID } from 'node:crypto'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import {
-  ACP_AUTH_REQUIRED_CODE,
   AcpCleanupError,
   AcpConnection,
   AcpError,
   AcpRpcError,
+  authRequiredHint,
   awaitStartup,
   classifySpawnError,
-  CLIENT_VERSION,
-  findOption,
+  formatStartupRpcError,
+  initializeAcpConnection,
   isRecord,
-  optionValues,
+  negotiateSessionOptions,
   parseConfigOptions,
   teardownChildProcess,
   textOf,
+  truncateSafe,
+  validateConfigOptionValue,
   waitWithin,
   type AcpFailureStage,
   type Respond,
@@ -43,6 +45,9 @@ const INITIALIZE_TIMEOUT_MS = 60_000
 const TOOL_OUTPUT_LIMIT = 16_000
 const TOOL_DETAIL_LIMIT = 16_000
 const RAW_INPUT_LIMIT = 16_000
+const DIFF_TEXT_LIMIT = 64_000
+const DIFF_TOTAL_LIMIT = 200_000
+const MAX_DIFFS_PER_TOOL = 20
 
 /** One pending permission request as the session manager sees it. */
 export interface AcpPermissionRequest {
@@ -102,10 +107,6 @@ export interface ExtractedToolFields {
   readonly detail?: string
 }
 
-function truncateText(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit)}\n…` : text
-}
-
 function commandOf(rawInput: unknown): string | undefined {
   if (!isRecord(rawInput)) return undefined
   for (const key of ['command', 'CommandLine', 'cmd']) {
@@ -126,7 +127,7 @@ function boundJsonValue(value: unknown): unknown {
     const encoded = JSON.stringify(value)
     if (encoded === undefined) return undefined
     if (encoded.length <= RAW_INPUT_LIMIT) return value
-    return { preview: truncateText(encoded, RAW_INPUT_LIMIT) }
+    return { preview: truncateSafe(encoded, RAW_INPUT_LIMIT) }
   } catch {
     return undefined
   }
@@ -138,6 +139,7 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
   const toolKind = typeof payload.kind === 'string' && payload.kind.trim() !== '' ? payload.kind : undefined
 
   const diffs: AcpToolDiff[] = []
+  let diffChars = 0
   const textParts: string[] = []
   let output: string | undefined
   let exitCode: number | null | undefined
@@ -146,11 +148,14 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
     for (const block of payload.content) {
       if (!isRecord(block)) continue
       if (block.type === 'diff' && typeof block.path === 'string' && typeof block.newText === 'string') {
-        diffs.push({
-          path: block.path,
-          oldText: typeof block.oldText === 'string' ? block.oldText : null,
-          newText: block.newText,
-        })
+        if (diffs.length < MAX_DIFFS_PER_TOOL && diffChars < DIFF_TOTAL_LIMIT) {
+          const perOld = Math.min(DIFF_TEXT_LIMIT, Math.max(1_024, DIFF_TOTAL_LIMIT - diffChars))
+          const oldText = typeof block.oldText === 'string' ? truncateSafe(block.oldText, perOld) : null
+          const perNew = Math.min(DIFF_TEXT_LIMIT, Math.max(1_024, DIFF_TOTAL_LIMIT - diffChars - (oldText?.length ?? 0)))
+          const newText = truncateSafe(block.newText, perNew)
+          diffChars += (oldText?.length ?? 0) + newText.length
+          diffs.push({ path: block.path, oldText, newText })
+        }
       } else if (block.type === 'content' && isRecord(block.content)) {
         const text = textOf(block.content, false)
         if (text !== undefined && text !== '') textParts.push(text)
@@ -207,8 +212,8 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
     textParts.length = 0
   }
 
-  const boundedOutput = output === undefined ? undefined : truncateText(output, TOOL_OUTPUT_LIMIT)
-  const detail = textParts.length > 0 ? truncateText(textParts.join('\n'), TOOL_DETAIL_LIMIT) : undefined
+  const boundedOutput = output === undefined ? undefined : truncateSafe(output, TOOL_OUTPUT_LIMIT)
+  const detail = textParts.length > 0 ? truncateSafe(textParts.join('\n'), TOOL_DETAIL_LIMIT) : undefined
 
   return {
     ...title === undefined ? {} : { title },
@@ -432,27 +437,9 @@ export class AcpSessionProcess {
     }
 
     try {
-      const initialized = await runStartupRpc(
-        'initialize',
-        connection.request('initialize', {
-          protocolVersion: 1,
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-            terminal: false,
-          },
-          clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: CLIENT_VERSION },
-        }),
-      )
-      if (!isRecord(initialized) || initialized.protocolVersion !== 1) {
-        throw new AcpError('initialize', 'the ACP agent does not support protocol version 1')
-      }
-      authMethodNames = Array.isArray(initialized.authMethods)
-        ? initialized.authMethods
-          .filter(method => isRecord(method) && typeof method.name === 'string')
-          .map(method => (method as Record<string, string>).name)
-        : []
-      const canLoadSession = isRecord(initialized.agentCapabilities)
-        && initialized.agentCapabilities.loadSession === true
+      const initialized = await initializeAcpConnection(connection, pending => runStartupRpc('initialize', pending))
+      authMethodNames = initialized.authMethodNames
+      const canLoadSession = initialized.canLoadSession
 
       startupStage = 'session'
       if (signal.aborted) throw new AcpError('session', 'ACP session startup was cancelled')
@@ -513,80 +500,28 @@ export class AcpSessionProcess {
 
       if (!resumed) {
         startupStage = 'configuration'
-        const selections: { id: string; value: AcpConfigValue }[] = []
-        const modelOption = findOption(options, launch.modelConfigId, 'model', ['model'])
-        const effortOption = () => findOption(options, launch.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])
-        const extraOptions = new Map(Object.entries(launch.sessionOptions ?? {}))
-
-        const applyStartupOption = async (option: AcpConfigOption, value: AcpConfigValue): Promise<void> => {
-          if (option.type === 'boolean') {
-            if (typeof value !== 'boolean') {
-              throw new AcpError('configuration', `the agent exposes "${option.id}" as boolean, not ${typeof value}`)
-            }
-          } else {
-            if (typeof value !== 'string') {
-              throw new AcpError('configuration', `the agent exposes "${option.id}" as select, not ${typeof value}`)
-            }
-            const values = optionValues(option)
-            if (values.length > 0 && !values.includes(value)) {
-              const shown = values.slice(0, 20).join(', ')
-              const suffix = values.length > 20 ? `, … (${String(values.length)} total)` : ''
-              throw new AcpError('configuration', `"${value}" is not offered by "${option.id}"; available values: ${shown}${suffix}`)
-            }
-          }
-          await runStartupRpc(
-            'configuration',
-            connection.request('session/set_config_option', {
-              sessionId,
-              configId: option.id,
-              value,
-            }, (response) => {
-              const next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
-              if (next.length > 0) options = next
-              else options = options.map(opt => opt.id === option.id ? { ...opt, currentValue: value } : opt)
-            }),
-          )
-        }
-
-        const modelValue = launch.model ?? (launch.effort !== undefined && modelOption && modelOption.id !== effortOption()?.id
-          ? extraOptions.get(modelOption.id)
-          : undefined)
-        if (modelValue !== undefined) {
-          if (modelOption === undefined) {
-            throw new AcpError('configuration', launch.modelConfigId === undefined
-              ? 'profile does not expose a model option; pin the model in its command or args'
-              : `configured modelConfigId "${launch.modelConfigId}" is not advertised by this agent`)
-          }
-          selections.push({ id: modelOption.id, value: modelValue })
-          await applyStartupOption(modelOption, modelValue)
-        }
-
-        if (launch.effort !== undefined) {
-          const option = effortOption()
-          if (option === undefined) {
-            throw new AcpError('configuration', launch.effortConfigId === undefined
-              ? 'profile does not expose a reasoning-level option'
-              : `configured effortConfigId "${launch.effortConfigId}" is not advertised by this agent`)
-          }
-          selections.push({ id: option.id, value: launch.effort })
-          await applyStartupOption(option, launch.effort)
-        }
-
-        for (const [id, value] of extraOptions) {
-          if (selections.some(selection => selection.id === id)) continue
-          const option = options.find(entry => entry.id === id)
-          if (option === undefined) {
-            const available = options.map(entry => entry.id).join(', ')
-            throw new AcpError(
+        await negotiateSessionOptions({
+          getOptions: () => options,
+          applyOption: async (option, value) => {
+            await runStartupRpc(
               'configuration',
-              available === ''
-                ? `this agent does not advertise any session options (requested "${id}")`
-                : `this agent does not advertise a "${id}" session option; available: ${available}`,
+              connection.request('session/set_config_option', {
+                sessionId,
+                configId: option.id,
+                value,
+              }, (response) => {
+                const next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
+                if (next.length > 0) options = next
+                else options = options.map(opt => opt.id === option.id ? { ...opt, currentValue: value } : opt)
+              }),
             )
-          }
-          selections.push({ id, value })
-          await applyStartupOption(option, value)
-        }
+          },
+          model: launch.model,
+          effort: launch.effort,
+          modelConfigId: launch.modelConfigId,
+          effortConfigId: launch.effortConfigId,
+          sessionOptions: launch.sessionOptions,
+        })
       }
 
       if (signal.aborted) throw new AcpError('session', 'ACP session startup was cancelled')
@@ -633,16 +568,7 @@ export class AcpSessionProcess {
         if (spawnError !== undefined) throw spawnError
       }
       if (error instanceof AcpRpcError) {
-        const hint = error.code === ACP_AUTH_REQUIRED_CODE
-          && authMethodNames.length > 0
-          ? `; sign in with the agent first (${authMethodNames.join(', ')})`
-          : ''
-        const label = startupStage === 'initialize'
-          ? 'initialization'
-          : startupStage === 'configuration'
-            ? 'session configuration'
-            : 'session setup'
-        throw new AcpError(startupStage, `the agent rejected ${label} (ACP code ${String(error.code)})${hint}`)
+        throw formatStartupRpcError(startupStage, error, authMethodNames)
       }
       if (error instanceof AcpError) throw error
       throw new AcpError(startupStage, error instanceof Error ? error.message : 'the ACP session could not be established')
@@ -706,9 +632,7 @@ export class AcpSessionProcess {
         throw error
       }
       if (error instanceof AcpRpcError) {
-        const hint = error.code === ACP_AUTH_REQUIRED_CODE && this.authMethodNames.length > 0
-          ? `; sign in with the agent first (${this.authMethodNames.join(', ')})`
-          : ''
+        const hint = authRequiredHint(error.code, this.authMethodNames)
         throw new AcpError('prompt', `ACP prompt failed (code ${String(error.code)})${hint}`)
       }
       throw error instanceof AcpError ? error : new AcpError('prompt', error instanceof Error ? error.message : 'ACP prompt failed')
@@ -745,18 +669,7 @@ export class AcpSessionProcess {
     if (current === undefined) {
       throw new AcpError('configuration', `unknown configuration option "${id}"`)
     }
-    if (current.type === 'boolean' && typeof value !== 'boolean') {
-      throw new AcpError('configuration', `configuration option "${id}" expects a boolean`)
-    }
-    if (current.type === 'select') {
-      if (typeof value !== 'string') {
-        throw new AcpError('configuration', `configuration option "${id}" expects a string`)
-      }
-      const values = optionValues(current)
-      if (values.length > 0 && !values.includes(value)) {
-        throw new AcpError('configuration', `"${value}" is not offered by "${id}"`)
-      }
-    }
+    validateConfigOptionValue(current, value)
 
     const budget = startupBudgetSignal(new AbortController().signal, 'configuration', this.rpcTimeoutMs)
     try {

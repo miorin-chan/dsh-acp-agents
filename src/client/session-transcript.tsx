@@ -13,7 +13,7 @@
  * @module @miorin/dsh-acp-agents/client/session-transcript
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   CodeBlock,
   CommandText,
@@ -246,18 +246,14 @@ export function AcpTranscript({ conversation, t, tConv, hasPendingPermission }: 
     setOpen(new Set())
   }, [conversation.id])
 
-  const toggleRef = useRef<(id: string) => void>(undefined)
-  toggleRef.current = (id: string): void => {
+  const toggle = useCallback((id: string): void => {
     setOpen(previous => {
       const next = new Set(previous)
       if (next.has(id)) next.delete(id)
       else next.add(id)
       return next
     })
-  }
-  const toggle = (id: string): void => {
-    toggleRef.current?.(id)
-  }
+  }, [])
 
   const visibleEntries = conversation.entries.filter(
     entry => !(entry.kind === 'permission' && entry.status === 'pending'),
@@ -274,19 +270,22 @@ export function AcpTranscript({ conversation, t, tConv, hasPendingPermission }: 
           <IconInfoOutlineRegular size={16} />
           <span>{t('emptyTranscript')}</span>
         </div>
-      ) : visibleEntries.map(entry => renderEntry({
-        entry,
-        cwd: conversation.cwd,
-        open,
-        toggle,
-        t,
-        tConv,
-        markdownLabels,
-        diffLabels,
-        readLabels,
-        terminalLabels,
-        jsonLabels,
-      }))}
+      ) : visibleEntries.map(entry => (
+        <TranscriptEntryRow
+          key={entry.id}
+          entry={entry}
+          cwd={conversation.cwd}
+          isOpen={open.has(entry.id)}
+          toggle={toggle}
+          t={t}
+          tConv={tConv}
+          markdownLabels={markdownLabels}
+          diffLabels={diffLabels}
+          readLabels={readLabels}
+          terminalLabels={terminalLabels}
+          jsonLabels={jsonLabels}
+        />
+      ))}
 
       {showRunning ? (
         <div className="acp-running" data-flow-part="running" role="status">
@@ -303,10 +302,10 @@ export function AcpTranscript({ conversation, t, tConv, hasPendingPermission }: 
   )
 }
 
-interface RenderEntryArgs {
+interface TranscriptEntryProps {
   readonly entry: AcpEntry
   readonly cwd: string
-  readonly open: ReadonlySet<string>
+  readonly isOpen: boolean
   readonly toggle: (id: string) => void
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -317,10 +316,10 @@ interface RenderEntryArgs {
   readonly jsonLabels: JsonTreeLabels
 }
 
-function renderEntry({
+const TranscriptEntryRow = memo(function TranscriptEntryRow({
   entry,
   cwd,
-  open,
+  isOpen,
   toggle,
   t,
   tConv,
@@ -329,12 +328,11 @@ function renderEntry({
   readLabels,
   terminalLabels,
   jsonLabels,
-}: RenderEntryArgs) {
+}: TranscriptEntryProps) {
   switch (entry.kind) {
     case 'user':
       return (
         <UserMessageBubble
-          key={entry.id}
           className="acp-user"
           data-flow-part="user"
           data-acp-entry={entry.id}
@@ -346,7 +344,6 @@ function renderEntry({
       return (
         <div
           className="acp-assistant acp-entry"
-          key={entry.id}
           data-flow-part="response"
           data-acp-entry={entry.id}
         >
@@ -354,12 +351,10 @@ function renderEntry({
         </div>
       )
     case 'thought': {
-      const isOpen = open.has(entry.id)
       const preview = thoughtPreview(entry.text)
       return (
         <div
           className="acp-entry acp-reasoning"
-          key={entry.id}
           data-flow-part="process"
           data-acp-entry={entry.id}
           data-expanded={isOpen ? '' : undefined}
@@ -398,14 +393,13 @@ function renderEntry({
       return (
         <div
           className="acp-entry"
-          key={entry.id}
           data-flow-part="process"
           data-acp-entry={entry.id}
         >
           <DisclosureRow
             icon={toolIcon(entry.toolKind)}
             title={entry.title}
-            open={expandable && open.has(entry.id)}
+            open={expandable && isOpen}
             expandable={expandable}
             expandOnRowClick={expandable}
             previewChevron={expandable}
@@ -482,14 +476,13 @@ function renderEntry({
       return (
         <div
           className="acp-entry"
-          key={entry.id}
           data-flow-part="process"
           data-acp-entry={entry.id}
         >
           <DisclosureRow
             icon={<IconPlanOutlineRegular size={14} />}
             title={t('plan')}
-            open={open.has(entry.id)}
+            open={isOpen}
             expandable
             expandOnRowClick
             previewChevron
@@ -518,14 +511,13 @@ function renderEntry({
       return (
         <div
           className="acp-entry"
-          key={entry.id}
           data-flow-part="process"
           data-acp-entry={entry.id}
         >
           <DisclosureRow
             icon={<IconShieldOutlineRegular size={14} />}
             title={entry.title}
-            open={expandable && open.has(entry.id)}
+            open={expandable && isOpen}
             expandable={expandable}
             expandOnRowClick={expandable}
             previewChevron={expandable}
@@ -569,7 +561,6 @@ function renderEntry({
       return (
         <div
           className="acp-note acp-entry"
-          key={entry.id}
           data-flow-part="process"
           data-acp-entry={entry.id}
         >
@@ -580,7 +571,6 @@ function renderEntry({
       return (
         <div
           className="acp-entry-error acp-entry"
-          key={entry.id}
           data-flow-part="process"
           data-acp-entry={entry.id}
         >
@@ -588,4 +578,4 @@ function renderEntry({
         </div>
       )
   }
-}
+})

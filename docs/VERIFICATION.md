@@ -1,5 +1,30 @@
 # 实现与验证
 
+## 2026-11-30 增量 SSE 推送、diff 限流、条目 memo 与共享握手协商收敛
+
+消除流式输出期间的 $O(N^2)$ 全量广播与渲染放大，并将单次委派与多轮会话的重复握手/选项协商收敛到共享内核：
+
+- `src/lib/acp-core.ts`、`src/lib/acp.ts` 与 `src/lib/acp-session.ts`：抽出共享的 `initializeAcpConnection`、
+  `negotiateSessionOptions`、`validateConfigOptionValue`、`formatStartupRpcError`、
+  `authRequiredHint` 与代理对安全的 `truncateSafe`；交互式会话启动阶段同步补上选项落地后的终态复核，
+  并统一 `clientCapabilities` 声明；`extractToolFields` 为工具 diff 增加单字段 64 KiB、
+  单工具 200 KiB 与 20 条上限，防止超大文件编辑撑爆存储与 SSE。
+- `src/lib/session-protocol.ts`、`src/lib/session-manager.ts` 与 `src/lib/session-routes.ts`：
+  拆分全局目录版本号 `catalogRevision` 与单会话 `record.revision`；流式文本、思考、
+  工具更新与计划变更不再触发目录 `event: state` 广播，且 SSE `/events` 仅向订阅该会话的客户端推送轻量级
+  `event: entries` 增量帧（同时带出切换条目类型时被封口的旧流式条目），状态/配置/重命名/结束时仍推送权威全量帧；
+  将多处 `[...entries].reverse().find(...)` 改为原地倒序扫描。
+- `src/client/session-store.ts` 与 `src/client/session-transcript.tsx`：
+  客户端订阅 `event: entries` 增量合并并保留未变更历史条目的引用稳定性；
+  将单条对话渲染封装为 `React.memo(TranscriptEntryRow)` + 稳定 `useCallback(toggle)`，避免流式阶段重渲染历史条目；
+  SSE 触发 `open` 在线期间跳过操作成功后的冗余 `GET /state` 与 `GET /conversation` 刷新。
+- `test/acp-session.test.mts` 与 `test/client-session.test.mts`：新增回归用例覆盖超大 diff 代理对安全截断与条数上限、
+  交互式启动选项回退终态校验、`catalogRevision` 隔离与 `event: entries` 增量推送，以及客户端 `entries` 合并、
+  陈旧版本忽略与在线 SSE 免冗余刷新。
+- 已执行检查：`npm test`（203/203 通过）、`npm run typecheck`（0 错误）、`node scripts/build.mjs --check`（产物一致）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `docs/scripts/reflow md --check`；
+  本环境未设 `DSH_INSTALL_DIR`，`sync-types --check` 跳过，且未启动 DSH Desktop Electron 界面做实机冒烟。
+
 ## 2026-11-30 修复交互式会话超时、流式状态与客户端生命周期正确性问题
 
 修复 5 项交互式多轮会话的状态机与客户端生命周期缺陷，并补齐正反对照回归测试：

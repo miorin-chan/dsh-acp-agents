@@ -6,8 +6,9 @@
  *    (`conversation.session.header.actions.subagent.footer`).
  * 2. Scheme B interactive ACP sessions inside DSH's native shell:
  *    - left-sidebar global navigation entry (`sidebar.panellist`)
- *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale
- *      and `workspace.picker` Component Factory (reading only `workspace.path`)
+ *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale,
+ *      `workspace.picker` Component Factory (reading only `workspace.path`),
+ *      and optional `remote.speech` / `pluginNavigation` voice dictation
  *    - left-sidebar footer quick session list (`sidebar.footer.action`)
  *
  * @module @miorin/dsh-acp-agents/client
@@ -30,10 +31,37 @@ import { AcpMainPage } from './session-page.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
+import { Recording } from './voice/capture.js'
+import { createVoiceRuntime } from './voice/runtime.js'
+import type { SpeechRemote } from './voice/types.js'
 
 const FOOTER = 'conversation.session.header.actions.subagent.footer'
+const VOICE_BUNDLE_ID = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 export const ACP_PANEL_ID = 'acp-sessions'
 const ACP_MAIN_KEY = ACP_PANEL_ID as MainPanelId
+
+interface OptionalSpeechScope {
+  readonly remote?: { readonly speech?: SpeechRemote }
+  readonly pluginNavigation?: { openBundle?(packageName: string): void }
+  get?(name: string): unknown
+  effect(callback: () => () => void, description?: string): void
+}
+
+function readSpeechRemote(scope: OptionalSpeechScope): SpeechRemote | undefined {
+  const fromProp = scope.remote?.speech
+  if (fromProp !== undefined) return fromProp
+  const fromGet = scope.get?.('remote') as { readonly speech?: SpeechRemote } | undefined
+  return fromGet?.speech
+}
+
+function readPluginNavigation(scope: OptionalSpeechScope): { openBundle(packageName: string): void } | undefined {
+  const nav = (scope.pluginNavigation ?? scope.get?.('pluginNavigation')) as
+    | { openBundle?: (packageName: string) => void }
+    | undefined
+  return typeof nav?.openBundle === 'function'
+    ? { openBundle: pkg => nav.openBundle!(pkg) }
+    : undefined
+}
 
 export const inject = ['locale', 'slots']
 
@@ -70,7 +98,29 @@ export function apply(ctx: Context): void {
 
   ctx.inject(['layout'], scope => {
     const store = new AcpSessionStore()
+    const voiceRuntime = createVoiceRuntime(() => new Recording())
     scope.effect(() => () => store.dispose(), 'acp-agents: session store')
+
+    const injectOptional = typeof scope.inject === 'function'
+      ? scope.inject.bind(scope)
+      : ctx.inject.bind(ctx)
+
+    injectOptional(['remote.speech'], speechScope => {
+      const typed = speechScope as unknown as OptionalSpeechScope
+      const speech = readSpeechRemote(typed)
+      if (speech === undefined) return
+      voiceRuntime.attach(speech)
+      typed.effect(() => () => voiceRuntime.detach(speech), 'acp-agents: speech remote')
+    })
+
+    injectOptional(['pluginNavigation'], navScope => {
+      const typed = navScope as unknown as OptionalSpeechScope
+      const navigation = readPluginNavigation(typed)
+      if (navigation === undefined) return
+      const open = (): void => { navigation.openBundle(VOICE_BUNDLE_ID) }
+      voiceRuntime.setOpenSettings(open)
+      typed.effect(() => () => voiceRuntime.clearOpenSettings(open), 'acp-agents: speech settings navigation')
+    })
 
     const openMainPanel = (): void => {
       try {
@@ -87,6 +137,7 @@ export function apply(ctx: Context): void {
     }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
       <AcpMainPage
         store={store}
+        voiceRuntime={voiceRuntime}
         t={props.t}
         tConv={tConv}
         tChat={tChat}

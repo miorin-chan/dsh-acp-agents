@@ -1,5 +1,39 @@
 # 实现与验证
 
+## 2026-11-30 交互式会话补齐语音输入、合并 Model+Effort 选择器、全量原生图标与上下文占用环
+
+在不改动 Host 代码与 DSH 本体的前提下，补齐交互式 ACP 会话界面与 DSH `0.2.2-rc.5` 原生对话在语音输入、
+图标体系、合并模型选择器与底部上下文占用环上的细节：
+
+- `src/client/voice/{types,insert-draft,capture,runtime,voice-control}.ts(x)` 与 `src/client/index.tsx`：
+  通过 `inject(['remote.speech'])` 与可选 `inject(['pluginNavigation'])` 动态消费 DSH 语音输入 Bundle
+  （未挂载时完全不渲染麦克风按钮）；提供 16 kHz 单声道 PCM16 WAV 内存重采样编码、实时 SVG 波形与计时、
+  智能中英词界空格插入、录音/转写期间草稿变更防覆盖手动「插入」保护、瞬时转写失败内存音频免重录一键重试、
+  以及未准备时跳转 `@deepseek-ai/dsh-experimental-voice-input-bundle` 详情页的「去准备」入口，
+  同时覆盖活跃会话 `AcpComposer` 与空白启动 `HeroNewSession`。
+- `src/client/session-composer.tsx`、`src/client/session-page.tsx`、`src/client/session-sidebar.tsx`、
+  `src/client/session-transcript.tsx` 与 `src/client/session-styles.ts`：将 `model` 与 `effort` 合并为对齐原生
+  `ModelSelect` 的单触发器（`IconDataOutlineRegular` + 模型名 + caption 推理档位）及两级钻取菜单（支持 `< 返回`、
+  `Escape` 回退根层及超 4 项模型搜索与清空）；`mode` 触发器与菜单项按模式值匹配 `PermissionIconReadOnlyRegular`
+  / `PermissionIconWorkspaceWriteRegular` / `PermissionIconAutoReviewRegular` / `PermissionIconFullAccessRegular`
+  / `IconPlanOutlineRegular` / `IconShieldOutlineRegular`；补齐顶栏「更多」菜单 5 个操作项图标、
+  会话切换菜单 `StateDot` 与新建图标、Profile 面包屑 `IconAgentPresetOutlineRegular` 与下拉箭头、
+  Hero Profile 菜单项图标、只读横幅前置状态图标与全新重启图标、对话流 `notice`/`error` 前置图标，
+  并将左侧栏入口图标由易撞车的 `IconNewChatOutlineRegular` 改为 `IconAgentPresetOutlineRegular`；
+  新增输入卡片下方环形 `AcpContextMeter` 与点开详情面板，停止按钮对齐原生主色圆底加白色圆角方块。
+- `locale/{de,en,es,fr,ja,pt,ru,zh}.json`、`fixtures/ui-primitives-stub.mts`、
+  `test/client-voice.test.mts` 与 `test/client-session.test.mts`：8 语言词典同步补齐语音与模型搜索词条；
+  新增纯函数与 React 集成回归用例（含正反对照：无语音服务隐藏、未就绪跳转、正常录音插入、
+  转写期间编辑冲突保护、麦克风拒权、超限拦截、空识别文本及转写失败免重录重试）。
+- 已执行检查：`npm run build`（`client.js` 341.7 KiB）、`npm test`（216/216 通过）、
+  `npm run typecheck`（0 错误）、`node scripts/build.mjs --check`（产物一致）、
+  `node scripts/sync-types.mjs --check`（指向已安装 `/Applications/DeepSeek Harness.app`，
+  确认匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）、
+  `npm pack --dry-run --json`（41 项产物清单正常）、
+  一次性 `DSH_HOME` 下 `dsh plugin --profile web add link:...` 与 `list` 实装冒烟通过；沙箱禁止绑定本地端口，
+  本轮未启动真实浏览器端口做截图对照。
+
 ## 2026-11-30 交互式会话 UI 深度对齐原生（路线 A：P0 + P1）
 
 在不修改 DSH 核心代码的前提下，进一步最大化复用 DSH `0.2.2-rc.5` 原生原语、Component Factory、

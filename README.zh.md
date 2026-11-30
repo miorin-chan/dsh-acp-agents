@@ -217,10 +217,12 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 - **单栏 Hero 发起与原地改名**：在原生单栏 Hero 视图保留 DSH 原生标语与预览角标，复用原生
   `workspace.picker` 组件（仅读取选中工作区的 `path`）与 profile 选择器即可直接发送首条消息立题（或创建空白对话）；
   对话中点击顶栏标题可使用 `InlineEditor` 原地重命名，左侧栏与面包屑菜单随时切换会话。
-- **原生对话原语与停靠面板**：直接复用 `'conversation'`/`'common'` 共享词条并渲染 `UserMessageBubble`、
-  `MarkdownText`、`DisclosureRow`、`ReadBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、`CodeBlock`、
-  `FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方停靠权限审批卡与计划进度条、
-  原生 `Toast` 错误提示、工具栏配置选择器以及失败不丢失的按会话草稿保存。
+- **原生对话原语、图标与输入栏**：直接复用 `'conversation'`/`'chat'`/`'common'` 共享词条并渲染 `UserMessageBubble`、
+  `MarkdownText`、`DisclosureRow`、`ReadBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、
+  `CodeBlock`、`FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方停靠权限审批卡、
+  计划进度条与运行期追问队列、原生 `Toast` 错误提示、带 `PermissionIcon*` 语义图标的模式选择器、
+  合并带搜索的两级 `Model + 推理档位` 选择器、输入卡片下方的上下文占用环（`AcpContextMeter`）、
+  复用 DSH `remote.speech` 的可选原位波形语音输入，以及失败不丢失的按会话草稿保存。
 - **上下文恢复与全新重开**：关闭或重启会话时，
   若 agent 广告 `loadSession` 则优先发送 `session/load` 接续上下文并过滤回放重复历史，
   被拒绝时自动回退到 `session/new`；也可在右上角或只读提示区主动选择**全新开始**。

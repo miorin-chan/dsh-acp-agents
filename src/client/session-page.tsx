@@ -5,8 +5,8 @@
  * `HeroShell`, `InputBar`, `ApprovalPanel`, `TodoPanel`, and `QueueDock`
  * structure while directly reusing DSH's built-in `'conversation'`/`'chat'`
  * copy, `workspace.picker` and `conversation.chat.reasoning.content` Component
- * Factories, and the shared `dsh.conversation.contentWidth` column-width
- * preference.
+ * Factories, optional `remote.speech` voice dictation, and the shared
+ * `dsh.conversation.contentWidth` column-width preference.
  *
  * @module @miorin/dsh-acp-agents/client/session-page
  */
@@ -17,14 +17,19 @@ import {
   FishLogo,
   IconAgentPresetOutlineRegular,
   IconChevronDownOutlineRegular,
+  IconCloseOutlineRegular,
+  IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFlatListOutlineRegular,
   IconFolderCloseRegular,
   IconFolderOpenRegular,
+  IconInfoOutlineRegular,
   IconLoadingOutlineRegular,
   IconNewChatOutlineRegular,
+  IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
   IconSendOutlineRegular,
+  IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   InlineEditor,
   Menu,
@@ -50,6 +55,8 @@ import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
+import type { VoiceRuntime } from './voice/runtime.js'
+import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput } from './voice/voice-control.js'
 
 /** Shared native localStorage key published by DSH `ConversationWidthControls`. */
 const WIDTH_PREF_KEY = 'dsh.conversation.contentWidth'
@@ -86,6 +93,7 @@ function readWidthPreference(): number | null {
 
 interface PageProps {
   readonly store: AcpSessionStore
+  readonly voiceRuntime?: VoiceRuntime | undefined
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly tChat: ChatT
@@ -107,7 +115,7 @@ function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined,
 }
 
 /** Main-stage global panel for interactive ACP sessions. */
-export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFactorySlot }: PageProps) {
+export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspaces, renderFactorySlot }: PageProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
@@ -207,13 +215,22 @@ export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFacto
     const items: MenuEntry[] = conversations.map(conv => ({
       id: conv.id,
       label: `${titleOf(conv, t)} · ${conv.profileLabel}`,
+      icon: <StateDot state={summaryDotState(conv)} size={6} />,
     }))
     if (phase === 'active') {
       if (items.length > 0) items.push({ type: 'separator', id: 'sep-switch-new' })
-      items.push({ id: '__new__', label: t('newConversation') })
+      items.push({
+        id: '__new__',
+        label: t('newConversation'),
+        icon: <IconNewChatOutlineRegular size={14} />,
+      })
     } else if (phase === 'hero' && profiles.length > 0) {
       if (items.length > 0) items.push({ type: 'separator', id: 'sep-hero-blank' })
-      items.push({ id: '__blank__', label: t('startBlank') })
+      items.push({
+        id: '__blank__',
+        label: t('startBlank'),
+        icon: <IconPlusOutlineRegular size={14} />,
+      })
     }
     return items
   }, [conversations, phase, profiles.length, t])
@@ -222,13 +239,33 @@ export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFacto
     ? []
     : [
         { type: 'label', id: 'meta-cwd', text: active.cwd },
-        { id: 'rename', label: t('rename') },
+        { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
         { type: 'separator', id: 'sep-1' },
-        { id: 'resume', label: t('resume'), disabled: running || snapshot.busy },
-        { id: 'fresh', label: t('restartFresh'), disabled: running || snapshot.busy },
-        { id: 'close', label: tConv('close'), disabled: !active.live },
+        {
+          id: 'resume',
+          label: t('resume'),
+          icon: <IconRefreshOutlineRegular size={14} />,
+          disabled: running || snapshot.busy,
+        },
+        {
+          id: 'fresh',
+          label: t('restartFresh'),
+          icon: <IconNewChatOutlineRegular size={14} />,
+          disabled: running || snapshot.busy,
+        },
+        {
+          id: 'close',
+          label: tConv('close'),
+          icon: <IconCloseOutlineRegular size={14} />,
+          disabled: !active.live,
+        },
         { type: 'separator', id: 'sep-2' },
-        { id: 'delete', label: t('deleteConversation'), danger: true },
+        {
+          id: 'delete',
+          label: t('deleteConversation'),
+          icon: <IconTrashOutlineRegular size={14} />,
+          danger: true,
+        },
       ]
 
   const beginRename = (): void => {
@@ -298,7 +335,12 @@ export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFacto
                         aria-expanded={switcherOpen}
                         onClick={() => setSwitcherOpen(open => !open)}
                       >
-                        {active.profileLabel}
+                        <IconAgentPresetOutlineRegular size={14} className="acp-crumb-icon" />
+                        <span className="acp-crumb-label">{active.profileLabel}</span>
+                        <IconChevronDownOutlineRegular
+                          size={12}
+                          className={switcherOpen ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'}
+                        />
                       </button>
                     )}
                   />
@@ -459,6 +501,7 @@ export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFacto
               creating={snapshot.busy}
               cardRef={composerCardRef}
               blankLaunchRef={heroBlankRef}
+              voiceRuntime={voiceRuntime}
               useWorkspaces={useWorkspaces}
               renderFactorySlot={renderFactorySlot}
               t={t}
@@ -538,7 +581,10 @@ export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFacto
                   ) : readOnly ? (
                     <div className="acp-readonly-wrap">
                       <div className="acp-readonly-banner">
-                        <span>{active.status === 'closed' ? t('closedHint') : t('restartHint')}</span>
+                        <span className="acp-readonly-lead">
+                          <IconInfoOutlineRegular size={15} />
+                          <span>{active.status === 'closed' ? t('closedHint') : t('restartHint')}</span>
+                        </span>
                         <div className="acp-readonly-actions">
                           <Button
                             variant="primary"
@@ -551,6 +597,7 @@ export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFacto
                           <Button
                             variant="outline"
                             size="sm"
+                            icon={<IconNewChatOutlineRegular size={13} />}
                             onClick={() => { void store.restart(true) }}
                           >
                             {t('restartFresh')}
@@ -569,6 +616,7 @@ export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFacto
                       onQueue={text => { store.enqueue(text, active.id) }}
                       onStop={() => { void store.cancel() }}
                       onConfig={(optionId, value) => { void store.setConfig(optionId, value) }}
+                      voiceRuntime={voiceRuntime}
                       cardRef={composerCardRef}
                       t={t}
                       tConv={tConv}
@@ -617,6 +665,7 @@ function HeroNewSession({
   creating,
   cardRef,
   blankLaunchRef,
+  voiceRuntime,
   useWorkspaces,
   renderFactorySlot,
   t,
@@ -630,6 +679,7 @@ function HeroNewSession({
   readonly creating: boolean
   readonly cardRef: RefObject<HTMLDivElement>
   readonly blankLaunchRef: { current: (() => void) | undefined }
+  readonly voiceRuntime?: VoiceRuntime | undefined
   readonly useWorkspaces?: UseWorkspacesHook
   readonly renderFactorySlot?: RenderFactorySlot
   readonly t: SessionT
@@ -675,8 +725,18 @@ function HeroNewSession({
     : (effectiveCwd !== '' ? workspaceLabel(effectiveCwd) : undefined)
   const canSubmit = selectedProfile !== undefined && effectiveCwd !== '' && !creating
 
+  const voice = useVoiceInput({
+    runtime: voiceRuntime,
+    draft,
+    onDraftChange,
+    textareaRef: areaRef,
+    locked: creating || selectedProfile === undefined,
+    sessionKey: '__hero__',
+    t,
+  })
+
   const launch = (withPrompt: boolean): void => {
-    if (!canSubmit || selectedProfile === undefined) return
+    if (!canSubmit || selectedProfile === undefined || voice.busy) return
     if (withPrompt && draft.trim() === '') return
     onCreate(selectedProfile.id, effectiveCwd, withPrompt ? draft.trim() : undefined)
   }
@@ -745,7 +805,11 @@ function HeroNewSession({
                     portal
                     align="end"
                     selectedId={selectedProfile?.id}
-                    items={profiles.map(p => ({ id: p.id, label: p.label }))}
+                    items={profiles.map(p => ({
+                      id: p.id,
+                      label: p.label,
+                      icon: <IconAgentPresetOutlineRegular size={14} />,
+                    }))}
                     onSelect={next => {
                       setProfileMenuOpen(false)
                       setProfileId(next)
@@ -772,7 +836,7 @@ function HeroNewSession({
               </div>
             </div>
 
-            <div className="acp-composer-card acp-composer-hero" ref={cardRef}>
+            <div className="acp-composer-card acp-composer-hero" ref={cardRef} data-composer-card="">
               <div className="acp-composer-scroll">
                 <textarea
                   ref={areaRef}
@@ -784,21 +848,28 @@ function HeroNewSession({
                   onChange={event => onDraftChange(event.target.value)}
                   onKeyDown={event => {
                     if (event.key !== 'Enter' || event.shiftKey) return
-                    if (event.nativeEvent.isComposing) return
+                    if (event.nativeEvent.isComposing || voice.busy) return
                     event.preventDefault()
                     launch(true)
                   }}
                 />
               </div>
-              <div className="acp-composer-row">
-                <span className="acp-grow" />
+              <div className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
+                {!voice.expanded ? (
+                  <>
+                    <span className="acp-grow" />
+                    <AcpVoiceTrigger voice={voice} disabled={creating || selectedProfile === undefined} t={t} />
+                  </>
+                ) : (
+                  <AcpVoiceCaptureRow voice={voice} disabled={creating || selectedProfile === undefined} t={t} />
+                )}
                 <Tooltip label={creating ? t('creating') : tConv('input.send')} side="top" portal>
                   <button
                     type="button"
                     className="acp-send"
                     data-sending={creating ? '' : undefined}
                     aria-label={creating ? t('creating') : tConv('input.send')}
-                    disabled={!canSubmit || draft.trim() === ''}
+                    disabled={!canSubmit || draft.trim() === '' || voice.busy}
                     onClick={() => launch(true)}
                   >
                     {creating

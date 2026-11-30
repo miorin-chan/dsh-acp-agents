@@ -1,31 +1,56 @@
 /**
  * Native-styled floating composer card for interactive ACP sessions.
  *
- * Exposes advertised `model`, `effort`, and `mode` selectors directly in the
- * toolbar (supporting grouped options and strict `option.type === 'boolean'`
- * typing), keeps per-conversation drafts in the shared store so send failures
- * never erase input, supports queuing follow-up prompts while a turn is running,
- * and guards stop clicks when cancellation is already in flight.
+ * Aligns with DSH's native `InputBar`, `PermissionSelect`, `ModelSelect`,
+ * `VoiceInput`, and `ContextMeter`:
+ * - Mode selector with semantic `PermissionIcon*Regular` glyphs on trigger and rows
+ * - Combined `Model + Reasoning effort` selector (`IconDataOutlineRegular`,
+ *   caption-toned effort label, two-level drill-down with search & checkmarks)
+ * - Optional in-place voice dictation via `remote.speech` (`AcpVoiceTrigger` /
+ *   `AcpVoiceCaptureRow`), hiding sibling chips while capturing
+ * - Docked `AcpContextMeter` ring + breakdown popover below the composer card
+ * - Per-conversation drafts, follow-up queuing while busy, and native primary
+ *   send/stop controls
  *
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
 
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import {
   Button,
+  IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
+  IconChevronLeftOutlineRegular,
+  IconChevronRightOutlineRegular,
+  IconCloseFillRegular,
+  IconDataOutlineRegular,
   IconLoadingOutlineRegular,
+  IconPlanOutlineRegular,
   IconSendOutlineRegular,
   IconSettingsOutlineRegular,
-  IconStopFillRegular,
+  IconShieldOutlineRegular,
+  IconSlidersTwoOutlineRegular,
+  IconThinkOutlineRegular,
+  Input,
   Menu,
+  MenuSurface,
+  PermissionIconAutoReviewRegular,
+  PermissionIconFullAccessRegular,
+  PermissionIconReadOnlyRegular,
+  PermissionIconWorkspaceWriteRegular,
   Tooltip,
+  useDismissOnOutsidePointer,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AcpConfigOption, AcpConfigValue, AcpConversationView } from '../lib/session-protocol.js'
+import type { AcpConfigOption, AcpConfigValue, AcpConversationView, AcpUsage } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
+import { formatCompactTokens, formatExactTokens } from './session-tool-view.js'
+import type { VoiceRuntime } from './voice/runtime.js'
+import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput } from './voice/voice-control.js'
 
 const SEP = '\u0000'
+const METER_RADIUS = 5
+const METER_CIRCUMFERENCE = 2 * Math.PI * METER_RADIUS
 
 interface ComposerProps {
   readonly conversation: AcpConversationView
@@ -37,6 +62,7 @@ interface ComposerProps {
   readonly onQueue: (text: string) => void
   readonly onStop: () => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
+  readonly voiceRuntime?: VoiceRuntime | undefined
   readonly cardRef?: RefObject<HTMLDivElement>
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -64,6 +90,50 @@ function optionLabel(option: AcpConfigOption, t: SessionT): string {
   return option.name
 }
 
+/** Resolve DSH's native permission/mode glyph for an ACP `mode` option value. */
+export function modeGlyphForValue(rawValue: string): ReactNode {
+  const normalized = rawValue.trim().toLowerCase()
+  if (normalized === 'plan') return <IconPlanOutlineRegular size={15} />
+  if (normalized === 'read-only' || normalized === 'readonly' || normalized === 'ask') {
+    return <PermissionIconReadOnlyRegular size={15} />
+  }
+  if (
+    normalized === 'workspace-write'
+    || normalized === 'agent'
+    || normalized === 'acceptedits'
+    || normalized === 'accept_edits'
+    || normalized === 'accept-edits'
+    || normalized === 'code'
+    || normalized === 'default'
+  ) {
+    return <PermissionIconWorkspaceWriteRegular size={15} />
+  }
+  if (normalized === 'auto' || normalized === 'auto-review' || normalized === 'auto_review') {
+    return <PermissionIconAutoReviewRegular size={15} />
+  }
+  if (
+    normalized === 'full-access'
+    || normalized === 'full_access'
+    || normalized === 'bypasspermissions'
+    || normalized === 'bypass_permissions'
+    || normalized === 'bypass-permissions'
+    || normalized === 'dontask'
+    || normalized === 'dont_ask'
+    || normalized === 'yolo'
+    || normalized === 'allow'
+  ) {
+    return <PermissionIconFullAccessRegular size={15} />
+  }
+  return <IconShieldOutlineRegular size={15} />
+}
+
+function leadingOptionIcon(option: AcpConfigOption): ReactNode {
+  if (isModeOption(option)) return modeGlyphForValue(String(option.currentValue))
+  if (isModelOption(option)) return <IconDataOutlineRegular size={15} />
+  if (isEffortOption(option)) return <IconThinkOutlineRegular size={15} />
+  return <IconSlidersTwoOutlineRegular size={14} />
+}
+
 function allChoicesOf(option: AcpConfigOption) {
   return [
     ...(option.options ?? []),
@@ -77,17 +147,22 @@ function currentDisplayName(option: AcpConfigOption, t: SessionT): string {
   return match?.name ?? String(option.currentValue)
 }
 
-function menuEntriesForOption(option: AcpConfigOption): MenuEntry[] {
+function menuEntriesForOption(option: AcpConfigOption, withModeIcons = false): MenuEntry[] {
   const entries: MenuEntry[] = []
+  const toItem = (choice: { readonly value: string; readonly name: string }): MenuEntry => ({
+    id: `${option.id}${SEP}${choice.value}`,
+    label: choice.name,
+    ...(withModeIcons ? { icon: modeGlyphForValue(choice.value) } : {}),
+  })
   for (const choice of option.options ?? []) {
-    entries.push({ id: `${option.id}${SEP}${choice.value}`, label: choice.name })
+    entries.push(toItem(choice))
   }
   for (const [index, group] of (option.groups ?? []).entries()) {
     if (group.name !== '') {
       entries.push({ type: 'label', id: `${option.id}${SEP}group-${String(index)}`, text: group.name })
     }
     for (const choice of group.options) {
-      entries.push({ id: `${option.id}${SEP}${choice.value}`, label: choice.name })
+      entries.push(toItem(choice))
     }
   }
   return entries
@@ -107,6 +182,8 @@ function ToolbarSelector({
   const [open, setOpen] = useState(false)
   const label = optionLabel(option, t)
   const valueText = currentDisplayName(option, t)
+  const icon = leadingOptionIcon(option)
+  const isMode = isModeOption(option)
 
   if (option.type === 'boolean') {
     return (
@@ -117,12 +194,13 @@ function ToolbarSelector({
         title={`${label}: ${valueText}`}
         onClick={() => onSelectValue(option.id, option.currentValue !== true)}
       >
+        <span className="acp-chip-icon" aria-hidden="true">{icon}</span>
         <span className="acp-chip-label">{`${label}: ${valueText}`}</span>
       </button>
     )
   }
 
-  const items = menuEntriesForOption(option)
+  const items = menuEntriesForOption(option, isMode)
   const selectedId = `${option.id}${SEP}${String(option.currentValue)}`
 
   return (
@@ -150,11 +228,426 @@ function ToolbarSelector({
           title={`${label}: ${valueText}`}
           onClick={() => setOpen(prev => !prev)}
         >
+          <span className="acp-chip-icon" aria-hidden="true">{icon}</span>
           <span className="acp-chip-label">{valueText}</span>
-          <IconChevronDownOutlineRegular size={12} />
+          <IconChevronDownOutlineRegular
+            size={12}
+            className={open ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'}
+          />
         </button>
       )}
     />
+  )
+}
+
+type ModelEffortPane = 'root' | 'model' | 'effort'
+
+/**
+ * Combined native `ModelSelect`-style trigger and two-level dropdown for ACP
+ * `model` and `effort` (`thought_level` / `reasoning_effort`) options.
+ */
+function AcpModelEffortSelector({
+  modelOption,
+  effortOption,
+  disabled,
+  onSelectValue,
+  t,
+}: {
+  readonly modelOption: AcpConfigOption | undefined
+  readonly effortOption: AcpConfigOption | undefined
+  readonly disabled: boolean
+  readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
+  readonly t: SessionT
+}) {
+  const modelChoices = modelOption !== undefined ? allChoicesOf(modelOption) : []
+  const effortChoices = effortOption !== undefined ? allChoicesOf(effortOption) : []
+  const hasModel = modelOption !== undefined && modelChoices.length > 0
+  const hasEffort = effortOption !== undefined && effortChoices.length > 0
+  const defaultPane: ModelEffortPane = hasModel && hasEffort ? 'root' : hasModel ? 'model' : 'effort'
+
+  const [open, setOpen] = useState(false)
+  const [pane, setPane] = useState<ModelEffortPane>(defaultPane)
+  const [query, setQuery] = useState('')
+
+  useEffect(() => {
+    if (!open) {
+      setPane(defaultPane)
+      setQuery('')
+    }
+  }, [defaultPane, open])
+
+  if (!hasModel && !hasEffort) return null
+
+  const modelText = hasModel ? currentDisplayName(modelOption, t) : undefined
+  const effortText = hasEffort ? currentDisplayName(effortOption, t) : undefined
+  const triggerTitle = hasModel && hasEffort
+    ? `${t('model')}: ${modelText!} · ${t('effort')}: ${effortText!}`
+    : hasModel
+      ? `${t('model')}: ${modelText!}`
+      : `${t('effort')}: ${effortText!}`
+
+  const closeMenu = (): void => {
+    setOpen(false)
+    setPane(defaultPane)
+    setQuery('')
+  }
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const matchesQuery = (choice: { readonly value: string; readonly name: string }): boolean =>
+    normalizedQuery === ''
+    || choice.name.toLowerCase().includes(normalizedQuery)
+    || choice.value.toLowerCase().includes(normalizedQuery)
+
+  const filteredTopChoices = (modelOption?.options ?? []).filter(matchesQuery)
+  const filteredGroups = (modelOption?.groups ?? [])
+    .map((group, index) => ({
+      key: `${group.name}-${String(index)}`,
+      name: group.name,
+      options: group.options.filter(matchesQuery),
+    }))
+    .filter(group => group.options.length > 0)
+  const hasFilteredModels = filteredTopChoices.length > 0 || filteredGroups.length > 0
+  const showModelSearch = modelChoices.length > 4
+
+  const onPaneKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape' && hasModel && hasEffort && pane !== 'root') {
+      event.preventDefault()
+      event.stopPropagation()
+      setQuery('')
+      setPane('root')
+    }
+  }
+
+  return (
+    <Menu
+      open={open}
+      onClose={closeMenu}
+      portal
+      align="end"
+      side="top"
+      listClassName="acp-model-menu"
+      anchor={(
+        <button
+          type="button"
+          className="acp-chip-btn acp-model-trigger"
+          data-acp-model-trigger=""
+          disabled={disabled}
+          aria-label={triggerTitle}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          title={triggerTitle}
+          onClick={() => {
+            if (open) closeMenu()
+            else {
+              setPane(defaultPane)
+              setQuery('')
+              setOpen(true)
+            }
+          }}
+        >
+          <span className="acp-chip-icon" aria-hidden="true">
+            {hasModel ? <IconDataOutlineRegular size={15} /> : <IconThinkOutlineRegular size={15} />}
+          </span>
+          <span className="acp-chip-label">{hasModel ? modelText : effortText}</span>
+          {hasModel && hasEffort ? (
+            <span className="acp-model-trigger-effort">{effortText}</span>
+          ) : null}
+          <IconChevronDownOutlineRegular
+            size={12}
+            className={open ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'}
+          />
+        </button>
+      )}
+    >
+      <div className="acp-model-sheet" data-acp-model-pane={pane} onKeyDownCapture={onPaneKeyDown}>
+        {pane === 'root' && hasModel && hasEffort ? (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              className="acp-model-cell"
+              data-acp-model-drill="model"
+              onClick={() => setPane('model')}
+            >
+              <span className="acp-model-cell-lead">
+                <IconDataOutlineRegular size={14} />
+                <span>{t('model')}</span>
+              </span>
+              <span className="acp-model-cell-value">{modelText}</span>
+              <IconChevronRightOutlineRegular size={14} className="acp-model-cell-chevron" />
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="acp-model-cell"
+              data-acp-model-drill="effort"
+              onClick={() => setPane('effort')}
+            >
+              <span className="acp-model-cell-lead">
+                <IconThinkOutlineRegular size={14} />
+                <span>{t('effort')}</span>
+              </span>
+              <span className="acp-model-cell-value">{effortText}</span>
+              <IconChevronRightOutlineRegular size={14} className="acp-model-cell-chevron" />
+            </button>
+          </>
+        ) : null}
+
+        {pane === 'model' && hasModel ? (
+          <>
+            {hasEffort ? (
+              <button
+                type="button"
+                className="acp-model-back"
+                data-acp-model-back=""
+                aria-label={t('back')}
+                onClick={() => {
+                  setQuery('')
+                  setPane('root')
+                }}
+              >
+                <IconChevronLeftOutlineRegular size={14} />
+                <span>{t('model')}</span>
+              </button>
+            ) : null}
+            {showModelSearch ? (
+              <div className="acp-model-search-row">
+                <Input
+                  value={query}
+                  placeholder={t('searchModels')}
+                  aria-label={t('searchModels')}
+                  className="acp-model-search"
+                  onChange={event => setQuery(event.target.value)}
+                />
+                {query !== '' ? (
+                  <button
+                    type="button"
+                    className="acp-model-search-clear"
+                    aria-label={t('clearSearch')}
+                    onClick={() => setQuery('')}
+                  >
+                    <IconCloseFillRegular size={14} />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="acp-model-options">
+              {filteredTopChoices.map(choice => {
+                const selected = choice.value === modelOption.currentValue
+                return (
+                  <button
+                    key={choice.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    data-menu-item={`${modelOption.id}${SEP}${choice.value}`}
+                    className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
+                    onClick={() => {
+                      closeMenu()
+                      onSelectValue(modelOption.id, choice.value)
+                    }}
+                  >
+                    <span className="acp-model-option-name">{choice.name}</span>
+                    <span className="acp-model-option-check">
+                      {selected ? <IconCheckOutlineRegular size={14} /> : null}
+                    </span>
+                  </button>
+                )
+              })}
+              {filteredGroups.map(group => (
+                <div key={group.key} className="acp-model-group">
+                  {group.name !== '' ? (
+                    <div className="acp-model-group-label">{group.name}</div>
+                  ) : null}
+                  {group.options.map(choice => {
+                    const selected = choice.value === modelOption.currentValue
+                    return (
+                      <button
+                        key={`${group.key}-${choice.value}`}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        data-menu-item={`${modelOption.id}${SEP}${choice.value}`}
+                        className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
+                        onClick={() => {
+                          closeMenu()
+                          onSelectValue(modelOption.id, choice.value)
+                        }}
+                      >
+                        <span className="acp-model-option-name">{choice.name}</span>
+                        <span className="acp-model-option-check">
+                          {selected ? <IconCheckOutlineRegular size={14} /> : null}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+              {!hasFilteredModels ? (
+                <div className="acp-model-empty" role="status">{t('noMatchingModels')}</div>
+              ) : null}
+            </div>
+          </>
+        ) : null}
+
+        {pane === 'effort' && hasEffort ? (
+          <>
+            {hasModel ? (
+              <button
+                type="button"
+                className="acp-model-back"
+                data-acp-model-back=""
+                aria-label={t('back')}
+                onClick={() => setPane('root')}
+              >
+                <IconChevronLeftOutlineRegular size={14} />
+                <span>{t('effort')}</span>
+              </button>
+            ) : null}
+            <div className="acp-model-options">
+              {effortChoices.map(choice => {
+                const selected = choice.value === effortOption.currentValue
+                return (
+                  <button
+                    key={choice.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    data-menu-item={`${effortOption.id}${SEP}${choice.value}`}
+                    className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
+                    onClick={() => {
+                      closeMenu()
+                      onSelectValue(effortOption.id, choice.value)
+                    }}
+                  >
+                    <span className="acp-model-option-name">{choice.name}</span>
+                    <span className="acp-model-option-check">
+                      {selected ? <IconCheckOutlineRegular size={14} /> : null}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </Menu>
+  )
+}
+
+function activeModelLabel(configOptions: readonly AcpConfigOption[]): string | undefined {
+  const opt = configOptions.find(isModelOption)
+  if (opt === undefined || opt.type === 'boolean') return undefined
+  const match = allChoicesOf(opt).find(choice => choice.value === opt.currentValue)
+  const label = (match?.name ?? String(opt.currentValue)).trim()
+  return label !== '' ? label : undefined
+}
+
+/** Native `ContextMeter`-aligned ring and popover below the composer card. */
+export function AcpContextMeter({
+  usage,
+  profileLabel,
+  configOptions,
+  t,
+  tConv,
+}: {
+  readonly usage: AcpUsage | undefined
+  readonly profileLabel: string
+  readonly configOptions: readonly AcpConfigOption[]
+  readonly t: SessionT
+  readonly tConv: ConversationT
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLSpanElement>(null)
+
+  const available = usage?.used !== undefined && usage.size !== undefined && usage.size > 0
+  useDismissOnOutsidePointer(rootRef, open && available, setOpen)
+
+  useEffect(() => {
+    if (!available && open) setOpen(false)
+  }, [available, open])
+
+  useEffect(() => {
+    if (!open || !available || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return undefined
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => { window.removeEventListener('keydown', onKeyDown, true) }
+  }, [available, open])
+
+  if (!available || usage?.used === undefined || usage.size === undefined) return null
+
+  const used = Math.max(0, usage.used)
+  const size = usage.size
+  const percent = Math.min(100, Math.max(0, Math.round((used / size) * 100)))
+  const reading = `${String(percent)}%`
+  const ariaLabel = tConv('context.aria', { percent: reading })
+  const modelName = activeModelLabel(configOptions)
+  const routeText = modelName !== undefined ? `${profileLabel} / ${modelName}` : profileLabel
+
+  return (
+    <span ref={rootRef} className="acp-context-root" data-acp-context-meter="">
+      <Tooltip label={ariaLabel} side="top" delayMs={200} disabled={open} portal>
+        <button
+          type="button"
+          className="acp-context-trigger"
+          aria-label={ariaLabel}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => setOpen(prev => !prev)}
+        >
+          <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
+            <circle className="acp-context-track" cx="7" cy="7" r={METER_RADIUS} />
+            <circle
+              className="acp-context-fill"
+              cx="7"
+              cy="7"
+              r={METER_RADIUS}
+              strokeDasharray={`${String((METER_CIRCUMFERENCE * percent) / 100)} ${String(METER_CIRCUMFERENCE)}`}
+              transform="rotate(-90 7 7)"
+            />
+          </svg>
+          <span>{reading}</span>
+        </button>
+      </Tooltip>
+      {open ? (
+        <MenuSurface
+          className="acp-context-panel"
+          role="dialog"
+          aria-label={tConv('context.used')}
+        >
+          <div className="acp-context-header">
+            <span className="acp-context-percent">{ariaLabel}</span>
+            <span className="acp-context-figures">
+              {`~${formatCompactTokens(used, tConv)} / ${formatCompactTokens(size, tConv)}`}
+            </span>
+          </div>
+          <div className="acp-context-bar" aria-hidden="true">
+            {percent > 0 ? (
+              <div className="acp-context-segment" style={{ width: `${String(percent)}%` }} />
+            ) : null}
+          </div>
+          <dl className="acp-stat-details">
+            <dt>{t('model')}</dt>
+            <dd className="acp-stat-route">{routeText}</dd>
+            <dt>{tConv('context.used')}</dt>
+            <dd>{`${formatExactTokens(used)} / ${formatExactTokens(size)}`}</dd>
+            {usage.cost !== undefined ? (
+              <>
+                <dt>{t('cost')}</dt>
+                <dd>{`${usage.cost.amount.toFixed(4)} ${usage.cost.currency}`}</dd>
+              </>
+            ) : null}
+          </dl>
+        </MenuSurface>
+      ) : null}
+    </span>
   )
 }
 
@@ -169,6 +662,7 @@ export function AcpComposer({
   onQueue,
   onStop,
   onConfig,
+  voiceRuntime,
   cardRef,
   t,
   tConv,
@@ -178,6 +672,16 @@ export function AcpComposer({
   const running = conversation.status === 'running' || conversation.status === 'starting'
   const disabled = !conversation.live || conversation.status === 'closed'
   const hasDraft = draft.trim() !== ''
+
+  const voice = useVoiceInput({
+    runtime: voiceRuntime,
+    draft,
+    onDraftChange,
+    textareaRef: areaRef,
+    locked: disabled || sending,
+    sessionKey: conversation.id,
+    t,
+  })
 
   useEffect(() => {
     setExtraOpen(false)
@@ -191,7 +695,7 @@ export function AcpComposer({
   }, [draft])
 
   const submit = (): void => {
-    if (disabled || !hasDraft) return
+    if (disabled || !hasDraft || voice.busy) return
     if (running) {
       onQueue(draft)
       return
@@ -200,10 +704,17 @@ export function AcpComposer({
     onSend(draft)
   }
 
-  const modelOpt = conversation.configOptions.find(isModelOption)
-  const effortOpt = conversation.configOptions.find(isEffortOption)
+  const rawModelOpt = conversation.configOptions.find(isModelOption)
+  const rawEffortOpt = conversation.configOptions.find(isEffortOption)
   const modeOpt = conversation.configOptions.find(isModeOption)
-  const primaryIds = new Set([modelOpt?.id, effortOpt?.id, modeOpt?.id].filter((id): id is string => id !== undefined))
+  const modelSelectOpt = rawModelOpt?.type === 'select' ? rawModelOpt : undefined
+  const effortSelectOpt = rawEffortOpt?.type === 'select' ? rawEffortOpt : undefined
+  const modelBoolOpt = rawModelOpt?.type === 'boolean' ? rawModelOpt : undefined
+  const effortBoolOpt = rawEffortOpt?.type === 'boolean' ? rawEffortOpt : undefined
+
+  const primaryIds = new Set(
+    [rawModelOpt?.id, rawEffortOpt?.id, modeOpt?.id].filter((id): id is string => id !== undefined),
+  )
   const extraOptions = conversation.configOptions.filter(option => !primaryIds.has(option.id))
 
   const extraItems: MenuEntry[] = extraOptions.map(option => {
@@ -213,11 +724,13 @@ export function AcpComposer({
       return {
         id: `${option.id}${SEP}toggle`,
         label: `${label}: ${valueText}`,
+        icon: <IconSlidersTwoOutlineRegular size={14} />,
       }
     }
     return {
       id: `${option.id}${SEP}current`,
       label: `${label}: ${valueText}`,
+      icon: <IconSlidersTwoOutlineRegular size={14} />,
       submenu: menuEntriesForOption(option),
     }
   })
@@ -229,7 +742,7 @@ export function AcpComposer({
 
   return (
     <div className="acp-composer-wrap">
-      <div className="acp-composer-card" ref={cardRef}>
+      <div className="acp-composer-card" ref={cardRef} data-composer-card="">
         <div className="acp-composer-scroll">
           <textarea
             ref={areaRef}
@@ -241,63 +754,78 @@ export function AcpComposer({
             onChange={event => onDraftChange(event.target.value)}
             onKeyDown={event => {
               if (event.key !== 'Enter' || event.shiftKey) return
-              if (event.nativeEvent.isComposing) return
+              if (event.nativeEvent.isComposing || voice.busy) return
               event.preventDefault()
               submit()
             }}
           />
         </div>
-        <div className="acp-composer-row">
-          {modeOpt !== undefined ? (
-            <ToolbarSelector option={modeOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
-          ) : null}
-          {extraItems.length > 0 ? (
-            <Menu
-              open={extraOpen}
-              onClose={() => setExtraOpen(false)}
-              portal
-              align="start"
-              side="top"
-              items={extraItems}
-              onSelect={id => {
-                setExtraOpen(false)
-                const split = id.indexOf(SEP)
-                if (split < 0) return
-                const optionId = id.slice(0, split)
-                const rawValue = id.slice(split + 1)
-                const option = conversation.configOptions.find(candidate => candidate.id === optionId)
-                if (option === undefined) return
-                if (option.type === 'boolean') {
-                  onConfig(option.id, option.currentValue !== true)
-                } else {
-                  onConfig(option.id, rawValue)
-                }
-              }}
-              anchor={(
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={disabled || running}
-                  aria-label={t('configuration')}
-                  title={t('configuration')}
-                  aria-haspopup="menu"
-                  aria-expanded={extraOpen}
-                  icon={<IconSettingsOutlineRegular size={14} />}
-                  onClick={() => setExtraOpen(prev => !prev)}
+        <div className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
+          {!voice.expanded ? (
+            <>
+              {modeOpt !== undefined ? (
+                <ToolbarSelector option={modeOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
+              ) : null}
+              {extraItems.length > 0 ? (
+                <Menu
+                  open={extraOpen}
+                  onClose={() => setExtraOpen(false)}
+                  portal
+                  align="start"
+                  side="top"
+                  items={extraItems}
+                  onSelect={id => {
+                    setExtraOpen(false)
+                    const split = id.indexOf(SEP)
+                    if (split < 0) return
+                    const optionId = id.slice(0, split)
+                    const rawValue = id.slice(split + 1)
+                    const option = conversation.configOptions.find(candidate => candidate.id === optionId)
+                    if (option === undefined) return
+                    if (option.type === 'boolean') {
+                      onConfig(option.id, option.currentValue !== true)
+                    } else {
+                      onConfig(option.id, rawValue)
+                    }
+                  }}
+                  anchor={(
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={disabled || running}
+                      aria-label={t('configuration')}
+                      title={t('configuration')}
+                      aria-haspopup="menu"
+                      aria-expanded={extraOpen}
+                      icon={<IconSettingsOutlineRegular size={14} />}
+                      onClick={() => setExtraOpen(prev => !prev)}
+                    />
+                  )}
                 />
-              )}
-            />
-          ) : null}
-          <span className="acp-grow" />
-          {effortOpt !== undefined ? (
-            <ToolbarSelector option={effortOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
-          ) : null}
-          {modelOpt !== undefined ? (
-            <ToolbarSelector option={modelOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
-          ) : null}
+              ) : null}
+              <span className="acp-grow" />
+              {effortBoolOpt !== undefined ? (
+                <ToolbarSelector option={effortBoolOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
+              ) : null}
+              {modelBoolOpt !== undefined ? (
+                <ToolbarSelector option={modelBoolOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
+              ) : null}
+              <AcpModelEffortSelector
+                modelOption={modelSelectOpt}
+                effortOption={effortSelectOpt}
+                disabled={disabled || running}
+                onSelectValue={onConfig}
+                t={t}
+              />
+              <AcpVoiceTrigger voice={voice} disabled={disabled || sending} t={t} />
+            </>
+          ) : (
+            <AcpVoiceCaptureRow voice={voice} disabled={disabled || sending} t={t} />
+          )}
+
           {running ? (
             <>
-              {hasDraft ? (
+              {hasDraft && !voice.busy ? (
                 <Tooltip label={queueLabel} side="top" portal>
                   <button
                     type="button"
@@ -318,7 +846,9 @@ export function AcpComposer({
                   aria-label={stopLabel}
                   onClick={onStop}
                 >
-                  <IconStopFillRegular size={14} />
+                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                    <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                  </svg>
                 </button>
               </Tooltip>
             </>
@@ -329,7 +859,7 @@ export function AcpComposer({
                 className="acp-send"
                 data-sending={sending ? '' : undefined}
                 aria-label={sendLabel}
-                disabled={disabled || !hasDraft || sending}
+                disabled={disabled || !hasDraft || sending || voice.busy}
                 onClick={submit}
               >
                 {sending
@@ -340,6 +870,18 @@ export function AcpComposer({
           )}
         </div>
       </div>
+
+      {!voice.expanded ? (
+        <div className="acp-composer-dock">
+          <AcpContextMeter
+            usage={conversation.usage}
+            profileLabel={conversation.profileLabel}
+            configOptions={conversation.configOptions}
+            t={t}
+            tConv={tConv}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }

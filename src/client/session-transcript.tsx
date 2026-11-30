@@ -36,6 +36,7 @@ import {
   IconShieldOutlineRegular,
   IconSparkleRegular,
   IconThinkOutlineRegular,
+  IconWarningOutlineRegular,
   JsonTree,
   MarkdownText,
   PathLabel,
@@ -948,7 +949,10 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
           data-flow-part="process"
           data-acp-entry={entry.id}
         >
-          {localizedNotice(entry, t)}
+          <span className="acp-entry-lead-icon" aria-hidden="true">
+            <IconInfoOutlineRegular size={14} />
+          </span>
+          <span>{localizedNotice(entry, t)}</span>
         </div>
       )
     case 'error':
@@ -958,7 +962,10 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
           data-flow-part="process"
           data-acp-entry={entry.id}
         >
-          {localizedError(entry, t)}
+          <span className="acp-entry-lead-icon" aria-hidden="true">
+            <IconWarningOutlineRegular size={14} />
+          </span>
+          <span>{localizedError(entry, t)}</span>
         </div>
       )
   }

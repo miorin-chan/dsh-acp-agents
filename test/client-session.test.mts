@@ -54,6 +54,7 @@ const CONVERSATION_EN: Labels = {
   'hero.chooseWorkspace': 'Choose workspace',
   'header.more': 'More actions',
   'session.hierarchy': 'Session hierarchy',
+  'context.aria': '{percent} of context used',
   'context.used': 'Context used',
   'input.send': 'Send message',
   'input.stop': 'Stop generating',
@@ -192,6 +193,8 @@ function harness(t: TestContext, options: {
   readonly workspaces?: readonly TestWorkspaceItem[]
   readonly initialStorage?: Readonly<Record<string, string>>
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
+  readonly speechRemote?: unknown
+  readonly onOpenBundle?: (packageName: string) => void
 } = {}) {
   MockEventSource.instances = []
   const styles: { dataset: Record<string, string>; textContent: string; remove(): void; removed: boolean }[] = []
@@ -310,16 +313,40 @@ function harness(t: TestContext, options: {
     },
     slots: slotRegistry,
     inject(deps: readonly string[], cb: (scope: unknown) => void) {
-      assert.deepEqual(deps, ['layout'])
-      cb({
-        effect: runEffect,
-        slots: slotRegistry,
-        layout: {
-          selectPanel(id: string) {
-            selectedPanels.push(id)
+      if (deps.length === 1 && deps[0] === 'layout') {
+        cb({
+          effect: runEffect,
+          slots: slotRegistry,
+          layout: {
+            selectPanel(id: string) {
+              selectedPanels.push(id)
+            },
           },
-        },
-      })
+          inject(childDeps: readonly string[], childCb: (childScope: unknown) => void) {
+            if (childDeps.length === 1 && childDeps[0] === 'remote.speech') {
+              if (options.speechRemote !== undefined) {
+                childCb({
+                  effect: runEffect,
+                  remote: { speech: options.speechRemote },
+                })
+              }
+              return
+            }
+            if (childDeps.length === 1 && childDeps[0] === 'pluginNavigation') {
+              if (options.onOpenBundle !== undefined) {
+                childCb({
+                  effect: runEffect,
+                  pluginNavigation: { openBundle: options.onOpenBundle },
+                })
+              }
+              return
+            }
+            assert.fail(`unexpected child inject deps: ${childDeps.join(',')}`)
+          },
+        })
+        return
+      }
+      assert.fail(`unexpected inject deps: ${deps.join(',')}`)
     },
   }
 
@@ -472,9 +499,9 @@ test('AcpPanelIcon renders the icon primitive directly without a wrapper span', 
 
   assert.equal(tree.root.children.length, 1)
   const firstChild = tree.root.children[0] as ReactTestInstance
-  assert.equal(firstChild.type, primitives.IconNewChatOutlineRegular)
+  assert.equal(firstChild.type, primitives.IconAgentPresetOutlineRegular)
   const json = tree.toJSON() as { type: string; props: Record<string, unknown> }
-  assert.equal(json.props['data-primitive'], 'IconNewChatOutlineRegular')
+  assert.equal(json.props['data-primitive'], 'IconAgentPresetOutlineRegular')
 })
 
 test('AcpSidebarSection aligns with native sidebar sections, panel selection, collapse, and creation', async t => {
@@ -1531,4 +1558,548 @@ test('supports busy prompt queuing with edit/remove/auto-flush/cancel-preserve a
     true,
   )
   assert.equal(page.tree.root.findAllByProps({ className: 'acp-queue-dock' }).length, 0)
+})
+
+test('merges Model + Effort into a single two-level selector, renders native icons across menus/chips/rows, and mounts AcpContextMeter', async t => {
+  const conv: AcpConversationView = {
+    id: 'conv-parity',
+    title: 'Parity Check',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1000,
+    updatedAt: 5000,
+    revision: 2,
+    status: 'idle',
+    live: true,
+    pendingPermission: false,
+    cancelling: false,
+    usage: { used: 32_000, size: 128_000, cost: { amount: 0.045, currency: 'USD' } },
+    configOptions: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: 'agent',
+        options: [
+          { value: 'read-only', name: 'Read-only' },
+          { value: 'agent', name: 'Agent' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'full-access', name: 'Full access' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gpt-5.4',
+        groups: [
+          {
+            name: 'OpenAI',
+            options: [
+              { value: 'gpt-5.4', name: 'GPT-5.4' },
+              { value: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' },
+              { value: 'o4-mini', name: 'o4-mini' },
+            ],
+          },
+          {
+            name: 'Anthropic',
+            options: [
+              { value: 'claude-4.5-sonnet', name: 'Claude 4.5 Sonnet' },
+              { value: 'claude-4.5-opus', name: 'Claude 4.5 Opus' },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ],
+    entries: [
+      { id: 'n-1', at: 1100, kind: 'notice', code: 'restarted_resumed', message: 'Resumed' },
+      { id: 'err-1', at: 1200, kind: 'error', message: 'Rate limit warning' },
+    ],
+  }
+
+  const h = harness(t, {
+    initialState: {
+      revision: 2,
+      defaultCwd: '/repo',
+      profiles: [
+        { id: 'codex', label: 'Codex' },
+        { id: 'claude', label: 'Claude Code' },
+      ],
+      conversations: [{
+        id: conv.id,
+        title: conv.title,
+        profileId: conv.profileId,
+        profileLabel: conv.profileLabel,
+        cwd: conv.cwd,
+        status: conv.status,
+        live: conv.live,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: conv.updatedAt,
+        revision: conv.revision,
+      }],
+    },
+    conversations: { [conv.id]: conv },
+    initialStorage: { 'dsh-acp-agents.session.active': conv.id },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // Transcript notice and error entries carry leading icons.
+  const noticeNode = page.tree.root.findByProps({ 'data-acp-entry': 'n-1' })
+  assert.equal(noticeNode.findAllByProps({ 'data-primitive': 'IconInfoOutlineRegular' }).length, 1)
+  const errorNode = page.tree.root.findByProps({ 'data-acp-entry': 'err-1' })
+  assert.equal(errorNode.findAllByProps({ 'data-primitive': 'IconWarningOutlineRegular' }).length, 1)
+
+  // Breadcrumb button renders agent preset icon + chevron; switcher items render StateDot + NewChat icon.
+  const crumbBtn = page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-btn' })
+  assert.equal(crumbBtn.findAllByProps({ 'data-primitive': 'IconAgentPresetOutlineRegular' }).length, 1)
+  await act(async () => { crumbBtn.props.onClick() })
+  const switcherSessionItem = page.tree.root.findByProps({ 'data-menu-item': conv.id })
+  assert.equal(switcherSessionItem.findAllByProps({ 'data-primitive': 'StateDot' }).length, 1)
+  const switcherNewItem = page.tree.root.findByProps({ 'data-menu-item': '__new__' })
+  assert.equal(switcherNewItem.findAllByProps({ 'data-primitive': 'IconNewChatOutlineRegular' }).length, 1)
+  await act(async () => { crumbBtn.props.onClick() })
+
+  // Header "..." actions menu renders icons on all 5 action items.
+  const moreBtn = page.tree.root.findByProps({ 'aria-label': 'More actions' })
+  await act(async () => { moreBtn.props.onClick() })
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'rename' }).findAllByProps({ 'data-primitive': 'IconEditOutlineRegular' }).length,
+    1,
+  )
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'resume' }).findAllByProps({ 'data-primitive': 'IconRefreshOutlineRegular' }).length,
+    1,
+  )
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'fresh' }).findAllByProps({ 'data-primitive': 'IconNewChatOutlineRegular' }).length,
+    1,
+  )
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'close' }).findAllByProps({ 'data-primitive': 'IconCloseOutlineRegular' }).length,
+    1,
+  )
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'delete' }).findAllByProps({ 'data-primitive': 'IconTrashOutlineRegular' }).length,
+    1,
+  )
+  await act(async () => { moreBtn.props.onClick() })
+
+  // Mode selector renders PermissionIconWorkspaceWriteRegular on trigger and distinct glyphs per mode row.
+  const modeBtn = page.tree.root.find(node =>
+    node.type === 'button' && node.props.className === 'acp-chip-btn' && node.props.title === 'Mode: Agent',
+  )
+  assert.equal(modeBtn.findAllByProps({ 'data-primitive': 'PermissionIconWorkspaceWriteRegular' }).length, 1)
+  await act(async () => { modeBtn.props.onClick() })
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'mode\u0000read-only' })
+      .findAllByProps({ 'data-primitive': 'PermissionIconReadOnlyRegular' }).length,
+    1,
+  )
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'mode\u0000auto' })
+      .findAllByProps({ 'data-primitive': 'PermissionIconAutoReviewRegular' }).length,
+    1,
+  )
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'mode\u0000full-access' })
+      .findAllByProps({ 'data-primitive': 'PermissionIconFullAccessRegular' }).length,
+    1,
+  )
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'mode\u0000plan' })
+      .findAllByProps({ 'data-primitive': 'IconPlanOutlineRegular' }).length,
+    1,
+  )
+  await act(async () => { modeBtn.props.onClick() })
+
+  // Combined Model + Effort trigger shows IconDataOutlineRegular + model + caption effort in one button.
+  const modelTrigger = page.tree.root.find(node =>
+    node.type === 'button' && node.props['data-acp-model-trigger'] === '',
+  )
+  assert.equal(modelTrigger.findAllByProps({ 'data-primitive': 'IconDataOutlineRegular' }).length, 1)
+  assert.match(textContent(modelTrigger), /GPT-5\.4/)
+  assert.match(textContent(modelTrigger), /High/)
+
+  // Opening combined trigger starts at two-row root pane, drills into searchable models (> 4 choices), and selects.
+  await act(async () => { modelTrigger.props.onClick() })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-model-pane': 'root' }))
+  const modelDrill = page.tree.root.findByProps({ 'data-acp-model-drill': 'model' })
+  await act(async () => { modelDrill.props.onClick() })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-model-pane': 'model' }))
+
+  const searchInput = page.tree.root.findByProps({ 'aria-label': 'Search models…' })
+  await act(async () => { searchInput.props.onChange({ target: { value: 'nonexistent-xyz' } }) })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-model-empty' })), /No matching models/)
+  const clearSearchBtn = page.tree.root.findByProps({ 'aria-label': 'Clear search' })
+  await act(async () => { clearSearchBtn.props.onClick() })
+  await act(async () => {
+    page.tree.root.findByProps({ 'aria-label': 'Search models…' }).props.onChange({ target: { value: 'opus' } })
+  })
+  const opusOption = page.tree.root.findByProps({ 'data-menu-item': 'model\u0000claude-4.5-opus' })
+  await act(async () => { opusOption.props.onClick() })
+  assert.equal(
+    h.actionCalls.some(c => c.action === 'config' && c.optionId === 'model' && c.value === 'claude-4.5-opus'),
+    true,
+  )
+
+  // Reopen, drill into effort, test Escape returning to root pane first, then select Medium effort.
+  await act(async () => { modelTrigger.props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-model-drill': 'effort' }).props.onClick() })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-model-pane': 'effort' }))
+  let prevented = false
+  await act(async () => {
+    page.tree.root.findByProps({ 'data-acp-model-pane': 'effort' }).props.onKeyDownCapture({
+      key: 'Escape',
+      preventDefault: () => { prevented = true },
+      stopPropagation: () => {},
+    })
+  })
+  assert.equal(prevented, true)
+  assert.ok(page.tree.root.findByProps({ 'data-acp-model-pane': 'root' }))
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-model-drill': 'effort' }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-menu-item': 'thought_level\u0000medium' }).props.onClick() })
+  assert.equal(
+    h.actionCalls.some(c => c.action === 'config' && c.optionId === 'thought_level' && c.value === 'medium'),
+    true,
+  )
+
+  // AcpContextMeter renders 25% below the composer card and opens breakdown popover on click.
+  const meterTrigger = page.tree.root.findByProps({ className: 'acp-context-trigger' })
+  assert.match(textContent(meterTrigger), /25%/)
+  await act(async () => { meterTrigger.props.onClick() })
+  const meterDialog = page.tree.root.findByProps({ className: 'acp-context-panel' })
+  assert.match(textContent(meterDialog), /~32K \/ 128K/)
+  assert.match(textContent(meterDialog), /32,000 \/ 128,000/)
+  assert.match(textContent(meterDialog), /Codex \/ GPT-5\.4/)
+  assert.match(textContent(meterDialog), /0\.0450 USD/)
+
+  // Readonly banner and Hero profile menu also render their leading icons.
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 3,
+      conversation: { ...conv, revision: 3, live: false, status: 'closed' },
+    })
+  })
+  const readonlyBanner = page.tree.root.findByProps({ className: 'acp-readonly-banner' })
+  assert.equal(readonlyBanner.findAllByProps({ 'data-primitive': 'IconInfoOutlineRegular' }).length, 1)
+  assert.equal(readonlyBanner.findAllByProps({ 'data-primitive': 'IconNewChatOutlineRegular' }).length, 1)
+
+  await act(async () => { page.tree.root.findByProps({ 'aria-label': 'New ACP session' }).props.onClick() })
+  const heroProfileBtn = page.tree.root.findByProps({ 'aria-label': 'Agent' })
+  await act(async () => { heroProfileBtn.props.onClick() })
+  assert.equal(
+    page.tree.root.findByProps({ 'data-menu-item': 'claude' }).findAllByProps({ 'data-primitive': 'IconAgentPresetOutlineRegular' }).length,
+    1,
+  )
+})
+
+test('integrates optional remote.speech voice dictation in Hero and active Composer with conflict review and error recovery', async t => {
+  // 1. Without remote.speech mounted, neither Hero nor active Composer renders a mic trigger.
+  const silentHarness = harness(t)
+  const silentPage = silentHarness.mount('main')
+  await silentPage.render()
+  assert.equal(silentPage.tree.root.findAllByProps({ 'data-voice-action': 'start' }).length, 0)
+
+  // 2. Install fake browser audio stack to exercise Recording + useVoiceInput end-to-end.
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globals.AudioContext
+  const prevOfflineCtx = globals.OfflineAudioContext
+  const prevMediaRecorder = globals.MediaRecorder
+
+  let denyMic = false
+  let getUserMediaCalls = 0
+  let stoppedTracks = 0
+  let sampleCount = 1600
+
+  class FakeMediaRecorder extends EventTarget {
+    state: 'inactive' | 'recording' = 'inactive'
+    mimeType = 'audio/webm'
+    start(): void {
+      this.state = 'recording'
+    }
+    stop(): void {
+      this.state = 'inactive'
+      const chunk = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/webm' })
+      const dataEvent = Object.assign(new Event('dataavailable'), { data: chunk })
+      this.dispatchEvent(dataEvent)
+      this.dispatchEvent(new Event('stop'))
+    }
+  }
+
+  class FakeAudioContext {
+    destination = {}
+    resume(): Promise<void> { return Promise.resolve() }
+    createAnalyser() {
+      return {
+        fftSize: 2048,
+        connect() {},
+        disconnect() {},
+        getFloatTimeDomainData(buf: Float32Array) { buf.fill(0.1) },
+      }
+    }
+    createMediaStreamSource() { return { connect() {} } }
+    createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} } }
+    decodeAudioData(): Promise<{ duration: number; length: number }> {
+      return Promise.resolve({ duration: sampleCount / 16000, length: sampleCount })
+    }
+    close(): Promise<void> { return Promise.resolve() }
+  }
+
+  class FakeOfflineAudioContext {
+    destination = {}
+    private readonly frames: number
+    constructor(_channels: number, frames: number) {
+      this.frames = frames
+    }
+    createBufferSource() {
+      return { buffer: null, connect() {}, start() {} }
+    }
+    startRendering(): Promise<{ getChannelData: () => Float32Array }> {
+      const pcm = new Float32Array(this.frames)
+      pcm.fill(0.25)
+      return Promise.resolve({ getChannelData: () => pcm })
+    }
+  }
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        async getUserMedia() {
+          getUserMediaCalls += 1
+          if (denyMic) {
+            const err = new Error('Permission denied')
+            err.name = 'NotAllowedError'
+            throw err
+          }
+          const track = Object.assign(new EventTarget(), {
+            stop() { stoppedTracks += 1 },
+          })
+          return {
+            getTracks: () => [track],
+            getAudioTracks: () => [track],
+          }
+        },
+      },
+    },
+  })
+  globals.AudioContext = FakeAudioContext
+  globals.OfflineAudioContext = FakeOfflineAudioContext
+  globals.MediaRecorder = FakeMediaRecorder
+
+  t.after(() => {
+    if (prevNavigator !== undefined) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else delete globals.navigator
+    if (prevAudioCtx === undefined) delete globals.AudioContext
+    else globals.AudioContext = prevAudioCtx
+    if (prevOfflineCtx === undefined) delete globals.OfflineAudioContext
+    else globals.OfflineAudioContext = prevOfflineCtx
+    if (prevMediaRecorder === undefined) delete globals.MediaRecorder
+    else globals.MediaRecorder = prevMediaRecorder
+  })
+
+  let providerPhase = 'unprepared'
+  let maxAudioBytes = 4 * 1024 * 1024
+  let transcribeCalls = 0
+  let pendingTranscribe: ((res: unknown) => void) | undefined
+  let nextTranscriptResult: unknown = {
+    ok: true,
+    value: { text: 'check concurrency safety', audioSeconds: 1.2, inferenceSeconds: 0.2 },
+  }
+  const openedBundles: string[] = []
+
+  const speechRemote = {
+    async catalog() {
+      return {
+        ok: true,
+        value: {
+          providers: [{
+            id: 'qwen3-asr',
+            name: 'Qwen3 ASR',
+            location: 'host-local',
+            languages: ['auto'],
+            preparation: { phase: providerPhase },
+          }],
+          selection: { providerId: 'qwen3-asr', language: 'auto' },
+          maxAudioBytes,
+          maxDurationSeconds: 120,
+        },
+      }
+    },
+    transcribe() {
+      transcribeCalls += 1
+      if (pendingTranscribe !== undefined) {
+        return new Promise(resolve => {
+          const prev = pendingTranscribe!
+          pendingTranscribe = undefined
+          prev(resolve)
+        })
+      }
+      return Promise.resolve(nextTranscriptResult)
+    },
+  }
+
+  const conv: AcpConversationView = {
+    id: 'conv-voice',
+    title: 'Voice Session',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1000,
+    updatedAt: 2000,
+    revision: 1,
+    status: 'idle',
+    live: true,
+    pendingPermission: false,
+    cancelling: false,
+    usage: { used: 1000, size: 10_000 },
+    configOptions: [{
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: 'agent',
+      options: [{ value: 'agent', name: 'Agent' }],
+    }],
+    entries: [],
+  }
+
+  const h = harness(t, {
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: conv.id,
+        title: conv.title,
+        profileId: conv.profileId,
+        profileLabel: conv.profileLabel,
+        cwd: conv.cwd,
+        status: conv.status,
+        live: conv.live,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: conv.updatedAt,
+        revision: conv.revision,
+      }],
+    },
+    conversations: { [conv.id]: conv },
+    speechRemote,
+    onOpenBundle: pkg => { openedBundles.push(pkg) },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // Hero stage shows mic button; unprepared provider displays Prepare guidance and opens Voice bundle settings.
+  const heroMic = page.tree.root.findByProps({ 'data-voice-action': 'start' })
+  await act(async () => { await heroMic.props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Voice input is not ready/)
+  const prepareBtn = page.tree.root.find(node =>
+    node.props['data-primitive'] === 'Button' && textContent(node).trim() === 'Prepare',
+  )
+  await act(async () => { prepareBtn.props.onClick() })
+  assert.deepEqual(openedBundles, ['@deepseek-ai/dsh-experimental-voice-input-bundle'])
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-voice-capture' }).length, 0)
+
+  // Hero dictation when ready inserts into heroDraft cleanly.
+  providerPhase = 'ready'
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-voice-capture' }).props['data-voice-activity'], 'recording')
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'check concurrency safety')
+  assert.ok(stoppedTracks >= 1)
+
+  // Switch to active conversation and verify recording hides sibling chips & ContextMeter, then inserts with word spacing.
+  await act(async () => { page.tree.root.findByProps({ 'aria-label': 'Switch ACP session' }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-menu-item': conv.id }).props.onClick() })
+  await act(async () => {
+    page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Please' } })
+  })
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-context-meter': '' }).length, 1)
+
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-context-meter': '' }).length, 0)
+  assert.equal(page.tree.root.findAll(node => node.props.className === 'acp-chip-btn').length, 0)
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'Please check concurrency safety')
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-context-meter': '' }).length, 1)
+
+  // Draft modified during transcription enters conflict feedback instead of overwriting; clicking Insert merges it.
+  let resolveSlowTx!: (res: unknown) => void
+  pendingTranscribe = resolve => { resolveSlowTx = resolve as (res: unknown) => void }
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
+  const stopPromise = act(async () => {
+    void page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick()
+  })
+  await stopPromise
+  await act(async () => {
+    page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Edited manually' } })
+  })
+  await act(async () => {
+    resolveSlowTx({ ok: true, value: { text: 'with spoken note', audioSeconds: 1, inferenceSeconds: 0.1 } })
+  })
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'Edited manually')
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Draft changed while transcribing/)
+  const insertBtn = page.tree.root.find(node =>
+    node.props['data-primitive'] === 'Button' && textContent(node).trim() === 'Insert',
+  )
+  await act(async () => { insertBtn.props.onClick() })
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'Edited manually with spoken note')
+
+  // Rejection 1: Microphone permission denied surfaces blocked message + retry button.
+  denyMic = true
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Microphone access is blocked/)
+  await act(async () => { page.tree.root.findByProps({ 'data-voice-action': 'cancel' }).props.onClick() })
+  denyMic = false
+
+  // Rejection 2: Oversized WAV rejects before calling transcribe RPC.
+  maxAudioBytes = 64
+  const txBeforeOversize = transcribeCalls
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
+  assert.equal(transcribeCalls, txBeforeOversize)
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Recording exceeds limit/)
+  await act(async () => { page.tree.root.findByProps({ 'data-voice-action': 'cancel' }).props.onClick() })
+  maxAudioBytes = 4 * 1024 * 1024
+
+  // Rejection 3: Transient transcribe failure retains recorded audio so Retry re-transcribes without a new getUserMedia call.
+  await act(async () => { page.tree.root.findByType('textarea').props.onChange({ target: { value: '' } }) })
+  nextTranscriptResult = { ok: false, error: { code: 'speech/internal', message: 'timeout' } }
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Transcription failed/)
+
+  const gumBeforeRetry = getUserMediaCalls
+  nextTranscriptResult = { ok: true, value: { text: 'recovered on retry', audioSeconds: 1, inferenceSeconds: 0.1 } }
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'retry' }).props.onClick() })
+  assert.equal(getUserMediaCalls, gumBeforeRetry)
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'recovered on retry')
+
+  // Rejection 4: Empty speech recognition surfaces empty feedback instead of mutating draft.
+  nextTranscriptResult = { ok: true, value: { text: '   ', audioSeconds: 0.5, inferenceSeconds: 0.1 } }
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
+  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Nothing was recognized/)
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'recovered on retry')
 })

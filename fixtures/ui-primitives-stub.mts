@@ -32,7 +32,8 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
         id?: string
         type?: string
         text?: string
-        label?: string
+        label?: ReactNode
+        icon?: ReactNode
         disabled?: boolean
         submenu?: unknown
       }
@@ -43,6 +44,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
         return createElement(
           'div',
           { key, 'data-submenu': key },
+          item.icon as ReactNode,
           createElement('span', {}, item.label ?? key),
           renderItems(item.submenu, onSelect),
         )
@@ -56,6 +58,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
           disabled: Boolean(item.disabled),
           onClick: () => { if (item.id !== undefined) onSelect?.(item.id) },
         },
+        item.icon as ReactNode,
         item.label ?? key,
       )
     })

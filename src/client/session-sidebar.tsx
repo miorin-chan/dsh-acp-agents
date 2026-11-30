@@ -13,7 +13,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { MainPanelId, UsePanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
 import {
-  IconNewChatOutlineRegular,
+  IconAgentPresetOutlineRegular,
   IconPlusOutlineRegular,
   IconTriangleRightFillRegular,
   StateDot,
@@ -34,7 +34,7 @@ const fallbackPanelInfo: UsePanelInfo = selector => selector({ activePanelId: PA
  * `<span>`, matching DSH's own `TaskManagerIcon` so vertical alignment holds.
  */
 export function AcpPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
-  return <IconNewChatOutlineRegular size={size} />
+  return <IconAgentPresetOutlineRegular size={size} />
 }
 
 interface SidebarSectionProps {

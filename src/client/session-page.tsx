@@ -72,11 +72,13 @@ interface WorkspaceItemView {
 
 interface WorkspaceListSnapshot {
   readonly items: readonly WorkspaceItemView[]
+  readonly phase: 'pending' | 'ready'
 }
 
 const EMPTY_WORKSPACES: readonly WorkspaceItemView[] = []
 const EMPTY_WORKSPACES_SNAPSHOT = {
   items: EMPTY_WORKSPACES,
+  phase: 'ready',
 } as unknown as Parameters<Parameters<UseWorkspacesHook>[0]>[0]
 const fallbackWorkspaces: UseWorkspacesHook = selector => selector(EMPTY_WORKSPACES_SNAPSHOT)
 
@@ -516,7 +518,8 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               profiles={profiles}
               defaultCwd={defaultCwd}
               selectedProfileId={snapshot.heroProfileId}
-              selectedCwd={snapshot.heroCwd}
+              prefilledCwd={snapshot.heroCwd}
+              lastWorkspaceId={snapshot.lastWorkspaceId}
               draft={snapshot.heroDraft}
               creating={snapshot.heroBusy}
               cardRef={composerCardRef}
@@ -527,7 +530,7 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               t={t}
               tConv={tConv}
               onProfileChange={profileId => store.setHeroProfile(profileId)}
-              onCwdChange={cwd => store.setHeroCwd(cwd)}
+              onWorkspacePick={id => store.pickHeroWorkspace(id)}
               onDraftChange={text => store.setHeroDraft(text)}
               onCreate={(profileId, cwd, initialPrompt) => {
                 void store.create(profileId, cwd, undefined, initialPrompt)
@@ -694,7 +697,8 @@ function HeroNewSession({
   profiles,
   defaultCwd,
   selectedProfileId,
-  selectedCwd,
+  prefilledCwd,
+  lastWorkspaceId,
   draft,
   creating,
   cardRef,
@@ -705,14 +709,15 @@ function HeroNewSession({
   t,
   tConv,
   onProfileChange,
-  onCwdChange,
+  onWorkspacePick,
   onDraftChange,
   onCreate,
 }: {
   readonly profiles: readonly AcpProfileView[]
   readonly defaultCwd: string
   readonly selectedProfileId: string | undefined
-  readonly selectedCwd: string | undefined
+  readonly prefilledCwd: string | undefined
+  readonly lastWorkspaceId: string | undefined
   readonly draft: string
   readonly creating: boolean
   readonly cardRef: RefObject<HTMLDivElement>
@@ -723,7 +728,7 @@ function HeroNewSession({
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly onProfileChange: (profileId: string) => void
-  readonly onCwdChange: (cwd: string) => void
+  readonly onWorkspacePick: (id: WorkspacePickId) => void
   readonly onDraftChange: (text: string) => void
   readonly onCreate: (profileId: string, cwd: string, initialPrompt?: string) => void
 }) {
@@ -732,8 +737,8 @@ function HeroNewSession({
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const workspaceAnchorRef = useRef<HTMLButtonElement>(null)
 
-  const workspaces = (useWorkspaces ?? fallbackWorkspaces)(
-    state => (state as unknown as WorkspaceListSnapshot).items,
+  const { items: workspaces, phase: workspacePhase } = (useWorkspaces ?? fallbackWorkspaces)(
+    state => state as unknown as WorkspaceListSnapshot,
   )
 
   useEffect(() => {
@@ -746,12 +751,15 @@ function HeroNewSession({
   const selectedProfile = (selectedProfileId !== undefined
     ? profiles.find(p => p.id === selectedProfileId)
     : undefined) ?? profiles[0]
-  const cleanCwd = (selectedCwd ?? defaultCwd).trim()
-  const selectedWorkspace = cleanCwd !== ''
-    ? workspaces.find(w => w.path === cleanCwd)
+  const rememberedWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
+    ? workspaces.find(w => w.workspaceId === lastWorkspaceId)
     : undefined
-  // Adopt only `workspace.path`; ACP sessions own their own lifecycle.
-  const effectiveCwd = selectedWorkspace?.path ?? cleanCwd
+  // Do not launch in the default directory before the workspace baseline can resolve a remembered pick.
+  const awaitingWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
+    && rememberedWorkspace === undefined && workspacePhase === 'pending'
+  // Adopt only the current workspace path; ACP sessions own their own lifecycle.
+  const effectiveCwd = awaitingWorkspace ? '' : (prefilledCwd ?? rememberedWorkspace?.path ?? defaultCwd.trim())
+  const selectedWorkspace = rememberedWorkspace ?? workspaces.find(w => w.path === effectiveCwd)
   const chipLabel = selectedWorkspace !== undefined
     ? (selectedWorkspace.title === 'default-workspace'
         ? tConv('workspace.defaultName')
@@ -820,8 +828,7 @@ function HeroNewSession({
                 anchorRef: workspaceAnchorRef,
                 selectedId: selectedWorkspace?.workspaceId,
                 onPick: workspaceId => {
-                  const picked = workspaces.find(w => w.workspaceId === workspaceId)
-                  if (picked !== undefined) onCwdChange(picked.path)
+                  onWorkspacePick(workspaceId)
                   setWorkspacePickerOpen(false)
                 },
                 onClose: () => setWorkspacePickerOpen(false),

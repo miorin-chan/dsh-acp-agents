@@ -638,7 +638,13 @@ test('Hero keeps native headline/preview copy and reuses workspace.picker path o
   assert.equal(picker.props['data-open'], true)
   assert.equal(picker.props['data-selected-id'], 'ws-default')
 
+  const workspaceKey = 'dsh-acp-agents.session.last-workspace'
+  assert.equal(h.storage.getItem(workspaceKey), null)
+  await act(async () => { picker.props.onClose() })
+  assert.equal(h.storage.getItem(workspaceKey), null)
+  await act(async () => { wsButton.props.onClick() })
   await act(async () => { picker.props.onPick('ws-custom') })
+  assert.equal(h.storage.getItem(workspaceKey), 'ws-custom')
   assert.equal(page.tree.root.findByProps({ 'data-factory': 'workspace.picker' }).props['data-open'], false)
   assert.match(textContent(page.tree.root.findByProps({ 'aria-label': CONVERSATION_EN['hero.chooseWorkspace'] })), /Custom App/)
 
@@ -667,6 +673,51 @@ test('Hero keeps native headline/preview copy and reuses workspace.picker path o
     cwd: '/custom/work',
     initialPrompt: 'Audit build scripts',
   })
+})
+
+test('Hero restores the remembered workspace only from the current registry and falls back after removal', async t => {
+  const workspaceKey = 'dsh-acp-agents.session.last-workspace'
+  const h = harness(t, {
+    initialStorage: { [workspaceKey]: 'ws-last' },
+    onAction() {
+      // Keep the Hero mounted so the same draft can exercise both paths.
+      return Response.json({ ok: false, error: { code: 'session', message: 'test rejection' } }, { status: 409 })
+    },
+  })
+  let workspaceSnapshot: { phase: 'pending' | 'ready'; items: TestWorkspaceItem[] } = { phase: 'pending', items: [] }
+  const page = h.mount('main', { useWorkspaces: (selector: (snapshot: typeof workspaceSnapshot) => unknown) => selector(workspaceSnapshot) })
+  await page.render()
+
+  const chip = () => page.tree.root.findByProps({ 'aria-label': CONVERSATION_EN['hero.chooseWorkspace'] })
+  const picker = () => page.tree.root.findByProps({ 'data-factory': 'workspace.picker' })
+  const send = () => page.tree.root.findByProps({ className: 'acp-send' })
+  const textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'stay in the chosen directory' } }) })
+  assert.equal(send().props.disabled, true)
+  await act(async () => {
+    textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault() {} })
+  })
+  assert.deepEqual(h.actionCalls, [])
+
+  const defaultWorkspace = { workspaceId: 'ws-default', title: 'Default project', path: '/repo' }
+  workspaceSnapshot = {
+    phase: 'ready',
+    items: [defaultWorkspace, { workspaceId: 'ws-last', title: 'Renamed project', path: '/current/project' }],
+  }
+  await page.render()
+  assert.match(textContent(chip()), /Renamed project/)
+  assert.equal(picker().props['data-selected-id'], 'ws-last')
+  assert.equal(send().props.disabled, false)
+  await act(async () => { send().props.onClick() })
+  assert.equal(h.actionCalls.at(-1)?.cwd, '/current/project')
+
+  workspaceSnapshot = { phase: 'ready', items: [defaultWorkspace] }
+  await page.render()
+  assert.match(textContent(chip()), /Default project/)
+  assert.equal(picker().props['data-selected-id'], 'ws-default')
+  await act(async () => { send().props.onClick() })
+  assert.equal(h.actionCalls.at(-1)?.cwd, '/repo')
+  assert.equal(h.storage.getItem(workspaceKey), 'ws-last')
 })
 
 test('AcpMainPage renders docked approvals, docked plan, inline rename, native primitives, and Toast errors', async t => {
@@ -2405,7 +2456,10 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
       [endedMemoryConv.id]: endedMemoryConv,
       [liveIdleConv.id]: liveIdleConv,
     },
-    initialStorage: { 'dsh-acp-agents.session.active': sleepingConv.id },
+    initialStorage: {
+      'dsh-acp-agents.session.active': sleepingConv.id,
+      'dsh-acp-agents.session.last-workspace': 'ws-a',
+    },
     async onAction(body) {
       if (body.action === 'prompt' && body.id === sleepingConv.id) {
         if (rejectNextPrompt) {
@@ -2475,6 +2529,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
   assert.match(textContent(banner), /does not support session\/load/)
   const newSameBtn = banner.find(node => node.props['data-primitive'] === 'Button' && textContent(node).includes('New session here'))
   await act(async () => { await newSameBtn.props.onClick() })
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.last-workspace'), 'ws-a')
 
   // Hero is now pre-selected with Claude + Beta workspace, AND switching away and back preserves those choices!
   assert.equal(page.tree.root.findByProps({ className: 'acp-main' }).props['data-phase'], 'hero')

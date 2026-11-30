@@ -26,6 +26,7 @@ import {
 } from './session-api.js'
 
 const ACTIVE_KEY = 'dsh-acp-agents.session.active'
+const WORKSPACE_KEY = 'dsh-acp-agents.session.last-workspace'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
 
@@ -48,6 +49,7 @@ export interface SessionStoreSnapshot {
   readonly heroDraft: string
   readonly heroProfileId: string | undefined
   readonly heroCwd: string | undefined
+  readonly lastWorkspaceId: string | undefined
   readonly heroBusy: boolean
   readonly error: string | undefined
   readonly errorSeq: number
@@ -68,6 +70,7 @@ const EMPTY: SessionStoreSnapshot = {
   heroDraft: '',
   heroProfileId: undefined,
   heroCwd: undefined,
+  lastWorkspaceId: undefined,
   heroBusy: false,
   error: undefined,
   errorSeq: 0,
@@ -77,9 +80,9 @@ const EMPTY: SessionStoreSnapshot = {
   answeringPermissions: [],
 }
 
-function activeIdFromStorage(): string | undefined {
+function readStoredId(key: string): string | undefined {
   try {
-    const value = localStorage.getItem(ACTIVE_KEY)
+    const value = localStorage.getItem(key)
     return value !== null && value !== '' ? value : undefined
   } catch {
     return undefined
@@ -120,8 +123,11 @@ export class AcpSessionStore {
   private readonly lastStatuses = new Map<string, AcpConversationStatus>()
 
   constructor() {
-    const stored = activeIdFromStorage()
-    this.snapshot = { ...EMPTY, activeId: stored }
+    this.snapshot = {
+      ...EMPTY,
+      activeId: readStoredId(ACTIVE_KEY),
+      lastWorkspaceId: readStoredId(WORKSPACE_KEY),
+    }
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -220,9 +226,14 @@ export class AcpSessionStore {
     this.update({ heroProfileId: profileId })
   }
 
-  setHeroCwd(cwd: string | undefined): void {
-    if (this.snapshot.heroCwd === cwd) return
-    this.update({ heroCwd: cwd })
+  /** Only a pick in the ACP workspace menu updates the persisted preference. */
+  pickHeroWorkspace(workspaceId: string): void {
+    try {
+      localStorage.setItem(WORKSPACE_KEY, workspaceId)
+    } catch {
+      // The selection still works for this page if storage is unavailable.
+    }
+    this.update({ lastWorkspaceId: workspaceId, heroCwd: undefined })
   }
 
   /** Switch to the Hero view pre-selected with a specific profile and working directory. */

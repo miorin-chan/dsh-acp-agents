@@ -161,6 +161,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
 | 历史 ACP 会话休眠、按需唤醒与严格 `session/load` | 支持 `session/load` 的会话空闲超时后静默休眠（不刷新 `updatedAt`、不写 notice），界面保持可输入并标注休眠态，发送消息或改配置时自动 `session/load` 唤醒并抑制回放重复；若 `session/load` 被拒或 agent 不支持 `loadSession`，严格报错不静默回退 `session/new`，保留草稿并提供「以此配置新建对话」；不支持 `loadSession` 的会话不被自动休眠，离线后诚实展示只读说明 |
 | 创建首轮对话、两段式停止与跨会话隔离 | Hero 发送首条消息后立即返回并切入对话页（含首条消息、标题与可取消启动）；运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程；A 会话发送/启动不锁死 B 会话；Hero 所选工作区与 Agent 切走再返回不重置；追问队列在切换会话或面板后仍随 `state` 结束事件自动发出；侧栏空闲会话圆点保持 `idle` |
+| 在 ACP 工作区选择器明确选中一项，再刷新并打开新建会话 | 从当前原生工作区列表按记住的 ID 恢复选中项和路径。列表尚未确定时不启动，选中项已移除时回到 ACP 默认目录。「以此配置新建对话」只在当前页面预填，不覆盖记忆，也不改变原生会话的选择。 |
 | 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 在输入区上方停靠原生警告色审批卡（含 `StateDot`、命令/diff/队列计数与选项按钮），支持非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝快捷键且仅接受首次答复，完成后在对话流记一条可展开回执；`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`；取消或关闭时挂起请求结算为 `cancelled` |
 | 多轮复杂过程、用量与列宽偏好 | 已完成且含最终回复的轮次默认在 `TurnProcessBar` 后折叠过程，展开可见 `StepProcessGroup` 与带内联 diff 统计/非零 `ExitCodeBadge` 的工具行；轮末显示复制、时间与可点开详情的 `TurnUsagePanel`；同步遵循原生 `dsh.conversation.contentWidth` 列宽设置 |
 | 运行中继续输入追问与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast` |

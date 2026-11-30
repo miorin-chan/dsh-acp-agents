@@ -240,10 +240,13 @@ Slash command rules and limits:
 When DSH provides `connection` and `layout`, the plugin adds an **ACP** entry in the left sidebar (`sidebar.panellist`),
 a compact session list above Settings (`sidebar.footer.action`), and a full-stage workspace panel (`main`):
 
-- **Launch with prompt or blank**: Start from the Hero view by picking a profile, working directory,
-  optional title, and sending your first prompt immediately.
-- **Native transcript primitives**: Displays user bubbles, streaming Markdown, collapsible thought/plan rows,
-  diff previews (`DiffBlock`), terminal runs (`TerminalBlock`), raw JSON inputs (`JsonTree`),
+- **Launch with prompt or blank**: Start from the single-column Hero view using the lightweight workspace menu chip
+  and agent profile switcher, and send your first prompt immediately (or start blank);
+  click any active conversation title to rename it inline via `InlineEditor`.
+- **Native transcript primitives & docks**: Renders user bubbles, streaming Markdown, collapsible thought summaries,
+  `ReadBlock`, `SearchBlock`, `WebBlock`, `DiffBlock`, `TerminalBlock`, `CommandText`,
+  `CodeBlock`, `FileTypeIcon`, and `JsonTree` cards, along with a `TextShimmer` tail running indicator,
+  native `Toast` error notifications, docked permission approval and plan panels above the composer,
   per-session drafts preserved across failed sends, and runtime config selectors (`model`, `effort`,
   `mode`, boolean/select options).
 - **Resume & restart**: Closing or restarting a conversation resumes prior ACP context

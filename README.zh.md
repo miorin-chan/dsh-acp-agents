@@ -214,10 +214,13 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 当 DSH 提供 `connection` 与 `layout` 服务时，插件会在左侧栏注册 **ACP** 全局面板入口（`sidebar.panellist`）、
 设置按钮上方的会话快捷列表（`sidebar.footer.action`）以及全屏主舞台页面（`main`）：
 
-- **直接发送或空白新建**：可在主舞台 Hero 页选择 profile、工作目录与可选标题，直接输入首条消息创建并开跑，
-  也可先建立空白会话。
-- **原生原语与草稿保留**：渲染 `UserMessageBubble`、`MarkdownText`、`DisclosureRow`、`DiffBlock`、
-  `TerminalBlock`、`JsonTree` 等 DSH 原语与工具栏设置项；按对话保存草稿，发送失败时不丢失输入。
+- **单栏 Hero 发起与原地改名**：
+  在原生单栏 Hero 视图通过轻量的工作区目录菜单与 profile 选择器即可直接发送首条消息立题（或创建空白对话）；
+  对话中点击顶栏标题可使用 `InlineEditor` 原地重命名，左侧栏与面包屑菜单随时切换会话。
+- **原生对话原语与停靠面板**：按内容类型渲染 `UserMessageBubble`、`MarkdownText`、`DisclosureRow`、
+  `ReadBlock`、`SearchBlock`、`WebBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、`CodeBlock`、
+  `FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方停靠权限审批卡与计划进度条、
+  原生 `Toast` 错误提示、工具栏配置选择器以及失败不丢失的按会话草稿保存。
 - **上下文恢复与全新重开**：关闭或重启会话时，
   若 agent 广告 `loadSession` 则优先发送 `session/load` 接续上下文并过滤回放重复历史，
   被拒绝时自动回退到 `session/new`；也可在右上角或只读提示区主动选择**全新开始**。

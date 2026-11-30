@@ -1,5 +1,39 @@
 # 实现与验证
 
+## 2026-11-30 主舞台 ACP 会话界面全面对齐 DSH 原生对话原语（方案一）
+
+在不修改 DSH 核心代码的前提下，将 `acp-sessions` 主面板重构为与 DSH `0.2.2-rc.5` 原生 `ConversationRoot`、
+`ConversationHeader`、`HeroShell`、`InputBar`、`ApprovalPanel`、`TodoPanel`、`ChatView`、
+`ReasoningRow` 与 `RunningStatus` 对齐的单栏对话体验：
+
+- `src/client/session-store.ts`：新增单调递增的 `errorSeq` 供 `<Toast key={errorSeq}>` 复用与重播，
+  并修正 `applyState` 仅在首次加载恢复时清除 `error`，避免被动 SSE 目录帧提前消除刚产生的操作报错横幅。
+- `src/client/session-tool-view.ts`：新增纯函数解析工具（`thoughtPreview`、`workspaceLabel`、`parseReadLines`、
+  `parseSearchResult`、`parseWebTool`、`classifyToolView`），严格按结构证据分类，避免详情重复输出或伪造 HTTP 状态码。
+- `src/client/session-docks.tsx`：
+  新增停靠在输入区上方的 `AcpApprovalDock`（对齐 `ApprovalPanel.module.css` 琥珀色警告边框、`CommandText`、
+  `DiffBlock`、`CodeBlock`、多请求队列计数及操作按钮）与 `AcpPlanDock`（对齐 `TodoPanel.module.css` 玻璃拟态折叠条、
+  `done/total` 进度与完成自动收起）。
+- `src/client/session-transcript.tsx` 与 `src/client/session-composer.tsx`：移除内联待审批权限，
+  已结算权限改用紧凑 `DisclosureRow` 回执；思维行接入 `ReasoningRow` 流式摘要预览；
+  工具详情按类型渲染 `ReadBlock`（含 `languageForPath`）、`SearchBlock`、`WebBlock`、
+  `DiffBlock`、`TerminalBlock`、`CommandText`、`FileTypeIcon`、`JsonTree` 与 `CodeBlock`（替代裸 `<pre>`）；
+  末尾运行指示接入 `TextShimmer` + `FishLogo`；输入卡高度上限与发送态动画对齐 `InputBar`（336px / 34px 圆形发送按钮）。
+- `src/client/session-page.tsx` 与 `src/client/session-styles.ts`：
+  移除内嵌左抽屉 `.acp-drawer` 与 `.acp-spinner` / `.acp-error-banner`，
+  改为单一主滚动容器 + 底部粘性 `acp-composer-seat` + 34px 悬浮回底按钮；
+  顶栏增加会话面包屑快捷菜单与 `InlineEditor` 点击原地重命名（带未编辑路径同步与 Esc 失焦竞态保护）；
+  Hero 精简为 `WorkspaceChip` 目录菜单（含最近工作区、系统选夹及路径弹窗）+ profile 菜单与共享浮卡；
+  瞬时错误改由 `Toast` 锚定输入卡呈现；8 种语言（`de`、`en`、`es`、`fr`、`ja`、`pt`、
+  `ru`、`zh`）词典同步新增 19 项并移除废弃 `toggleList`。
+- `fixtures/ui-primitives-stub.mts`、`test/client-tool-view.test.mts` 与 `test/client-session.test.mts`：
+  补全 `InlineEditor`、`Toast`、`TextShimmer`、`ReadBlock`、`SearchBlock`、`WebBlock`、`CodeBlock`、
+  `CommandText`、`FileTypeIcon` 与 `languageForPath` 测试桩并覆盖纯函数正反例与主舞台端到端交互。
+- 本轮检查已全部通过：`npm run build`、`npm test`（199/199）、`npm run typecheck`、
+  `node scripts/build.mjs --check`、`node scripts/sync-types.mjs --check`（匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `docs/scripts/reflow md --check`；
+  未启动真实 DSH Desktop Electron 界面执行实机渲染冒烟。
+
 ## 2026-11-30 左侧 ACP 会话列表对齐原生侧栏分区风格
 
 参考 `dsh-background-jobs-sidebar`、`dsh-watched-sessions`、`dsh-preview-file-navigation`、`dsh-session-list-toggle`

@@ -61,6 +61,7 @@ function createStorageStub() {
 function harness(t: TestContext, options: {
   readonly initialState?: AcpStateView
   readonly conversations?: Record<string, AcpConversationView>
+  readonly pickDirectory?: () => Promise<string | null>
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
 } = {}) {
   MockEventSource.instances = []
@@ -90,10 +91,14 @@ function harness(t: TestContext, options: {
   const prevDoc = globals.document
   const prevStorage = globals.localStorage
   const prevEventSource = globals.EventSource
+  const prevPicker = globals.__DSH_DIRECTORY_PICKER__
   const storage = createStorageStub()
   globals.document = doc
   globals.localStorage = storage
   globals.EventSource = MockEventSource
+  if (options.pickDirectory !== undefined) {
+    globals.__DSH_DIRECTORY_PICKER__ = { pick: options.pickDirectory }
+  }
 
   const state: AcpStateView = options.initialState ?? {
     revision: 1,
@@ -190,6 +195,8 @@ function harness(t: TestContext, options: {
     globals.document = prevDoc
     globals.localStorage = prevStorage
     globals.EventSource = prevEventSource
+    if (prevPicker === undefined) delete globals.__DSH_DIRECTORY_PICKER__
+    else globals.__DSH_DIRECTORY_PICKER__ = prevPicker
   })
 
   function mount(slotName: string, extraProps: Record<string, unknown> = {}) {
@@ -332,7 +339,6 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
 
   await sidebar.render({ wide: true, usePanelInfo })
 
-  // Header structure: <h2> -> disclosure button with label + active count BEFORE arrow + trailing `+` button
   const h2 = sidebar.tree.root.findByType('h2')
   const headingBtn = h2.findByProps({ className: 'acp-sidebar-heading' })
   assert.equal(headingBtn.props['aria-expanded'], true)
@@ -349,7 +355,6 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
   assert.equal(rowBtn.props['data-active'], undefined)
   assert.equal(rowBtn.props['aria-current'], undefined)
 
-  // Clicking a row selects the conversation & opens the panel; highlighting activates only while panel is open
   await act(async () => { rowBtn.props.onClick() })
   assert.deepEqual(h.selectedPanels, ['acp-sessions'])
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'conv-1')
@@ -359,12 +364,10 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
   assert.equal(activeRow.props['data-active'], 'true')
   assert.equal(activeRow.props['aria-current'], 'page')
 
-  // Switching back to a normal chat (activePanelId = null) clears row selection in sidebar
   activePanelId = null
   await sidebar.render({ wide: true, usePanelInfo })
   assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' }).props['data-active'], undefined)
 
-  // Clicking heading disclosure collapses pane and marks it inert
   await act(async () => { headingBtn.props.onClick() })
   assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
   assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, true)
@@ -372,14 +375,80 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
   assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], true)
   assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, false)
 
-  // Clicking '+' opens panel cleanly at Hero view (clears active conversation id).
   const newBtn = sidebar.tree.root.find(node => node.type === 'button' && node.props.className === 'acp-sidebar-action')
   await act(async () => { newBtn.props.onClick() })
   assert.deepEqual(h.selectedPanels, ['acp-sessions', 'acp-sessions'])
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)
 })
 
-test('AcpTranscript & AcpComposer render native primitives, preserve failed drafts, and distinguish boolean vs string selects', async t => {
+test('Hero uses WorkspaceChip menu, path modal, profile switcher, and borderless header without inner drawer', async t => {
+  const h = harness(t, {
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo/main-project',
+      profiles: [
+        { id: 'codex', label: 'Codex' },
+        { id: 'claude', label: 'Claude Code' },
+      ],
+      conversations: [],
+    },
+    pickDirectory: async () => '/picked/workspace',
+    onAction(body) {
+      if (body.action === 'create') return Response.json({ ok: true, id: 'conv-created' })
+      return Response.json({ ok: true })
+    },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // Single-column stage: no inner `.acp-drawer` exists.
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-drawer' }).length, 0)
+  assert.ok(page.tree.root.findByProps({ className: 'acp-main-header acp-main-header-blank' }))
+
+  // WorkspaceChip shows short basename 'main-project' and allows picking / custom path.
+  const wsButton = page.tree.root.findByProps({ 'aria-label': h.labels.chooseWorkspace })
+  assert.match(textContent(wsButton), /main-project/)
+  await act(async () => { wsButton.props.onClick() })
+
+  const enterPathItem = page.tree.root.findByProps({ 'data-menu-item': '__enter__' })
+  await act(async () => { enterPathItem.props.onClick() })
+
+  const modalInput = page.tree.root.findByProps({ className: 'acp-modal-input' })
+  await act(async () => { modalInput.props.onChange({ target: { value: '/custom/work' } }) })
+  const saveBtn = page.tree.root.findAllByType(primitives.Button as ComponentType<Record<string, unknown>>)
+    .find(btn => textContent(btn).trim() === h.labels.save)!
+  await act(async () => { saveBtn.props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ 'aria-label': h.labels.chooseWorkspace })), /work/)
+
+  // Pick second profile 'claude' via native Menu chip.
+  const profileButton = page.tree.root.findByProps({ 'aria-label': h.labels.profile })
+  await act(async () => { profileButton.props.onClick() })
+  const claudeItem = page.tree.root.findByProps({ 'data-menu-item': 'claude' })
+  await act(async () => { claudeItem.props.onClick() })
+
+  // Launch session with initial prompt via Enter.
+  const heroTextarea = page.tree.root.findByType('textarea')
+  await act(async () => { heroTextarea.props.onChange({ target: { value: 'Audit build scripts' } }) })
+  await act(async () => {
+    heroTextarea.props.onKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+  })
+
+  const createCall = h.actionCalls.find(call => call.action === 'create')
+  assert.deepEqual(createCall, {
+    action: 'create',
+    profileId: 'claude',
+    cwd: '/custom/work',
+    initialPrompt: 'Audit build scripts',
+  })
+})
+
+test('AcpMainPage renders docked approvals, docked plan, inline rename, full primitives, and Toast errors', async t => {
   const conv: AcpConversationView = {
     id: 'conv-42',
     title: 'Main Test Session',
@@ -389,9 +458,9 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
     createdAt: 1000,
     updatedAt: 2000,
     revision: 5,
-    status: 'idle',
+    status: 'running',
     live: true,
-    pendingPermission: false,
+    pendingPermission: true,
     cancelling: false,
     canLoadSession: true,
     configOptions: [
@@ -413,6 +482,7 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
     ],
     entries: [
       { id: 'e1', at: 1, kind: 'user', text: 'Inspect bug' },
+      { id: 'e1b', at: 1.5, kind: 'thought', text: '## Inspecting config files first\nThen checking tests', streaming: true },
       { id: 'e2', at: 2, kind: 'assistant', text: 'Running tools now', streaming: false },
       {
         id: 'e3',
@@ -426,6 +496,58 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
         output: '5 passed',
         exitCode: 0,
         diffs: [{ path: 'src/index.ts', oldText: 'oldLine', newText: 'newLine' }],
+      },
+      {
+        id: 'e3b',
+        at: 3.1,
+        kind: 'tool',
+        toolCallId: 'tc-read',
+        title: 'Read src/app.ts',
+        toolKind: 'read',
+        status: 'completed',
+        locations: [{ path: 'src/app.ts', line: 10 }],
+        detail: '10→export const version = 1\n11→export const ok = true\n',
+      },
+      {
+        id: 'e3c',
+        at: 3.2,
+        kind: 'tool',
+        toolCallId: 'tc-search',
+        title: 'Search tokens',
+        toolKind: 'search',
+        status: 'completed',
+        detail: 'src/a.ts:12:tokenA\nsrc/b.ts:8:tokenB\n',
+      },
+      {
+        id: 'e3w',
+        at: 3.25,
+        kind: 'tool',
+        toolCallId: 'tc-web',
+        title: 'Fetch docs',
+        toolKind: 'fetch',
+        status: 'completed',
+        rawInput: { url: 'https://example.com/guide' },
+        detail: 'HTTP/1.1 200 OK\nGuide body',
+      },
+      {
+        id: 'e3d',
+        at: 3.3,
+        kind: 'tool',
+        toolCallId: 'tc-other',
+        title: 'Inspect cache',
+        toolKind: 'other',
+        status: 'in_progress',
+        locations: [{ path: 'src/cache.json' }],
+        detail: '{"hits":3}',
+      },
+      {
+        id: 'e3p',
+        at: 3.4,
+        kind: 'plan',
+        entries: [
+          { content: 'Read files', status: 'completed' },
+          { content: 'Patch bug', status: 'in_progress' },
+        ],
       },
       {
         id: 'e4',
@@ -456,6 +578,28 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
         options: [{ optionId: 'a2', name: 'Allow', kind: 'allow_once' }],
         status: 'cancelled',
       },
+      {
+        id: 'e6p1',
+        at: 6.1,
+        kind: 'permission',
+        requestId: 'req-live-1',
+        title: 'Run database migration',
+        command: 'npm run db:migrate',
+        options: [
+          { optionId: 'allow-1', name: 'Approve', kind: 'allow_once' },
+          { optionId: 'reject-1', name: 'Decline', kind: 'reject_once' },
+        ],
+        status: 'pending',
+      },
+      {
+        id: 'e6p2',
+        at: 6.2,
+        kind: 'permission',
+        requestId: 'req-live-2',
+        title: 'Delete temp file',
+        options: [{ optionId: 'allow-2', name: 'Approve', kind: 'allow_once' }],
+        status: 'pending',
+      },
       { id: 'e7', at: 7, kind: 'notice', code: 'restarted_resumed', message: 'fallback' },
       { id: 'e8', at: 8, kind: 'notice', code: 'restarted_new', message: 'fallback' },
       { id: 'e9', at: 9, kind: 'notice', code: 'closed', message: 'fallback' },
@@ -464,6 +608,7 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
   }
 
   let failNextPrompt = true
+  let liveConv: AcpConversationView = conv
   const h = harness(t, {
     initialState: {
       revision: 5,
@@ -477,7 +622,7 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
         cwd: conv.cwd,
         status: conv.status,
         live: conv.live,
-        pendingPermission: false,
+        pendingPermission: true,
         cancelling: false,
         updatedAt: conv.updatedAt,
         revision: conv.revision,
@@ -488,26 +633,107 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
       if (body.action === 'prompt' && failNextPrompt) {
         return Response.json({ ok: false, error: { code: 'prompt', message: 'Agent rejected prompt' } }, { status: 400 })
       }
+      if (body.action === 'rename' && typeof body.title === 'string') {
+        liveConv = { ...liveConv, title: body.title, revision: liveConv.revision + 1 }
+        return Response.json({ ok: true })
+      }
       return Response.json({ ok: true })
     },
   })
+
+  // Keep mock server's /conversation endpoint in sync with SSE updates used below.
+  const origFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'https://host.invalid/harness/')
+    if (url.pathname.endsWith('/api/acp-agents/sessions/conversation') && url.searchParams.get('id') === conv.id) {
+      return Response.json({ revision: liveConv.revision, conversation: liveConv })
+    }
+    return origFetch(input, init)
+  })
+
+  // Select the conversation from the left sidebar footer section, then open main panel.
+  const sidebar = h.mount('sidebar.footer.action', { wide: true })
+  await sidebar.render({ wide: true })
+  const sidebarRow = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
+  await act(async () => { sidebarRow.props.onClick() })
+
   const page = h.mount('main')
   await page.render()
 
-  // Select the conversation from the collapsible inner drawer.
-  const drawerRow = page.tree.root.findByProps({ className: 'acp-drawer-row' })
-  await act(async () => { drawerRow.props.onClick() })
+  // No inner drawer, pending permissions appear in docked AcpApprovalDock rather than inside AcpTranscript.
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-drawer' }).length, 0)
+  const dock = page.tree.root.findByProps({ className: 'acp-approval-dock' })
+  assert.match(textContent(dock), /Run database migration/)
+  assert.match(textContent(dock), /1 of 2/)
+  assert.equal(dock.findByType(primitives.CommandText as ComponentType<Record<string, unknown>>).props.text, 'npm run db:migrate')
+  const transcript = page.tree.root.findByProps({ className: 'acp-column' })
+  assert.doesNotMatch(textContent(transcript), /Run database migration/)
 
-  // Expand the tool DisclosureRow to mount DiffBlock + TerminalBlock
-  const disclosureToggle = page.tree.root.find(node => node.props['data-disclosure-toggle'] === 'true')
-  assert.match(textContent(disclosureToggle), new RegExp(h.labels.toolCompleted))
-  await act(async () => { disclosureToggle.props.onClick() })
+  // While a pending permission is open, RunningStatus tail is hidden; answer permission and move conversation to idle/running without pending permissions.
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-running' }).length, 0)
+  const approveBtn = dock.findAllByType(primitives.Button as ComponentType<Record<string, unknown>>)
+    .find(btn => textContent(btn).trim() === 'Approve')!
+  await act(async () => { approveBtn.props.onClick() })
+  assert.deepEqual(h.actionCalls.find(c => c.action === 'permission'), {
+    action: 'permission',
+    id: 'conv-42',
+    requestId: 'req-live-1',
+    optionId: 'allow-1',
+  })
+
+  // Docked plan strip expands by default when unfinished and collapses cleanly on click.
+  const planHeader = page.tree.root.findByProps({ className: 'acp-todo-header' })
+  assert.equal(planHeader.props['aria-expanded'], true)
+  assert.match(textContent(planHeader), /1\/2 completed/)
+  await act(async () => { planHeader.props.onClick() })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-todo-header' }).props['aria-expanded'], false)
+
+  // ReasoningRow preview displays cleanly before expansion.
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-reasoning-summary' })), /Inspecting config files first/)
+
+  // Expand all DisclosureRows inside transcript to verify ReadBlock, SearchBlock, CodeBlock, FileTypeIcon, DiffBlock, TerminalBlock.
+  const toggles = page.tree.root.findAll(node => node.props['data-disclosure-toggle'] === 'true')
+  for (const toggle of toggles) {
+    await act(async () => { toggle.props.onClick() })
+  }
 
   const diffBlock = page.tree.root.findByType(primitives.DiffBlock as ComponentType<Record<string, unknown>>)
   assert.equal((diffBlock.props.diffs as { path: string }[])[0]?.path, 'src/index.ts')
   const terminalBlock = page.tree.root.findByType(primitives.TerminalBlock as ComponentType<Record<string, unknown>>)
   assert.equal(terminalBlock.props.command, 'npx vitest run')
   assert.equal(terminalBlock.props.exitCode, 0)
+
+  const readBlock = page.tree.root.findByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>)
+  assert.equal(readBlock.props.lang, 'typescript')
+  assert.equal(readBlock.props.totalLines, 11)
+  const searchBlock = page.tree.root.findByType(primitives.SearchBlock as ComponentType<Record<string, unknown>>)
+  assert.equal(searchBlock.props.kind, 'matches')
+  const webBlock = page.tree.root.findByType(primitives.WebBlock as ComponentType<Record<string, unknown>>)
+  assert.equal(webBlock.props.kind, 'fetch')
+  assert.equal(webBlock.props.statusCode, 200)
+  const codeBlocks = page.tree.root.findAllByType(primitives.CodeBlock as ComponentType<Record<string, unknown>>)
+  assert.ok(codeBlocks.some(cb => cb.props.code === '{"hits":3}'))
+  assert.ok(page.tree.root.findAllByType(primitives.FileTypeIcon as ComponentType<Record<string, unknown>>).length >= 2)
+
+  // Clear pending permissions via SSE update to observe TextShimmer RunningStatus tail row and test idle prompt send.
+  const convNoPending: AcpConversationView = {
+    ...conv,
+    revision: 6,
+    pendingPermission: false,
+    entries: conv.entries.filter(entry => !(entry.kind === 'permission' && entry.status === 'pending')),
+  }
+  liveConv = convNoPending
+  await act(async () => {
+    h.emitSse('conversation', { revision: 6, conversation: convNoPending })
+  })
+  const runningTail = page.tree.root.findByProps({ className: 'acp-running' })
+  assert.ok(runningTail.findByType(primitives.FishLogo as ComponentType))
+  assert.match(textContent(runningTail.findByType(primitives.TextShimmer as ComponentType)), /Inspect cache/)
+
+  liveConv = { ...convNoPending, revision: 7, status: 'idle' }
+  await act(async () => {
+    h.emitSse('conversation', { revision: 7, conversation: liveConv })
+  })
 
   const pageText = textContent(page.tree.root)
   assert.match(pageText, new RegExp(h.labels.permissionAllowed))
@@ -518,26 +744,63 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
   assert.match(pageText, new RegExp(h.labels.noticeClosed))
   assert.match(pageText, new RegExp(h.labels.noticeInterrupted))
 
-  // Composer draft preservation on failed send vs clearing on success
+  // Inline header title rename via InlineEditor: Escape cancels cleanly, Enter saves.
+  const titleBtn = page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' })
+  await act(async () => { titleBtn.props.onClick() })
+  let editor = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
+  await act(async () => { editor.props.onChange('Cancelled Draft') })
+  await act(async () => {
+    editor.props.onCancel()
+    page.tree.root.findByProps({ className: 'acp-title-editor' }).props.onBlur()
+  })
+  assert.equal(h.actionCalls.some(c => c.action === 'rename'), false)
+
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' }).props.onClick() })
+  editor = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
+  await act(async () => { editor.props.onChange('Renamed In Header') })
+  await act(async () => { editor.props.onSave() })
+  assert.deepEqual(h.actionCalls.find(c => c.action === 'rename'), {
+    action: 'rename',
+    id: 'conv-42',
+    title: 'Renamed In Header',
+  })
+
+  // Composer draft preservation on failed send surfaces Toast (not .acp-error-banner) and survives SSE state tick.
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-error-banner' }).length, 0)
   const textarea = page.tree.root.findByType('textarea')
   await act(async () => { textarea.props.onChange({ target: { value: 'keep my draft' } }) })
   const sendBtn = page.tree.root.findByProps({ className: 'acp-send' })
   await act(async () => { sendBtn.props.onClick() })
   assert.equal(page.tree.root.findByType('textarea').props.value, 'keep my draft')
-  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-error-banner' })), /Agent rejected prompt/)
+  const toast = page.tree.root.findByType(primitives.Toast as ComponentType<Record<string, unknown>>)
+  assert.equal(toast.props.text, 'Agent rejected prompt')
+
+  await act(async () => {
+    h.emitSse('state', {
+      revision: 6,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{ ...conv, revision: 6 }],
+    })
+  })
+  assert.equal(page.tree.root.findByType(primitives.Toast as ComponentType<Record<string, unknown>>).props.text, 'Agent rejected prompt')
+
+  await act(async () => {
+    page.tree.root.findByType(primitives.Toast as ComponentType<Record<string, unknown>>).props.onDone()
+  })
+  assert.equal(page.tree.root.findAllByType(primitives.Toast as ComponentType<Record<string, unknown>>).length, 0)
 
   failNextPrompt = false
   await act(async () => { page.tree.root.findByProps({ className: 'acp-send' }).props.onClick() })
   assert.equal(page.tree.root.findByType('textarea').props.value, '')
 
-  // Boolean config toggle sends boolean `true`, while select config with `'true'` sends string `'true'`
+  // Boolean config toggle sends boolean `true`, while select config with `'true'` sends string `'true'`.
   const toolbar = page.tree.root.findByProps({ className: 'acp-composer-row' })
   const boolChip = toolbar.find(node =>
     node.type === 'button' && node.props.className === 'acp-chip-btn' && node.props['aria-haspopup'] !== 'menu',
   )
   await act(async () => { boolChip.props.onClick() })
-  const boolCall = h.actionCalls.find(c => c.action === 'config' && c.optionId === 'model')
-  assert.strictEqual(boolCall?.value, true)
+  assert.strictEqual(h.actionCalls.find(c => c.action === 'config' && c.optionId === 'model')?.value, true)
 
   const selectChip = toolbar.find(node =>
     node.type === 'button' && node.props.className === 'acp-chip-btn' && node.props['aria-haspopup'] === 'menu',
@@ -545,17 +808,16 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
   await act(async () => { selectChip.props.onClick() })
   const trueOptionBtn = page.tree.root.find(node => node.props['data-menu-item'] === 'mode\u0000true')
   await act(async () => { trueOptionBtn.props.onClick() })
-  const selectCall = h.actionCalls.find(c => c.action === 'config' && c.optionId === 'mode')
-  assert.strictEqual(selectCall?.value, 'true')
+  assert.strictEqual(h.actionCalls.find(c => c.action === 'config' && c.optionId === 'mode')?.value, 'true')
 
-  // SSE conversation update & deleted event clears active conversation and activeId
+  // SSE conversation update & deleted event clears active conversation and activeId.
   await act(async () => {
     h.emitSse('conversation', {
-      revision: 6,
-      conversation: { ...conv, revision: 6, title: 'SSE Updated Title' },
+      revision: 9,
+      conversation: { ...convNoPending, revision: 9, title: 'SSE Updated Title' },
     })
   })
-  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-main-title' })), /SSE Updated Title/)
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-main-title-text' })), /SSE Updated Title/)
 
   await act(async () => {
     h.emitSse('deleted', { id: conv.id })
@@ -563,12 +825,13 @@ test('AcpTranscript & AcpComposer render native primitives, preserve failed draf
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)
   assert.ok(page.tree.root.findByProps({ className: 'acp-hero' }))
 
-  // Reselect via drawer and verify SSE state omitting activeId also clears stale activeId
-  await act(async () => { page.tree.root.findByProps({ className: 'acp-drawer-row' }).props.onClick() })
+  // Reselect via header switcher menu and verify SSE state omitting activeId also clears stale activeId.
+  await act(async () => { page.tree.root.findByProps({ 'aria-label': h.labels.switchSession }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-menu-item': conv.id }).props.onClick() })
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), conv.id)
   await act(async () => {
     h.emitSse('state', {
-      revision: 7,
+      revision: 10,
       defaultCwd: '/repo',
       profiles: [{ id: 'codex', label: 'Codex' }],
       conversations: [],

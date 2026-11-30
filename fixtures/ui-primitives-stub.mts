@@ -37,7 +37,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
         submenu?: unknown
       }
       const key = item.id ?? String(index)
-      if (item.type === 'divider') return createElement('hr', { key })
+      if (item.type === 'divider' || item.type === 'separator') return createElement('hr', { key })
       if (item.type === 'label') return createElement('span', { key, 'data-menu-label': item.text ?? '' }, item.text ?? '')
       if (Array.isArray(item.submenu)) {
         return createElement(
@@ -210,6 +210,166 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     props.children,
   )
 
+  const InlineEditor: ComponentType<AnyProps> = props => createElement('textarea', {
+    'data-primitive': 'InlineEditor',
+    value: typeof props.value === 'string' ? props.value : '',
+    'aria-label': typeof props.label === 'string' ? props.label : undefined,
+    className: typeof props.className === 'string' ? props.className : undefined,
+    onChange: (event: { target: { value: string } }) => {
+      if (typeof props.onChange === 'function') (props.onChange as (v: string) => void)(event.target.value)
+    },
+    onKeyDown: (event: { key: string; shiftKey?: boolean; nativeEvent?: { isComposing?: boolean }; preventDefault?: () => void }) => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+        event.preventDefault?.()
+        if (typeof props.onSave === 'function') (props.onSave as () => void)()
+      } else if (event.key === 'Escape') {
+        event.preventDefault?.()
+        if (typeof props.onCancel === 'function') (props.onCancel as () => void)()
+      }
+    },
+  })
+
+  const Toast: ComponentType<AnyProps> = props => {
+    const actions = Array.isArray(props.actions)
+      ? props.actions as { label: string; prefix?: string; onClick: () => void }[]
+      : []
+    return createElement(
+      'div',
+      {
+        'data-primitive': 'Toast',
+        role: 'alert',
+        'data-tone': typeof props.tone === 'string' ? props.tone : undefined,
+      },
+      props.icon as ReactNode,
+      createElement('span', {}, typeof props.text === 'string' ? props.text : ''),
+      actions.map(action => createElement(
+        'button',
+        { key: action.label, type: 'button', 'data-toast-action': action.label, onClick: action.onClick },
+        action.prefix ? `${action.prefix} ${action.label}` : action.label,
+      )),
+      createElement('button', {
+        type: 'button',
+        'data-toast-done': 'true',
+        onClick: typeof props.onDone === 'function' ? props.onDone : undefined,
+      }),
+    )
+  }
+
+  const TextShimmer: ComponentType<AnyProps> = props => createElement(
+    'span',
+    {
+      'data-primitive': 'TextShimmer',
+      'data-active': Boolean(props.active),
+      className: typeof props.className === 'string' ? props.className : undefined,
+    },
+    props.children,
+  )
+
+  const ReadBlock: ComponentType<AnyProps> = props => {
+    const lines = Array.isArray(props.lines)
+      ? props.lines as { number: number; text: string }[]
+      : []
+    return createElement(
+      'div',
+      {
+        'data-primitive': 'ReadBlock',
+        'data-label': typeof props.label === 'string' ? props.label : '',
+        'data-lang': typeof props.lang === 'string' ? props.lang : '',
+        'data-total-lines': props.totalLines !== undefined ? String(props.totalLines) : '',
+      },
+      typeof props.label === 'string' ? props.label : null,
+      lines.map(line => createElement('div', { key: line.number }, `${line.number}: ${line.text}`)),
+    )
+  }
+
+  const SearchBlock: ComponentType<AnyProps> = props => {
+    if (props.kind === 'matches') {
+      const files = Array.isArray(props.files)
+        ? props.files as { path: string; matches: { lineNumber: number; line: string }[] }[]
+        : []
+      return createElement(
+        'div',
+        { 'data-primitive': 'SearchBlock', 'data-kind': 'matches', 'data-total': String(props.total ?? '') },
+        files.map(file => createElement(
+          'div',
+          { key: file.path, 'data-search-file': file.path },
+          file.path,
+          file.matches.map(m => `${m.lineNumber}:${m.line}`).join('\n'),
+        )),
+      )
+    }
+    const paths = Array.isArray(props.paths) ? props.paths as string[] : []
+    return createElement(
+      'div',
+      { 'data-primitive': 'SearchBlock', 'data-kind': 'paths', 'data-total': String(props.total ?? '') },
+      paths.join('\n'),
+    )
+  }
+
+  const WebBlock: ComponentType<AnyProps> = props => {
+    if (props.kind === 'fetch') {
+      return createElement(
+        'div',
+        {
+          'data-primitive': 'WebBlock',
+          'data-kind': 'fetch',
+          'data-status': String(props.statusCode ?? ''),
+        },
+        typeof props.url === 'string' ? props.url : '',
+      )
+    }
+    const sources = Array.isArray(props.sources)
+      ? props.sources as { url: string; title?: string }[]
+      : []
+    return createElement(
+      'div',
+      { 'data-primitive': 'WebBlock', 'data-kind': 'search' },
+      typeof props.answer === 'string' ? props.answer : null,
+      sources.map(src => createElement('a', { key: src.url, href: src.url }, src.title ?? src.url)),
+    )
+  }
+
+  const CodeBlock: ComponentType<AnyProps> = props => createElement(
+    'pre',
+    {
+      'data-primitive': 'CodeBlock',
+      'data-lang': typeof props.lang === 'string' ? props.lang : '',
+      'data-show-header': String(props.showHeader !== false),
+    },
+    typeof props.code === 'string' ? props.code : '',
+  )
+
+  const CommandText: ComponentType<AnyProps> = props => createElement(
+    'code',
+    {
+      'data-primitive': 'CommandText',
+      'aria-label': typeof props.label === 'string' ? props.label : undefined,
+      className: typeof props.className === 'string' ? props.className : undefined,
+    },
+    typeof props.text === 'string' ? props.text : '',
+  )
+
+  const FileTypeIcon: ComponentType<AnyProps> = props => createElement('span', {
+    'data-primitive': 'FileTypeIcon',
+    'data-path': typeof props.path === 'string' ? props.path : '',
+  })
+
+  const languageForPath = (filePath: string): string | undefined => {
+    const ext = filePath.split('.').pop()?.toLowerCase()
+    switch (ext) {
+      case 'ts': case 'mts': case 'cts': return 'typescript'
+      case 'tsx': return 'tsx'
+      case 'js': case 'mjs': case 'cjs': return 'javascript'
+      case 'jsx': return 'jsx'
+      case 'json': return 'json'
+      case 'md': return 'markdown'
+      case 'py': return 'python'
+      case 'css': return 'css'
+      case 'sh': case 'zsh': return 'bash'
+      default: return undefined
+    }
+  }
+
   const named: Record<string, unknown> = {
     Button,
     Menu,
@@ -227,6 +387,16 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     Tag,
     FishLogo,
     Tooltip,
+    InlineEditor,
+    Toast,
+    TextShimmer,
+    ReadBlock,
+    SearchBlock,
+    WebBlock,
+    CodeBlock,
+    CommandText,
+    FileTypeIcon,
+    languageForPath,
   }
 
   return new Proxy(named, {

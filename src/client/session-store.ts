@@ -36,6 +36,7 @@ export interface SessionStoreSnapshot {
   readonly drafts: Readonly<Record<string, string>>
   readonly heroDraft: string
   readonly error: string | undefined
+  readonly errorSeq: number
   readonly busy: boolean
   readonly sending: boolean
   readonly cancellingIds: readonly string[]
@@ -50,6 +51,7 @@ const EMPTY: SessionStoreSnapshot = {
   drafts: {},
   heroDraft: '',
   error: undefined,
+  errorSeq: 0,
   busy: false,
   sending: false,
   cancellingIds: [],
@@ -446,12 +448,13 @@ export class AcpSessionStore {
     const cancellingIds = this.snapshot.cancellingIds.filter(id =>
       state.conversations.some(conv => conv.id === id && conv.status === 'running'),
     )
+    const clearingInitialError = !this.snapshot.loaded && this.snapshot.error !== undefined
 
-    if (shouldUpdateState || staleActive || this.snapshot.error !== undefined || cancellingIds.length !== this.snapshot.cancellingIds.length) {
+    if (shouldUpdateState || staleActive || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
       this.update({
         loaded: true,
         state,
-        error: undefined,
+        ...clearingInitialError ? { error: undefined } : {},
         cancellingIds,
         ...staleActive ? { activeId: undefined, active: undefined } : {},
       })
@@ -520,7 +523,12 @@ export class AcpSessionStore {
   }
 
   private update(patch: Partial<SessionStoreSnapshot>): void {
-    this.snapshot = { ...this.snapshot, ...patch }
+    const bumpErrorSeq = patch.error !== undefined && patch.error !== ''
+    this.snapshot = {
+      ...this.snapshot,
+      ...patch,
+      ...bumpErrorSeq ? { errorSeq: this.snapshot.errorSeq + 1 } : {},
+    }
     for (const listener of this.listeners) listener()
   }
 }

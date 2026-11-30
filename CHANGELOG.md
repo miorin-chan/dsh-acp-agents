@@ -8,7 +8,10 @@
   `session-routes.ts`) with Server-Sent Events (`/api/acp-agents/sessions/events`), `?sinceRevision=N` `204` checks,
   and persistent transcripts in `acp_session`.
 - Integrate interactive ACP sessions into DSH's native UI surface (`sidebar.panellist`, `main` panel `acp-sessions`,
-  and `sidebar.footer.action`), rendering native `DiffBlock`, `TerminalBlock`, `JsonTree`, `DisclosureRow`,
+  and `sidebar.footer.action`) with a single-column `ConversationRoot`-style layout, `WorkspaceChip` Hero,
+  breadcrumb + `InlineEditor` header rename, docked approval and plan panels above the composer,
+  `Toast` error banners, `TextShimmer` running status, and native `ReadBlock`, `SearchBlock`, `WebBlock`,
+  `DiffBlock`, `TerminalBlock`, `CommandText`, `CodeBlock`, `FileTypeIcon`, `JsonTree`, `DisclosureRow`,
   `MarkdownText`, and `UserMessageBubble` primitives across all 8 locales without occupying the right sidebar.
 - Support `session/load` context resume on restart (suppressing duplicate history replay notifications
   and falling back to `session/new`), plus an explicit **Start fresh** option and per-conversation draft preservation.

@@ -9,10 +9,11 @@
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import {
   Button,
   IconChevronDownOutlineRegular,
+  IconLoadingOutlineRegular,
   IconSendOutlineRegular,
   IconSettingsOutlineRegular,
   IconStopFillRegular,
@@ -33,6 +34,7 @@ interface ComposerProps {
   readonly onSend: (text: string) => void
   readonly onStop: () => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
+  readonly cardRef?: RefObject<HTMLDivElement>
   readonly t: SessionT
 }
 
@@ -162,6 +164,7 @@ export function AcpComposer({
   onSend,
   onStop,
   onConfig,
+  cardRef,
   t,
 }: ComposerProps) {
   const [extraOpen, setExtraOpen] = useState(false)
@@ -177,7 +180,7 @@ export function AcpComposer({
     const element = areaRef.current
     if (element === null) return
     element.style.height = 'auto'
-    element.style.height = `${Math.min(element.scrollHeight, 180)}px`
+    element.style.height = `${Math.min(element.scrollHeight, 336)}px`
   }, [draft])
 
   const submit = (): void => {
@@ -212,22 +215,24 @@ export function AcpComposer({
 
   return (
     <div className="acp-composer-wrap">
-      <div className="acp-composer-card">
-        <textarea
-          ref={areaRef}
-          rows={1}
-          value={draft}
-          disabled={disabled}
-          placeholder={placeholder}
-          aria-label={placeholder}
-          onChange={event => onDraftChange(event.target.value)}
-          onKeyDown={event => {
-            if (event.key !== 'Enter' || event.shiftKey) return
-            if (event.nativeEvent.isComposing) return
-            event.preventDefault()
-            submit()
-          }}
-        />
+      <div className="acp-composer-card" ref={cardRef}>
+        <div className="acp-composer-scroll">
+          <textarea
+            ref={areaRef}
+            rows={1}
+            value={draft}
+            disabled={disabled}
+            placeholder={placeholder}
+            aria-label={placeholder}
+            onChange={event => onDraftChange(event.target.value)}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || event.shiftKey) return
+              if (event.nativeEvent.isComposing) return
+              event.preventDefault()
+              submit()
+            }}
+          />
+        </div>
         <div className="acp-composer-row">
           {modeOpt !== undefined ? (
             <ToolbarSelector option={modeOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
@@ -291,12 +296,15 @@ export function AcpComposer({
             <button
               type="button"
               className="acp-send"
+              data-sending={sending ? '' : undefined}
               aria-label={t('send')}
               title={t('send')}
               disabled={disabled || draft.trim() === '' || sending}
               onClick={submit}
             >
-              <IconSendOutlineRegular size={14} />
+              {sending
+                ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
+                : <IconSendOutlineRegular size={16} />}
             </button>
           )}
         </div>

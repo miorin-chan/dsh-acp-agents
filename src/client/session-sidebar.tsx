@@ -147,7 +147,7 @@ export function AcpSidebarSection({ store, t, usePanelInfo, onOpenPanel }: Sideb
                       }}
                     >
                       <span className="acp-sidebar-slot" aria-hidden="true">
-                        <StateDot state={summaryDotState(conv)} size={6} />
+                        <StateDot state={summaryDotState(conv)} />
                       </span>
                       <span className="acp-sidebar-row-title">{rowTitle}</span>
                       <span className="acp-sidebar-row-badge">{conv.profileLabel}</span>

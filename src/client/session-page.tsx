@@ -233,7 +233,7 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
     const items: MenuEntry[] = conversations.map(conv => ({
       id: conv.id,
       label: `${titleOf(conv, t)} · ${conv.profileLabel}`,
-      icon: <StateDot state={summaryDotState(conv)} size={6} />,
+      icon: <StateDot state={summaryDotState(conv)} />,
     }))
     if (phase === 'active') {
       if (items.length > 0) items.push({ type: 'separator', id: 'sep-switch-new' })
@@ -379,7 +379,7 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
                       title={`${titleOf(active, t)} · ${active.cwd}`}
                       onDoubleClick={beginRename}
                     >
-                      <StateDot state={summaryDotState(active)} size={6} />
+                      <StateDot state={summaryDotState(active)} />
                       <span className="acp-main-title-text">{titleOf(active, t)}</span>
                     </span>
                   )}

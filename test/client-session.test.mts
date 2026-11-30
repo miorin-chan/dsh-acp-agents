@@ -196,12 +196,30 @@ function harness(t: TestContext, options: {
     const found = slots.find(s => s.meta.name === slotName)
     assert.ok(found, `expected slot ${slotName} to be registered`)
     let tree!: ReactTestRenderer
+    const mocksByClass = new Map<string, { inert: boolean }>()
     return {
       async render(props: Record<string, unknown> = extraProps) {
         await act(async () => {
           const el = createElement(found.component, { t: tSession, ...props })
           if (tree === undefined) {
-            tree = create(el)
+            tree = create(el, {
+              createNodeMock(element) {
+                const className = typeof (element.props as { className?: unknown })?.className === 'string'
+                  ? (element.props as { className: string }).className
+                  : ''
+                const node = {
+                  inert: false,
+                  style: {},
+                  scrollHeight: 0,
+                  scrollTop: 0,
+                  clientHeight: 0,
+                  closest: () => null,
+                  querySelector: () => null,
+                }
+                if (className !== '') mocksByClass.set(className, node)
+                return node
+              },
+            })
             mounted.push(tree)
           } else {
             tree.update(el)
@@ -210,6 +228,9 @@ function harness(t: TestContext, options: {
       },
       get tree() {
         return tree
+      },
+      mockOf(className: string) {
+        return mocksByClass.get(className)
       },
     }
   }
@@ -271,7 +292,7 @@ test('AcpPanelIcon renders the icon primitive directly without a wrapper span', 
   assert.equal(json.props['data-primitive'], 'IconNewChatOutlineRegular')
 })
 
-test('AcpSidebarSection hides when collapsed and selects conversation + opens panel when wide', async t => {
+test('AcpSidebarSection aligns with native sidebar sections, panel selection, collapse, and creation', async t => {
   const summary = {
     id: 'conv-1',
     title: 'Fix CSS tokens',
@@ -302,20 +323,57 @@ test('AcpSidebarSection hides when collapsed and selects conversation + opens pa
       },
     },
   })
-  const sidebar = h.mount('sidebar.footer.action', { wide: false })
-  await sidebar.render({ wide: false })
+  let activePanelId: string | null = null
+  const usePanelInfo = <T,>(selector: (info: { activePanelId: string | null }) => T) => selector({ activePanelId })
+
+  const sidebar = h.mount('sidebar.footer.action', { wide: false, usePanelInfo })
+  await sidebar.render({ wide: false, usePanelInfo })
   assert.equal(sidebar.tree.toJSON(), null)
 
-  await sidebar.render({ wide: true })
-  const rowBtn = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
-  assert.match(textContent(rowBtn), /Fix CSS tokens/)
+  await sidebar.render({ wide: true, usePanelInfo })
 
+  // Header structure: <h2> -> disclosure button with label + active count BEFORE arrow + trailing `+` button
+  const h2 = sidebar.tree.root.findByType('h2')
+  const headingBtn = h2.findByProps({ className: 'acp-sidebar-heading' })
+  assert.equal(headingBtn.props['aria-expanded'], true)
+  const labelGroup = headingBtn.findByProps({ className: 'acp-sidebar-label-group' })
+  const countNode = labelGroup.findByProps({ className: 'acp-sidebar-count' })
+  assert.equal(textContent(countNode).trim(), '1')
+  assert.equal(countNode.props['data-active'], '')
+  assert.ok(headingBtn.findByProps({ className: 'acp-sidebar-arrow' }).findByType(primitives.IconTriangleRightFillRegular as ComponentType))
+
+  const rowBtn = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
+  assert.ok(rowBtn.findByProps({ className: 'acp-sidebar-slot' }))
+  assert.match(textContent(rowBtn.findByProps({ className: 'acp-sidebar-row-title' })), /Fix CSS tokens/)
+  assert.match(textContent(rowBtn.findByProps({ className: 'acp-sidebar-row-badge' })), /Codex/)
+  assert.equal(rowBtn.props['data-active'], undefined)
+  assert.equal(rowBtn.props['aria-current'], undefined)
+
+  // Clicking a row selects the conversation & opens the panel; highlighting activates only while panel is open
   await act(async () => { rowBtn.props.onClick() })
   assert.deepEqual(h.selectedPanels, ['acp-sessions'])
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'conv-1')
+  activePanelId = 'acp-sessions'
+  await sidebar.render({ wide: true, usePanelInfo })
+  const activeRow = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
+  assert.equal(activeRow.props['data-active'], 'true')
+  assert.equal(activeRow.props['aria-current'], 'page')
+
+  // Switching back to a normal chat (activePanelId = null) clears row selection in sidebar
+  activePanelId = null
+  await sidebar.render({ wide: true, usePanelInfo })
+  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' }).props['data-active'], undefined)
+
+  // Clicking heading disclosure collapses pane and marks it inert
+  await act(async () => { headingBtn.props.onClick() })
+  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
+  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, true)
+  await act(async () => { sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props.onClick() })
+  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], true)
+  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, false)
 
   // Clicking '+' opens panel cleanly at Hero view (clears active conversation id).
-  const newBtn = sidebar.tree.root.find(node => node.props['aria-label'] === h.labels.newConversation && node.type === primitives.Button)
+  const newBtn = sidebar.tree.root.find(node => node.type === 'button' && node.props.className === 'acp-sidebar-action')
   await act(async () => { newBtn.props.onClick() })
   assert.deepEqual(h.selectedPanels, ['acp-sessions', 'acp-sessions'])
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)

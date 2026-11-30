@@ -225,7 +225,9 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
                   data-active={conv.id === snapshot.activeId}
                   onClick={() => { void sessionStore.select(conv.id) }}
                 >
-                  <StateDot state={summaryDotState(conv)} size={7} />
+                  <span className="acp-drawer-slot" aria-hidden="true">
+                    <StateDot state={summaryDotState(conv)} size={6} />
+                  </span>
                   <span className="acp-drawer-row-body">
                     <span className="acp-drawer-row-title">{titleOf(conv, t)}</span>
                     <span className="acp-drawer-row-meta">{conv.profileLabel}</span>

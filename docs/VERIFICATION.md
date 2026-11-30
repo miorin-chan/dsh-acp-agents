@@ -1,5 +1,26 @@
 # 实现与验证
 
+## 2026-11-30 左侧 ACP 会话列表对齐原生侧栏分区风格
+
+参考 `dsh-background-jobs-sidebar`、`dsh-watched-sessions`、`dsh-preview-file-navigation`、`dsh-session-list-toggle`
+与 `@deepseek-ai/dsh-client-ui-workspace` 对齐 `AcpSidebarSection` 与主面板内嵌列表的视觉与交互契约：
+
+- `src/client/session-sidebar.tsx`、`src/client/index.tsx` 与 `src/client/session-styles.ts`：
+  改用 `36px` 原生分区标题行（`<h2>`、`14px` `--dsw-alias-label-tertiary`、标题与计数紧跟 16px 右向折叠三角、
+  `tabular-nums` 与活跃强调色、右侧 `28×28` 新建图标按钮）、Grid `0fr`/`1fr` 展开/收起过渡与 `[inert]` 隐藏、
+  去掉 8 条截断限制并对齐 `32px` 单行会话条目（16×20 前导 `StateDot` 槽位、`14px/20px` 标题、
+  `12px/20px` profile 副标签、`@media (hover: hover)` 悬停高亮与原生焦点环）；
+  同时按 `usePanelInfo` 仅在激活 `acp-sessions` 主面板时高亮对应侧栏行，
+  并统一主面板左抽屉 `.acp-drawer-row` 的行底色与 16×20 状态点槽位。
+- 新增 `src/client/sidebar-space.ts`（`observeSidebarSpace`）参照 `list-space.ts` 自适应测算剩余纵向高度，
+  写入 `--acp-sidebar-list-limit` 并在极端窄高下安全折叠列表，确保底部设置区可达；
+  `sidebar.footer.action` 仅在 `wide` 时渲染。
+- `fixtures/ui-primitives-stub.mts` 新增 `Tooltip` 测试桩；`test/client-session.test.mts` 新增标题顺序、
+  活跃计数、`inert` 折叠、`usePanelInfo` 面板切换高亮联动与 `.acp-sidebar-action` 新建校验。
+- 全量检查通过：`npm run build && npm test`（192/192）、`npm run typecheck`、
+  `node scripts/build.mjs --check`、`node scripts/sync-types.mjs --check`（匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）
+  与 `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`；仍未启动 DSH Desktop Electron 实机渲染冒烟。
+
 ## 2026-11-30 合并交互式多轮 ACP 会话（Scheme B 原生界面）
 
 从 `src/lib/acp.ts` 抽出共享 ACP v1 协议层与收尾梯子 `src/lib/acp-core.ts`，

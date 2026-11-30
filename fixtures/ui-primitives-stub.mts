@@ -201,6 +201,15 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
 
   const FishLogo: ComponentType<AnyProps> = () => createElement('svg', { 'data-primitive': 'FishLogo' })
 
+  const Tooltip: ComponentType<AnyProps> = props => createElement(
+    'span',
+    {
+      'data-primitive': 'Tooltip',
+      'data-tooltip-label': typeof props.label === 'string' ? props.label : undefined,
+    },
+    props.children,
+  )
+
   const named: Record<string, unknown> = {
     Button,
     Menu,
@@ -217,6 +226,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     PathLabel,
     Tag,
     FishLogo,
+    Tooltip,
   }
 
   return new Proxy(named, {

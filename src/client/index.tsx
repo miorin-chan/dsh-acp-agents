@@ -105,7 +105,9 @@ export function apply(ctx: Context): void {
       order: 90,
       locale: SESSION_NS,
     }, (props: PropsRuntime<'sidebar.footer.action'> & PropsLocale<typeof SESSION_NS>) => (
-      <AcpSidebarSection wide={props.wide} t={props.t} onOpenPanel={openMainPanel} />
+      props.wide
+        ? <AcpSidebarSection t={props.t} usePanelInfo={props.usePanelInfo} onOpenPanel={openMainPanel} />
+        : null
     ))), 'acp-agents: sidebar session list')
   })
 }

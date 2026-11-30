@@ -11,6 +11,11 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 
 ## 目标体验与边界
 
+插件用同一套 ACP v1 协议内核同时提供两种能力：
+**单次子代理委派**（`ask_acp` 与 `/acp-<profile>`）与**交互式多轮 ACP 会话**（DSH 原生左侧栏全局面板与底栏快捷列表）。
+
+### 一、单次子代理委派（`ask_acp` 与 `/acp-<profile>`）
+
 一个 `ask_acp` 工具覆盖所有配置的厂商。调用方选择 `profile`，并可选择 `model` 与 `effort`；
 插件启动对应 profile 的子进程，建 ACP 会话，应用模型与 effort，执行一次任务。
 默认调用立即返回子 agent 名字，答案在子 agent 结束时以完成通知回到父会话；
@@ -30,9 +35,33 @@ ACP 进度只出现在根会话顶部的多智能体菜单。
 任务结束后可在同一位置回看原文和最终状态，未记录原文的旧卡片仍显示其他详情。
 配置集中在插件行的一张 profile 表里，停用插件后工具、命令、provider 和进度视图一起移除。
 
-边界：
+### 二、交互式多轮 ACP 会话（Scheme B 原生界面）
 
-- 一次性委派，不支持追问、续接或同一子 agent 的多次任务。
+当 `sessions` 不为 `false` 且宿主提供 `connection` 服务时，Host 挂载共享协议内核之上的会话管理器 `AcpSessionManager`（持
+久化于 `acp_session` storage domain）与四个同源路由（`/api/acp-agents/sessions/{events,state,conversation,action}`）；
+Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.panellist`，`id: 'acp-sessions'`）、
+主舞台视图（`main`，`key: 'acp-sessions'`）与左侧栏底部快捷列表（`sidebar.footer.action`），
+不再占用右侧栏标签页（不注册 `sidebar.right.pane.tab`）。
+
+- **共享协议与启动校验**：复用 `acp-core` 的 8 MiB 行上限 NDJSON 传输、分组 `configOptions` 解析、
+  严格 `protocolVersion === 1` 校验、`-32000` 登录提示与 EOF 优先的进程收尾梯子。
+- **实时 SSE 推送**：`/events` 经 Server-Sent Events 推送 `state`（50ms 流式分片合并）与状态/权限即时事件，
+  辅以 `?sinceRevision=N` 条件拉取返回 `204`。
+- **原语复用与原生手势**：对话流使用 `UserMessageBubble`、`MarkdownText`、`DisclosureRow`、
+  `DiffBlock`、`TerminalBlock`、`JsonTree`、`PathLabel`、`StateDot`、`Button` 等 DSH 原语；
+  主顶栏留出 `--dsh-frame-leading-clearance` 并启用 Darwin `-webkit-app-region: drag`；按会话保留输入草稿，
+  仅在发送被 Host 受理后清空。
+- **上下文恢复（`session/load`）**：重启已关闭或崩溃的会话时，
+  若 agent 广告 `agentCapabilities.loadSession: true` 且未指定新开（`fresh`），
+  发送 `session/load` 恢复既有上下文并抑制加载阶段回放的历史通知，避免界面出现重复条目；
+  若 agent 拒绝 `session/load`（`AcpRpcError`），平滑回退到 `session/new` 并给出明确通知；
+  界面同时提供强制重新开始的入口。
+- **逐条权限策略**：交互式会话默认遵循 `profile.sessionPermission ?? 'ask'`（可在 `ask`、`allow`、
+  `reject` 间按 profile 配置）；每次权限请求只允许单一最终答复，取消、关闭或退出时未决请求统一以 `cancelled` 结案。
+
+### 共有边界与限制
+
+- 一次性委派（`ask_acp` / `/acp-<profile>`）本身不支持追问、续接或同一子 agent 的多次任务。
 - 三家适配器的权限模式交给各自的会话配置项：Claude 与 Antigravity 默认 `auto`，Codex 默认 `agent`（保留沙箱）。
 - 默认后台委派：工具返回 `started` 与子 agent 名字，答案晚到；`wait: true` 才同步返回。
   斜杠命令始终走后台委派，不产生模型消息，也不接受 `model`、`effort`、`wait`、`cwd` 参数或附件。
@@ -84,13 +113,17 @@ ACP 进度只出现在根会话顶部的多智能体菜单。
 | 在输入框执行 `/acp-<profile> <任务>` | 以 `delivery: 'parent'` 启动 `acp:<profile>` 并附带委派约束；回执含 profile 名、子 agent 名字和完成通知提示，不产生模型消息；父会话在下一次请求前获得含命令、profile、子 agent 名和任务的 notice（不唤醒空闲模型）；多智能体菜单展示对应的 ACP 活动卡片，标题取任务首行且不超过 80 字符 |
 | 命令注册冲突（如已有同名 `/acp-<profile>`） | 仅跳过冲突命令并记录警告，其余 profile 的命令以及工具和所有 provider 正常可用；无命令服务时 `ask_acp` 仍正常挂载 |
 | 斜杠命令收到空输入、附件、超深度调用或启动失败 | 返回对应语言的错误提示并保留失败原因，不吞错；切换界面语言后命令描述与回执同步更新且不泄漏旧注册 |
-| 停用插件 | `ask_acp`、斜杠命令与所有 provider 移除；DSH 原有工具不受影响 |
+| `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
+| 重启历史 ACP 会话（支持或不支持 `session/load`） | 广告 `loadSession` 时调用 `session/load` 并抑制回放历史重复条目；遇 `AcpRpcError` 回退 `session/new`；传 `fresh: true` 直接新开会话 |
+| 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 展示命令/diff/选项卡片并仅接受首次答复；`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`；取消或关闭时挂起请求结算为 `cancelled` |
+| 交互式输入草稿遇到发送失败 | 保留当前对话输入框文本并展示错误横幅；切走再切回同一对话仍保留原草稿 |
+| 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
 
 ## 不在范围内
 
-- 人工审批 ACP 权限请求。
-- 多轮续接或在父会话重放子 agent 的工具输入输出。
-- 在 DSH 模型选择器中展示 ACP 模型。
+- 对 `ask_acp` / `/acp-<profile>` 单次委派开放人工审批或在父会话重放子 agent 的工具输入输
+  出（该能力由交互式 ACP 会话面板提供）。
+- 在 DSH 全局模型选择器中展示 ACP 模型。
 - 为子进程提供操作系统沙箱。
-- 统计子 agent 的 token 或费用。
+- 将多会话内部 token 计费接入 DSH 主账户计费（仅透传 agent 上报的 `usage_update` 只读指标）。
 - 为斜杠命令增加内联 `model`/`effort`/`wait`/`cwd` 参数、附件透传或切换当前会话 agent。

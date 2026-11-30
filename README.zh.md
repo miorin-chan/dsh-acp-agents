@@ -2,14 +2,20 @@
 
 [English](README.md)
 
-新增一个 `ask_acp` 工具，以及按 profile 注册的斜杠命令（`/acp-<profile> <任务>`），
-把独立任务委派给外部 [ACP](https://agentclientprotocol.com) agent。
-工具按配置选择 profile；当目标 agent 暴露 ACP 会话配置项时，还可以在调用时选择模型与推理档位。
+基于同一套 ACP v1 协议内核同时提供两种外部 [ACP](https://agentclientprotocol.com) agent 使用方式：
+
+1. **单次委派（`ask_acp` 工具与 `/acp-<profile> <任务>` 斜杠命令）**，支持按 profile 与运行时配置模型及推理档位。
+2. **交互式多轮 ACP 会话**，以原生入口接入 DSH 左侧栏全局面板导航（`ACP`）、
+   左侧栏底部会话快捷列表及全屏主舞台面板（`acp-sessions`）。
+
+委派模式下，调用默认在子 agent 启动后立即返回，答案稍后以完成通知到达；需要同一次调用拿到最终文本时传 `wait: true`。
 在提供 DSH 命令服务的交互式界面中，
 每个已配置的 profile 还会注册一条带 `acp-` 前缀的斜杠命令（例如 `/acp-codex <任务>`），可直接从输入框发起后台委派。
 
-默认情况下，调用启动子 agent 后立即返回，答案稍后以完成通知到达。
-需要同一次调用里拿到最终文本时，传 `wait: true`。
+交互式会话模式下，每个对话维护独立的长期 ACP v1 子进程，
+通过 Server-Sent Events（`/api/acp-agents/sessions/events`）实时推送 Markdown、代码 diff、终端命令输出与只读使用量，
+重启已关闭或中断的会话时优先尝试 `session/load` 恢复上下文（拒绝时平滑回退 `session/new`，并提供主动新开会话操作），
+并在默认策略下提供逐条人工权限审批。
 
 DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`。
 本插件保留一次性执行模型和它「先关 stdin、再逐级终止」的收尾方式，补上官方后端刻意省略的部分：一个工具覆盖多个厂商，
@@ -105,7 +111,8 @@ profiles:
 | --- | --- |
 | `id` | 工具枚举值、provider 后缀与斜杠命令后缀（`/acp-<id>`）；小写字母、数字、连字符。 |
 | `command`、`args`、`env` | 子进程的精确启动方式；`env` 叠加在已清洗的父进程环境上。 |
-| `permission` | 仅处理收到的 `session/request_permission` 请求。`reject`（默认）优先选择 `reject_once`/`reject_always`（无拒绝项时回退 `cancelled`）；`allow` 优先选择 `allow_once`/`allow_always`。取消进行中无论策略均回 `cancelled`。两者都不是沙箱，也不约束自治模式。 |
+| `permission` | 仅处理单次委派（`ask_acp` / 斜杠命令）中收到的 `session/request_permission` 请求。`reject`（默认）优先选择 `reject_once`/`reject_always`（无拒绝项时回退 `cancelled`）；`allow` 优先选择 `allow_once`/`allow_always`。两者都不是沙箱，也不约束自治模式。 |
+| `sessionPermission` | 交互式多轮 ACP 会话的权限策略：`ask`（默认，渲染交互式权限卡片人工审批）、`allow` 或 `reject`。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
 | `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，例如 `{ mode: auto }`；agent 没有广告该 id 时启动失败并列出可用 id。 |
 | `modelConfigId`、`effortConfigId` | 自动按 category/id 发现不适用时，显式指定的配置项 id。 |
@@ -117,8 +124,11 @@ profiles:
 | --- | --- | --- |
 | `toolName` | `ask_acp` | 模型可见的工具名。 |
 | `maxDepth` | `1` | 允许调用该工具与斜杠命令的最深委派层级；`0` 表示两者均不注册。 |
-| `timeoutMs` | 15 分钟 | 默认取消预算。 |
-| `maxOutputChars` | 100000 | 最终答案保留的 Unicode 码点数上限。 |
+| `timeoutMs` | 15 分钟 | 委派任务的默认取消预算。 |
+| `maxOutputChars` | 100000 | 委派最终答案保留的 Unicode 码点数上限。 |
+| `sessions` | `true` | 在宿主提供 `connection` / `layout` 服务时是否启用交互式多轮 ACP 会话路由与面板。 |
+| `defaultCwd` | 工作区默认目录 | 可选，新建交互式 ACP 会话时的默认工作目录。 |
+| `sessionTimeoutMs` | `profile.timeoutMs` 或 30 分钟 | 交互式 ACP 会话单轮 prompt 的超时预算。 |
 | `disposeEofGraceMs` | 6000 | 强制终止前的退出宽限。取消时，在这段时间内先应答在途权限请求，再关闭 stdin 等待退出。 |
 | `disposeGraceMs` | 3000 | 逐级终止与等待进程范围静默的上限。 |
 
@@ -199,11 +209,23 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 - **无头宿主与深度限制。** 没有 `commands` 服务的无头宿主仍会正常挂载所有 provider 与 `ask_acp`。
   未配置 profile 或 `maxDepth: 0` 时不注册命令；嵌套会话在执行命令时会再次校验 `maxDepth`。
 
+### 交互式 ACP 会话（原生界面面板）
+
+当 DSH 提供 `connection` 与 `layout` 服务时，插件会在左侧栏注册 **ACP** 全局面板入口（`sidebar.panellist`）、
+设置按钮上方的会话快捷列表（`sidebar.footer.action`）以及全屏主舞台页面（`main`）：
+
+- **直接发送或空白新建**：可在主舞台 Hero 页选择 profile、工作目录与可选标题，直接输入首条消息创建并开跑，
+  也可先建立空白会话。
+- **原生原语与草稿保留**：渲染 `UserMessageBubble`、`MarkdownText`、`DisclosureRow`、`DiffBlock`、
+  `TerminalBlock`、`JsonTree` 等 DSH 原语与工具栏设置项；按对话保存草稿，发送失败时不丢失输入。
+- **上下文恢复与全新重开**：关闭或重启会话时，
+  若 agent 广告 `loadSession` 则优先发送 `session/load` 接续上下文并过滤回放重复历史，
+  被拒绝时自动回退到 `session/new`；也可在右上角或只读提示区主动选择**全新开始**。
+
 ## 限制
 
-- **一次性。** 子 agent 不能续接；每次调用都会启动新的进程与会话。
-- **最终答复。** 父会话收到子 agent 的最终文本。
-  进度区可见工具标题和次数，工具参数、输出、计划和思考保留在子 agent 内。
+- **单次委派与多轮会话分工。** `ask_acp` 与 `/acp-<profile>` 仍然是一次性子代理委派，父会话只收最终助手文本；
+  多轮追问、完整工具 diff/终端流与逐条人工权限审批（`sessionPermission: ask`）均在交互式 **ACP** 面板中使用。
 - **没有人工审批。** `permission: reject` 只回答子 agent 发来的 `session/request_permission` 请求，
   可能让需要向客户端申请权限的任务失败；`permission: allow` 会批准所有收到的请求。
   两者都不是沙箱，`permission: reject` 也不会约束 `mode: auto` 或 Codex `mode: agent` 等在自身策略内放行的自治模式。

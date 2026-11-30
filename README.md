@@ -2,15 +2,23 @@
 
 [简体中文](README.zh.md)
 
-Adds one `ask_acp` tool and per-profile slash commands (`/acp-<profile> <task>`)
-that delegate a standalone task to an external [ACP](https://agentclientprotocol.com) agent.
-The tool chooses a configured profile, and optionally a model and reasoning level,
-when that agent exposes ACP session configuration options.
+Unifies external [ACP](https://agentclientprotocol.com) agents under two complementary workflows:
+
+1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
+2. **Interactive multi-turn ACP sessions** integrated into DSH's native shell
+   via the left-sidebar navigation entry (`ACP`), quick footer list, and full-stage main panel (`acp-sessions`).
+
+In delegation mode, calls start the child and return at once by default;
+the answer arrives later as a completion notice.
+Pass `wait: true` when you want the final text in the same call.
 In interactive UIs that provide DSH's command registry, each configured profile also exposes a slash command (such
 as `/acp-codex <task>`) that launches the same background delegation directly from the composer.
 
-By default the call starts the child and returns at once; the answer arrives later as a completion notice.
-Pass `wait: true` when you want the final text in the same call.
+In interactive session mode, each conversation owns a long-lived ACP v1 child process
+over the shared `acp-core` transport, streams live Markdown, diffs, terminals,
+and JSON tool inputs via Server-Sent Events (`/api/acp-agents/sessions/events`),
+supports `session/load` context resume on restart (with safe fallback to `session/new` and a fresh-start action),
+and presents per-request permission approvals (`sessionPermission: ask` by default).
 
 DSH already provides an official one-shot ACP subagent backend (`@deepseek-ai/dsh-subagent-acp`).
 This bundle keeps that one-shot model and its stdin-EOF-first teardown,
@@ -111,7 +119,8 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | --- | --- |
 | `id` | Tool enum value, provider suffix, and slash command suffix (`/acp-<id>`); lowercase letters, digits, hyphens. |
 | `command`, `args`, `env` | Exact child process launch. `env` is layered over the scrubbed parent environment. |
-| `permission` | Answers incoming `session/request_permission` requests only. `reject` (default) selects `reject_once`/`reject_always` when offered (falling back to `cancelled`); `allow` selects `allow_once`/`allow_always`. During cancellation every request receives `cancelled`. Neither option is a sandbox or constrains autonomous modes. |
+| `permission` | Answers incoming `session/request_permission` requests in one-shot delegation (`ask_acp` / slash commands). `reject` (default) selects `reject_once`/`reject_always` (falling back to `cancelled`); `allow` selects `allow_once`/`allow_always`. Neither option is a sandbox or constrains autonomous modes. |
+| `sessionPermission` | Permission policy for interactive multi-turn ACP sessions: `ask` (default interactive approval cards), `allow`, or `reject`. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
 | `sessionOptions` | Other ACP config options applied by exact id, such as `{ mode: auto }`; an id the agent does not advertise fails startup with the available ids. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |
@@ -123,8 +132,11 @@ Plugin-wide fields:
 | --- | --- | --- |
 | `toolName` | `ask_acp` | Model-facing tool name. |
 | `maxDepth` | `1` | Deepest delegation depth allowed to call the tool or slash commands; `0` disables both. |
-| `timeoutMs` | 15 minutes | Default cancellation budget. |
-| `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the final answer. |
+| `timeoutMs` | 15 minutes | Default cancellation budget for delegation. |
+| `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the delegation final answer. |
+| `sessions` | `true` | Enable interactive multi-turn ACP session routes and UI panel when `connection` / `layout` services exist. |
+| `defaultCwd` | workspace default | Optional default working directory pre-filled when creating interactive ACP sessions. |
+| `sessionTimeoutMs` | `profile.timeoutMs` or 30 minutes | Per-turn prompt cancellation timeout for interactive ACP sessions. |
 | `disposeEofGraceMs` | 6000 | Grace before forced termination. On cancellation, this includes time to answer in-flight permission requests before closing stdin. |
 | `disposeGraceMs` | 3000 | Bound for the terminal escalation and the managed-range wait. |
 
@@ -223,12 +235,26 @@ Slash command rules and limits:
   Setting `maxDepth: 0` or configuring no profiles skips command registration,
   and nested sessions check `maxDepth` at invocation time.
 
+### Interactive ACP sessions (native shell panel)
+
+When DSH provides `connection` and `layout`, the plugin adds an **ACP** entry in the left sidebar (`sidebar.panellist`),
+a compact session list above Settings (`sidebar.footer.action`), and a full-stage workspace panel (`main`):
+
+- **Launch with prompt or blank**: Start from the Hero view by picking a profile, working directory,
+  optional title, and sending your first prompt immediately.
+- **Native transcript primitives**: Displays user bubbles, streaming Markdown, collapsible thought/plan rows,
+  diff previews (`DiffBlock`), terminal runs (`TerminalBlock`), raw JSON inputs (`JsonTree`),
+  per-session drafts preserved across failed sends, and runtime config selectors (`model`, `effort`,
+  `mode`, boolean/select options).
+- **Resume & restart**: Closing or restarting a conversation resumes prior ACP context
+  via `session/load` when the agent advertises `loadSession`, suppresses duplicate replay notifications,
+  and falls back to `session/new` when rejected; use **Start fresh** when you want a clean slate.
+
 ## Limits
 
-- **One-shot.** The child cannot be continued; every call starts a fresh agent process and session.
-- **Final answer.** The parent receives the child's final assistant text.
-  The progress view shows tool titles and counts.
-  Tool arguments, results, plans, and reasoning stay with the external agent.
+- **Delegation vs. interactive sessions.** `ask_acp` and `/acp-<profile>` remain one-shot delegations
+  whose final assistant text returns to the parent model; multi-turn follow-ups, rich tool diffs/terminals,
+  and human permission approval (`sessionPermission: ask`) live in the interactive **ACP** panel.
 - **No human approval.** `permission: reject` only answers incoming `session/request_permission` requests
   and can block tasks that ask the client for approval; `permission: allow` grants every incoming request.
   Neither is a sandbox, and `permission: reject` does not constrain autonomous session modes (such as `mode: auto`

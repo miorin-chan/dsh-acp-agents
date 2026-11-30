@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+- Extract shared ACP v1 transport, option parsing, usage parsing, and EOF-first process teardown
+  into `src/lib/acp-core.ts` shared across delegation (`ask_acp`, `/acp-<profile>`) and interactive sessions.
+- Add long-lived interactive multi-turn ACP sessions (`src/lib/acp-session.ts`, `session-manager.ts`,
+  `session-routes.ts`) with Server-Sent Events (`/api/acp-agents/sessions/events`), `?sinceRevision=N` `204` checks,
+  and persistent transcripts in `acp_session`.
+- Integrate interactive ACP sessions into DSH's native UI surface (`sidebar.panellist`, `main` panel `acp-sessions`,
+  and `sidebar.footer.action`), rendering native `DiffBlock`, `TerminalBlock`, `JsonTree`, `DisclosureRow`,
+  `MarkdownText`, and `UserMessageBubble` primitives across all 8 locales without occupying the right sidebar.
+- Support `session/load` context resume on restart (suppressing duplicate history replay notifications
+  and falling back to `session/new`), plus an explicit **Start fresh** option and per-conversation draft preservation.
+- Add optional config fields `profile.sessionPermission` (`'ask' | 'allow' | 'reject'`),
+  `sessions`, `defaultCwd`, and `sessionTimeoutMs`.
+
 ## 0.1.2
 
 - Add `sessionOptions`, an id-keyed map of ACP session config options applied after model and effort.

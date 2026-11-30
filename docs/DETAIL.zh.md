@@ -1,14 +1,11 @@
-把一个独立任务交给外部 ACP agent。
-选择已配置的 profile；当目标 agent 暴露 ACP 会话配置项时，还可以选择模型或推理档位。
+把独立任务委派给外部 ACP agent，或在原生界面中开启多轮交互式 ACP 会话。
+选择已配置的 profile；当目标 agent 暴露 ACP 会话配置项时，还可以选择模型、推理档位与运行模式。
 
-默认情况下，调用在子 agent 启动后立即返回，答案稍后以完成通知到达。
-需要同一次调用拿到最终文本时传 `wait: true`。
-在交互式界面中，每个已配置的 profile 还会注册一条 `/acp-<profile> <任务>` 斜杠命令，
-按该 profile 默认配置直接发起后台委派，不产生模型消息。
+单次委派通过 `ask_acp` 或 `/acp-<profile> <任务>` 斜杠命令发起，
+默认后台运行并在完成通知中返回最终文本（也可传 `wait: true` 同步等待），并在根会话多智能体菜单展示活动卡片。
 
-用 `title` 简述任务。打开根会话顶部的多智能体菜单，展开对应的 ACP 卡片可查看模型、当前工具、调用次数和耗时。
-子 agent 只运行一次，有自己的工具和上下文。
-权限请求由 profile 固定的 `reject` 或 `allow` 策略回答，不是沙箱。
+多轮会话通过左侧栏 **ACP** 入口或底栏会话快捷列表打开全屏面板：原生呈现代码 diff、终端输出与工具细节，
+支持 `session/load` 重启续接上下文与按请求人工审批权限（默认 `sessionPermission: ask`）。
 
 需要 DSH 0.2.2-rc.5 与已登录的厂商 CLI。
-在 bundle 行中配置 profile 与 `maxDepth` 上限。
+在 bundle 行中配置 profile、`sessionPermission`、`sessions` 与 `maxDepth` 上限。

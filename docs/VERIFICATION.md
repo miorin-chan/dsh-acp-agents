@@ -1,5 +1,41 @@
 # 实现与验证
 
+## 2026-11-30 合并交互式多轮 ACP 会话（Scheme B 原生界面）
+
+从 `src/lib/acp.ts` 抽出共享 ACP v1 协议层与收尾梯子 `src/lib/acp-core.ts`，
+在其上构建长期交互式会话运行器（`src/lib/acp-session.ts`）、
+持久化管理器（`src/lib/session-manager.ts`，存储于 `acp_session` storage domain）、
+Schema 校验（`src/lib/session-schema.ts`）与 Server-Sent Events 路由（`src/lib/session-routes.ts`：
+`GET /api/acp-agents/sessions/{events,state,conversation}` 与 `POST /action`）。
+Config 新增可选字段 `profile.sessionPermission`（`'ask' | 'allow' | 'reject'`）及顶层 `sessions`、`defaultCwd`、`sessionTimeoutMs`。
+Client 按 Scheme B 接入 DSH 原生槽位（`sidebar.panellist` `acp-sessions`、`main` `acp-sessions`、
+`sidebar.footer.action` `acp-sessions-sidebar`），使用 `UserMessageBubble`、`MarkdownText`、`DisclosureRow`、
+`DiffBlock`、`TerminalBlock`、`JsonTree`、`PathLabel`、`StateDot`、`Menu`、`Modal`、`Input`、`SegmentedControl`、
+`Button` 与 `FishLogo` 原语，同步补齐 8 种语言（`de`、`en`、`es`、`fr`、`ja`、`pt`、`ru`、`zh`）翻译，
+不注册 `sidebar.right.pane.tab`。
+
+- `fixtures/fake-agent.mts` 扩充 `loadSession`、`loadSessionError`、`loadSessionReplayUpdates` 与 `onLoadSession`；
+  新增 `fixtures/ui-primitives-stub.mts` 在 Node 单测中为 `@deepseek-ai/dsh-client-ui-primitives` 提
+  供轻量 React 测试桩。
+- `test/acp-session.test.mts` 新增 7 组单元测试：覆盖 `extractToolFields`（diff/终端输出/位置/`rawInput`）、
+  多轮对话与 `initialPrompt`/`rename`/中断恢复/`delete`、
+  `session/load` 恢复与回放通知抑制/`AcpRpcError` 回退 `session/new`/主动 `fresh` 重启、
+  `ask`/`allow`/`reject` 权限策略与防重复结算/取消清算、
+  分组 `configOptions` 与严格 `boolean` vs 字符串 `'true'`/`'false'` 选择器、400_000 字符 `TEXT_LIMIT`、
+  `protocolVersion !== 1` 拒绝、`-32000` 登录提示、EOF 优先收尾、prompt 超时取消，
+  以及 SSE `/events`（含 50ms 流式合并与 `?sinceRevision=N` `204` 响应）。
+- `test/client-session.test.mts` 新增 4 组单元测试：覆盖 Scheme B 槽位与无右侧栏标签页验证及卸载清理、
+  `AcpPanelIcon` 无包装直出图标、`AcpSidebarSection` 收起隐藏与点击跳主面板、
+  `AcpTranscript`/`AcpComposer` 原语渲染与失败草稿保留、以及 `AcpSessionStore` SSE 与失效 `activeId` 清理。
+- `test/client-activity.test.mts` 同步检查 `acpAgents` 与 `acpSessions` 两套 8 语言词典键
+  名及占位符一致性（9 组用例全过）。
+- 全量验证通过：`npm run build && npm test`（192/192 单元测试全部通过）、`npm run typecheck`（0 错误）、
+  `node scripts/build.mjs --check`、`node scripts/sync-types.mjs --check`（匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）
+  与 `node tools/check-md-links.mts`（5 篇 Markdown 0 断链）；原独立右侧栏插件 `plugins/dsh-acp-session`
+  已按规范归档至 `archive/plugins/dsh-acp-session/`（快照 `71aac3d`）并移除原目录。
+- 本轮未启动真实 DSH Desktop Electron 界面做实机渲染与交互冒烟。
+
 ## 2026-11-29 斜杠命令启动时通知父 Agent
 
 `src/lib/command.ts` 在委派启动成功后通过 `agent.inject()` 注入一条 user-role context：

@@ -1,15 +1,13 @@
-Ask one external ACP agent for a standalone answer.
-Pick a configured profile, and optionally a model or reasoning level when that agent exposes ACP session options.
+Delegate tasks or chat interactively with external ACP agents.
+Pick a configured profile, and optionally select a model or reasoning level when that agent exposes ACP session options.
 
-By default the call returns as soon as the child starts, and the answer arrives later as a completion notice.
-Pass `wait: true` to get the final text in the same call.
-In interactive UIs, each configured profile also registers a `/acp-<profile> <task>` slash command
-that launches the same background delegation with the profile defaults without creating a model message.
+For standalone delegation, `ask_acp` returns as soon as the child starts (or pass `wait: true`
+for the final text inline), and each profile also registers a `/acp-<profile> <task>` slash command.
+Use `title` to name delegated runs, then expand the ACP card in the root session's subagent menu to follow progress.
 
-Use `title` to name the task.
-In the root session's subagent menu, expand its ACP card to see the model, current tool, tool count, and elapsed time.
-The child runs once and uses its own tools and context.
-Permission requests are answered by the profile's fixed `reject` or `allow` policy, not by a sandbox.
+For multi-turn work, open **ACP** in the left sidebar or jump from the sidebar footer session list.
+The full-stage panel renders native diffs, terminal outputs, streamed Markdown, `session/load` resume on restart,
+and interactive per-request permission approvals (`sessionPermission: ask`).
 
 Requires DSH 0.2.2-rc.5 and a signed-in vendor CLI.
-Configure profiles and the `maxDepth` cap in the bundle row.
+Configure profiles, `sessionPermission`, `sessions`, and `maxDepth` in the bundle row.

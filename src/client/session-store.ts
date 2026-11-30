@@ -28,6 +28,13 @@ const ACTIVE_KEY = 'dsh-acp-agents.session.active'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
 
+/** One prompt queued while an ACP conversation is busy. */
+export interface QueuedPrompt {
+  readonly id: string
+  readonly text: string
+  readonly createdAt: number
+}
+
 /** Observable UI snapshot for all interactive session surfaces. */
 export interface SessionStoreSnapshot {
   readonly loaded: boolean
@@ -36,6 +43,7 @@ export interface SessionStoreSnapshot {
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
   readonly drafts: Readonly<Record<string, string>>
+  readonly queues: Readonly<Record<string, readonly QueuedPrompt[]>>
   readonly heroDraft: string
   readonly error: string | undefined
   readonly errorSeq: number
@@ -52,6 +60,7 @@ const EMPTY: SessionStoreSnapshot = {
   active: undefined,
   activeId: undefined,
   drafts: {},
+  queues: {},
   heroDraft: '',
   error: undefined,
   errorSeq: 0,
@@ -98,6 +107,9 @@ export class AcpSessionStore {
   private conversationRequest: AbortController | undefined
   private visibilityBound = false
   private disposed = false
+  private queueSeq = 0
+  private readonly suppressedAutoFlush = new Set<string>()
+  private readonly flushingIds = new Set<string>()
 
   constructor() {
     const stored = activeIdFromStorage()
@@ -200,6 +212,7 @@ export class AcpSessionStore {
     const active = this.snapshot.active
     const trimmed = text.trim()
     if (active === undefined || trimmed === '') return false
+    this.suppressedAutoFlush.delete(active.id)
     this.update({ sending: true, error: undefined })
     try {
       await runAction({ action: 'prompt', id: active.id, text: trimmed }, new AbortController().signal)
@@ -208,6 +221,93 @@ export class AcpSessionStore {
       return true
     } catch (error) {
       this.update({ error: messageOf(error) })
+      return false
+    } finally {
+      this.update({ sending: false })
+    }
+  }
+
+  /** Queue a follow-up prompt while a turn is running; clears the current draft. */
+  enqueue(text: string, id = this.snapshot.activeId): boolean {
+    const trimmed = text.trim()
+    if (id === undefined || trimmed === '') return false
+    this.queueSeq += 1
+    const item: QueuedPrompt = {
+      id: `q-${String(this.queueSeq)}`,
+      text: trimmed,
+      createdAt: Date.now(),
+    }
+    const existing = this.snapshot.queues[id] ?? []
+    const nextDrafts = { ...this.snapshot.drafts }
+    delete nextDrafts[id]
+    this.update({
+      drafts: nextDrafts,
+      queues: { ...this.snapshot.queues, [id]: [...existing, item] },
+    })
+    return true
+  }
+
+  /** Edit a queued prompt in place (or remove it when cleared). */
+  updateQueued(itemId: string, text: string, id = this.snapshot.activeId): void {
+    if (id === undefined) return
+    const existing = this.snapshot.queues[id]
+    if (existing === undefined || existing.length === 0) return
+    const trimmed = text.trim()
+    if (trimmed === '') {
+      this.removeQueued(itemId, id)
+      return
+    }
+    let changed = false
+    const updated = existing.map(item => {
+      if (item.id !== itemId || item.text === trimmed) return item
+      changed = true
+      return { ...item, text: trimmed }
+    })
+    if (!changed) return
+    this.update({ queues: { ...this.snapshot.queues, [id]: updated } })
+  }
+
+  /** Remove one queued prompt without sending it. */
+  removeQueued(itemId: string, id = this.snapshot.activeId): void {
+    if (id === undefined) return
+    const existing = this.snapshot.queues[id]
+    if (existing === undefined) return
+    const remaining = existing.filter(item => item.id !== itemId)
+    if (remaining.length === existing.length) return
+    const nextQueues = { ...this.snapshot.queues }
+    if (remaining.length === 0) delete nextQueues[id]
+    else nextQueues[id] = remaining
+    this.update({ queues: nextQueues })
+  }
+
+  /** Send a specific queued prompt immediately while the conversation is idle. */
+  async sendQueuedNow(itemId: string, id = this.snapshot.activeId): Promise<boolean> {
+    if (id === undefined) return false
+    const active = this.snapshot.active
+    if (active === undefined || active.id !== id || !active.live || active.status === 'running' || active.status === 'starting') {
+      return false
+    }
+    const existing = this.snapshot.queues[id] ?? []
+    const index = existing.findIndex(item => item.id === itemId)
+    if (index < 0) return false
+    const item = existing[index]!
+    const remaining = [...existing.slice(0, index), ...existing.slice(index + 1)]
+    const nextQueues = { ...this.snapshot.queues }
+    if (remaining.length === 0) delete nextQueues[id]
+    else nextQueues[id] = remaining
+    this.suppressedAutoFlush.delete(id)
+    this.update({ queues: nextQueues, sending: true, error: undefined })
+    try {
+      await runAction({ action: 'prompt', id, text: item.text }, new AbortController().signal)
+      if (!this.hasLiveStream) await this.refreshConversation(true)
+      return true
+    } catch (error) {
+      const current = this.snapshot.queues[id] ?? []
+      const restored = [...current.slice(0, Math.min(index, current.length)), item, ...current.slice(Math.min(index, current.length))]
+      this.update({
+        queues: { ...this.snapshot.queues, [id]: restored },
+        error: messageOf(error),
+      })
       return false
     } finally {
       this.update({ sending: false })
@@ -247,6 +347,7 @@ export class AcpSessionStore {
 
   async cancel(id = this.snapshot.activeId): Promise<void> {
     if (id === undefined) return
+    this.suppressedAutoFlush.add(id)
     if (!this.snapshot.cancellingIds.includes(id)) {
       this.update({ cancellingIds: [...this.snapshot.cancellingIds, id] })
     }
@@ -288,14 +389,17 @@ export class AcpSessionStore {
   async remove(id = this.snapshot.activeId): Promise<void> {
     if (id === undefined) return
     await this.act({ action: 'delete', id })
+    this.suppressedAutoFlush.delete(id)
     const nextDrafts = { ...this.snapshot.drafts }
     delete nextDrafts[id]
+    const nextQueues = { ...this.snapshot.queues }
+    delete nextQueues[id]
     if (this.snapshot.activeId === id) {
       storeActiveId(undefined)
-      this.update({ activeId: undefined, active: undefined, drafts: nextDrafts })
+      this.update({ activeId: undefined, active: undefined, drafts: nextDrafts, queues: nextQueues })
       this.syncStream()
     } else {
-      this.update({ drafts: nextDrafts })
+      this.update({ drafts: nextDrafts, queues: nextQueues })
     }
     if (!this.hasLiveStream) await this.refreshState(true)
   }
@@ -439,10 +543,18 @@ export class AcpSessionStore {
       if (this.eventSource !== source) return
       try {
         const payload = JSON.parse((event as MessageEvent<string>).data) as { readonly id?: string }
-        if (payload.id !== undefined && payload.id === this.snapshot.activeId) {
-          storeActiveId(undefined)
-          this.update({ activeId: undefined, active: undefined })
-          this.syncStream()
+        if (payload.id !== undefined) {
+          this.suppressedAutoFlush.delete(payload.id)
+          const nextQueues = { ...this.snapshot.queues }
+          const hadQueue = payload.id in nextQueues
+          if (hadQueue) delete nextQueues[payload.id]
+          if (payload.id === this.snapshot.activeId) {
+            storeActiveId(undefined)
+            this.update({ activeId: undefined, active: undefined, ...hadQueue ? { queues: nextQueues } : {} })
+            this.syncStream()
+          } else if (hadQueue) {
+            this.update({ queues: nextQueues })
+          }
         }
       } catch {
         // Ignore malformed frame.
@@ -510,12 +622,39 @@ export class AcpSessionStore {
     if (conversation.id !== this.snapshot.activeId) return
     const prev = this.snapshot.active
     if (prev?.id === conversation.id && prev.revision === conversation.revision) return
+    const finishedRunning = prev?.id === conversation.id
+      && prev.status === 'running'
+      && conversation.status === 'idle'
     this.update({
       active: conversation,
       cancellingIds: conversation.status === 'running'
         ? this.snapshot.cancellingIds
         : this.snapshot.cancellingIds.filter(id => id !== conversation.id),
     })
+    if (finishedRunning) {
+      const suppressed = this.suppressedAutoFlush.delete(conversation.id)
+      if (
+        !suppressed
+        && conversation.live
+        && !conversation.pendingPermission
+        && conversation.stopReason !== 'cancelled'
+        && (this.snapshot.queues[conversation.id]?.length ?? 0) > 0
+      ) {
+        void this.flushNextQueued(conversation.id)
+      }
+    }
+  }
+
+  private async flushNextQueued(id: string): Promise<void> {
+    if (this.disposed || this.flushingIds.has(id)) return
+    const first = this.snapshot.queues[id]?.[0]
+    if (first === undefined) return
+    this.flushingIds.add(id)
+    try {
+      await this.sendQueuedNow(first.id, id)
+    } finally {
+      this.flushingIds.delete(id)
+    }
   }
 
   private applyEntriesDelta(delta: AcpEntriesDelta): void {

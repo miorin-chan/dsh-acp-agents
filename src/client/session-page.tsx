@@ -2,15 +2,16 @@
  * Main-stage ACP Sessions page registered into DSH's `main` slot.
  *
  * Mirrors DeepSeek Harness's native `ConversationRoot`, `ConversationHeader`,
- * `HeroShell`, `InputBar`, `ApprovalPanel`, and `TodoPanel` structure while
- * directly reusing DSH's built-in `'conversation'`/`'common'` copy and the
- * `workspace.picker` Component Factory (reading only `workspace.path` without
- * adopting DSH Workspace/Session semantics).
+ * `HeroShell`, `InputBar`, `ApprovalPanel`, `TodoPanel`, and `QueueDock`
+ * structure while directly reusing DSH's built-in `'conversation'`/`'chat'`
+ * copy, `workspace.picker` and `conversation.chat.reasoning.content` Component
+ * Factories, and the shared `dsh.conversation.contentWidth` column-width
+ * preference.
  *
  * @module @miorin/dsh-acp-agents/client/session-page
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from 'react'
 import {
   Button,
   FishLogo,
@@ -28,13 +29,12 @@ import {
   InlineEditor,
   Menu,
   Modal,
-  PathLabel,
   StateDot,
-  Tag,
   TextShimmer,
   Toast,
+  Tooltip,
+  type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
@@ -43,14 +43,16 @@ import type {
   AcpPermissionEntry,
   AcpPlanEntry,
   AcpProfileView,
-  AcpUsage,
 } from '../lib/session-protocol.js'
-import type { ConversationT, SessionT } from './locale.js'
+import type { ChatT, ConversationT, SessionT } from './locale.js'
 import { AcpComposer } from './session-composer.js'
-import { AcpApprovalDock, AcpPlanDock } from './session-docks.js'
+import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
+
+/** Shared native localStorage key published by DSH `ConversationWidthControls`. */
+const WIDTH_PREF_KEY = 'dsh.conversation.contentWidth'
 
 type WorkspacePickId = NonNullable<EmptyWorkspaceOwnerProps['selectedId']>
 type UseWorkspacesHook = PropsRuntime<'main'>['useWorkspaces']
@@ -71,10 +73,22 @@ const EMPTY_WORKSPACES_SNAPSHOT = {
 } as unknown as Parameters<Parameters<UseWorkspacesHook>[0]>[0]
 const fallbackWorkspaces: UseWorkspacesHook = selector => selector(EMPTY_WORKSPACES_SNAPSHOT)
 
+function readWidthPreference(): number | null {
+  try {
+    const raw = localStorage.getItem(WIDTH_PREF_KEY)
+    if (raw === null) return null
+    const value = Number(raw)
+    return Number.isFinite(value) && value > 0 ? value : null
+  } catch {
+    return null
+  }
+}
+
 interface PageProps {
   readonly store: AcpSessionStore
   readonly t: SessionT
   readonly tConv: ConversationT
+  readonly tChat: ChatT
   readonly useWorkspaces?: UseWorkspacesHook
   readonly renderFactorySlot?: RenderFactorySlot
 }
@@ -92,19 +106,8 @@ function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined,
   return conv.title.trim() === '' ? t('newConversation') : conv.title
 }
 
-function formatUsage(usage: AcpUsage | undefined, t: SessionT): string | undefined {
-  if (usage === undefined || usage.used === undefined) return undefined
-  const base = usage.size !== undefined
-    ? t('tokensLimit', { used: usage.used, size: usage.size })
-    : t('tokens', { used: usage.used })
-  if (usage.cost !== undefined) {
-    return `${base} · ${usage.cost.amount.toFixed(4)} ${usage.cost.currency}`
-  }
-  return base
-}
-
 /** Main-stage global panel for interactive ACP sessions. */
-export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot }: PageProps) {
+export function AcpMainPage({ store, t, tConv, tChat, useWorkspaces, renderFactorySlot }: PageProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
@@ -112,14 +115,35 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
   const [titleDraft, setTitleDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [atBottom, setAtBottom] = useState(true)
+  const [widthPref, setWidthPref] = useState<number | null>(readWidthPreference)
 
   const bodyRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const composerCardRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const titleEditDoneRef = useRef(false)
+  const heroBlankRef = useRef<(() => void) | undefined>(undefined)
 
   useEffect(() => store.start(true), [store])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const syncWidth = (): void => { setWidthPref(readWidthPreference()) }
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key === WIDTH_PREF_KEY) syncWidth()
+    }
+    const onVisibility = (): void => {
+      if (typeof document === 'undefined' || !document.hidden) syncWidth()
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', syncWidth)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', syncWidth)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
 
   const active = snapshot.active
   const conversations = snapshot.state?.conversations ?? []
@@ -138,11 +162,13 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
   const running = active?.status === 'running' || active?.status === 'starting'
   const cancelling = active !== undefined && (active.cancelling || snapshot.cancellingIds.includes(active.id))
   const readOnly = active !== undefined && !active.live
+  const queuedItems = active !== undefined ? (snapshot.queues[active.id] ?? []) : []
 
   useEffect(() => {
     setEditingTitle(false)
     setActionsOpen(false)
     setSwitcherOpen(false)
+    setWidthPref(readWidthPreference())
   }, [snapshot.activeId])
 
   useEffect(() => {
@@ -185,13 +211,17 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
     if (phase === 'active') {
       if (items.length > 0) items.push({ type: 'separator', id: 'sep-switch-new' })
       items.push({ id: '__new__', label: t('newConversation') })
+    } else if (phase === 'hero' && profiles.length > 0) {
+      if (items.length > 0) items.push({ type: 'separator', id: 'sep-hero-blank' })
+      items.push({ id: '__blank__', label: t('startBlank') })
     }
     return items
-  }, [conversations, phase, t])
+  }, [conversations, phase, profiles.length, t])
 
   const actionItems: MenuEntry[] = active === undefined
     ? []
     : [
+        { type: 'label', id: 'meta-cwd', text: active.cwd },
         { id: 'rename', label: t('rename') },
         { type: 'separator', id: 'sep-1' },
         { id: 'resume', label: t('resume'), disabled: running || snapshot.busy },
@@ -231,7 +261,12 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
     element.scrollTop = element.scrollHeight
   }
 
-  const usageText = formatUsage(active?.usage, t)
+  const bodyStyle = useMemo<CSSProperties | undefined>(() => {
+    if (widthPref === null) return undefined
+    return {
+      '--dsh-chat-user-width': `max(640px, min(${String(widthPref)}px, calc(100cqw - 176px)))`,
+    } as CSSProperties
+  }, [widthPref])
 
   return (
     <div className="acp-main" data-phase={phase}>
@@ -243,7 +278,7 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
           {phase === 'active' && active !== undefined ? (
             <>
               <div className="acp-title-cluster">
-                <div className="acp-crumbs">
+                <nav className="acp-crumbs" aria-label={tConv('session.hierarchy')}>
                   <Menu
                     open={switcherOpen}
                     onClose={() => setSwitcherOpen(false)}
@@ -258,12 +293,12 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
                     anchor={(
                       <button
                         type="button"
-                        className="acp-crumb"
+                        className="acp-crumb acp-crumb-btn"
                         aria-haspopup="menu"
                         aria-expanded={switcherOpen}
                         onClick={() => setSwitcherOpen(open => !open)}
                       >
-                        {t('title')}
+                        {active.profileLabel}
                       </button>
                     )}
                   />
@@ -279,34 +314,29 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
                       />
                     </div>
                   ) : (
-                    <button
-                      type="button"
+                    <span
                       className="acp-crumb acp-crumb-current acp-main-title"
-                      title={titleOf(active, t)}
-                      onClick={beginRename}
+                      title={`${titleOf(active, t)} · ${active.cwd}`}
+                      onDoubleClick={beginRename}
                     >
-                      <StateDot state={summaryDotState(active)} size={7} />
+                      <StateDot state={summaryDotState(active)} size={6} />
                       <span className="acp-main-title-text">{titleOf(active, t)}</span>
-                    </button>
+                    </span>
                   )}
-                </div>
-                <Tag tone="neutral">{active.profileLabel}</Tag>
-                <span className="acp-main-cwd">
-                  <PathLabel path={active.cwd} />
-                </span>
-                {usageText !== undefined ? <span className="acp-main-usage">{usageText}</span> : null}
+                </nav>
               </div>
 
               <div className="acp-header-utilities">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="acp-header-menu-btn"
-                  aria-label={t('newConversation')}
-                  title={t('newConversation')}
-                  icon={<IconNewChatOutlineRegular size={15} />}
-                  onClick={() => { void store.select(undefined) }}
-                />
+                <Tooltip label={t('newConversation')} side="bottom" portal>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="acp-header-menu-btn"
+                    aria-label={t('newConversation')}
+                    icon={<IconNewChatOutlineRegular size={15} />}
+                    onClick={() => { void store.select(undefined) }}
+                  />
+                </Tooltip>
                 <Menu
                   open={actionsOpen}
                   onClose={() => setActionsOpen(false)}
@@ -332,8 +362,8 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
                       variant="ghost"
                       size="sm"
                       className="acp-header-menu-btn"
-                      aria-label={tConv('more')}
-                      title={tConv('more')}
+                      aria-label={tConv('header.more')}
+                      title={tConv('header.more')}
                       aria-haspopup="menu"
                       aria-expanded={actionsOpen}
                       icon={<IconEllipsisOutlineRegular size={15} />}
@@ -345,7 +375,7 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
             </>
           ) : (
             <div className="acp-header-utilities acp-header-corner-only">
-              {conversations.length > 0 ? (
+              {switcherItems.length > 0 ? (
                 <Menu
                   open={switcherOpen}
                   onClose={() => setSwitcherOpen(false)}
@@ -354,7 +384,11 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
                   items={switcherItems}
                   onSelect={next => {
                     setSwitcherOpen(false)
-                    void store.select(next === '__new__' ? undefined : next)
+                    if (next === '__blank__') {
+                      heroBlankRef.current?.()
+                    } else {
+                      void store.select(next === '__new__' ? undefined : next)
+                    }
                   }}
                   anchor={(
                     <Button
@@ -394,7 +428,7 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
         />
       ) : null}
 
-      <div className="acp-body" ref={bodyRef}>
+      <div className="acp-body" ref={bodyRef} style={bodyStyle}>
         <div
           className="acp-scroll-body"
           ref={scrollRef}
@@ -424,6 +458,7 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
               draft={snapshot.heroDraft}
               creating={snapshot.busy}
               cardRef={composerCardRef}
+              blankLaunchRef={heroBlankRef}
               useWorkspaces={useWorkspaces}
               renderFactorySlot={renderFactorySlot}
               t={t}
@@ -440,6 +475,8 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
                   conversation={active}
                   t={t}
                   tConv={tConv}
+                  tChat={tChat}
+                  renderFactorySlot={renderFactorySlot}
                   hasPendingPermission={pendingPermissions.length > 0}
                 />
               </div>
@@ -450,8 +487,8 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
                     <button
                       type="button"
                       className="acp-to-bottom"
-                      aria-label={t('scrollToBottom')}
-                      title={t('scrollToBottom')}
+                      aria-label={tChat('chat.toBottom')}
+                      title={tChat('chat.toBottom')}
                       onClick={scrollToBottom}
                     >
                       <IconChevronDownOutlineRegular size={16} />
@@ -475,6 +512,18 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
 
                   {latestPlan !== undefined && latestPlan.entries.length > 0 ? (
                     <AcpPlanDock conversationId={active.id} plan={latestPlan} tConv={tConv} />
+                  ) : null}
+
+                  {queuedItems.length > 0 && !readOnly ? (
+                    <AcpQueueDock
+                      items={queuedItems}
+                      canSendNow={!running && active.live && pendingPermissions.length === 0}
+                      sending={snapshot.sending}
+                      onEdit={(itemId, text) => store.updateQueued(itemId, text, active.id)}
+                      onRemove={itemId => store.removeQueued(itemId, active.id)}
+                      onSendNow={itemId => { void store.sendQueuedNow(itemId, active.id) }}
+                      tConv={tConv}
+                    />
                   ) : null}
 
                   {active.status === 'starting' || snapshot.busy ? (
@@ -517,10 +566,12 @@ export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot 
                       sending={snapshot.sending}
                       cancelling={cancelling}
                       onSend={text => { void store.send(text) }}
+                      onQueue={text => { store.enqueue(text, active.id) }}
                       onStop={() => { void store.cancel() }}
                       onConfig={(optionId, value) => { void store.setConfig(optionId, value) }}
                       cardRef={composerCardRef}
                       t={t}
+                      tConv={tConv}
                     />
                   )}
                 </div>
@@ -565,6 +616,7 @@ function HeroNewSession({
   draft,
   creating,
   cardRef,
+  blankLaunchRef,
   useWorkspaces,
   renderFactorySlot,
   t,
@@ -577,6 +629,7 @@ function HeroNewSession({
   readonly draft: string
   readonly creating: boolean
   readonly cardRef: RefObject<HTMLDivElement>
+  readonly blankLaunchRef: { current: (() => void) | undefined }
   readonly useWorkspaces?: UseWorkspacesHook
   readonly renderFactorySlot?: RenderFactorySlot
   readonly t: SessionT
@@ -628,12 +681,15 @@ function HeroNewSession({
     onCreate(selectedProfile.id, effectiveCwd, withPrompt ? draft.trim() : undefined)
   }
 
+  blankLaunchRef.current = () => launch(false)
+  useEffect(() => () => { blankLaunchRef.current = undefined }, [blankLaunchRef])
+
   return (
     <div className="acp-hero">
       <div className="acp-composer-hero-stack">
         <div className="acp-hero-headline">
           <span className="acp-fish-hitbox">
-            <FishLogo size={32} className="acp-fish" />
+            <FishLogo size={34} className="acp-fish" />
           </span>
           <span className="acp-hero-title-group">
             <span>{tConv('hero.headline')}</span>
@@ -735,28 +791,21 @@ function HeroNewSession({
                 />
               </div>
               <div className="acp-composer-row">
-                <button
-                  type="button"
-                  className="acp-chip-btn"
-                  disabled={!canSubmit}
-                  onClick={() => launch(false)}
-                >
-                  <span className="acp-chip-label">{t('startBlank')}</span>
-                </button>
                 <span className="acp-grow" />
-                <button
-                  type="button"
-                  className="acp-send"
-                  data-sending={creating ? '' : undefined}
-                  aria-label={creating ? t('creating') : t('send')}
-                  title={creating ? t('creating') : t('send')}
-                  disabled={!canSubmit || draft.trim() === ''}
-                  onClick={() => launch(true)}
-                >
-                  {creating
-                    ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
-                    : <IconSendOutlineRegular size={16} />}
-                </button>
+                <Tooltip label={creating ? t('creating') : tConv('input.send')} side="top" portal>
+                  <button
+                    type="button"
+                    className="acp-send"
+                    data-sending={creating ? '' : undefined}
+                    aria-label={creating ? t('creating') : tConv('input.send')}
+                    disabled={!canSubmit || draft.trim() === ''}
+                    onClick={() => launch(true)}
+                  >
+                    {creating
+                      ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
+                      : <IconSendOutlineRegular size={16} />}
+                  </button>
+                </Tooltip>
               </div>
             </div>
           </div>

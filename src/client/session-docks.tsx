@@ -1,39 +1,92 @@
 /**
  * Native docked panels anchored above the ACP composer card inside `.acp-composer-stack`.
  *
- * - `AcpApprovalDock` mirrors DSH's `ApprovalPanel` (`@deepseek-ai/dsh-client-ui-approval`):
- *   amber-accented warning strip, bounded body with `CommandText` / `DiffBlock` /
- *   `CodeBlock`, queue counter when multiple approvals are pending, and right-aligned buttons.
- * - `AcpPlanDock` mirrors DSH's `TodoPanel`: glassmorphic floating progress strip with
- *   active step summary and collapsible single-line items.
+ * - `AcpApprovalDock` mirrors DSH's `ApprovalCard` / `ApprovalPanel` (`dsh-client-ui-approval`):
+ *   amber-accented warning strip with live `StateDot`, bounded body with `CommandText` /
+ *   `DiffBlock` / `CodeBlock`, queue counter, `aria-busy`, and `Enter` / `Esc` shortcuts.
+ * - `AcpPlanDock` mirrors DSH's `TodoPanel`: collapsed-by-default glassmorphic strip with
+ *   per-status `·`-joined native progress counts (`todo.progress.*`) and `StateDot` items.
+ * - `AcpQueueDock` mirrors DSH's `QueueDock`: tucked glassmorphic queue card above the
+ *   composer holding follow-up prompts typed while an ACP turn is running.
  *
  * @module @miorin/dsh-acp-agents/client/session-docks
  */
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   Button,
   CodeBlock,
   CommandText,
   DiffBlock,
-  IconCheckCircleFillRegular,
   IconChecklistOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
-  IconWarningTriangleOutlineRegular,
+  IconEditOutlineRegular,
+  IconQueueOutlineRegular,
+  IconSendOutlineRegular,
+  IconTrashOutlineRegular,
+  InlineEditor,
   StateDot,
+  Tooltip,
+  type DiffBlockLabels,
+  type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { DiffBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpPermissionEntry, AcpPlanEntry } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
+import type { QueuedPrompt } from './session-store.js'
 
-function planItemDotState(status: string): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
+function planItemDotState(status: string): StateDotState {
   switch (status) {
     case 'completed': return 'done'
     case 'failed': return 'error'
     case 'in_progress': return 'ongoing'
     default: return 'idle'
   }
+}
+
+function planStatusLabel(status: string, tConv: ConversationT): string {
+  switch (status) {
+    case 'completed': return tConv('todo.status.completed')
+    case 'in_progress': return tConv('todo.status.inProgress')
+    default: return tConv('todo.status.pending')
+  }
+}
+
+function formatPlanProgress(entries: AcpPlanEntry['entries'], tConv: ConversationT): string {
+  const done = entries.filter(item => item.status === 'completed').length
+  const active = entries.filter(item => item.status === 'in_progress').length
+  const pending = entries.length - done - active
+  return [
+    ...done > 0 ? [tConv('todo.progress.done', { done })] : [],
+    ...active > 0 ? [tConv('todo.progress.active', { active })] : [],
+    ...pending > 0 ? [tConv('todo.progress.pending', { pending })] : [],
+  ].join('\u2002·\u2002')
+}
+
+function pickShortcutOption(
+  entry: AcpPermissionEntry,
+  intent: 'allow' | 'reject',
+): { readonly matched: boolean; readonly optionId: string | undefined } {
+  if (intent === 'allow') {
+    const preferred = entry.options.find(opt => opt.kind === 'allow_once')
+      ?? entry.options.find(opt => opt.kind.startsWith('allow'))
+    return preferred !== undefined
+      ? { matched: true, optionId: preferred.optionId }
+      : { matched: false, optionId: undefined }
+  }
+  const preferred = entry.options.find(opt => opt.kind === 'reject_once')
+    ?? entry.options.find(opt => opt.kind.startsWith('reject'))
+  return { matched: true, optionId: preferred?.optionId }
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (target === null || typeof (target as Element).closest !== 'function') return false
+  return (target as Element).closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null
+}
+
+function isInteractiveButtonTarget(target: EventTarget | null): boolean {
+  if (target === null || typeof (target as Element).closest !== 'function') return false
+  return (target as Element).closest('button, a[href], [role="button"]') !== null
 }
 
 interface ApprovalDockProps {
@@ -55,17 +108,84 @@ export function AcpApprovalDock({
   tConv,
 }: ApprovalDockProps) {
   const entry = pending[0]
+  const answering = entry !== undefined && answeringPermissions.includes(entry.requestId)
+
+  const handleShortcut = useCallback((
+    key: string,
+    target: EventTarget | null,
+    meta: { readonly ctrl: boolean; readonly meta: boolean; readonly alt: boolean; readonly shift: boolean; readonly repeat: boolean; readonly composing: boolean },
+    prevent: () => void,
+    stop: () => void,
+  ): void => {
+    if (entry === undefined || answering) return
+    if (key !== 'Enter' && key !== 'Escape') return
+    if (meta.ctrl || meta.meta || meta.alt || meta.shift || meta.repeat || meta.composing) return
+    if (isEditableTarget(target)) return
+    if (key === 'Enter' && isInteractiveButtonTarget(target)) return
+    const choice = pickShortcutOption(entry, key === 'Enter' ? 'allow' : 'reject')
+    if (!choice.matched) return
+    prevent()
+    stop()
+    onAnswer(entry.requestId, choice.optionId)
+  }, [answering, entry, onAnswer])
+
+  useEffect(() => {
+    if (entry === undefined || typeof window === 'undefined') return undefined
+    const onWindowKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return
+      handleShortcut(
+        event.key,
+        event.target,
+        {
+          ctrl: event.ctrlKey,
+          meta: event.metaKey,
+          alt: event.altKey,
+          shift: event.shiftKey,
+          repeat: event.repeat,
+          composing: event.isComposing || event.keyCode === 229,
+        },
+        () => event.preventDefault(),
+        () => event.stopPropagation(),
+      )
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => { window.removeEventListener('keydown', onWindowKeyDown) }
+  }, [entry, handleShortcut])
+
   if (entry === undefined) return null
 
-  const answering = answeringPermissions.includes(entry.requestId)
   const hasDiffs = entry.diffs !== undefined && entry.diffs.length > 0
   const hasDetail = entry.detail !== undefined && entry.detail.trim() !== ''
 
+  const onCardKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.defaultPrevented) return
+    handleShortcut(
+      event.key,
+      event.target,
+      {
+        ctrl: event.ctrlKey,
+        meta: event.metaKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+        repeat: event.repeat,
+        composing: Boolean(event.nativeEvent?.isComposing) || event.keyCode === 229,
+      },
+      () => event.preventDefault(),
+      () => event.stopPropagation(),
+    )
+  }
+
   return (
     <div className="acp-approval-dock" role="region" aria-label={t('permission')}>
-      <div className="acp-approval-card" data-acp-permission={entry.requestId}>
+      <div
+        className="acp-approval-card"
+        data-acp-permission={entry.requestId}
+        aria-busy={answering || undefined}
+        tabIndex={-1}
+        onKeyDown={onCardKeyDown}
+      >
         <div className="acp-approval-strip">
-          <IconWarningTriangleOutlineRegular size={15} />
+          <StateDot state={answering ? 'ongoing' : 'warning'} size={6} />
           <span>{t('permission')}</span>
           {pending.length > 1 ? (
             <span className="acp-approval-queue">
@@ -73,7 +193,7 @@ export function AcpApprovalDock({
             </span>
           ) : null}
         </div>
-        <div className="acp-approval-body">
+        <div className="acp-approval-body" tabIndex={0}>
           <div className="acp-approval-headline">{entry.title}</div>
           {entry.command !== undefined ? (
             <CommandText
@@ -135,33 +255,27 @@ interface PlanDockProps {
   readonly tConv: ConversationT
 }
 
-/** Docked native collapsible plan progress panel synced with the latest plan snapshot. */
+/** Docked native collapsible plan progress panel, collapsed by default like DSH `TodoPanel`. */
 export function AcpPlanDock({ conversationId, plan, tConv }: PlanDockProps) {
-  const [userOpen, setUserOpen] = useState<boolean | undefined>(undefined)
+  const [collapsed, setCollapsed] = useState(true)
 
   useEffect(() => {
-    setUserOpen(undefined)
+    setCollapsed(true)
   }, [conversationId])
 
   if (plan.entries.length === 0) return null
 
-  const total = plan.entries.length
-  const doneCount = plan.entries.filter(item => item.status === 'completed').length
-  const allDone = doneCount === total
-  const expanded = userOpen ?? !allDone
-  const activeStep = plan.entries.find(item => item.status === 'in_progress')
-    ?? plan.entries.find(item => item.status !== 'completed')
-  const progressBase = tConv('todo.completed', { done: doneCount, total })
-  const progressText = activeStep !== undefined ? `${progressBase} · ${activeStep.content}` : progressBase
+  const expanded = !collapsed
+  const progressText = formatPlanProgress(plan.entries, tConv)
 
   return (
-    <div className="acp-todo-dock">
+    <section className="acp-todo-dock" aria-label={tConv('todo.title')}>
       <div className="acp-todo-body">
         <button
           type="button"
           className="acp-todo-header"
           aria-expanded={expanded}
-          onClick={() => setUserOpen(!expanded)}
+          onClick={() => setCollapsed(prev => !prev)}
         >
           <span className="acp-todo-lead" aria-hidden="true">
             <IconChecklistOutlineRegular size={16} />
@@ -183,10 +297,8 @@ export function AcpPlanDock({ conversationId, plan, tConv }: PlanDockProps) {
                 data-status={item.status}
                 title={item.content}
               >
-                <span className="acp-todo-glyph" aria-hidden="true">
-                  {item.status === 'completed'
-                    ? <IconCheckCircleFillRegular size={14} />
-                    : <StateDot state={planItemDotState(item.status)} size={6} />}
+                <span className="acp-todo-glyph" role="img" aria-label={planStatusLabel(item.status, tConv)}>
+                  <StateDot state={planItemDotState(item.status)} size={6} />
                 </span>
                 <span className="acp-todo-content">{item.content}</span>
               </li>
@@ -194,6 +306,142 @@ export function AcpPlanDock({ conversationId, plan, tConv }: PlanDockProps) {
           </ul>
         ) : null}
       </div>
-    </div>
+    </section>
+  )
+}
+
+interface QueueDockProps {
+  readonly items: readonly QueuedPrompt[]
+  readonly canSendNow: boolean
+  readonly sending: boolean
+  readonly onEdit: (itemId: string, text: string) => void
+  readonly onRemove: (itemId: string) => void
+  readonly onSendNow: (itemId: string) => void
+  readonly tConv: ConversationT
+}
+
+/** Native tucked queue card directly above the composer for follow-up prompts typed while busy. */
+export function AcpQueueDock({
+  items,
+  canSendNow,
+  sending,
+  onEdit,
+  onRemove,
+  onSendNow,
+  tConv,
+}: QueueDockProps) {
+  const [collapsed, setCollapsed] = useState(false)
+  const [editingId, setEditingId] = useState<string | undefined>(undefined)
+  const [draft, setDraft] = useState('')
+  const editDoneRef = useRef(false)
+
+  useEffect(() => {
+    if (editingId !== undefined && !items.some(item => item.id === editingId)) {
+      editDoneRef.current = true
+      setEditingId(undefined)
+      setDraft('')
+    }
+  }, [editingId, items])
+
+  if (items.length === 0) return null
+
+  const expanded = !collapsed
+  const beginEdit = (item: QueuedPrompt): void => {
+    editDoneRef.current = false
+    setEditingId(item.id)
+    setDraft(item.text)
+  }
+  const commitEdit = (): void => {
+    if (editDoneRef.current || editingId === undefined) return
+    editDoneRef.current = true
+    const targetId = editingId
+    setEditingId(undefined)
+    onEdit(targetId, draft)
+  }
+  const cancelEdit = (): void => {
+    editDoneRef.current = true
+    setEditingId(undefined)
+    setDraft('')
+  }
+
+  return (
+    <section className="acp-queue-dock" aria-label={tConv('queue.count', { n: items.length })}>
+      <div className="acp-queue-panel">
+        <button
+          type="button"
+          className="acp-queue-header"
+          aria-expanded={expanded}
+          onClick={() => setCollapsed(prev => !prev)}
+        >
+          <span className="acp-queue-lead" aria-hidden="true">
+            <IconQueueOutlineRegular size={16} />
+          </span>
+          <span className="acp-queue-count">{tConv('queue.count', { n: items.length })}</span>
+          <span className="acp-queue-chevron" aria-hidden="true">
+            {expanded
+              ? <IconChevronDownOutlineRegular size={14} />
+              : <IconChevronUpOutlineRegular size={14} />}
+          </span>
+        </button>
+        {expanded ? (
+          <ul className="acp-queue-list">
+            {items.map(item => (
+              <li key={item.id} className="acp-queue-row" data-acp-queued={item.id}>
+                {editingId === item.id ? (
+                  <div className="acp-queue-editor" onBlur={commitEdit}>
+                    <InlineEditor
+                      value={draft}
+                      label={tConv('queue.edit')}
+                      onChange={setDraft}
+                      onSave={commitEdit}
+                      onCancel={cancelEdit}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <span className="acp-queue-preview" title={item.text}>{item.text}</span>
+                    <span className="acp-queue-actions">
+                      {canSendNow ? (
+                        <Tooltip label={tConv('input.send')} side="top" portal>
+                          <button
+                            type="button"
+                            className="acp-queue-action"
+                            disabled={sending}
+                            aria-label={tConv('input.send')}
+                            onClick={() => onSendNow(item.id)}
+                          >
+                            <IconSendOutlineRegular size={14} />
+                          </button>
+                        </Tooltip>
+                      ) : null}
+                      <Tooltip label={tConv('queue.edit')} side="top" portal>
+                        <button
+                          type="button"
+                          className="acp-queue-action"
+                          aria-label={tConv('queue.edit')}
+                          onClick={() => beginEdit(item)}
+                        >
+                          <IconEditOutlineRegular size={14} />
+                        </button>
+                      </Tooltip>
+                      <Tooltip label={tConv('queue.remove')} side="top" portal>
+                        <button
+                          type="button"
+                          className="acp-queue-action"
+                          aria-label={tConv('queue.remove')}
+                          onClick={() => onRemove(item.id)}
+                        >
+                          <IconTrashOutlineRegular size={14} />
+                        </button>
+                      </Tooltip>
+                    </span>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </section>
   )
 }

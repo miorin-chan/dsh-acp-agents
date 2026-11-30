@@ -4,7 +4,8 @@
  * Exposes advertised `model`, `effort`, and `mode` selectors directly in the
  * toolbar (supporting grouped options and strict `option.type === 'boolean'`
  * typing), keeps per-conversation drafts in the shared store so send failures
- * never erase input, and guards stop clicks when cancellation is already in flight.
+ * never erase input, supports queuing follow-up prompts while a turn is running,
+ * and guards stop clicks when cancellation is already in flight.
  *
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
@@ -18,10 +19,11 @@ import {
   IconSettingsOutlineRegular,
   IconStopFillRegular,
   Menu,
+  Tooltip,
+  type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConfigOption, AcpConfigValue, AcpConversationView } from '../lib/session-protocol.js'
-import type { SessionT } from './session-transcript.js'
+import type { ConversationT, SessionT } from './locale.js'
 
 const SEP = '\u0000'
 
@@ -32,10 +34,12 @@ interface ComposerProps {
   readonly sending: boolean
   readonly cancelling: boolean
   readonly onSend: (text: string) => void
+  readonly onQueue: (text: string) => void
   readonly onStop: () => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
   readonly cardRef?: RefObject<HTMLDivElement>
   readonly t: SessionT
+  readonly tConv: ConversationT
 }
 
 function isModelOption(option: AcpConfigOption): boolean {
@@ -162,15 +166,18 @@ export function AcpComposer({
   sending,
   cancelling,
   onSend,
+  onQueue,
   onStop,
   onConfig,
   cardRef,
   t,
+  tConv,
 }: ComposerProps) {
   const [extraOpen, setExtraOpen] = useState(false)
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const running = conversation.status === 'running' || conversation.status === 'starting'
   const disabled = !conversation.live || conversation.status === 'closed'
+  const hasDraft = draft.trim() !== ''
 
   useEffect(() => {
     setExtraOpen(false)
@@ -184,8 +191,12 @@ export function AcpComposer({
   }, [draft])
 
   const submit = (): void => {
-    if (disabled || running || sending) return
-    if (draft.trim() === '') return
+    if (disabled || !hasDraft) return
+    if (running) {
+      onQueue(draft)
+      return
+    }
+    if (sending) return
     onSend(draft)
   }
 
@@ -212,6 +223,9 @@ export function AcpComposer({
   })
 
   const placeholder = t('placeholder', { agent: conversation.profileLabel })
+  const sendLabel = sending ? tConv('input.sending') : tConv('input.send')
+  const stopLabel = cancelling ? t('cancelling') : tConv('input.stop')
+  const queueLabel = tConv('input.send.queue')
 
   return (
     <div className="acp-composer-wrap">
@@ -282,30 +296,47 @@ export function AcpComposer({
             <ToolbarSelector option={modelOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
           ) : null}
           {running ? (
-            <button
-              type="button"
-              className="acp-send acp-stop"
-              disabled={cancelling}
-              aria-label={cancelling ? t('cancelling') : t('stop')}
-              title={cancelling ? t('cancelling') : t('stop')}
-              onClick={onStop}
-            >
-              <IconStopFillRegular size={14} />
-            </button>
+            <>
+              {hasDraft ? (
+                <Tooltip label={queueLabel} side="top" portal>
+                  <button
+                    type="button"
+                    className="acp-send acp-queue-send"
+                    disabled={disabled}
+                    aria-label={queueLabel}
+                    onClick={submit}
+                  >
+                    <IconSendOutlineRegular size={16} />
+                  </button>
+                </Tooltip>
+              ) : null}
+              <Tooltip label={stopLabel} side="top" portal>
+                <button
+                  type="button"
+                  className="acp-send acp-stop"
+                  disabled={cancelling}
+                  aria-label={stopLabel}
+                  onClick={onStop}
+                >
+                  <IconStopFillRegular size={14} />
+                </button>
+              </Tooltip>
+            </>
           ) : (
-            <button
-              type="button"
-              className="acp-send"
-              data-sending={sending ? '' : undefined}
-              aria-label={t('send')}
-              title={t('send')}
-              disabled={disabled || draft.trim() === '' || sending}
-              onClick={submit}
-            >
-              {sending
-                ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
-                : <IconSendOutlineRegular size={16} />}
-            </button>
+            <Tooltip label={sendLabel} side="top" portal>
+              <button
+                type="button"
+                className="acp-send"
+                data-sending={sending ? '' : undefined}
+                aria-label={sendLabel}
+                disabled={disabled || !hasDraft || sending}
+                onClick={submit}
+              >
+                {sending
+                  ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
+                  : <IconSendOutlineRegular size={16} />}
+              </button>
+            </Tooltip>
           )}
         </div>
       </div>

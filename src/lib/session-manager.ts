@@ -189,6 +189,7 @@ export class AcpSessionManager {
           record.lastError = 'DSH closed while this turn was running'
           this.cancelPendingPermissions(record)
           record.entries = [...record.entries, this.errorEntry(record.lastError, 'interrupted')]
+          this.finishTurn(record)
           record.revision += 1
           interrupted.push(id)
         }
@@ -510,6 +511,7 @@ export class AcpSessionManager {
       record.stopReason = stopReason
       record.status = 'idle'
       this.finishStreaming(record)
+      this.finishTurn(record)
       this.bump(record, { touchTime: true, immediate: true })
       await this.persist(id)
     }).catch(async error => {
@@ -522,6 +524,7 @@ export class AcpSessionManager {
       record.lastError = error instanceof Error ? error.message : String(error)
       record.entries.push(this.errorEntry(record.lastError))
       this.finishStreaming(record)
+      this.finishTurn(record)
       this.bump(record, { touchTime: true, immediate: true })
       await this.persist(id)
     })
@@ -627,6 +630,7 @@ export class AcpSessionManager {
         message: 'Session closed',
       })
       this.finishStreaming(record)
+      this.finishTurn(record)
       this.bump(record, { touchTime: true, immediate: true })
     }
     await this.stopRuntime(id)
@@ -703,6 +707,7 @@ export class AcpSessionManager {
     this.cancelPendingPermissions(record)
     record.entries.push(this.errorEntry(error.message))
     this.finishStreaming(record)
+    this.finishTurn(record)
     this.bump(record, { touchTime: true, immediate: true })
     void this.persist(record.id)
   }
@@ -866,6 +871,19 @@ export class AcpSessionManager {
       }
     }
     return sealed
+  }
+
+  private finishTurn(record: ConversationRecord): void {
+    const user = findLastEntry(record.entries, entry => entry.kind === 'user')
+    if (user?.kind !== 'user') return
+    if (user.endedAt === undefined) user.endedAt = Date.now()
+    if (record.usage !== undefined) {
+      user.turnUsage = {
+        ...record.usage.used === undefined ? {} : { used: record.usage.used },
+        ...record.usage.size === undefined ? {} : { size: record.usage.size },
+        ...record.usage.cost === undefined ? {} : { cost: { ...record.usage.cost } },
+      }
+    }
   }
 
   private errorEntry(message: string, code?: string): AcpErrorEntry {

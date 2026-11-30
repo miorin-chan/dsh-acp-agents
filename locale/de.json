@@ -83,6 +83,7 @@
     "on": "Ein",
     "off": "Aus",
     "working": "Wird verarbeitet…",
-    "switchSession": "ACP-Sitzung wechseln"
+    "switchSession": "ACP-Sitzung wechseln",
+    "cost": "Kosten"
   }
 }

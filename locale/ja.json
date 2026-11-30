@@ -83,6 +83,7 @@
     "on": "オン",
     "off": "オフ",
     "working": "処理中…",
-    "switchSession": "ACP セッションを切り替え"
+    "switchSession": "ACP セッションを切り替え",
+    "cost": "費用"
   }
 }

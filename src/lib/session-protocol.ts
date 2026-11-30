@@ -78,6 +78,10 @@ interface EntryBase {
 export interface AcpUserEntry extends EntryBase {
   readonly kind: 'user'
   readonly text: string
+  /** Milliseconds since the Unix epoch when this turn settled. */
+  readonly endedAt?: number
+  /** Snapshot of agent-reported usage captured when this turn settled. */
+  readonly turnUsage?: AcpUsage
 }
 
 /** A committed or still-streaming assistant message. */

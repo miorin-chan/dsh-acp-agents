@@ -83,6 +83,7 @@
     "on": "Activé",
     "off": "Désactivé",
     "working": "Traitement en cours…",
-    "switchSession": "Changer de session ACP"
+    "switchSession": "Changer de session ACP",
+    "cost": "Coût"
   }
 }

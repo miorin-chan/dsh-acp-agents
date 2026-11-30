@@ -44,14 +44,40 @@ const COMMON_EN: Labels = {
   more: 'More',
   'workspace.defaultName': 'Default workspace',
   'markdown.footnotes': 'Footnotes',
+  'number.thousand': '{value}K',
+  'number.million': '{value}M',
 }
 
 const CONVERSATION_EN: Labels = {
   'hero.headline': 'Into the Unknown',
   'hero.preview': 'Preview',
   'hero.chooseWorkspace': 'Choose workspace',
+  'header.more': 'More actions',
+  'session.hierarchy': 'Session hierarchy',
+  'context.used': 'Context used',
+  'input.send': 'Send message',
+  'input.stop': 'Stop generating',
+  'input.sending': 'Sending message',
+  'input.send.queue': 'Queue message',
+  'queue.count': '{n} queued messages',
+  'queue.edit': 'Edit queued message',
+  'queue.remove': 'Remove queued message',
   'todo.title': 'To-dos',
+  'todo.rowTitle': 'Update to-do list',
   'todo.completed': '{done}/{total} completed',
+  'todo.progress.done': '{done} completed',
+  'todo.progress.active': '{active} in progress',
+  'todo.progress.pending': '{pending} pending',
+  'todo.status.completed': 'Completed',
+  'todo.status.inProgress': 'In progress',
+  'todo.status.pending': 'Pending',
+  'tool.title.read': 'Read',
+  'tool.title.write': 'Write',
+  'tool.title.edit': 'Edit',
+  'tool.title.bash': 'Bash',
+  'tool.title.search': 'Search',
+  'tool.title.webFetch': 'Fetch',
+  'tool.title.generic': 'Tool call',
   'row.running': 'Running',
   'row.failed': 'Failed',
   'row.commandArguments': 'Command arguments',
@@ -73,6 +99,49 @@ const CONVERSATION_EN: Labels = {
   'terminal.collapseAria': 'Collapse output',
   'terminal.expandAria': 'Show {n} more lines of output',
   'terminal.expandRest': '… {n} more lines',
+}
+
+const CHAT_EN: Labels = {
+  'message.think': 'Think',
+  'message.stopped': 'Stopped',
+  'message.turnProcess.worked': 'Completed',
+  'message.turnProcess.took': 'Completed in ',
+  'message.turnProcess.failed': 'Failed',
+  'message.turnProcess.separator': ' · ',
+  'message.stepProcess.thinking': 'Analyzing the request',
+  'message.stepProcess.read': 'Reading files',
+  'message.stepProcess.write': 'Writing files',
+  'message.stepProcess.edit': 'Editing files',
+  'message.stepProcess.search': 'Searching code',
+  'message.stepProcess.commands': 'Running commands',
+  'message.stepProcess.webFetch': 'Visiting web pages',
+  'message.stepProcess.plan': 'Updating the plan',
+  'message.stepProcess.tools': 'Calling tools',
+  'message.stepProcess.done.thinking': 'Analysis completed',
+  'message.stepProcess.done.read': 'Read files',
+  'message.stepProcess.done.write': 'Wrote files',
+  'message.stepProcess.done.edit': 'Edited files',
+  'message.stepProcess.done.search': 'Searched code',
+  'message.stepProcess.done.commands': 'Ran commands',
+  'message.stepProcess.done.webFetch': 'Visited web pages',
+  'message.stepProcess.done.plan': 'Updated the plan',
+  'message.stepProcess.done.tools': 'Called tools',
+  'message.stepProcess.joinTwo': '{first} and {second}',
+  'message.stepProcess.comma': ', ',
+  'message.stepProcess.sharedPrefix': '',
+  'message.stepProcess.more': '{title}, etc.',
+  'message.turnUsage.title': 'Turn usage',
+  'message.turnUsage.consumed': 'Usage {total}',
+  'message.turnUsage.model': 'Provider / model',
+  'message.turnUsage.count': '{count} tok',
+  'chat.toBottom': 'Back to bottom',
+  'chat.deepDiving': 'Deep diving',
+  'chat.deepDivingFor': 'Deep diving for {duration} ···',
+  'duration.secondUnit': 's',
+  'duration.minuteUnit': 'm ',
+  'duration.hourUnit': 'h ',
+  'clock.md': '{m}/{d}',
+  'clock.ymd': '{y}-{m}-{d}',
 }
 
 class MockEventSource extends EventTarget {
@@ -121,6 +190,7 @@ function harness(t: TestContext, options: {
   readonly stateStatus?: number
   readonly conversations?: Record<string, AcpConversationView>
   readonly workspaces?: readonly TestWorkspaceItem[]
+  readonly initialStorage?: Readonly<Record<string, string>>
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
 } = {}) {
   MockEventSource.instances = []
@@ -151,6 +221,11 @@ function harness(t: TestContext, options: {
   const prevStorage = globals.localStorage
   const prevEventSource = globals.EventSource
   const storage = createStorageStub()
+  if (options.initialStorage !== undefined) {
+    for (const [key, value] of Object.entries(options.initialStorage)) {
+      storage.setItem(key, value)
+    }
+  }
   globals.document = doc
   globals.localStorage = storage
   globals.EventSource = MockEventSource
@@ -195,6 +270,7 @@ function harness(t: TestContext, options: {
   const translationsByNs: Record<string, Record<string, Labels>> = {
     common: { en: COMMON_EN },
     conversation: { en: CONVERSATION_EN },
+    chat: { en: CHAT_EN },
   }
   const slots: RegisteredSlot[] = []
   const disposers: (() => void)[] = []
@@ -252,14 +328,26 @@ function harness(t: TestContext, options: {
   const tSession = createTranslator(labels, COMMON_EN)
   const useWorkspaces = <S,>(selector: (snap: typeof workspaceSnapshot) => S) => selector(workspaceSnapshot)
   const renderFactorySlot = (name: string, props: Record<string, unknown>) => {
-    if (name !== 'workspace.picker') return null
-    return createElement('div', {
-      'data-factory': 'workspace.picker',
-      'data-open': Boolean(props.open),
-      'data-selected-id': typeof props.selectedId === 'string' ? props.selectedId : '',
-      onPick: props.onPick,
-      onClose: props.onClose,
-    })
+    if (name === 'workspace.picker') {
+      return createElement('div', {
+        'data-factory': 'workspace.picker',
+        'data-open': Boolean(props.open),
+        'data-selected-id': typeof props.selectedId === 'string' ? props.selectedId : '',
+        onPick: props.onPick,
+        onClose: props.onClose,
+      })
+    }
+    if (name === 'conversation.chat.reasoning.content') {
+      return createElement(
+        'div',
+        {
+          'data-factory': 'conversation.chat.reasoning.content',
+          'data-running': Boolean(props.running),
+        },
+        typeof props.text === 'string' ? props.text : '',
+      )
+    }
+    return null
   }
   const mounted: ReactTestRenderer[] = []
 
@@ -752,23 +840,39 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
     optionId: 'allow-1',
   })
 
-  // Docked plan strip uses native conversation copy ('To-dos', '1/2 completed') and collapses on click.
+  // Docked plan strip defaults to collapsed (like native TodoPanel) with native per-status summary.
   const planHeader = page.tree.root.findByProps({ className: 'acp-todo-header' })
-  assert.equal(planHeader.props['aria-expanded'], true)
+  assert.equal(planHeader.props['aria-expanded'], false)
   assert.match(textContent(planHeader), /To-dos/)
-  assert.match(textContent(planHeader), /1\/2 completed/)
+  assert.match(textContent(planHeader), /1 completed/)
+  assert.match(textContent(planHeader), /1 in progress/)
   await act(async () => { planHeader.props.onClick() })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-todo-header' }).props['aria-expanded'], true)
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-todo-header' }).props.onClick() })
   assert.equal(page.tree.root.findByProps({ className: 'acp-todo-header' }).props['aria-expanded'], false)
 
-  // ReasoningRow preview displays cleanly before expansion.
+  // Step process groups render collapsed native headers first; expand them to inspect ReasoningRow & ToolRow.
+  const stepToggles = page.tree.root.findAll(node => node.props['data-step-process-toggle'] === 'true')
+  assert.ok(stepToggles.length >= 2)
+  for (const toggle of stepToggles) {
+    await act(async () => { toggle.props.onClick() })
+  }
+
+  // ReasoningRow preview displays cleanly before expansion, and expanded body reuses conversation.chat.reasoning.content Factory.
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-reasoning-summary' })), /Inspecting config files first/)
 
-  // Expand DisclosureRows inside transcript to verify ReadBlock, DiffBlock, TerminalBlock, CodeBlock, JsonTree, FileTypeIcon.
+  // Native ToolRow renders verb · summary and inline diffTotals without green "Done" status badges.
+  const diffStat = page.tree.root.findByProps({ className: 'acp-tool-diffstat' })
+  assert.match(textContent(diffStat), /\+1\s+-1/)
+
+  // Expand DisclosureRows inside transcript to verify reasoning Factory, ReadBlock, DiffBlock, TerminalBlock, CodeBlock, JsonTree, FileTypeIcon.
   const toggles = page.tree.root.findAll(node => node.props['data-disclosure-toggle'] === 'true')
   for (const toggle of toggles) {
     await act(async () => { toggle.props.onClick() })
   }
 
+  const reasoningFactory = page.tree.root.findByProps({ 'data-factory': 'conversation.chat.reasoning.content' })
+  assert.equal(reasoningFactory.props['data-running'], true)
   const diffBlock = page.tree.root.findByType(primitives.DiffBlock as ComponentType<Record<string, unknown>>)
   assert.equal((diffBlock.props.diffs as { path: string }[])[0]?.path, 'src/index.ts')
   const terminalBlock = page.tree.root.findByType(primitives.TerminalBlock as ComponentType<Record<string, unknown>>)
@@ -784,7 +888,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   assert.ok(codeBlocks.some(cb => cb.props.code === '{"hits":3}'))
   assert.ok(page.tree.root.findAllByType(primitives.FileTypeIcon as ComponentType<Record<string, unknown>>).length >= 2)
 
-  // Clear pending permissions via SSE update to observe TextShimmer RunningStatus tail row and test idle prompt send.
+  // Clear pending permissions via SSE update to observe AcpRunningStatus live timer tail row and test idle prompt send.
   const convNoPending: AcpConversationView = {
     ...conv,
     revision: 6,
@@ -797,13 +901,14 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   })
   const runningTail = page.tree.root.findByProps({ className: 'acp-running' })
   assert.ok(runningTail.findByType(primitives.FishLogo as ComponentType))
-  assert.match(textContent(runningTail.findByType(primitives.TextShimmer as ComponentType)), /Inspect cache/)
+  assert.match(textContent(runningTail.findByType(primitives.TextShimmer as ComponentType)), /Deep diving for/)
 
   liveConv = { ...convNoPending, revision: 7, status: 'idle' }
   await act(async () => {
     h.emitSse('conversation', { revision: 7, conversation: liveConv })
   })
 
+  // Settled errored turn keeps process open and shows localized permission receipts and notices.
   const pageText = textContent(page.tree.root)
   assert.match(pageText, new RegExp(h.labels.permissionAllowed))
   assert.match(pageText, new RegExp(h.labels.permissionDenied))
@@ -813,9 +918,10 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   assert.match(pageText, new RegExp(h.labels.noticeClosed))
   assert.match(pageText, new RegExp(h.labels.noticeInterrupted))
 
-  // Inline header title rename via InlineEditor: Escape cancels cleanly, Enter saves.
-  const titleBtn = page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' })
-  await act(async () => { titleBtn.props.onClick() })
+  // Header title is a drag-safe span (not a button) that opens InlineEditor on double-click: Escape cancels, Enter saves.
+  const titleSpan = page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' })
+  assert.equal(titleSpan.type, 'span')
+  await act(async () => { titleSpan.props.onDoubleClick() })
   let editor = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
   await act(async () => { editor.props.onChange('Cancelled Draft') })
   await act(async () => {
@@ -824,7 +930,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   })
   assert.equal(h.actionCalls.some(c => c.action === 'rename'), false)
 
-  await act(async () => { page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' }).props.onDoubleClick() })
   editor = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
   await act(async () => { editor.props.onChange('Renamed In Header') })
   await act(async () => { editor.props.onSave() })
@@ -1038,4 +1144,391 @@ test('applies SSE entries deltas cleanly and skips redundant HTTP refreshes whil
   assert.equal(h.actionCalls.some(c => c.action === 'prompt' && c.text === 'Follow up'), true)
   assert.equal(h.stateFetchCount, stateFetchesBefore)
   assert.equal(h.convFetchCount, convFetchesBefore)
+})
+
+test('folds completed turns behind TurnProcessBar, opens TurnUsagePanel, syncs native width, and supports ExitCodeBadge', async t => {
+  const conv: AcpConversationView = {
+    id: 'conv-fold',
+    title: 'Fold Test',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1000,
+    updatedAt: 25_000,
+    revision: 4,
+    status: 'idle',
+    live: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gpt-6.2',
+        options: [{ value: 'gpt-6.2', name: 'GPT 6.2' }],
+      },
+    ],
+    usage: { used: 12_400, size: 128_000, cost: { amount: 0.0125, currency: 'USD' } },
+    entries: [
+      {
+        id: 'u-1',
+        at: 10_000,
+        endedAt: 22_500,
+        turnUsage: { used: 12_400, size: 128_000, cost: { amount: 0.0125, currency: 'USD' } },
+        kind: 'user',
+        text: 'Run failing test and explain',
+      },
+      { id: 'th-1', at: 11_000, kind: 'thought', text: 'Check why test fails', streaming: false },
+      {
+        id: 'tc-fail',
+        at: 12_000,
+        kind: 'tool',
+        toolCallId: 'fail-1',
+        title: 'Run tests',
+        toolKind: 'execute',
+        command: 'npm test',
+        exitCode: 2,
+        output: 'AssertionError',
+        status: 'failed',
+      },
+      { id: 'a-final', at: 20_000, kind: 'assistant', text: 'The test failed with exit code 2.', streaming: false },
+    ],
+  }
+
+  const h = harness(t, {
+    initialState: {
+      revision: 4,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: conv.id,
+        title: conv.title,
+        profileId: conv.profileId,
+        profileLabel: conv.profileLabel,
+        cwd: conv.cwd,
+        status: conv.status,
+        live: conv.live,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: conv.updatedAt,
+        revision: conv.revision,
+      }],
+    },
+    conversations: { [conv.id]: conv },
+    initialStorage: {
+      'dsh.conversation.contentWidth': '840',
+      'dsh-acp-agents.session.active': conv.id,
+    },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // Native width preference propagates onto .acp-body.
+  const body = page.tree.root.findByProps({ className: 'acp-body' })
+  assert.match(String(body.props.style?.['--dsh-chat-user-width'] ?? ''), /840px/)
+
+  // Completed turn collapses its process behind TurnProcessBar while keeping the closing answer visible.
+  const turnBar = page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' })
+  assert.equal(turnBar.props['aria-expanded'], false)
+  assert.match(textContent(turnBar), /Completed in\s+12\s*s/)
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-turn-body': 'u-1' }).length, 0)
+  assert.match(textContent(page.tree.root), /The test failed with exit code 2\./)
+
+  // Expanding TurnProcessBar reveals the StepProcessGroup; expanding that reveals ExitCodeBadge.
+  await act(async () => { turnBar.props.onClick() })
+  assert.equal(page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], true)
+  const stepToggle = page.tree.root.findByProps({ 'data-step-process-toggle': 'true' })
+  await act(async () => { stepToggle.props.onClick() })
+  const exitBadge = page.tree.root.findByProps({ className: 'acp-exit-badge' })
+  assert.match(textContent(exitBadge), /exit code 2/)
+
+  // TurnUsagePanel renders compact token count and opens detailed popover on click.
+  const usageTrigger = page.tree.root.findByProps({ className: 'acp-usage-trigger' })
+  assert.match(textContent(usageTrigger), /Usage 12\.4K tok/)
+  await act(async () => { usageTrigger.props.onClick() })
+  const dialog = page.tree.root.findByProps({ role: 'dialog', 'aria-label': 'Turn usage' })
+  const dialogText = textContent(dialog)
+  assert.match(dialogText, /12,400 tok/)
+  assert.match(dialogText, /Codex \/ GPT 6\.2/)
+  assert.match(dialogText, /12,400 \/ 128,000 \(10%\)/)
+  assert.match(dialogText, /0\.0125 USD/)
+})
+
+test('supports busy prompt queuing with edit/remove/auto-flush/cancel-preserve and approval Enter/Escape shortcuts', async t => {
+  const runningConv: AcpConversationView = {
+    id: 'conv-q',
+    title: 'Queue Test',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1000,
+    updatedAt: 2000,
+    revision: 2,
+    status: 'running',
+    live: true,
+    pendingPermission: true,
+    cancelling: false,
+    configOptions: [],
+    entries: [
+      { id: 'u1', at: 1000, kind: 'user', text: 'First task' },
+      {
+        id: 'p1',
+        at: 1500,
+        kind: 'permission',
+        requestId: 'req-key',
+        title: 'Run shell script',
+        options: [
+          { optionId: 'opt-allow', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'opt-reject', name: 'Reject', kind: 'reject_once' },
+        ],
+        status: 'pending',
+      },
+    ],
+  }
+
+  let rejectPrompt = false
+  const h = harness(t, {
+    initialState: {
+      revision: 2,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: runningConv.id,
+        title: runningConv.title,
+        profileId: runningConv.profileId,
+        profileLabel: runningConv.profileLabel,
+        cwd: runningConv.cwd,
+        status: runningConv.status,
+        live: runningConv.live,
+        pendingPermission: true,
+        cancelling: false,
+        updatedAt: runningConv.updatedAt,
+        revision: runningConv.revision,
+      }],
+    },
+    conversations: { [runningConv.id]: runningConv },
+    initialStorage: {
+      'dsh-acp-agents.session.active': runningConv.id,
+    },
+    onAction(body) {
+      if (body.action === 'prompt' && rejectPrompt) {
+        return Response.json({ ok: false, error: { code: 'prompt', message: 'Queue send failed' } }, { status: 400 })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // Approval card ignores shortcut from editable target or with modifiers, then honors Escape -> reject_once and Enter -> allow_once.
+  const approvalCard = page.tree.root.findByProps({ className: 'acp-approval-card' })
+  await act(async () => {
+    approvalCard.props.onKeyDown({
+      key: 'Enter',
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      keyCode: 13,
+      defaultPrevented: false,
+      target: { closest: () => null },
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  await act(async () => {
+    approvalCard.props.onKeyDown({
+      key: 'Enter',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      keyCode: 13,
+      defaultPrevented: false,
+      target: { closest: () => ({ tagName: 'TEXTAREA' }) },
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  assert.equal(h.actionCalls.some(c => c.action === 'permission'), false)
+
+  await act(async () => {
+    approvalCard.props.onKeyDown({
+      key: 'Escape',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      keyCode: 27,
+      defaultPrevented: false,
+      target: { closest: () => null },
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  assert.deepEqual(h.actionCalls.find(c => c.action === 'permission'), {
+    action: 'permission',
+    id: 'conv-q',
+    requestId: 'req-key',
+    optionId: 'opt-reject',
+  })
+
+  const runningPerm2: AcpConversationView = {
+    ...runningConv,
+    revision: 3,
+    entries: [
+      { id: 'u1', at: 1000, kind: 'user', text: 'First task' },
+      {
+        id: 'p2',
+        at: 1600,
+        kind: 'permission',
+        requestId: 'req-enter',
+        title: 'Run tests',
+        options: [
+          { optionId: 'opt-allow', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'opt-reject', name: 'Reject', kind: 'reject_once' },
+        ],
+        status: 'pending',
+      },
+    ],
+  }
+  await act(async () => {
+    h.emitSse('conversation', { revision: 3, conversation: runningPerm2 })
+  })
+  const approvalCard2 = page.tree.root.findByProps({ className: 'acp-approval-card' })
+  await act(async () => {
+    approvalCard2.props.onKeyDown({
+      key: 'Enter',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      keyCode: 13,
+      defaultPrevented: false,
+      target: { closest: () => null },
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  assert.deepEqual(
+    h.actionCalls.find(c => c.action === 'permission' && c.requestId === 'req-enter'),
+    {
+      action: 'permission',
+      id: 'conv-q',
+      requestId: 'req-enter',
+      optionId: 'opt-allow',
+    },
+  )
+
+  // Clear pending permission while staying running, then queue two prompts via Enter and queue button.
+  const runningNoPerm: AcpConversationView = {
+    ...runningConv,
+    revision: 4,
+    pendingPermission: false,
+    entries: [{ id: 'u1', at: 1000, kind: 'user', text: 'First task' }],
+  }
+  await act(async () => {
+    h.emitSse('conversation', { revision: 4, conversation: runningNoPerm })
+  })
+
+  const textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Queued first' } }) })
+  await act(async () => {
+    textarea.props.onKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+  })
+  assert.equal(page.tree.root.findByType('textarea').props.value, '')
+  assert.equal(h.actionCalls.some(c => c.action === 'prompt'), false)
+
+  await act(async () => { page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Queued second' } }) })
+  const queueSendBtn = page.tree.root.findByProps({ className: 'acp-send acp-queue-send' })
+  await act(async () => { queueSendBtn.props.onClick() })
+
+  const queueDock = page.tree.root.findByProps({ className: 'acp-queue-dock' })
+  assert.match(textContent(queueDock), /2 queued messages/)
+  assert.match(textContent(queueDock), /Queued first/)
+  assert.match(textContent(queueDock), /Queued second/)
+
+  // Cancelling an inline queue edit followed by blur leaves the queued prompt unchanged.
+  const editBtns = queueDock.findAllByProps({ 'aria-label': 'Edit queued message' })
+  await act(async () => { editBtns[0]!.props.onClick() })
+  const cancelledEdit = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
+  await act(async () => { cancelledEdit.props.onChange('Discarded edit') })
+  const queueEditorWrap = page.tree.root.findByProps({ className: 'acp-queue-editor' })
+  await act(async () => {
+    cancelledEdit.props.onCancel()
+    queueEditorWrap.props.onBlur()
+  })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /Queued first/)
+  assert.doesNotMatch(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /Discarded edit/)
+
+  // Edit the first queued prompt in place and remove the second.
+  const editBtns2 = page.tree.root.findByProps({ className: 'acp-queue-dock' })
+    .findAllByProps({ 'aria-label': 'Edit queued message' })
+  await act(async () => { editBtns2[0]!.props.onClick() })
+  const inlineEdit = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
+  await act(async () => { inlineEdit.props.onChange('Queued first edited') })
+  await act(async () => { inlineEdit.props.onSave() })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /Queued first edited/)
+
+  const removeBtns = page.tree.root.findByProps({ className: 'acp-queue-dock' })
+    .findAllByProps({ 'aria-label': 'Remove queued message' })
+  await act(async () => { removeBtns[1]!.props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /1 queued messages/)
+
+  // Clicking Stop preserves queued items and suppresses auto-flush on transition to idle.
+  const stopBtn = page.tree.root.findByProps({ className: 'acp-send acp-stop' })
+  await act(async () => { stopBtn.props.onClick() })
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 5,
+      conversation: { ...runningNoPerm, revision: 5, status: 'idle', stopReason: 'cancelled' },
+    })
+  })
+  assert.equal(h.actionCalls.some(c => c.action === 'prompt'), false)
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-queue-dock' }).length, 1)
+
+  // Manual sendQueuedNow failure restores the queued prompt and raises Toast.
+  rejectPrompt = true
+  const sendNowBtn = page.tree.root.findByProps({ className: 'acp-queue-dock' })
+    .findByProps({ 'aria-label': 'Send message' })
+  await act(async () => { sendNowBtn.props.onClick() })
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-queue-dock' }).length, 1)
+  assert.equal(page.tree.root.findByType(primitives.Toast as ComponentType<Record<string, unknown>>).props.text, 'Queue send failed')
+
+  // Normal running -> idle completion auto-flushes the queued prompt.
+  rejectPrompt = false
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 6,
+      conversation: { ...runningNoPerm, revision: 6, status: 'running', stopReason: undefined },
+    })
+  })
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 7,
+      conversation: { ...runningNoPerm, revision: 7, status: 'idle', stopReason: 'end_turn' },
+    })
+  })
+  assert.equal(
+    h.actionCalls.some(c => c.action === 'prompt' && c.text === 'Queued first edited'),
+    true,
+  )
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-queue-dock' }).length, 0)
 })

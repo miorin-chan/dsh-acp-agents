@@ -15,6 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -24,7 +25,7 @@ import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-
 import type {} from '@deepseek-ai/dsh-client-ui-subagent/client'
 import { createActivityFeed } from './activity-feed.js'
 import { ActivityView } from './activity-view.js'
-import { labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
+import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
 import { AcpMainPage } from './session-page.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
 import { AcpSessionStore } from './session-store.js'
@@ -63,6 +64,9 @@ export function apply(ctx: Context): void {
   const tConv: ConversationT = ctx.locale.bind
     ? ctx.locale.bind('conversation')
     : ((key: string) => key) as ConversationT
+  const tChat: ChatT = ctx.locale.bind
+    ? ctx.locale.bind('chat')
+    : ((key: string) => key) as ChatT
 
   ctx.inject(['layout'], scope => {
     const store = new AcpSessionStore()
@@ -85,6 +89,7 @@ export function apply(ctx: Context): void {
         store={store}
         t={props.t}
         tConv={tConv}
+        tChat={tChat}
         useWorkspaces={props.useWorkspaces}
         renderFactorySlot={props.renderFactorySlot}
       />

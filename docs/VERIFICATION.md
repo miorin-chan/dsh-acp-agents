@@ -1,5 +1,48 @@
 # 实现与验证
 
+## 2026-11-30 交互式会话 UI 深度对齐原生（路线 A：P0 + P1）
+
+在不修改 DSH 核心代码的前提下，进一步最大化复用 DSH `0.2.2-rc.5` 原生原语、Component Factory、
+`'chat'`/`'conversation'` 词条与 `dsh.conversation.contentWidth` 偏好，补齐两层过程折叠、
+原生工具行、轮次尾部操作与用量详情、拖拽安全顶栏、运行态计时及运行期追问队列：
+
+- `package.json`、`pnpm-lock.yaml`、`src/client/locale.ts`、`src/client/index.tsx` 与 8 份 `locale/*.json`：
+  接入 `@deepseek-ai/dsh-client-ui-chat@0.2.2-rc.5` 类型依赖与 `dsh.client.inject`，
+  绑定并透传原生 `'chat'` 词典（`tChat`）；8 语言词典同步补齐 `cost` 键。
+- `src/lib/session-protocol.ts`、`src/lib/session-schema.ts` 与 `src/lib/session-manager.ts`：
+  在 `AcpUserEntry` 增补向后兼容的可选字段 `endedAt` 与 `turnUsage`，
+  在每轮结束（`idle`/`error`/`close`/退出/启动期中断收敛）通过 `finishTurn` 落盘本轮结束时间与用量快照。
+- `src/client/session-tool-view.ts` 与 `src/client/session-transcript.tsx`：
+  新增纯函数轮次分组与步骤摘要（`groupConversationTurns`、`summarizeProcessGroup`、`formatProcessGroupTitle`、
+  `presentToolRow`、`formatRunDuration`、`formatMessageClock`、`formatCompactTokens`、
+  `formatExactTokens`）；主对话流落地两层折叠（已结算 `TurnProcessBar` + `StepProcessGroup`），
+  思维正文优先经 `renderFactorySlot('conversation.chat.reasoning.content', ...)` 渲染；
+  工具行移除绿色「已完成」文本标签，改用 `[图标] [动词标题] · [截断摘要]`、内联 `diffTotals`（`+N -M`）、
+  非零 `ExitCodeBadge` 与运行期 `TextShimmer`。
+- `src/client/session-actions.tsx`、`src/client/session-page.tsx`、`src/client/session-composer.tsx`、
+  `src/client/session-docks.tsx`、`src/client/session-store.ts` 与 `src/client/session-styles.ts`：
+  新增 `MessageIconActions`（复用 `useClipboardCopy`、`Tooltip`；旧轮次悬停显、末轮常显）、
+  `TurnUsagePanel`（复用 `MenuSurface` 与 `useDismissOnOutsidePointer` 展示精确 token、
+  模型与费用）与每秒刷新的 `AcpRunningStatus`；顶栏改为纯文本当前标题保留 macOS `-webkit-app-region: drag` 拖拽区，
+  双击或经更多菜单触发 `InlineEditor` 重命名，`cwd` 迁入提示与菜单头，`startBlank` 从 Hero 卡片迁入右上角菜单；
+  同步原生 `localStorage['dsh.conversation.contentWidth']`（含 `storage`/`focus`/`visibilitychange` 与切换会话刷新）；
+  Hero 对齐 `FishLogo size={34}`；运行期支持继续输入并经 `AcpQueueDock` 管理追问队列（编辑含 `Esc`/失焦竞态保护、
+  删除、立即发送，正常 `running -> idle` 自动发出，主动取消保留队列不自动发出，发送失败回滚并弹 `Toast`）；
+  `AcpPlanDock` 改为默认收起并使用原生 `todo.progress.*` 与 `StateDot`；`AcpApprovalDock` 补齐 `StateDot`、
+  `aria-busy` 与非编辑焦点下的 `Enter` 放行 / `Escape` 拒绝快捷键。
+- `fixtures/ui-primitives-stub.mts`、`test/acp-session.test.mts`、`test/client-tool-view.test.mts`、
+  `test/client-turns.test.mts` 与 `test/client-session.test.mts`：新增并更新测试桩与正反对照回归用例，
+  覆盖 `endedAt`/`turnUsage` 落盘、轮次分组与步骤摘要、两层折叠、`ExitCodeBadge`、
+  `TurnUsagePanel`、`dsh.conversation.contentWidth` 同步、审批快捷键（含修饰键与编辑焦点拦截）、
+  运行期追问队列编辑/取消编辑防误提交/删除/停止保留/失败回滚/正常结束自动发出。
+- 已执行检查：`npm run typecheck`（0 错误）、`npm test`（210/210 通过；
+  `client.js` 252.9 KiB）、`node scripts/build.mjs --check`（全部产物一致）、
+  `node scripts/sync-types.mjs --check`（指向已安装 `/Applications/DeepSeek Harness.app`，
+  确认匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）、
+  `npm pack --dry-run --json`（41 项产物清单正常）与 `docs/scripts/reflow md --check`；
+  本轮未启动 DSH Desktop Electron 界面做实机视觉冒烟。
+
 ## 2026-11-30 增量 SSE 推送、diff 限流、条目 memo 与共享握手协商收敛
 
 消除流式输出期间的 $O(N^2)$ 全量广播与渲染放大，并将单次委派与多轮会话的重复握手/选项协商收敛到共享内核：

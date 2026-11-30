@@ -84,6 +84,7 @@
     "on": "On",
     "off": "Off",
     "working": "Working…",
-    "switchSession": "Switch ACP session"
+    "switchSession": "Switch ACP session",
+    "cost": "Cost"
   }
 }

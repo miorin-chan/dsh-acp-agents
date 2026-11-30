@@ -323,9 +323,42 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     }
   }
 
+  const diffTotals = (diffs: readonly { readonly oldText?: string | null; readonly newText?: string }[]) => {
+    let added = 0
+    let removed = 0
+    for (const d of diffs) {
+      const oldLines = d.oldText ? d.oldText.split('\n').length : 0
+      const newLines = d.newText ? d.newText.split('\n').length : 0
+      if (d.oldText !== d.newText) {
+        added += newLines
+        removed += oldLines
+      }
+    }
+    return { added, removed }
+  }
+
+  const useClipboardCopy = (text: string) => ({
+    copied: false,
+    onCopy: () => { void text },
+  })
+
+  const MenuSurface: ComponentType<AnyProps> = props => createElement(
+    'div',
+    {
+      'data-primitive': 'MenuSurface',
+      className: typeof props.className === 'string' ? props.className : undefined,
+      role: typeof props.role === 'string' ? props.role : undefined,
+      'aria-label': typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,
+    },
+    props.children,
+  )
+
+  const useDismissOnOutsidePointer = () => {}
+
   const named: Record<string, unknown> = {
     Button,
     Menu,
+    MenuSurface,
     Modal,
     Input,
     SegmentedControl,
@@ -348,6 +381,9 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     CommandText,
     FileTypeIcon,
     languageForPath,
+    diffTotals,
+    useClipboardCopy,
+    useDismissOnOutsidePointer,
   }
 
   return new Proxy(named, {

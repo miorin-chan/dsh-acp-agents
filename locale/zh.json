@@ -84,6 +84,7 @@
     "on": "开启",
     "off": "关闭",
     "working": "正在处理…",
-    "switchSession": "切换 ACP 对话"
+    "switchSession": "切换 ACP 对话",
+    "cost": "费用"
   }
 }

@@ -1,3 +1,4 @@
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import de from '../../locale/de.json'
@@ -32,6 +33,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 export type SessionT = TranslateNS<typeof SESSION_NS>
 export type ConversationT = TranslateNS<'conversation'>
+export type ChatT = TranslateNS<'chat'>
 
 export const labels = {
   de: de.activity, en: en.activity, es: es.activity, fr: fr.activity,

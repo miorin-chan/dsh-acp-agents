@@ -30,8 +30,21 @@ const locationSchema = z.object({
   line: z.number().int().optional(),
 })
 
+const usageSchema = z.object({
+  used: z.number().optional(),
+  size: z.number().optional(),
+  cost: z.object({ amount: z.number(), currency: z.string() }).optional(),
+})
+
 const entrySchema = z.discriminatedUnion('kind', [
-  z.object({ id: z.string(), at: z.number(), kind: z.literal('user'), text: z.string() }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('user'),
+    text: z.string(),
+    endedAt: z.number().optional(),
+    turnUsage: usageSchema.optional(),
+  }),
   z.object({
     id: z.string(),
     at: z.number(),
@@ -138,11 +151,7 @@ const conversationSchema = z.object({
   lastError: z.string().optional(),
   entries: z.array(entrySchema),
   configOptions: z.array(configOptionSchema),
-  usage: z.object({
-    used: z.number().optional(),
-    size: z.number().optional(),
-    cost: z.object({ amount: z.number(), currency: z.string() }).optional(),
-  }).optional(),
+  usage: usageSchema.optional(),
 })
 
 /** One persisted ACP conversation. */

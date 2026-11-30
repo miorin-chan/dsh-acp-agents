@@ -48,18 +48,27 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 - **实时 SSE 推送**：`/events` 经 Server-Sent Events 推送 `state`（50ms 流式分片合并）与状态/权限即时事件，
   辅以 `?sinceRevision=N` 条件拉取返回 `204`。
 - **原语复用与原生手势**：主舞台对齐 DSH 原生单栏对话骨架（移除内嵌左侧抽屉，
-  会话切换由左侧栏 `AcpSidebarSection` 与顶栏面包屑快捷菜单承接）；
-  顶栏在空白 Hero 期隐藏底线，活跃会话支持点击标题触发 `InlineEditor` 原地重命名，
-  并保留 `--dsh-frame-leading-clearance` 与 Darwin `-webkit-app-region: drag`；
-  Hero 保留 `'conversation'` 原生标语与预览角标，
+  会话切换由左侧栏 `AcpSidebarSection` 与顶栏 profile 面包屑菜单承接），
+  并同步读取原生 `localStorage['dsh.conversation.contentWidth']` 偏好以匹配内容列宽；
+  顶栏在空白 Hero 期隐藏底线（保留右上角切换与空白启动入口），
+  活跃会话以纯文本标题保留 `--dsh-frame-leading-clearance` 与 Darwin `-webkit-app-region: drag` 拖拽区，
+  双击标题或经「更多」菜单触发 `InlineEditor` 原地重命名，`cwd` 收敛到提示与更多菜单头；
+  Hero 保留 `FishLogo` 与 `'conversation'` 原生标语/预览角标，
   工作区选择器复用 `workspace.picker` Factory 与 `useWorkspaces`（仅读取选中工作区的 `path` 作为 ACP `cwd`，
   不接入 DSH 工作区/会话生命周期），旁置 profile 选择器，发送首条消息自动立题并创建对话；
-  对话流复用 `'conversation'`/`'common'` 共享词条与 `UserMessageBubble`、`MarkdownText`、
-  `DisclosureRow`（含 `ReasoningRow` 流式摘要预览）、`ReadBlock`、`DiffBlock`、`TerminalBlock`、
-  `CommandText`、`CodeBlock`、`FileTypeIcon`、`JsonTree`、`PathLabel`、`StateDot`、
-  `TextShimmer` 尾行运行态与 `Button` 等 DSH 原语；待审批权限与最近计划分别停靠在输入区上方（`AcpApprovalDock`、
-  `AcpPlanDock`），已结算权限以折叠回执保留在对话流中；瞬时错误通过原生 `Toast` 气泡提示；按会话保留输入草稿，
-  仅在发送被 Host 受理后清空。
+  对话流复用 `'conversation'`/`'chat'`/`'common'` 原生词条、
+  `conversation.chat.reasoning.content` Factory 与 `UserMessageBubble`、`MarkdownText`、
+  `DisclosureRow`（含 `ReasoningRow` 流式摘要预览）、`ReadBlock`、`DiffBlock`、`diffTotals`、
+  `TerminalBlock`、`CommandText`、`CodeBlock`、`FileTypeIcon`、`JsonTree`、`PathLabel`、
+  `StateDot`、`Tag`、`TextShimmer`、`Tooltip`、`MenuSurface` 与 `Button` 等 DSH 原语：
+  每轮已结算过程默认折叠在 `TurnProcessBar`（耗时或中断状态）与 `StepProcessGroup` 两层之下，
+  工具行以图标、动词标题、截断摘要、内联 `+N -M` 与非零 `ExitCodeBadge` 呈现，
+  每轮尾部提供悬停/末轮常显的 `MessageIconActions`（复制与时间戳）和点开展示精确 token、
+  模型与费用的 `TurnUsagePanel`，运行中以每秒刷新的 `AcpRunningStatus` 显示耗时；待审批权限、最近计划（默认收起，
+  对齐原生 `TodoPanel`）与运行期追问队列分别停靠在输入区上方（`AcpApprovalDock`、`AcpPlanDock`、`AcpQueueDock`），
+  审批卡支持 `Enter` 放行与 `Escape` 拒绝快捷键，运行中允许继续输入并入队追问（支持编辑、
+  移除、立即发送，正常结束自动发出，主动停止保留队列不自动发出），已结算权限以折叠回执保留在对话流中；
+  瞬时错误通过原生 `Toast` 气泡提示；按会话保留输入草稿，仅在发送被 Host 受理后清空。
 - **上下文恢复（`session/load`）**：重启已关闭或崩溃的会话时，
   若 agent 广告 `agentCapabilities.loadSession: true` 且未指定新开（`fresh`），
   发送 `session/load` 恢复既有上下文并抑制加载阶段回放的历史通知，避免界面出现重复条目；
@@ -124,7 +133,9 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 斜杠命令收到空输入、附件、超深度调用或启动失败 | 返回对应语言的错误提示并保留失败原因，不吞错；切换界面语言后命令描述与回执同步更新且不泄漏旧注册 |
 | `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
 | 重启历史 ACP 会话（支持或不支持 `session/load`） | 广告 `loadSession` 时调用 `session/load` 并抑制回放历史重复条目；遇 `AcpRpcError` 回退 `session/new`；传 `fresh: true` 直接新开会话 |
-| 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 在输入区上方停靠原生警告色审批卡（含命令/diff/队列计数与选项按钮）并仅接受首次答复，完成后在对话流记一条可展开回执；`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`；取消或关闭时挂起请求结算为 `cancelled` |
+| 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 在输入区上方停靠原生警告色审批卡（含 `StateDot`、命令/diff/队列计数与选项按钮），支持非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝快捷键且仅接受首次答复，完成后在对话流记一条可展开回执；`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`；取消或关闭时挂起请求结算为 `cancelled` |
+| 多轮复杂过程、用量与列宽偏好 | 已完成且含最终回复的轮次默认在 `TurnProcessBar` 后折叠过程，展开可见 `StepProcessGroup` 与带内联 diff 统计/非零 `ExitCodeBadge` 的工具行；轮末显示复制、时间与可点开详情的 `TurnUsagePanel`；同步遵循原生 `dsh.conversation.contentWidth` 列宽设置 |
+| 运行中继续输入追问与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast` |
 | 交互式输入草稿遇到发送失败 | 保留当前对话输入框文本并弹出原生 `Toast` 错误提示（不因后台列表刷新而提前消失）；切走再切回同一对话仍保留原草稿 |
 | 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
 

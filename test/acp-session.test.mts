@@ -209,6 +209,12 @@ test('manages multi-turn conversation, initialPrompt, rename, persistence restor
   assert.equal(assistants.length, 2)
   assert.equal(assistants[0]?.text, 'Reply to: Hello turn 1')
   assert.equal(assistants[1]?.text, 'Reply to: Second turn question')
+  const users = view.entries.filter(e => e.kind === 'user')
+  assert.equal(users.length, 2)
+  for (const userEntry of users) {
+    assert.ok(userEntry.endedAt !== undefined && userEntry.endedAt >= userEntry.at)
+    assert.deepEqual(userEntry.turnUsage, { used: 1200, size: 8000, cost: { amount: 0.0125, currency: 'USD' } })
+  }
 
   await manager.act({ action: 'close', id })
   assert.equal(manager.conversation(id)?.live, false)

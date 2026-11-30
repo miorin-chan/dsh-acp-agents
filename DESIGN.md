@@ -50,7 +50,9 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 - **原语复用与原生手势**：
   左侧栏入口（`sidebar.panellist`）采用独立的 `IconAgentPresetOutlineRegular` 图标（避免与原生新建对话图标冲突），
   主舞台对齐 DSH 原生单栏对话骨架（移除内嵌左侧抽屉，
-  会话切换由左侧栏 `AcpSidebarSection` 与带图标和下拉箭头的顶栏 profile 面包屑菜单承接），
+  会话切换由左侧栏 `AcpSidebarSection` 与带图标和下拉箭头的顶栏 profile 面包屑菜单承接；
+  左侧栏会话卡片支持右键与 `Shift+F10`/`ContextMenu` 弹出原生上下文菜单，与宿主全局 `contextMenus` 互斥协调，
+  提供工作目录/运行态概览、弹窗重命名、以此配置新建对话、唤醒/断开进程与删除确认操作），
   并同步读取原生 `localStorage['dsh.conversation.contentWidth']` 偏好以匹配内容列宽；
   顶栏在空白 Hero 期隐藏底线且不展示新建会话操作（仅在已有历史会话时保留右上角切换列表），
   所有「新建对话」入口仅切回 Hero 准备页而不启动底层进程，
@@ -96,9 +98,13 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
     `canLoadSession` 与 `acpSessionId`；输入区底栏与「更多」菜单以轻量文字如实反映当前是「进程运行中」、
     「进程运行中 · 仅当前进程内保活」、「进程已休眠 · 发送时自动恢复」还是「进程已停止 · 不支持恢复上下文」；
     侧栏与顶栏 `StateDot` 只反映对话活动、待审批与错误状态，不用绿点表示空闲进程常驻内存。
-  - **严格 `session/load`（不静默回退 `session/new`）**：
+  - **严格 `session/load`（不静默回退 `session/new`）与会话配置恢复**：
     恢复已有会话时若 agent 广告 `agentCapabilities.loadSession: true`，
-    调用 `session/load` 恢复上下文并抑制加载期回放的历史通知；
+    调用 `session/load` 恢复上下文并抑制加载期回放的历史通知，随后按「模型 → 推理档位 → 其它选项 → 权限/模式」
+    顺序经 `session/set_config_option` 恢复该会话持久保存的 `configOptions`（确保权限模式与模型/档位在休眠、断开、
+    进程退出或 DSH 重启后不无故回落为 agent 默认值；若 `session/load` 省略 `configOptions` 则保留已保存选项并尝试恢复；
+    已移除的旧选项值记诊断跳过，仍广告且已下发的权限/配置若被 agent 静默回退则严格报错）；
+    同时在收到运行期 `config_option_update` / `current_mode_update` 时即时持久化；
     若 agent 不支持 `loadSession` 或拒绝 `session/load`（`AcpRpcError`），
     直接向用户报错并保留输入框草稿，绝不静默回退 `session/new` 伪装成续聊，
     同时在界面提供「以此配置新建对话」（预填相同 profile 与工作区跳转到 Hero）出口。
@@ -176,7 +182,8 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 命令注册冲突（如已有同名 `/acp-<profile>`） | 仅跳过冲突命令并记录警告，其余 profile 的命令以及工具和所有 provider 正常可用；无命令服务时 `ask_acp` 仍正常挂载 |
 | 斜杠命令收到空输入、附件、超深度调用或启动失败 | 返回对应语言的错误提示并保留失败原因，不吞错；切换界面语言后命令描述与回执同步更新且不泄漏旧注册 |
 | `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
-| 历史 ACP 会话休眠、按需唤醒与严格 `session/load` | 支持 `session/load` 的会话空闲超时后静默休眠（不刷新 `updatedAt`、不写 notice），界面保持可输入并标注休眠态，发送消息或改配置时自动 `session/load` 唤醒并抑制回放重复；若 `session/load` 被拒或 agent 不支持 `loadSession`，严格报错不静默回退 `session/new`，保留草稿并提供「以此配置新建对话」；不支持 `loadSession` 的会话不被自动休眠，离线后诚实展示只读说明 |
+| 历史 ACP 会话休眠、按需唤醒与严格 `session/load` | 支持 `session/load` 的会话空闲超时后静默休眠（不刷新 `updatedAt`、不写 notice），界面保持可输入并标注休眠态，发送消息、手动唤醒或改其它配置时自动 `session/load` 唤醒、抑制回放重复并按序恢复该会话保存的模型、推理档位与权限模式（`session/load` 返回默认值、回放旧模式或省略 `configOptions` 均不回落默认；已下架旧选项跳过并记诊断；被 agent 静默回退则报错且不留孤立用户消息）；若 `session/load` 被拒或 agent 不支持 `loadSession`，严格报错不静默回退 `session/new`，保留草稿并提供「以此配置新建对话」；不支持 `loadSession` 的会话不被自动休眠，离线后诚实展示只读说明 |
+| 左侧栏 ACP 会话卡片右键上下文菜单 | 在左侧栏会话卡片右键或按 `Shift+F10`/`ContextMenu` 弹出原生上下文菜单并高亮当前行（关闭宿主已开的其它上下文菜单，同位置重复右键切换关闭，点外部右键或折叠分区自动关闭），展示工作目录与运行态并可直接对目标会话执行重命名（弹窗校验非空）、以此配置新建对话、唤醒/断开进程与确认删除（不强切主面板，无双分隔线） |
 | 创建首轮对话、两段式停止与跨会话隔离 | 所有「新建对话」操作仅切回 Hero 而不启动 ACP 进程，Hero 内不展示新建或空会话入口（右上角切换列表仅在有历史会话时展示已有会话），缺失或空白 `initialPrompt` 的 `create` 请求被拒绝且不留记录；Hero 发送首条消息后立即返回并切入对话页（含首条消息、标题与可取消启动）；运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程；A 会话发送/启动不锁死 B 会话；Hero 所选工作区与 Agent 切走再返回不重置；追问队列在切换会话或面板后仍随 `state` 结束事件自动发出；侧栏空闲会话圆点保持 `idle` |
 | 在 Hero 显式预加载 ACP 客户端并配置模型与权限 | 点击 ACP 配置旁边的「加载 ACP 客户端」按钮后拉起暂存进程（不产生空白对话记录），按钮切换为刷新图标（「关闭当前客户端」），Hero 输入栏出现该 agent 广告的权限/模式、合并模型+推理档位及附加配置选择器并可通过 `stage_config` 实时切换；点击刷新图标、切换 profile 或切换工作区自动关闭暂存客户端并隐藏选择器；在已加载态发送首条消息通过 `stagedId` 直接复用该进程且保留所选配置，不再重复启动子进程；过期的 `stagedId` 被严格拒绝不静默回退默认配置 |
 | 在 ACP 工作区选择器明确选中一项，再刷新并打开新建会话 | 从当前原生工作区列表按记住的 ID 恢复选中项和路径。列表尚未确定时不启动，选中项已移除时回到 ACP 默认目录。「以此配置新建对话」只在当前页面预填，不覆盖记忆，也不改变原生会话的选择。 |

@@ -1,5 +1,45 @@
 # 实现与验证
 
+## 2026-11-30 左侧栏会话卡片右键上下文菜单与休眠唤醒会话权限保持
+
+补齐左侧栏 ACP 会话卡片的右键上下文菜单，并修复交互式 ACP 会话在休眠、断开、
+异常退出或重启经 `session/load` 唤醒后权限模式与配置选项回落为 agent 默认值的问题：
+
+- `src/lib/acp-session.ts` 与 `src/lib/session-manager.ts`：
+  - `AcpSessionLaunch` 新增 `restoreConfigOptions`，
+    `AcpSessionManager.startRuntime` 在 `session/load` 恢复路径传入会话已保存的 `record.configOptions`。
+  - `session/load` 完成后按「`model` → `effort` → 其它配置项 → `mode`（权限模式最后应用，
+    避免被模型切换覆盖）」顺序比对当前值，仅对偏移项调用 `session/set_config_option` 并在末尾核验终态：
+    若 agent 已保持原值则零冗余 RPC；若旧选项在 agent 升级后下架则记诊断跳过；
+    若 `session/load` 省略 `configOptions` 则保留已保存选项快照并尝试恢复；
+    若 agent 静默回退已下发选项则严格报错且不写孤立用户条目；
+    无历史选项的旧记录在 `session/load` 后回退应用 profile 有效默认值。
+  - 在 `config_option_update`、`current_mode_update` 与晋升竞态下的 `setStagedConfig` 后及时调用 `persist()`，
+    避免运行期模式变更在重启前丢盘；
+    `startRuntime` 在 `session/load` 返回空选项时不再用 `[]` 清空 `record.configOptions`。
+- `src/client/session-page.tsx`、`src/client/session-sidebar.tsx`、
+  `src/client/index.tsx` 与 `src/client/session-styles.ts`：
+  - 抽出共享 `runtimeSummaryText` 与 `buildConversationActionItems`（同步修复不可恢复会话出现双分隔线的问题），
+    供主面板顶栏「更多」菜单与左侧栏上下文菜单共用。
+  - `AcpSidebarSection` 为每条 `.acp-sidebar-row` 接入右键（`onContextMenu`）与键盘（`ContextMenu` /
+    `Shift+F10`）上下文菜单，复用原生 `<Menu contextual portal autoFocus anchorPoint returnFocus>`，
+    支持同点（4px 内）重复右键切换关闭、`data-menu-open="true"` 选中高亮、捕获期外部 `contextmenu` 关闭、
+    折叠/删除自动关闭，以及经可选 `contextMenus` 服务关闭宿主已开的其它上下文菜单；
+    菜单项支持直接重命名（原生 `<Modal>` + `<Input>`，禁空并支持 `Enter`/`Escape`）、以此配置新建对话、
+    唤醒/断开进程（不强切面板）与确认删除。
+- `fixtures/ui-primitives-stub.mts`、`test/acp-session.test.mts` 与 `test/client-session.test.mts`：
+  - 新增 Host 回归测试覆盖休眠后 `prompt`/`setConfig`（切其它选项）/`restart(false)` 恢复权限模式+模型+档位并抑制
+    回放旧模式、`current_mode_update` 重启持久化与 `session/load` 省略 `configOptions`、已匹配零冗余 RPC、
+    旧模型下架跳过且保留模式，以及 agent 静默回退模式的严格拒绝。
+  - 新增 Client 回归测试覆盖左侧栏卡片右键与 `Shift+F10` 弹菜单、坐标与 `contextMenus.close()` 协调、
+    4px 重复右键切换、休眠/在线/不可恢复三态菜单项与无双分隔线、重命名弹窗（含空值拒绝与回车提交）、
+    以此配置新建、唤醒、断开、删除确认与取消、外部右键及折叠关闭。
+- 已执行检查：`npm test`（243/243 通过）、`npm run typecheck`（0 错误）、
+  `node scripts/build.mjs --check`（全部 17 项产物一致）、
+  Electron Node 模式 `scripts/sync-types.mjs --check`（匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）
+  与 `docs/scripts/reflow md --check` 通过；未在桌面实机图形窗口做人工点击冒烟。
+
 ## 2026-11-30 去除 ACP Agents 默认任务与单轮执行时长限制
 
 按产品决定去除单次委派（`ask_acp`、

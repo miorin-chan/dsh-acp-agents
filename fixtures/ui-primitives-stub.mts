@@ -67,9 +67,18 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
   const Menu: ComponentType<AnyProps> = props => {
     const onSelect = typeof props.onSelect === 'function' ? props.onSelect as (id: string) => void : undefined
     const items = renderItems(props.items, onSelect)
+    const point = props.anchorPoint !== null && typeof props.anchorPoint === 'object'
+      ? props.anchorPoint as { readonly x?: number; readonly y?: number }
+      : undefined
     return createElement(
       'div',
-      { 'data-primitive': 'Menu', 'data-open': Boolean(props.open) },
+      {
+        'data-primitive': 'Menu',
+        'data-open': Boolean(props.open),
+        'data-contextual': props.contextual === true ? 'true' : undefined,
+        'data-anchor-x': point?.x !== undefined ? String(point.x) : undefined,
+        'data-anchor-y': point?.y !== undefined ? String(point.y) : undefined,
+      },
       props.anchor as ReactNode,
       props.open ? items : null,
       props.open ? props.children : null,
@@ -94,6 +103,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     disabled: Boolean(props.disabled),
     'aria-label': typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,
     onChange: typeof props.onChange === 'function' ? props.onChange : undefined,
+    onKeyDown: typeof props.onKeyDown === 'function' ? props.onKeyDown : undefined,
   })
 
   const SegmentedControl: ComponentType<AnyProps> = props => {

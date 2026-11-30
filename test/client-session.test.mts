@@ -198,6 +198,7 @@ function harness(t: TestContext, options: {
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
   readonly speechRemote?: unknown
   readonly onOpenBundle?: (packageName: string) => void
+  readonly onCloseContextMenus?: () => void
 } = {}) {
   MockEventSource.instances = []
   const styles: { dataset: Record<string, string>; textContent: string; remove(): void; removed: boolean }[] = []
@@ -375,6 +376,13 @@ function harness(t: TestContext, options: {
               if (options.onOpenBundle !== undefined) {
                 const nav = { openBundle: options.onOpenBundle }
                 childCb(makeGuardedChildScope({ pluginNavigation: nav }))
+              }
+              return
+            }
+            if (childDeps.length === 1 && childDeps[0] === 'contextMenus') {
+              if (options.onCloseContextMenus !== undefined) {
+                const menus = { close: options.onCloseContextMenus }
+                childCb(makeGuardedChildScope({ contextMenus: menus }))
               }
               return
             }
@@ -3566,4 +3574,325 @@ test('attaches to real Cordis configForms Service via scope.get without uninject
   })
   assert.equal(listeners.size, 0)
   assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
+})
+
+test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and executes rename, newSame, wake, disconnect, and delete', async t => {
+  let nativeClosed = 0
+  const state: AcpStateView = {
+    revision: 1,
+    defaultCwd: '/repo',
+    profiles: [
+      { id: 'codex', label: 'Codex' },
+      { id: 'claude', label: 'Claude Code' },
+    ],
+    conversations: [
+      {
+        id: 'c-live',
+        title: 'Live session',
+        profileId: 'codex',
+        profileLabel: 'Codex',
+        cwd: '/repo/a',
+        status: 'idle',
+        live: true,
+        hasSession: true,
+        canLoadSession: true,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: 200,
+        revision: 1,
+      },
+      {
+        id: 'c-sleep',
+        title: 'Sleeping session',
+        profileId: 'claude',
+        profileLabel: 'Claude Code',
+        cwd: '/repo/b',
+        status: 'idle',
+        live: false,
+        hasSession: true,
+        canLoadSession: true,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: 150,
+        revision: 1,
+      },
+      {
+        id: 'c-ended',
+        title: 'Ended session',
+        profileId: 'codex',
+        profileLabel: 'Codex',
+        cwd: '/repo/c',
+        status: 'idle',
+        live: false,
+        hasSession: true,
+        canLoadSession: false,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: 100,
+        revision: 1,
+      },
+    ],
+  }
+  const h = harness(t, {
+    initialState: state,
+    onCloseContextMenus: () => { nativeClosed += 1 },
+  })
+  const sidebar = h.mount('sidebar.footer.action', { wide: true })
+  await sidebar.render()
+  await act(async () => { await Promise.resolve() })
+
+  const rows = () => sidebar.tree.root.findAllByProps({ className: 'acp-sidebar-row' })
+  assert.equal(rows().length, 3)
+
+  // 1. Right-clicking the sleeping row prevents default, closes native contextMenus, and opens contextual Menu at pointer.
+  let prevented = false
+  let stopped = false
+  let focused = false
+  const fakeRowEl = {
+    focus() { focused = true },
+    getBoundingClientRect() { return { left: 16, bottom: 240 } },
+  }
+  await act(async () => {
+    rows()[1]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 120,
+      clientY: 260,
+      currentTarget: fakeRowEl,
+      preventDefault() { prevented = true },
+      stopPropagation() { stopped = true },
+    })
+  })
+  assert.equal(prevented, true)
+  assert.equal(stopped, true)
+  assert.equal(focused, true)
+  assert.equal(nativeClosed, 1)
+  assert.equal(rows()[1]!.props['data-menu-open'], 'true')
+  assert.equal(rows()[0]!.props['data-menu-open'], undefined)
+
+  const ctxMenu = sidebar.tree.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+  assert.equal(ctxMenu.props['data-open'], true)
+  assert.equal(ctxMenu.props['data-anchor-x'], '120')
+  assert.equal(ctxMenu.props['data-anchor-y'], '260')
+
+  // Sleeping row offers wake, rename, newSame, delete (and NOT disconnect).
+  assert.ok(ctxMenu.findByProps({ 'data-menu-label': '/repo/b' }))
+  assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'rename' }))
+  assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'newSame' }))
+  assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'wake' }))
+  assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'delete' }))
+  assert.equal(ctxMenu.findAllByProps({ 'data-menu-item': 'disconnect' }).length, 0)
+
+  // 2. Repeated right-click within 4px on the same row toggles the menu closed (native DSH behavior).
+  await act(async () => {
+    rows()[1]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 122,
+      clientY: 261,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
+  assert.equal(rows()[1]!.props['data-menu-open'], undefined)
+
+  // 3. Keyboard Shift+F10 on the live row opens contextual Menu at row bottom-left with disconnect (no wake).
+  await act(async () => {
+    rows()[0]!.props.onKeyDown({
+      key: 'F10',
+      shiftKey: true,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      nativeEvent: { isComposing: false },
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  const liveMenu = sidebar.tree.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+  assert.equal(liveMenu.props['data-anchor-x'], '16')
+  assert.equal(liveMenu.props['data-anchor-y'], '240')
+  assert.ok(liveMenu.findByProps({ 'data-menu-item': 'disconnect' }))
+  assert.equal(liveMenu.findAllByProps({ 'data-menu-item': 'wake' }).length, 0)
+
+  // Selecting disconnect triggers host disconnect action for c-live without switching main panel.
+  await act(async () => {
+    liveMenu.findByProps({ 'data-menu-item': 'disconnect' }).props.onClick()
+  })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'disconnect', id: 'c-live' })
+  assert.equal(h.selectedPanels.length, 0)
+
+  // 4. Non-resumable ended row shows neither wake nor disconnect and has only one separator (no double separator).
+  await act(async () => {
+    rows()[2]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 80,
+      clientY: 300,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  const endedMenu = sidebar.tree.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+  assert.equal(endedMenu.findAllByProps({ 'data-menu-item': 'wake' }).length, 0)
+  assert.equal(endedMenu.findAllByProps({ 'data-menu-item': 'disconnect' }).length, 0)
+  assert.equal(endedMenu.findAllByType('hr').length, 1)
+
+  // Outside contextmenu event on document dismisses the open menu.
+  await act(async () => {
+    h.doc.dispatchEvent(new Event('contextmenu'))
+  })
+  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
+
+  // 5. Wake action on sleeping row dispatches restart(fresh: false) without switching panel.
+  await act(async () => {
+    rows()[1]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 120,
+      clientY: 260,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  await act(async () => {
+    sidebar.tree.root.findByProps({ 'data-menu-item': 'wake' }).props.onClick()
+  })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'restart', id: 'c-sleep' })
+  assert.equal(h.selectedPanels.length, 0)
+
+  // 6. Rename opens Modal, rejects blank title, cancels on Escape, and commits valid title via Enter.
+  await act(async () => {
+    rows()[1]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 120,
+      clientY: 260,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  await act(async () => {
+    sidebar.tree.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
+  })
+  const renameModal = () => sidebar.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': 'Rename' })
+  assert.equal(renameModal().findByProps({ 'data-primitive': 'Input' }).props.value, 'Sleeping session')
+
+  // Blank input disables Save and Enter does not send rename.
+  const actionCountBeforeBlank = h.actionCalls.length
+  await act(async () => {
+    renameModal().findByProps({ 'data-primitive': 'Input' }).props.onChange({ target: { value: '   ' } })
+  })
+  const saveBtn = renameModal().findAllByProps({ 'data-primitive': 'Button' }).at(-1)!
+  assert.equal(saveBtn.props.disabled, true)
+  await act(async () => {
+    renameModal().findByProps({ 'data-primitive': 'Input' }).props.onKeyDown({
+      key: 'Enter',
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+  })
+  assert.equal(h.actionCalls.length, actionCountBeforeBlank)
+
+  // Valid new title + Enter dispatches rename for c-sleep.
+  await act(async () => {
+    rows()[1]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 120,
+      clientY: 260,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  await act(async () => {
+    sidebar.tree.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
+  })
+  await act(async () => {
+    renameModal().findByProps({ 'data-primitive': 'Input' }).props.onChange({ target: { value: 'Renamed from sidebar' } })
+  })
+  await act(async () => {
+    renameModal().findByProps({ 'data-primitive': 'Input' }).props.onKeyDown({
+      key: 'Enter',
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+  })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'rename', id: 'c-sleep', title: 'Renamed from sidebar' })
+
+  // 7. New session with same config opens ACP panel on Hero with that row's profile and cwd.
+  await act(async () => {
+    rows()[1]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 120,
+      clientY: 260,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  await act(async () => {
+    sidebar.tree.root.findByProps({ 'data-menu-item': 'newSame' }).props.onClick()
+  })
+  assert.equal(h.selectedPanels.at(-1), 'acp-sessions')
+
+  // 8. Delete opens confirmation Modal; Cancel leaves conversation intact, Confirm deletes target id.
+  await act(async () => {
+    rows()[2]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 80,
+      clientY: 300,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  await act(async () => {
+    sidebar.tree.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
+  })
+  const deleteModal = () => sidebar.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': 'Delete session' })
+  const countBeforeCancel = h.actionCalls.length
+  await act(async () => {
+    deleteModal().findAllByProps({ 'data-primitive': 'Button' })[0]!.props.onClick()
+  })
+  assert.equal(h.actionCalls.length, countBeforeCancel)
+  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
+
+  await act(async () => {
+    rows()[2]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 80,
+      clientY: 300,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  await act(async () => {
+    sidebar.tree.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
+  })
+  await act(async () => {
+    deleteModal().findAllByProps({ 'data-primitive': 'Button' })[1]!.props.onClick()
+  })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'delete', id: 'c-ended' })
+
+  // 9. Collapsing the sidebar section closes any open context menu.
+  await act(async () => {
+    rows()[0]!.props.onContextMenu({
+      defaultPrevented: false,
+      clientX: 50,
+      clientY: 120,
+      currentTarget: fakeRowEl,
+      preventDefault() {},
+      stopPropagation() {},
+    })
+  })
+  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 1)
+  await act(async () => {
+    sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props.onClick()
+  })
+  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
 })

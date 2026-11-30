@@ -85,6 +85,11 @@ function readChatSettingsForm(scope: OptionalServiceScope): ChatSettingsFormLike
   return isChatSettingsForm(candidate) ? candidate : undefined
 }
 
+function readContextMenusClose(scope: OptionalServiceScope): (() => void) | undefined {
+  const menus = scope.get?.('contextMenus') as { close?: () => void } | undefined
+  return typeof menus?.close === 'function' ? () => { menus.close!() } : undefined
+}
+
 export const inject = ['locale', 'slots']
 
 export function apply(ctx: Context): void {
@@ -153,6 +158,17 @@ export function apply(ctx: Context): void {
       typed.effect(() => () => voiceRuntime.clearOpenSettings(open), 'acp-agents: speech settings navigation')
     })
 
+    let closeNativeContextMenu: (() => void) | undefined
+    injectOptional(['contextMenus'], menuScope => {
+      const typed = menuScope as unknown as OptionalServiceScope
+      const dismiss = readContextMenusClose(typed)
+      if (dismiss === undefined) return
+      closeNativeContextMenu = dismiss
+      typed.effect(() => () => {
+        if (closeNativeContextMenu === dismiss) closeNativeContextMenu = undefined
+      }, 'acp-agents: context menu coordination')
+    })
+
     const openMainPanel = (): void => {
       try {
         scope.layout.selectPanel(ACP_MAIN_KEY)
@@ -193,7 +209,16 @@ export function apply(ctx: Context): void {
       locale: SESSION_NS,
     }, (props: PropsRuntime<'sidebar.footer.action'> & PropsLocale<typeof SESSION_NS>) => (
       props.wide
-        ? <AcpSidebarSection store={store} t={props.t} usePanelInfo={props.usePanelInfo} onOpenPanel={openMainPanel} />
+        ? (
+            <AcpSidebarSection
+              store={store}
+              t={props.t}
+              tConv={tConv}
+              usePanelInfo={props.usePanelInfo}
+              onOpenPanel={openMainPanel}
+              onDismissOtherMenus={() => { closeNativeContextMenu?.() }}
+            />
+          )
         : null
     ))), 'acp-agents: sidebar session list')
   })

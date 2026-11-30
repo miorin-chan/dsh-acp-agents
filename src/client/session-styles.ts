@@ -2259,6 +2259,10 @@ export const SESSION_STYLES = `
   gap: 8px;
 }
 
+.acp-rename-form {
+  display: grid;
+}
+
 .acp-danger {
   color: var(--dsw-alias-state-error-primary);
 }
@@ -2462,7 +2466,8 @@ div:has(> [data-slot="sidebar.footer.action"] > [data-slot-item] > .acp-sidebar-
   cursor: pointer;
 }
 
-.acp-sidebar-row[data-active='true'] {
+.acp-sidebar-row[data-active='true'],
+.acp-sidebar-row[data-menu-open='true'] {
   background-color: var(--dsw-alias-interactive-bg-hover);
 }
 

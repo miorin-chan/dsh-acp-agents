@@ -114,11 +114,68 @@ export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning
   return 'idle'
 }
 
-function runtimeSummaryText(conv: AcpConversationView, t: SessionT): string {
+export function runtimeSummaryText(conv: AcpConversationSummary, t: SessionT): string {
   if (conv.status === 'starting') return conv.hasSession ? t('resuming') : t('creating')
   if (conv.live) return conv.canLoadSession === false ? t('runtimeLiveMemoryOnly') : t('runtimeLive')
   if (conv.hasSession) return conv.canLoadSession === false ? t('runtimeEnded') : t('runtimeSleeping')
   return t('runtimeUnstarted')
+}
+
+export interface ConversationActionMenuOptions {
+  readonly conversation: AcpConversationSummary
+  readonly profileMissing: boolean
+  readonly busy: boolean
+  readonly sending: boolean
+  readonly t: SessionT
+}
+
+/** Shared action menu entries for both the conversation header "More" menu and sidebar context menu. */
+export function buildConversationActionItems({
+  conversation,
+  profileMissing,
+  busy,
+  sending,
+  t,
+}: ConversationActionMenuOptions): MenuEntry[] {
+  const starting = conversation.status === 'starting'
+  const canWake = !conversation.live
+    && !starting
+    && !profileMissing
+    && conversation.hasSession
+    && conversation.canLoadSession !== false
+  const canDisconnect = conversation.live || starting
+  const hasProcessActions = canWake || canDisconnect
+
+  return [
+    { type: 'label', id: 'meta-cwd', text: conversation.cwd },
+    { type: 'label', id: 'meta-runtime', text: runtimeSummaryText(conversation, t) },
+    { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
+    ...!profileMissing ? [{
+      id: 'newSame',
+      label: t('newSameConfig'),
+      icon: <IconNewChatOutlineRegular size={14} />,
+    }] : [],
+    ...hasProcessActions ? [{ type: 'separator' as const, id: 'sep-1' }] : [],
+    ...canWake ? [{
+      id: 'wake',
+      label: t('wakeProcess'),
+      icon: <IconRefreshOutlineRegular size={14} />,
+      disabled: busy || sending,
+    }] : [],
+    ...canDisconnect ? [{
+      id: 'disconnect',
+      label: t('disconnectProcess'),
+      icon: <IconCloseOutlineRegular size={14} />,
+      disabled: busy,
+    }] : [],
+    { type: 'separator', id: 'sep-2' },
+    {
+      id: 'delete',
+      label: t('deleteConversation'),
+      icon: <IconTrashOutlineRegular size={14} />,
+      danger: true,
+    },
+  ]
 }
 
 function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined, t: SessionT): string {
@@ -265,36 +322,13 @@ export function AcpMainPage({
 
   const actionItems: MenuEntry[] = active === undefined
     ? []
-    : [
-        { type: 'label', id: 'meta-cwd', text: active.cwd },
-        { type: 'label', id: 'meta-runtime', text: runtimeSummaryText(active, t) },
-        { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
-        ...!profileMissing ? [{
-          id: 'newSame',
-          label: t('newSameConfig'),
-          icon: <IconNewChatOutlineRegular size={14} />,
-        }] : [],
-        { type: 'separator', id: 'sep-1' },
-        ...!active.live && !starting && !profileMissing && active.hasSession && active.canLoadSession !== false ? [{
-          id: 'wake',
-          label: t('wakeProcess'),
-          icon: <IconRefreshOutlineRegular size={14} />,
-          disabled: convBusy || sending,
-        }] : [],
-        ...active.live || starting ? [{
-          id: 'disconnect',
-          label: t('disconnectProcess'),
-          icon: <IconCloseOutlineRegular size={14} />,
-          disabled: convBusy,
-        }] : [],
-        { type: 'separator', id: 'sep-2' },
-        {
-          id: 'delete',
-          label: t('deleteConversation'),
-          icon: <IconTrashOutlineRegular size={14} />,
-          danger: true,
-        },
-      ]
+    : buildConversationActionItems({
+        conversation: active,
+        profileMissing,
+        busy: convBusy,
+        sending,
+        t,
+      })
 
   const beginRename = (): void => {
     if (active === undefined) return

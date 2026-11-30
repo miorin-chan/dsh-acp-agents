@@ -37,7 +37,7 @@ function fakeHostContext(options: FakeContextOptions = {}) {
   const activationRequests: Record<string, unknown>[] = []
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
   const cleanups: (() => void)[] = []
-  let activityRoute: ConnectionFetchRoute | undefined
+  const routes = new Map<string, ConnectionFetchRoute>()
   let localePreference = options.localePreference
   let pendingResult: { resolve: (value: unknown) => void } | undefined
 
@@ -74,9 +74,9 @@ function fakeHostContext(options: FakeContextOptions = {}) {
   const connectionService = {
     fetch: {
       register(route: ConnectionFetchRoute) {
-        activityRoute = route
+        routes.set(route.path, route)
         return () => {
-          if (activityRoute === route) activityRoute = undefined
+          if (routes.get(route.path) === route) routes.delete(route.path)
         }
       },
     },
@@ -194,6 +194,7 @@ function fakeHostContext(options: FakeContextOptions = {}) {
       pendingResult?.resolve(result)
     },
     async activityRows(sessionId = 'sess-parent') {
+      const activityRoute = routes.get('/api/acp-agents/activity')
       assert.ok(activityRoute !== undefined, 'activity route should be registered')
       const response = await activityRoute.fetch(new Request(`http://localhost${activityRoute.path}?sessionId=${sessionId}`))
       assert.equal(response.status, 200)

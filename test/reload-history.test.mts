@@ -16,7 +16,18 @@ import type { ActivityRow } from '../src/lib/activity.ts'
 // DomainFacility validates reopened rows and reserves a name until close() finishes.
 function storage(ctx: Context, beforeWrite?: () => Promise<void>) {
   const records = new Map<string, ActivityRow[]>()
-  const kv = { async open() {
+  const otherDomains = new Map<string, Map<string, unknown>>()
+  const kv = { async open(descriptor: { name?: string }) {
+    const domainName = descriptor?.name ?? 'unknown'
+    if (domainName !== 'acp_agents_activity') {
+      const domainRecords = otherDomains.get(domainName) ?? new Map<string, unknown>()
+      otherDomains.set(domainName, domainRecords)
+      return {
+        async loadAll() { return { tables: {}, global: null } },
+        async putRecord(_table: string, key: string, value: unknown) { domainRecords.set(key, value) },
+        async close() {},
+      }
+    }
     return {
       async loadAll() { return { tables: { sessions: Object.fromEntries(records) }, global: null } },
       async putRecord(_table: string, key: string, rows: ActivityRow[]) {
@@ -61,17 +72,18 @@ async function started(t: TestContext, mode: 'online' | 'slow write' | 'offline'
   type Ask = (args: unknown, exec: unknown) => Promise<{ state: string }>
   let ask: Ask | undefined
   ctx.provide('tools', { register(tool: { execute: Ask }) { ask = tool.execute } })
-  let route: ConnectionFetchRoute | undefined
+  const routes = new Map<string, ConnectionFetchRoute>()
   ctx.provide('connection', { fetch: { register(value: ConnectionFetchRoute) {
-    assert.equal(route, undefined)
-    route = value
-    return () => { route = undefined }
+    assert.equal(routes.has(value.path), false, `duplicate route ${value.path}`)
+    routes.set(value.path, value)
+    return () => { routes.delete(value.path) }
   } } })
   const writing = Promise.withResolvers<void>()
   const commit = Promise.withResolvers<void>()
   const mountStorage = () => storage(owner, mode === 'slow write' ? () => { writing.resolve(); return commit.promise } : undefined)
   const medium = mode === 'offline' ? undefined : mountStorage()
   async function rows(id = parent.id): Promise<ActivityRow[]> {
+    const route = routes.get('/api/acp-agents/activity')
     assert.ok(route)
     const response = await route.fetch(new Request(`http://localhost${route.path}?sessionId=${id}`))
     assert.equal(response.status, 200)
@@ -108,7 +120,7 @@ async function started(t: TestContext, mode: 'online' | 'slow write' | 'offline'
   assert.equal(receipt.state, 'started')
   assert.deepEqual((await rows()).map(row => [row.id, row.state]), [['call', 'running']])
   await first.dispose()
-  assert.equal(route, undefined)
+  assert.equal(routes.size, 0)
   assert.equal(ctx.subagents.getProvider('acp:probe'), undefined)
   assert.equal(medium?.facility.get('acp_agents_activity'), undefined)
   return {

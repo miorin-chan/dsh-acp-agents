@@ -8,8 +8,11 @@
  * @module @miorin/dsh-acp-agents/config
  */
 
-/** How a profile answers ACP permission requests. */
+/** How a profile answers ACP permission requests during delegation. */
 export type PermissionPolicy = 'reject' | 'allow'
+
+/** How a profile answers ACP permission requests in interactive sessions (defaults to `ask`). */
+export type SessionPermissionPolicy = 'ask' | 'allow' | 'reject'
 
 /** One configured external ACP agent. */
 export interface ProfileConfig {
@@ -25,8 +28,10 @@ export interface ProfileConfig {
   readonly env: Readonly<Record<string, string>>
   /** ACP session config options applied by exact id, such as `mode`. */
   readonly sessionOptions: Readonly<Record<string, string>>
-  /** Fixed answer to the child's permission requests. */
+  /** Fixed answer to the child's permission requests during delegation. */
   readonly permission: PermissionPolicy
+  /** Interactive session permission policy; defaults to `ask` when omitted. */
+  readonly sessionPermission?: SessionPermissionPolicy
   /** Model applied through an ACP model config option, when the agent offers one. */
   readonly model?: string
   /** Reasoning level applied through an ACP thought-level config option. */
@@ -48,15 +53,21 @@ export interface AcpAgentsConfig {
   readonly maxOutputChars: number
   readonly disposeEofGraceMs: number
   readonly disposeGraceMs: number
+  /** Enable interactive multi-turn sessions in the Web UI (defaults to true). */
+  readonly sessions?: boolean
+  /** Default working directory for new interactive sessions. */
+  readonly defaultCwd?: string
+  /** Per-turn timeout for interactive sessions (defaults to 30 minutes). */
+  readonly sessionTimeoutMs?: number
 }
 
 const PROFILE_KEYS = new Set([
-  'id', 'label', 'command', 'args', 'env', 'permission', 'sessionOptions',
+  'id', 'label', 'command', 'args', 'env', 'permission', 'sessionPermission', 'sessionOptions',
   'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs',
 ])
 const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
-  'disposeEofGraceMs', 'disposeGraceMs',
+  'disposeEofGraceMs', 'disposeGraceMs', 'sessions', 'defaultCwd', 'sessionTimeoutMs',
 ])
 const PROFILE_ID = /^[a-z][a-z0-9-]{0,31}$/u
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/u
@@ -150,6 +161,18 @@ function permission(value: unknown, path: string): PermissionPolicy {
   invalid(path, 'must be "allow" or "reject"')
 }
 
+function sessionPermission(value: unknown, path: string): SessionPermissionPolicy | undefined {
+  if (value === undefined) return undefined
+  if (value === 'ask' || value === 'allow' || value === 'reject') return value
+  invalid(path, 'must be "ask", "allow", or "reject"')
+}
+
+function optionalBoolean(value: unknown, path: string): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') invalid(path, 'must be a boolean')
+  return value
+}
+
 function profile(value: unknown, path: string): ProfileConfig {
   const raw = record(value, path)
   onlyKeys(raw, PROFILE_KEYS, path)
@@ -160,6 +183,7 @@ function profile(value: unknown, path: string): ProfileConfig {
   const effort = optionalString(raw.effort, `${path}.effort`)
   const modelConfigId = optionalString(raw.modelConfigId, `${path}.modelConfigId`)
   const effortConfigId = optionalString(raw.effortConfigId, `${path}.effortConfigId`)
+  const sessionPerm = sessionPermission(raw.sessionPermission, `${path}.sessionPermission`)
   const timeoutMs = raw.timeoutMs === undefined
     ? undefined
     : positiveInteger(raw.timeoutMs, `${path}.timeoutMs`, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
@@ -171,6 +195,7 @@ function profile(value: unknown, path: string): ProfileConfig {
     env: stringRecord(raw.env, `${path}.env`),
     sessionOptions: sessionOptionsRecord(raw.sessionOptions, `${path}.sessionOptions`),
     permission: permission(raw.permission, `${path}.permission`),
+    ...sessionPerm === undefined ? {} : { sessionPermission: sessionPerm },
     ...model === undefined ? {} : { model },
     ...effort === undefined ? {} : { effort },
     ...modelConfigId === undefined ? {} : { modelConfigId },
@@ -200,6 +225,12 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
   const toolName = optionalString(source.toolName, 'config.toolName') ?? 'ask_acp'
   if (!TOOL_NAME.test(toolName)) invalid('config.toolName', 'must start with a lowercase letter and contain only lowercase letters, digits, or underscores')
 
+  const sessions = optionalBoolean(source.sessions, 'config.sessions')
+  const defaultCwd = optionalString(source.defaultCwd, 'config.defaultCwd')
+  const sessionTimeoutMs = source.sessionTimeoutMs === undefined
+    ? undefined
+    : positiveInteger(source.sessionTimeoutMs, 'config.sessionTimeoutMs', 30 * 60_000, MAX_TIMEOUT_MS)
+
   return {
     profiles,
     toolName,
@@ -208,5 +239,8 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
     maxOutputChars: positiveInteger(source.maxOutputChars, 'config.maxOutputChars', DEFAULT_MAX_OUTPUT_CHARS, 1_000_000),
     disposeEofGraceMs: positiveInteger(source.disposeEofGraceMs, 'config.disposeEofGraceMs', DEFAULT_DISPOSE_EOF_GRACE_MS, MAX_TIMER_DELAY_MS),
     disposeGraceMs: positiveInteger(source.disposeGraceMs, 'config.disposeGraceMs', DEFAULT_DISPOSE_GRACE_MS, MAX_TIMER_DELAY_MS),
+    ...sessions === undefined ? {} : { sessions },
+    ...defaultCwd === undefined ? {} : { defaultCwd },
+    ...sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs },
   }
 }

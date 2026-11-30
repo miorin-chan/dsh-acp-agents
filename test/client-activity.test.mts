@@ -3,17 +3,13 @@ import { createRequire } from 'node:module'
 import test, { type TestContext } from 'node:test'
 import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
+import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import type { ActivityRow } from '../src/lib/activity.ts'
 
 const appRequire = createRequire(import.meta.url)
 const FOOTER = 'conversation.session.header.actions.subagent.footer'
 const globals = globalThis as Record<string, unknown>
-let plugin: { apply(ctx: unknown): void }
-globals.window = { __ModuleLoader__: { load({ id, factory }) {
-  assert.equal(id, '@miorin/dsh-acp-agents')
-  plugin = factory(appRequire)
-} } }
-try { await import('../client.js') } finally { delete globals.window }
+const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
 
 type Labels = Record<string, string>
 type SlotProps = {
@@ -35,10 +31,10 @@ function page(testCase: TestContext) {
     return new Promise<Response>(resolve => requests.push({ url, signal: options.signal!, resolve }))
   })
   const slots: { name: string; component: ComponentType<SlotProps> }[] = []
-  let translations: Record<string, Labels>
+  const translationsByNs: Record<string, Record<string, Labels>> = {}
   plugin.apply({
     effect: (install: () => unknown) => install(),
-    locale: { register(_ns: string, labels: Record<string, Labels>) { translations = labels } },
+    locale: { register(ns: string, labels: Record<string, Labels>) { translationsByNs[ns] = labels } },
     slots: {
       inject: (name: string, install: () => unknown) => {
         assert.equal(name, FOOTER)
@@ -47,7 +43,8 @@ function page(testCase: TestContext) {
       register: ({ name }: { name: string }, component: ComponentType<SlotProps>) => { slots.push({ name, component }) },
     },
   })
-  const labels = translations!.zh
+  const translations = translationsByNs.acpAgents!
+  const labels = translations.zh
   let tree: ReactTestRenderer | undefined
   async function unmount() {
     await act(() => tree?.unmount())
@@ -58,7 +55,7 @@ function page(testCase: TestContext) {
     delete globals.document
   })
   return {
-    requests, slots, translations: translations!, unmount,
+    requests, slots, translations, translationsByNs, unmount,
     get tree() { return tree! },
     async show(sessionId: string, running = false) {
       const props: SlotProps = {
@@ -90,14 +87,19 @@ function row(id: string, state: ActivityRow['state']): ActivityRow {
   return { id, state, title: `检查 ${id} 🐳`, profile: 'codex', model: 'astra', startedAt: Date.now() - 62000, toolCalls: 9 }
 }
 
-test('the client registers only the subagent footer and all eight locale contracts match', t => {
+test('the client registers the subagent footer when layout is absent and all eight locale contracts match', t => {
   const p = page(t)
   assert.deepEqual(p.slots.map(slot => slot.name), [FOOTER])
-  const { en, ...others } = p.translations
-  assert.deepEqual(Object.keys(p.translations).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
-  for (const labels of Object.values(others)) {
-    assert.deepEqual(Object.keys(labels).sort(), Object.keys(en).sort())
-    for (const key of Object.keys(en)) assert.deepEqual(labels[key].match(/\{\w+\}/g), en[key].match(/\{\w+\}/g))
+  assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions'])
+  for (const bundle of Object.values(p.translationsByNs)) {
+    const { en, ...others } = bundle
+    assert.deepEqual(Object.keys(bundle).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
+    for (const labels of Object.values(others)) {
+      assert.deepEqual(Object.keys(labels).sort(), Object.keys(en).sort())
+      for (const key of Object.keys(en)) {
+        assert.deepEqual((labels[key].match(/\{\w+\}/g) ?? []).sort(), (en[key].match(/\{\w+\}/g) ?? []).sort())
+      }
+    }
   }
 })
 

@@ -63,6 +63,14 @@ export interface FakeAgentOptions {
   readonly onPrompt?: (params: Message, api: FakeAgentApi) => Promise<string> | string
   /** Write more notifications immediately after the prompt result or error on the same stream. */
   readonly afterPromptResponse?: (api: FakeAgentApi) => void
+  /** Advertise `agentCapabilities.loadSession: true` from `initialize`. */
+  readonly loadSession?: boolean
+  /** Scripted JSON-RPC error returned for `session/load`. */
+  readonly loadSessionError?: { readonly code: number, readonly message: string }
+  /** `session/update` notifications emitted while servicing `session/load` (history replay). */
+  readonly loadSessionReplayUpdates?: readonly Message[]
+  /** Hook called during `session/load`; may return replacement `configOptions`. */
+  readonly onLoadSession?: (params: Message, api: FakeAgentApi) => readonly unknown[] | void
 }
 
 export interface FakeAgentApi {
@@ -127,7 +135,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
   const spawnSpecs: SubprocessSpawnSpec[] = []
   const events: string[] = []
   function spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
-    const sessionId = options.sessionId ?? 'sess-test'
+    let sessionId = options.sessionId ?? 'sess-test'
     let pendingOptions = options.configOptions ?? []
     spawnSpecs.push(spec)
     const toChild = new PassThrough()
@@ -243,9 +251,34 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 result: {
                   protocolVersion: options.protocolVersion ?? 1,
                   authMethods: options.authMethods ?? [],
-                  agentCapabilities: {},
+                  agentCapabilities: options.loadSession === true ? { loadSession: true } : {},
                 },
               })
+              return
+            }
+            case 'session/load': {
+              const req = (params !== null && typeof params === 'object' ? params : {}) as Message
+              const targetSessionId = typeof req.sessionId === 'string' && req.sessionId !== '' ? req.sessionId : sessionId
+              if (options.loadSessionReplayUpdates !== undefined) {
+                for (const update of options.loadSessionReplayUpdates) {
+                  api.update(update, targetSessionId)
+                }
+              }
+              if (options.loadSessionError !== undefined) {
+                write({ id: requestId, error: options.loadSessionError })
+                return
+              }
+              sessionId = targetSessionId
+              const nextOptions = options.onLoadSession?.(req, api)
+              if (nextOptions !== undefined) pendingOptions = nextOptions
+              write({
+                id: requestId,
+                result: {
+                  configOptions: pendingOptions,
+                  models: options.models,
+                },
+              })
+              options.afterConfigResponse?.(api)
               return
             }
             case 'session/new': {

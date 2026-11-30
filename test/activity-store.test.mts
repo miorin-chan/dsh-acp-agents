@@ -21,16 +21,19 @@ function host(options: {
   const disk = options.disk ?? new Map<string, ActivityRow[]>()
   const warnings: string[] = []
   type Cleanup = () => void | Promise<void>
-  const plugins = new Map<string, (scope: unknown) => void>()
-  const cleanup = new Map<string, Cleanup>()
-  let route: ConnectionFetchRoute | undefined
+  const plugins = new Map<string, ((scope: unknown) => void)[]>()
+  const cleanup = new Map<string, Cleanup[]>()
+  const routes = new Map<string, ConnectionFetchRoute>()
   let writes = 0
   let closed = false
   const ctx = {
     logger: { warn: (message: string) => warnings.push(message) },
     inject(names: string[], register: (scope: unknown) => void) {
-      plugins.set(names[0], register)
-      attach(names[0])
+      const key = names[0]
+      const list = plugins.get(key) ?? []
+      list.push(register)
+      plugins.set(key, list)
+      attachOne(key, register)
     },
     storageDomain: { async open() {
       await options.beforeOpen?.()
@@ -54,22 +57,30 @@ function host(options: {
     } },
     connection: { fetch: { register(value: ConnectionFetchRoute) {
       if (options.routeError) throw new Error('route unavailable')
-      route = value
-      return async () => { route = undefined }
+      routes.set(value.path, value)
+      return async () => {
+        if (routes.get(value.path) === value) routes.delete(value.path)
+      }
     } } },
   }
-  function attach(name: string) {
-    plugins.get(name)?.({ ...ctx, effect(register: () => Cleanup | Promise<Cleanup | undefined>) {
-      const setup = Promise.resolve(register())
-      cleanup.set(name, async () => { const release = await setup; await release?.() })
+  function attachOne(name: string, register: (scope: unknown) => void) {
+    const cleanups: Cleanup[] = cleanup.get(name) ?? []
+    cleanup.set(name, cleanups)
+    register({ ...ctx, effect(registerEffect: () => Cleanup | Promise<Cleanup | undefined>) {
+      const setup = Promise.resolve(registerEffect())
+      cleanups.push(async () => { const release = await setup; await release?.() })
     } })
   }
+  function attach(name: string) {
+    for (const register of plugins.get(name) ?? []) attachOne(name, register)
+  }
   async function detach(name: string) {
-    const release = cleanup.get(name)
+    const releases = cleanup.get(name) ?? []
     cleanup.delete(name)
-    await release?.()
+    for (const release of releases.reverse()) await release()
   }
   async function get(query: string) {
+    const route = routes.get('/api/acp-agents/activity')
     assert.ok(route)
     return route.fetch(new Request(`http://localhost${route.path}?${query}`))
   }
@@ -81,7 +92,7 @@ function host(options: {
   }
   return {
     start: () => openActivityStore(ctx as never), ctx, warnings, disk, rows, get, attach, detach,
-    get route() { return route }, get closed() { return closed }, get writes() { return writes },
+    get route() { return routes.get('/api/acp-agents/activity') }, get closed() { return closed }, get writes() { return writes },
     async dispose() { for (const name of [...cleanup.keys()].reverse()) await detach(name) },
   }
 }

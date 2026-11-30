@@ -1,0 +1,850 @@
+/**
+ * Host-side owner of every interactive ACP conversation in `dsh-acp-agents`.
+ *
+ * Manages persistent transcripts in the `acp_session` storage domain, owns one
+ * long-lived `AcpSessionProcess` per active conversation, folds ACP updates
+ * (including diffs, terminal commands/outputs, locations, plans, usage, and
+ * config options), enforces bounded transcript text, supports `session/load`
+ * context resume on restart, and notifies SSE subscribers on every state or
+ * transcript change.
+ *
+ * @module @miorin/dsh-acp-agents/session-manager
+ */
+
+import { randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
+import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
+import type {} from '@deepseek-ai/dsh-working-directory'
+import { AcpError, isRecord, parseConfigOptions, readUsage, textOf } from './acp-core.js'
+import { AcpSessionProcess, extractToolFields, type AcpPermissionRequest } from './acp-session.js'
+import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
+import type {
+  AcpConfigOption,
+  AcpConfigValue,
+  AcpConversationSummary,
+  AcpConversationView,
+  AcpErrorEntry,
+  AcpStateView,
+} from './session-protocol.js'
+import { conversationDomain, type ActionRequest, type ConversationRecord } from './session-schema.js'
+
+const TITLE_LIMIT = 80
+const TEXT_LIMIT = 400_000
+const DEFAULT_SESSION_TIMEOUT_MS = 30 * 60_000
+
+type PermissionEntry = Extract<ConversationRecord['entries'][number], { kind: 'permission' }>
+
+interface RuntimeStart {
+  readonly controller: AbortController
+  readonly ready: Promise<AcpSessionProcess>
+}
+
+export interface SessionChange {
+  readonly kind: 'state' | 'conversation' | 'deleted'
+  readonly id?: string
+  readonly immediate: boolean
+}
+
+function newId(): string {
+  return randomUUID()
+}
+
+function firstLine(text: string): string {
+  const line = text.trim().split(/\r?\n/, 1)[0]?.trim() ?? ''
+  return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line
+}
+
+function truncateSafe(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  let cut = limit
+  if (cut > 0 && /[\uD800-\uDBFF]/u.test(text[cut - 1] ?? '')) cut -= 1
+  return `${text.slice(0, cut)}\n…`
+}
+
+function appendBoundedText(entry: { text: string }, chunk: string): void {
+  if (chunk === '' || entry.text.length >= TEXT_LIMIT) return
+  const remaining = TEXT_LIMIT - entry.text.length
+  if (chunk.length <= remaining) {
+    entry.text += chunk
+    return
+  }
+  let cut = remaining
+  if (cut > 0 && /[\uD800-\uDBFF]/u.test(chunk[cut - 1] ?? '')) cut -= 1
+  entry.text += `${chunk.slice(0, cut)}\n…`
+}
+
+function toolStatus(value: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' | undefined {
+  if (value === 'pending' || value === 'in_progress' || value === 'completed' || value === 'failed') return value
+  return undefined
+}
+
+function cloneConfigOptions(options: readonly AcpConfigOption[]): ConversationRecord['configOptions'] {
+  return options.map(option => ({
+    id: option.id,
+    name: option.name,
+    ...option.description === undefined ? {} : { description: option.description },
+    ...option.category === undefined ? {} : { category: option.category },
+    type: option.type,
+    currentValue: option.currentValue,
+    ...option.options === undefined ? {} : { options: option.options.map(choice => ({ ...choice })) },
+    ...option.groups === undefined ? {} : {
+      groups: option.groups.map(group => ({
+        ...group.group === undefined ? {} : { group: group.group },
+        name: group.name,
+        options: group.options.map(choice => ({ ...choice })),
+      })),
+    },
+  }))
+}
+
+/** Owns persistent transcripts and the live ACP processes behind them. */
+export class AcpSessionManager {
+  private readonly records = new Map<string, ConversationRecord>()
+  private readonly runtimes = new Map<string, AcpSessionProcess>()
+  private readonly starts = new Map<string, RuntimeStart>()
+  private readonly stops = new Map<string, Promise<void>>()
+  private readonly restarts = new Set<string>()
+  private readonly cancelling = new Set<string>()
+  private readonly writes = new Map<string, Promise<void>>()
+  private readonly subscribers = new Set<(change: SessionChange) => void>()
+  private readonly profiles: ReadonlyMap<string, ProfileConfig>
+  private readonly defaultCwd: string
+  private domain: Domain<typeof conversationDomain> | undefined
+  private table: KvTable<string, ConversationRecord> | undefined
+  private revision = 0
+  private disposal: Promise<void> | undefined
+
+  constructor(
+    private readonly ctx: Context,
+    private readonly config: AcpAgentsConfig,
+    private readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle,
+  ) {
+    this.profiles = new Map(config.profiles.map(profile => [profile.id, profile]))
+    this.defaultCwd = config.defaultCwd
+      ?? ((ctx as { get?: (name: string) => unknown }).get?.('workingDirectory') as { readonly defaultDirectory?: string } | undefined)?.defaultDirectory
+      ?? process.cwd()
+  }
+
+  /** The directory new conversations start in. */
+  get defaultDirectory(): string {
+    return this.defaultCwd
+  }
+
+  /** Subscribe to state/transcript mutations for SSE push. */
+  subscribe(listener: (change: SessionChange) => void): () => void {
+    this.subscribers.add(listener)
+    return () => {
+      this.subscribers.delete(listener)
+    }
+  }
+
+  /** Load persisted conversations and mark interrupted turns as errors. */
+  async open(): Promise<void> {
+    const facility = (this.ctx as { get?: (name: string) => unknown }).get?.('storageDomain') as DomainFacility | undefined
+    if (facility === undefined) {
+      ;(this.ctx.logger as { debug?: (message: string) => void }).debug?.(
+        'acp-agents: storageDomain is unavailable; interactive transcripts live only in memory',
+      )
+      return
+    }
+    try {
+      const domain = await facility.open(conversationDomain)
+      if (this.disposal !== undefined) {
+        await domain.close()
+        return
+      }
+      this.domain = domain
+      this.table = domain.table('conversations')
+      const interrupted: string[] = []
+      for (const [id, record] of this.table.entries()) {
+        if (record.status === 'running' || record.status === 'starting') {
+          record.status = 'error'
+          record.lastError = 'DSH closed while this turn was running'
+          this.cancelPendingPermissions(record)
+          record.entries = [...record.entries, this.errorEntry(record.lastError, 'interrupted')]
+          record.revision += 1
+          interrupted.push(id)
+        }
+        this.records.set(id, record)
+        this.revision = Math.max(this.revision, record.revision)
+      }
+      if (interrupted.length > 0) {
+        this.revision += 1
+        this.emit({ kind: 'state', immediate: true })
+        await Promise.all(interrupted.map(id => this.persist(id)))
+      }
+    } catch (error) {
+      this.ctx.logger.warn(`acp-agents: could not open interactive transcript storage: ${error instanceof Error ? error.message : String(error)}`)
+      this.domain = undefined
+      this.table = undefined
+    }
+  }
+
+  /** Summaries and static facts for the UI. */
+  state(): AcpStateView {
+    const conversations: AcpConversationSummary[] = [...this.records.values()]
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+      .map(record => this.summaryOf(record))
+    return {
+      revision: this.revision,
+      defaultCwd: this.defaultCwd,
+      profiles: this.config.profiles.map(profile => ({ id: profile.id, label: profile.label })),
+      conversations,
+    }
+  }
+
+  /** One conversation with its transcript, or undefined. */
+  conversation(id: string): AcpConversationView | undefined {
+    const record = this.records.get(id)
+    if (record === undefined) return undefined
+    const runtime = this.runtimes.get(id)
+    return {
+      ...this.summaryOf(record),
+      createdAt: record.createdAt,
+      ...runtime === undefined ? {} : { canLoadSession: runtime.canLoadSession },
+      ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
+      ...record.lastError === undefined ? {} : { lastError: record.lastError },
+      entries: record.entries,
+      configOptions: record.configOptions,
+      ...record.usage === undefined ? {} : { usage: record.usage },
+    }
+  }
+
+  /** Execute one validated panel action. */
+  async act(request: ActionRequest): Promise<string | undefined> {
+    this.assertOpen()
+    switch (request.action) {
+      case 'create': return this.create(request.profileId, request.cwd, request.title, request.initialPrompt)
+      case 'prompt': await this.prompt(request.id, request.text); return undefined
+      case 'cancel': this.cancel(request.id); return undefined
+      case 'config': await this.setConfig(request.id, request.optionId, request.value); return undefined
+      case 'permission': await this.answerPermission(request.id, request.requestId, request.optionId); return undefined
+      case 'close': await this.close(request.id); return undefined
+      case 'restart': await this.restart(request.id, request.fresh === true); return undefined
+      case 'rename': await this.rename(request.id, request.title); return undefined
+      case 'delete': await this.delete(request.id); return undefined
+    }
+  }
+
+  /** Stop every starting or live child and flush pending transcript writes. */
+  dispose(): Promise<void> {
+    this.disposal ??= Promise.resolve().then(async () => {
+      const owned = new Set([...this.starts.keys(), ...this.runtimes.keys(), ...this.stops.keys()])
+      await Promise.allSettled([...owned].map(id => this.stopRuntime(id)))
+      await Promise.allSettled([...this.writes.values()])
+      await this.domain?.close().catch(() => {})
+    })
+    return this.disposal
+  }
+
+  private summaryOf(record: ConversationRecord): AcpConversationSummary {
+    return {
+      id: record.id,
+      title: record.title,
+      profileId: record.profileId,
+      profileLabel: record.profileLabel,
+      cwd: record.cwd,
+      status: record.status,
+      live: this.runtimes.has(record.id),
+      pendingPermission: record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending'),
+      cancelling: this.cancelling.has(record.id),
+      updatedAt: record.updatedAt,
+      revision: record.revision,
+    }
+  }
+
+  private emit(change: SessionChange): void {
+    for (const listener of this.subscribers) {
+      try {
+        listener(change)
+      } catch {
+        // An observer error must not interrupt state mutations.
+      }
+    }
+  }
+
+  private assertOpen(): void {
+    if (this.disposal !== undefined) throw new AcpError('session', 'the ACP session manager is closed')
+  }
+
+  private assertStarting(record: ConversationRecord): void {
+    this.assertOpen()
+    if (this.records.get(record.id) !== record || record.status !== 'starting') {
+      throw new AcpError('session', 'ACP session startup was cancelled')
+    }
+  }
+
+  private profileOf(id: string): ProfileConfig {
+    const profile = this.profiles.get(id)
+    if (profile === undefined) throw new AcpError('configuration', `unknown ACP profile "${id}"`)
+    return profile
+  }
+
+  private recordOf(id: string): ConversationRecord {
+    const record = this.records.get(id)
+    if (record === undefined) throw new AcpError('session', 'conversation not found')
+    return record
+  }
+
+  private async create(
+    profileId: string,
+    cwd: string,
+    title?: string,
+    initialPrompt?: string,
+  ): Promise<string> {
+    const profile = this.profileOf(profileId)
+    if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
+    const now = Date.now()
+    const trimmedTitle = title?.trim().slice(0, TITLE_LIMIT) ?? ''
+    const record: ConversationRecord = {
+      id: newId(),
+      profileId: profile.id,
+      profileLabel: profile.label,
+      title: trimmedTitle,
+      cwd,
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+      status: 'starting',
+      entries: [],
+      configOptions: [],
+      ...trimmedTitle === '' ? {} : { titlePinned: true },
+    }
+    this.records.set(record.id, record)
+    this.revision += 1
+    this.emit({ kind: 'state', immediate: true })
+    try {
+      await this.startRuntime(record, profile, false)
+      await this.persist(record.id)
+      const firstPrompt = initialPrompt?.trim()
+      if (firstPrompt !== undefined && firstPrompt !== '') {
+        await this.prompt(record.id, firstPrompt)
+      }
+      return record.id
+    } catch (error) {
+      if (this.records.get(record.id) === record && record.status === 'starting') {
+        this.records.delete(record.id)
+        this.revision += 1
+        this.emit({ kind: 'deleted', id: record.id, immediate: true })
+      }
+      throw error
+    }
+  }
+
+  private startRuntime(
+    record: ConversationRecord,
+    profile: ProfileConfig,
+    restarting: boolean,
+    resumeSessionId?: string,
+  ): Promise<AcpSessionProcess> {
+    this.assertStarting(record)
+    const id = record.id
+    const controller = new AbortController()
+    const { signal } = controller
+    const policy: SessionPermissionPolicy = profile.sessionPermission ?? 'ask'
+    const ready = Promise.resolve().then(async () => {
+      let process: AcpSessionProcess | undefined
+      let startupFailure: AcpError | undefined
+      const live = () => process !== undefined && this.runtimes.get(id) === process
+      const abort = () => { void process?.dispose().catch(() => {}) }
+      try {
+        process = await AcpSessionProcess.start({
+          command: profile.command,
+          args: profile.args,
+          env: profile.env,
+          cwd: record.cwd,
+          disposeEofGraceMs: this.config.disposeEofGraceMs,
+          disposeGraceMs: this.config.disposeGraceMs,
+          spawn: this.spawn,
+          ...resumeSessionId === undefined ? {} : { resumeSessionId },
+          ...profile.model === undefined ? {} : { model: profile.model },
+          ...profile.effort === undefined ? {} : { effort: profile.effort },
+          ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
+          ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
+          sessionOptions: profile.sessionOptions,
+          onDiagnostic: (message) => {
+            this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+          },
+        }, {
+          onUpdate: update => { if (live()) this.applyUpdate(record, update) },
+          onPermission: request => {
+            if (!live() || !process?.isRunning) return false
+            this.addPermission(record, process, request, policy)
+            return true
+          },
+          onExit: error => {
+            startupFailure = error
+            if (process !== undefined) this.handleExit(record, process, error)
+          },
+        }, signal)
+        signal.addEventListener('abort', abort, { once: true })
+        signal.throwIfAborted()
+        if (startupFailure !== undefined) throw startupFailure
+        this.assertStarting(record)
+        this.runtimes.set(id, process)
+        record.acpSessionId = process.sessionId
+        record.configOptions = cloneConfigOptions(process.configOptions)
+        if (restarting) {
+          record.entries.push(process.resumed
+            ? {
+                id: newId(),
+                at: Date.now(),
+                kind: 'notice',
+                code: 'restarted_resumed',
+                message: 'Resumed the previous ACP session context',
+              }
+            : {
+                id: newId(),
+                at: Date.now(),
+                kind: 'notice',
+                code: 'restarted_new',
+                message: 'Started a new ACP session; the previous context is not carried over',
+              })
+        }
+        record.status = 'idle'
+        this.bump(record, { touchTime: true, immediate: true })
+        return process
+      } catch (error) {
+        await this.disposeProcess(process)
+        throw error
+      } finally {
+        signal.removeEventListener('abort', abort)
+      }
+    }).finally(() => { this.starts.delete(id) })
+    this.starts.set(id, { controller, ready })
+    return ready
+  }
+
+  private stopRuntime(id: string): Promise<void> {
+    const stopping = this.stops.get(id)
+    if (stopping !== undefined) return stopping
+    const start = this.starts.get(id)
+    const runtime = this.runtimes.get(id)
+    this.runtimes.delete(id)
+    this.cancelling.delete(id)
+    if (start === undefined && runtime === undefined) return Promise.resolve()
+    start?.controller.abort(new AcpError('session', 'ACP session startup was cancelled'))
+    const stopped = Promise.allSettled([start?.ready, this.disposeProcess(runtime)]).then(() => {
+      this.stops.delete(id)
+    })
+    this.stops.set(id, stopped)
+    return stopped
+  }
+
+  private async disposeProcess(process: AcpSessionProcess | undefined): Promise<void> {
+    try {
+      await process?.dispose()
+    } catch (error) {
+      this.ctx.logger.warn(`acp-agents: interactive child cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private async prompt(id: string, text: string): Promise<void> {
+    const record = this.recordOf(id)
+    const process = this.runtimes.get(id)
+    if (process === undefined) throw new AcpError('session', 'the ACP session is not running; restart it first')
+    if (record.status === 'running') throw new AcpError('prompt', 'this conversation is already running')
+    const trimmed = text.trim()
+    if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
+
+    const profile = this.profiles.get(record.profileId)
+    const timeoutMs = this.config.sessionTimeoutMs ?? profile?.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS
+    const hadUser = record.entries.some(entry => entry.kind === 'user')
+    record.entries.push({ id: newId(), at: Date.now(), kind: 'user', text: trimmed })
+    if (!hadUser && !record.titlePinned) record.title = firstLine(trimmed)
+    record.status = 'running'
+    record.lastError = undefined
+    record.stopReason = undefined
+    this.cancelling.delete(id)
+    this.bump(record, { touchTime: true, immediate: true })
+    await this.persist(id)
+    if (this.disposal !== undefined || this.runtimes.get(id) !== process) {
+      if (this.records.get(id) === record && record.status === 'running' && !this.runtimes.has(id)) {
+        record.status = 'closed'
+        this.bump(record, { touchTime: true, immediate: true })
+        await this.persist(id)
+      }
+      throw new AcpError('session', 'the ACP session closed before sending the prompt')
+    }
+
+    void process.prompt(trimmed, timeoutMs).then(async stopReason => {
+      this.cancelling.delete(id)
+      if (this.runtimes.get(id) !== process) return
+      process.cancelPermissions()
+      this.cancelPendingPermissions(record)
+      record.stopReason = stopReason
+      record.status = 'idle'
+      this.finishStreaming(record)
+      this.bump(record, { touchTime: true, immediate: true })
+      await this.persist(id)
+    }).catch(async error => {
+      this.cancelling.delete(id)
+      if (this.runtimes.get(id) !== process) return
+      process.cancelPermissions()
+      this.cancelPendingPermissions(record)
+      record.status = 'error'
+      record.lastError = error instanceof Error ? error.message : String(error)
+      record.entries.push(this.errorEntry(record.lastError))
+      this.finishStreaming(record)
+      this.bump(record, { touchTime: true, immediate: true })
+      await this.persist(id)
+    })
+  }
+
+  private cancel(id: string): void {
+    const record = this.recordOf(id)
+    const process = this.runtimes.get(id)
+    if (process === undefined || record.status !== 'running' || this.cancelling.has(id)) return
+    this.cancelling.add(id)
+    process.cancel()
+    this.cancelPendingPermissions(record)
+    record.entries.push({
+      id: newId(),
+      at: Date.now(),
+      kind: 'notice',
+      code: 'cancelling',
+      message: 'Cancellation requested',
+    })
+    this.bump(record, { touchTime: true, immediate: true })
+    void this.persist(id)
+  }
+
+  private async setConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
+    const record = this.recordOf(id)
+    const process = this.runtimes.get(id)
+    if (process === undefined) throw new AcpError('session', 'the ACP session is not running; restart it first')
+    const option = record.configOptions.find(candidate => candidate.id === optionId)
+    if (option === undefined) throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
+    await process.setConfigOption(optionId, value)
+    if (this.runtimes.get(id) !== process) throw new AcpError('session', 'the ACP session closed while applying configuration')
+    record.configOptions = cloneConfigOptions(process.configOptions)
+    this.bump(record, { touchTime: true, immediate: true })
+    await this.persist(id)
+  }
+
+  private addPermission(
+    record: ConversationRecord,
+    process: AcpSessionProcess,
+    request: AcpPermissionRequest,
+    policy: SessionPermissionPolicy,
+  ): void {
+    const entry: PermissionEntry = {
+      id: newId(),
+      at: Date.now(),
+      kind: 'permission',
+      requestId: request.requestId,
+      title: request.title,
+      ...request.toolKind === undefined ? {} : { toolKind: request.toolKind },
+      ...request.command === undefined ? {} : { command: request.command },
+      ...request.diffs === undefined ? {} : { diffs: [...request.diffs] },
+      ...request.detail === undefined ? {} : { detail: request.detail },
+      options: request.options.map(option => ({ ...option })),
+      status: 'pending',
+    }
+    if (policy !== 'ask') {
+      // A per-request policy must not implicitly select an always option.
+      const kind = policy === 'allow' ? 'allow_once' : 'reject_once'
+      const optionId = entry.options.find(option => option.kind === kind)?.optionId
+      if (!this.settlePermission(process, entry, optionId)) entry.status = 'cancelled'
+    }
+    record.entries.push(entry)
+    this.bump(record, { touchTime: true, immediate: true })
+    void this.persist(record.id)
+  }
+
+  private async answerPermission(id: string, requestId: string, optionId: string | undefined): Promise<void> {
+    const record = this.recordOf(id)
+    const process = this.runtimes.get(id)
+    const entry = [...record.entries].reverse().find(candidate => candidate.kind === 'permission' && candidate.requestId === requestId)
+    if (process === undefined || entry?.kind !== 'permission' || entry.status !== 'pending') {
+      throw new AcpError('session', 'the ACP permission request is no longer pending')
+    }
+    if (optionId !== undefined && !entry.options.some(option => option.optionId === optionId)) {
+      throw new AcpError('configuration', 'the ACP agent did not offer that permission option')
+    }
+    if (!this.settlePermission(process, entry, optionId)) {
+      throw new AcpError('session', 'the ACP permission request is no longer pending')
+    }
+    this.bump(record, { touchTime: true, immediate: true })
+    await this.persist(id)
+  }
+
+  private settlePermission(process: AcpSessionProcess, entry: PermissionEntry, optionId: string | undefined): boolean {
+    if (!process.resolvePermission(entry.requestId, optionId)) return false
+    entry.status = optionId === undefined ? 'cancelled' : 'selected'
+    entry.selectedOptionId = optionId
+    return true
+  }
+
+  private async close(id: string): Promise<void> {
+    const record = this.records.get(id)
+    if (record === undefined) return
+    if (record.status !== 'closed') {
+      record.status = 'closed'
+      this.cancelPendingPermissions(record)
+      record.entries.push({
+        id: newId(),
+        at: Date.now(),
+        kind: 'notice',
+        code: 'closed',
+        message: 'Session closed',
+      })
+      this.finishStreaming(record)
+      this.bump(record, { touchTime: true, immediate: true })
+    }
+    await this.stopRuntime(id)
+    await this.persist(id)
+  }
+
+  private async restart(id: string, fresh: boolean): Promise<void> {
+    const record = this.recordOf(id)
+    if (record.status === 'running') throw new AcpError('session', 'cancel the running turn before restarting')
+    if (record.status === 'starting' || this.starts.has(id) || this.restarts.has(id)) {
+      throw new AcpError('session', 'this ACP session is already starting')
+    }
+    const profile = this.profileOf(record.profileId)
+    const resumeId = fresh ? undefined : record.acpSessionId
+    this.restarts.add(id)
+    record.status = 'starting'
+    if (fresh) record.acpSessionId = undefined
+    record.stopReason = undefined
+    record.lastError = undefined
+    record.configOptions = []
+    this.cancelPendingPermissions(record)
+    this.bump(record, { touchTime: true, immediate: true })
+    const stopping = this.stopRuntime(id)
+    try {
+      await this.persist(id)
+      await stopping
+      await this.startRuntime(record, profile, true, resumeId)
+      await this.persist(id)
+    } catch (error) {
+      if (this.disposal === undefined && this.records.get(id) === record && record.status === 'starting') {
+        record.status = 'error'
+        record.lastError = error instanceof Error ? error.message : String(error)
+        record.entries.push(this.errorEntry(record.lastError))
+        this.bump(record, { touchTime: true, immediate: true })
+        await this.persist(id)
+      }
+      throw error
+    } finally {
+      this.restarts.delete(id)
+    }
+  }
+
+  private async rename(id: string, title: string): Promise<void> {
+    const record = this.recordOf(id)
+    const trimmed = title.trim().slice(0, TITLE_LIMIT)
+    if (trimmed === '') throw new AcpError('configuration', 'conversation title must not be empty')
+    record.title = trimmed
+    record.titlePinned = true
+    this.bump(record, { touchTime: true, immediate: true })
+    await this.persist(id)
+  }
+
+  private async delete(id: string): Promise<void> {
+    const existed = this.records.delete(id)
+    if (existed) {
+      this.revision += 1
+      this.emit({ kind: 'deleted', id, immediate: true })
+    }
+    await this.stopRuntime(id)
+    await this.writes.get(id)?.catch(() => {})
+    this.writes.delete(id)
+    try {
+      await this.table?.delete(id)
+    } catch (error) {
+      this.ctx.logger.warn(`acp-agents: could not delete interactive transcript: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private handleExit(record: ConversationRecord, process: AcpSessionProcess, error: AcpError): void {
+    if (this.runtimes.get(record.id) !== process) return
+    void this.stopRuntime(record.id)
+    record.status = 'error'
+    record.lastError = error.message
+    this.cancelPendingPermissions(record)
+    record.entries.push(this.errorEntry(error.message))
+    this.finishStreaming(record)
+    this.bump(record, { touchTime: true, immediate: true })
+    void this.persist(record.id)
+  }
+
+  private applyUpdate(record: ConversationRecord, update: Record<string, unknown>): void {
+    const kind = update.sessionUpdate
+    if (typeof kind !== 'string') return
+    switch (kind) {
+      case 'agent_message_chunk': {
+        const text = textOf(update.content, false)
+        if (text === undefined || text === '') return
+        const messageId = typeof update.messageId === 'string' && update.messageId !== '' ? update.messageId : undefined
+        const last = record.entries.at(-1)
+        if (last?.kind === 'assistant' && last.streaming && (messageId === undefined || last.messageId === undefined || last.messageId === messageId)) {
+          appendBoundedText(last, text)
+        } else {
+          record.entries.push({
+            id: newId(),
+            at: Date.now(),
+            kind: 'assistant',
+            text: truncateSafe(text, TEXT_LIMIT),
+            ...messageId === undefined ? {} : { messageId },
+            streaming: true,
+          })
+        }
+        this.bump(record, { touchTime: false, immediate: false })
+        return
+      }
+      case 'agent_thought_chunk': {
+        const text = textOf(update.content, false)
+        if (text === undefined || text === '') return
+        const last = record.entries.at(-1)
+        if (last?.kind === 'thought' && last.streaming) {
+          appendBoundedText(last, text)
+        } else {
+          record.entries.push({
+            id: newId(),
+            at: Date.now(),
+            kind: 'thought',
+            text: truncateSafe(text, TEXT_LIMIT),
+            streaming: true,
+          })
+        }
+        this.bump(record, { touchTime: false, immediate: false })
+        return
+      }
+      case 'tool_call':
+      case 'tool_call_update': {
+        const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : undefined
+        if (toolCallId === undefined) return
+        const fields = extractToolFields(update)
+        const nextStatus = toolStatus(update.status)
+        const existing = [...record.entries].reverse().find(entry => entry.kind === 'tool' && entry.toolCallId === toolCallId)
+        if (existing !== undefined && existing.kind === 'tool') {
+          if (fields.title !== undefined) existing.title = fields.title
+          if (nextStatus !== undefined) existing.status = nextStatus
+          if (fields.toolKind !== undefined) existing.toolKind = fields.toolKind
+          if (fields.command !== undefined) existing.command = fields.command
+          if (fields.output !== undefined) existing.output = fields.output
+          if (fields.exitCode !== undefined) existing.exitCode = fields.exitCode
+          if (fields.diffs !== undefined) existing.diffs = [...fields.diffs]
+          if (fields.locations !== undefined) existing.locations = [...fields.locations]
+          if (fields.rawInput !== undefined) existing.rawInput = fields.rawInput
+          if (fields.detail !== undefined) existing.detail = fields.detail
+        } else {
+          record.entries.push({
+            id: newId(),
+            at: Date.now(),
+            kind: 'tool',
+            toolCallId,
+            title: fields.title ?? toolCallId,
+            ...fields.toolKind === undefined ? {} : { toolKind: fields.toolKind },
+            status: nextStatus ?? 'in_progress',
+            ...fields.command === undefined ? {} : { command: fields.command },
+            ...fields.output === undefined ? {} : { output: fields.output },
+            ...fields.exitCode === undefined ? {} : { exitCode: fields.exitCode },
+            ...fields.diffs === undefined ? {} : { diffs: [...fields.diffs] },
+            ...fields.locations === undefined ? {} : { locations: [...fields.locations] },
+            ...fields.rawInput === undefined ? {} : { rawInput: fields.rawInput },
+            ...fields.detail === undefined ? {} : { detail: fields.detail },
+          })
+        }
+        this.bump(record, { touchTime: false, immediate: true })
+        return
+      }
+      case 'plan': {
+        const raw = Array.isArray(update.entries) ? update.entries : []
+        const entries = raw.flatMap(item => isRecord(item) && typeof item.content === 'string'
+          ? [{
+              content: item.content,
+              status: typeof item.status === 'string' ? item.status : 'pending',
+              ...typeof item.priority === 'string' ? { priority: item.priority } : {},
+            }]
+          : [])
+        const existing = [...record.entries].reverse().find(entry => entry.kind === 'plan')
+        if (existing !== undefined && existing.kind === 'plan') existing.entries = entries
+        else record.entries.push({ id: newId(), at: Date.now(), kind: 'plan', entries })
+        this.bump(record, { touchTime: false, immediate: true })
+        return
+      }
+      case 'config_option_update': {
+        const options = parseConfigOptions(update.configOptions)
+        if (options.length > 0) record.configOptions = cloneConfigOptions(options)
+        this.bump(record, { touchTime: false, immediate: true })
+        return
+      }
+      case 'current_mode_update': {
+        const mode = typeof update.currentModeId === 'string' ? update.currentModeId : undefined
+        if (mode === undefined) return
+        record.configOptions = record.configOptions.map(option =>
+          option.id === 'mode' || option.category === 'mode' ? { ...option, currentValue: mode } : option)
+        this.bump(record, { touchTime: false, immediate: true })
+        return
+      }
+      case 'usage_update': {
+        const parsed = readUsage(update)
+        if (parsed !== undefined) {
+          record.usage = parsed
+          this.bump(record, { touchTime: false, immediate: true })
+        }
+        return
+      }
+      case 'session_info_update': {
+        if (!record.titlePinned && typeof update.title === 'string' && update.title.trim() !== '') {
+          record.title = truncateSafe(update.title.trim(), TITLE_LIMIT)
+          this.bump(record, { touchTime: false, immediate: true })
+        }
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  private cancelPendingPermissions(record: ConversationRecord): void {
+    for (const entry of record.entries) {
+      if (entry.kind === 'permission' && entry.status === 'pending') entry.status = 'cancelled'
+    }
+  }
+
+  private finishStreaming(record: ConversationRecord): void {
+    for (const entry of record.entries) {
+      if (entry.kind === 'assistant' || entry.kind === 'thought') entry.streaming = false
+    }
+  }
+
+  private errorEntry(message: string, code?: string): AcpErrorEntry {
+    return {
+      id: newId(),
+      at: Date.now(),
+      kind: 'error',
+      ...code === undefined ? {} : { code },
+      message,
+    }
+  }
+
+  private bump(record: ConversationRecord, options: { readonly touchTime: boolean; readonly immediate: boolean }): void {
+    record.revision += 1
+    this.revision += 1
+    if (options.touchTime) record.updatedAt = Date.now()
+    this.emit({ kind: 'conversation', id: record.id, immediate: options.immediate })
+  }
+
+  private persist(id: string): Promise<void> {
+    if (this.disposal !== undefined) return Promise.resolve()
+    const table = this.table
+    if (table === undefined) return Promise.resolve()
+    const record = this.records.get(id)
+    if (record === undefined) return Promise.resolve()
+    const previous = this.writes.get(id) ?? Promise.resolve()
+    const next = previous.catch(() => {}).then(async () => {
+      if (this.records.get(id) !== record) return
+      await table.put(id, record)
+    }).catch(error => {
+      this.ctx.logger.warn(`acp-agents: interactive transcript write failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    this.writes.set(id, next)
+    return next
+  }
+}

@@ -1,0 +1,182 @@
+/**
+ * Zod schemas for persisted ACP interactive conversations and action requests.
+ *
+ * Uses the `acp_session` storage domain (`per-record`, `backup-and-skip`).
+ * Every newly added field is optional so records written by earlier releases
+ * load cleanly without migration failure.
+ *
+ * @module @miorin/dsh-acp-agents/session-schema
+ */
+
+import { z } from 'zod'
+import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
+
+const configValue = z.union([z.string(), z.boolean()])
+
+const choiceSchema = z.object({
+  value: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+})
+
+const diffSchema = z.object({
+  path: z.string(),
+  oldText: z.string().nullable(),
+  newText: z.string(),
+})
+
+const locationSchema = z.object({
+  path: z.string(),
+  line: z.number().int().optional(),
+})
+
+const entrySchema = z.discriminatedUnion('kind', [
+  z.object({ id: z.string(), at: z.number(), kind: z.literal('user'), text: z.string() }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('assistant'),
+    text: z.string(),
+    messageId: z.string().optional(),
+    streaming: z.boolean(),
+  }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('thought'),
+    text: z.string(),
+    streaming: z.boolean(),
+  }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('tool'),
+    toolCallId: z.string(),
+    title: z.string(),
+    toolKind: z.string().optional(),
+    status: z.enum(['pending', 'in_progress', 'completed', 'failed']),
+    command: z.string().optional(),
+    output: z.string().optional(),
+    exitCode: z.number().nullable().optional(),
+    diffs: z.array(diffSchema).optional(),
+    locations: z.array(locationSchema).optional(),
+    rawInput: z.unknown().optional(),
+    detail: z.string().optional(),
+  }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('plan'),
+    entries: z.array(z.object({
+      content: z.string(),
+      status: z.string(),
+      priority: z.string().optional(),
+    })),
+  }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('permission'),
+    requestId: z.string(),
+    title: z.string(),
+    toolKind: z.string().optional(),
+    command: z.string().optional(),
+    diffs: z.array(diffSchema).optional(),
+    detail: z.string().optional(),
+    options: z.array(z.object({
+      optionId: z.string(),
+      name: z.string(),
+      kind: z.string(),
+    })),
+    status: z.enum(['pending', 'selected', 'cancelled']),
+    selectedOptionId: z.string().optional(),
+  }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('notice'),
+    code: z.enum(['restarted_new', 'restarted_resumed', 'cancelling', 'closed', 'interrupted']).optional(),
+    message: z.string(),
+  }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
+    kind: z.literal('error'),
+    code: z.string().optional(),
+    message: z.string(),
+  }),
+])
+
+const configOptionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  category: z.string().optional(),
+  type: z.enum(['select', 'boolean']),
+  currentValue: configValue,
+  options: z.array(choiceSchema).optional(),
+  groups: z.array(z.object({
+    group: z.string().optional(),
+    name: z.string(),
+    options: z.array(choiceSchema),
+  })).optional(),
+})
+
+const conversationSchema = z.object({
+  id: z.string().min(1),
+  profileId: z.string().min(1),
+  profileLabel: z.string().min(1),
+  title: z.string(),
+  titlePinned: z.boolean().optional(),
+  cwd: z.string().min(1),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  revision: z.number().int().nonnegative(),
+  status: z.enum(['starting', 'idle', 'running', 'error', 'closed']),
+  acpSessionId: z.string().optional(),
+  stopReason: z.string().optional(),
+  lastError: z.string().optional(),
+  entries: z.array(entrySchema),
+  configOptions: z.array(configOptionSchema),
+  usage: z.object({
+    used: z.number().optional(),
+    size: z.number().optional(),
+    cost: z.object({ amount: z.number(), currency: z.string() }).optional(),
+  }).optional(),
+})
+
+/** One persisted ACP conversation. */
+export type ConversationRecord = z.infer<typeof conversationSchema>
+
+/** The storage domain owned by interactive ACP sessions. */
+export const conversationDomain = defineDomain({
+  name: 'acp_session',
+  version: 1,
+  layout: 'per-record',
+  invalidRecords: 'backup-and-skip',
+  tables: {
+    conversations: domainTable<string, ConversationRecord>(conversationSchema),
+  },
+})
+
+/** One Client action, validated before it reaches the session manager. */
+export const actionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('create'),
+    profileId: z.string().min(1),
+    cwd: z.string().min(1),
+    title: z.string().max(200).optional(),
+    initialPrompt: z.string().max(200_000).optional(),
+  }),
+  z.object({ action: z.literal('prompt'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
+  z.object({ action: z.literal('cancel'), id: z.string().min(1) }),
+  z.object({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
+  z.object({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
+  z.object({ action: z.literal('close'), id: z.string().min(1) }),
+  z.object({ action: z.literal('restart'), id: z.string().min(1), fresh: z.boolean().optional() }),
+  z.object({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),
+  z.object({ action: z.literal('delete'), id: z.string().min(1) }),
+])
+
+/** A validated action request. */
+export type ActionRequest = z.infer<typeof actionSchema>

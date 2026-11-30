@@ -17,9 +17,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import type { Readable, Writable } from 'node:stream'
-import { singleLineTitle } from './activity.js'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {
@@ -29,23 +26,36 @@ import type {
   SubagentStopReason,
 } from '@deepseek-ai/dsh-subagent'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
+import {
+  ACP_AUTH_REQUIRED_CODE,
+  AcpCleanupError,
+  AcpConnection,
+  AcpError,
+  AcpRpcError,
+  awaitStartup,
+  BoundedText,
+  classifySpawnError,
+  CLIENT_VERSION,
+  findOption,
+  findPermissionOption,
+  isRecord,
+  optionValues,
+  readOptions,
+  readUsage,
+  safeDiagnostic,
+  teardownChildProcess,
+  textOf,
+  type AcpConfigOption,
+  type AcpFailureStage,
+  type AcpUsage,
+  type RequestOutcome,
+} from './acp-core.js'
+import { singleLineTitle } from './activity.js'
 import type { PermissionPolicy } from './config.js'
 import { AcpTimeoutError } from './deadline.js'
 
-/** Where an ACP run failed; safe to expose in a diagnostic. */
-export type AcpFailureStage = 'spawn' | 'initialize' | 'session' | 'configuration' | 'prompt' | 'process'
-
-/** A provider-owned ACP failure with a curated message. */
-export class AcpError extends Error {
-  constructor(readonly stage: AcpFailureStage, message: string, options?: ErrorOptions) {
-    super(message, options)
-    this.name = 'AcpError'
-  }
-}
-
-class AcpCleanupError extends AcpError {
-  constructor(message: string) { super('process', message) }
-}
+export { AcpError, safeDiagnostic }
+export type { AcpConfigOption, AcpFailureStage }
 
 const cleanupDiagnostics = new WeakMap<Error, string>()
 
@@ -59,24 +69,6 @@ export function startupCleanupDiagnostic(error: unknown): string | undefined {
     error = error.cause
   }
   return undefined
-}
-
-/** One ACP error response; only the code is safe to expose. */
-class AcpRpcError extends Error {
-  constructor(readonly code: number, message: string) {
-    super(message)
-    this.name = 'AcpRpcError'
-  }
-}
-
-/** A select option advertised by `session/new` or `config_option_update`. */
-export interface AcpConfigOption {
-  readonly id: string
-  readonly name?: string
-  readonly category?: string
-  readonly type?: string
-  readonly currentValue?: unknown
-  readonly options?: readonly unknown[]
 }
 
 /** Display metadata from this prompt's current ACP session. */
@@ -114,158 +106,10 @@ interface ToolActivity {
   finished: boolean
 }
 
-interface AcpUsage {
-  readonly used?: number
-  readonly size?: number
-  readonly cost?: { readonly amount: number; readonly currency: string }
-}
-
-interface Pending {
-  readonly method: string
-  readonly resolve: (value: unknown) => void
-  readonly reject: (error: Error) => void
-}
-
-interface RequestOutcome {
-  readonly result?: unknown
-  readonly error?: { readonly code: number; readonly message: string }
-}
-
-const ACP_AUTH_REQUIRED_CODE = -32000
-const MAX_TIMER_DELAY_MS = 2_147_483_647
-const MAX_CANCEL_REPLY_MS = 1_000
-const MIN_SIGKILL_REAP_MS = 100
-const MAX_SIGKILL_REAP_MS = 2_000
-const MAX_DIAGNOSTIC_BYTES = 4_096
-const DIAGNOSTIC_TRUNCATION_SUFFIX = '\n[diagnostic truncated]'
-const utf8Encoder = new TextEncoder()
-const utf8Decoder = new TextDecoder()
-
-function packageVersion(): string {
-  try {
-    const raw = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as unknown
-    return isRecord(raw) && typeof raw.version === 'string' && raw.version !== '' ? raw.version : '0.0.0'
-  } catch {
-    return '0.0.0'
-  }
-}
-
-const CLIENT_VERSION = packageVersion()
-
-type JsonRpcId = string | number
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function isJsonRpcId(value: unknown): value is JsonRpcId {
-  return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
-}
-
-function errorCodeOf(value: unknown): string | undefined {
-  if (isRecord(value) && typeof value.code === 'string') return value.code
-  if (value instanceof Error && isRecord(value.cause) && typeof value.cause.code === 'string') {
-    return value.cause.code
-  }
-  return undefined
-}
-
-function classifySpawnError(error: unknown, command: string): AcpError | undefined {
-  const code = errorCodeOf(error)
-  if (code === 'ENOENT' || code === 'SUBPROCESS_SPAWN_NOT_FOUND' || code === 'SUBPROCESS_EXECUTABLE_NOT_FOUND') {
-    return new AcpError('spawn', `could not start ACP agent "${command}": command or working directory not found (ENOENT)`)
-  }
-  if (code === 'EACCES' || code === 'EPERM') {
-    return new AcpError('spawn', `could not start ACP agent "${command}": permission denied (${code})`)
-  }
-  if (code === 'ENOTDIR') {
-    return new AcpError('spawn', `could not start ACP agent "${command}": working directory is not a directory (ENOTDIR)`)
-  }
-  if (code === 'SUBPROCESS_SPAWN_FAILED') {
-    return new AcpError('spawn', `could not start ACP agent "${command}"; check its command and installation`)
-  }
-  return undefined
-}
-
-function findPermissionOption(
-  options: readonly unknown[],
-  preferredKind: string,
-  fallbackKind: string,
-): string | undefined {
-  for (const kind of [preferredKind, fallbackKind]) {
-    const match = options.find((option) => isRecord(option)
-      && option.kind === kind
-      && typeof option.optionId === 'string')
-    if (isRecord(match) && typeof match.optionId === 'string') return match.optionId
-  }
-  return undefined
-}
-
-function withTimeoutSignal<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController()
-  const delay = Math.min(Math.max(1, ms), MAX_TIMER_DELAY_MS)
-  const timer = setTimeout(() => { controller.abort(new Error('timeout')) }, delay)
-  return run(controller.signal).finally(() => { clearTimeout(timer) })
-}
-
-function escalationWaitMs(disposeGraceMs: number): number {
-  const reapGraceMs = Math.min(MAX_SIGKILL_REAP_MS, Math.max(MIN_SIGKILL_REAP_MS, disposeGraceMs))
-  return Math.min(MAX_TIMER_DELAY_MS, disposeGraceMs + reapGraceMs)
-}
-
-function textOf(value: unknown): string | undefined {
-  return isRecord(value) && value.type === 'text' && typeof value.text === 'string' ? value.text : undefined
-}
-
 /** Keep the peer's display title on one line, including at the UTF-16 length limit. */
 function activityTitle(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   return singleLineTitle(value).slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() || undefined
-}
-
-function readOptions(value: unknown): AcpConfigOption[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const options: AcpConfigOption[] = []
-  for (const entry of value) {
-    if (!isRecord(entry) || typeof entry.id !== 'string') continue
-    options.push({
-      id: entry.id,
-      ...typeof entry.name === 'string' ? { name: entry.name } : {},
-      ...typeof entry.category === 'string' ? { category: entry.category } : {},
-      ...typeof entry.type === 'string' ? { type: entry.type } : {},
-      ...entry.currentValue === undefined ? {} : { currentValue: entry.currentValue },
-      ...Array.isArray(entry.options) ? { options: entry.options } : {},
-    })
-  }
-  return options
-}
-
-function optionValues(option: AcpConfigOption): string[] {
-  const values: string[] = []
-  for (const entry of option.options ?? []) {
-    if (!isRecord(entry)) continue
-    if (typeof entry.value === 'string') {
-      values.push(entry.value)
-      continue
-    }
-    if (Array.isArray(entry.options)) {
-      for (const child of entry.options) {
-        if (isRecord(child) && typeof child.value === 'string') values.push(child.value)
-      }
-    }
-  }
-  return values
-}
-
-function findOption(
-  options: readonly AcpConfigOption[],
-  explicitId: string | undefined,
-  category: string,
-  fallbackIds: readonly string[],
-): AcpConfigOption | undefined {
-  if (explicitId !== undefined) return options.find((option) => option.id === explicitId)
-  return options.find((option) => option.category === category)
-    ?? fallbackIds.map((id) => options.find((option) => option.id === id)).find((option) => option !== undefined)
 }
 
 function stopReason(value: unknown): SubagentStopReason {
@@ -275,280 +119,6 @@ function stopReason(value: unknown): SubagentStopReason {
     case 'refusal': return 'refusal'
     case 'cancelled': return 'aborted'
     default: return 'error'
-  }
-}
-
-class BoundedText {
-  private text = ''
-  private codePoints = 0
-  private endsWithHighSurrogate = false
-
-  constructor(private readonly maxChars: number) {}
-
-  get empty(): boolean { return this.codePoints === 0 }
-
-  append(chunk: string): void {
-    if (chunk === '') return
-    // A peer may split a surrogate pair across two JSON strings. The high surrogate already
-    // counted as one code point, whether it was kept in the prefix or dropped after the limit.
-    const completesPair = this.endsWithHighSurrogate && /^[\uDC00-\uDFFF]/u.test(chunk)
-    let prefixEnd = completesPair && this.codePoints <= this.maxChars ? 1 : 0
-    for (const point of completesPair ? chunk.slice(1) : chunk) {
-      this.codePoints++
-      if (this.codePoints <= this.maxChars) prefixEnd += point.length
-    }
-    this.text += chunk.slice(0, prefixEnd)
-    this.endsWithHighSurrogate = /[\uD800-\uDBFF]$/u.test(chunk)
-  }
-
-  format(): string {
-    // A truncated or interrupted stream can also end with an unpaired surrogate from the peer.
-    const text = this.text.replace(/\p{Cs}/gu, '\uFFFD')
-    const dropped = this.codePoints - this.maxChars
-    if (dropped <= 0) return text
-    return `${text}\n[truncated ${String(dropped)} characters]`
-  }
-}
-
-/**
- * Await a startup request, but stop waiting when the run is cancelled. A child
- * that never answers `initialize` must not block the tool call until its own
- * timeout, so the abort signal races the handshake itself.
- */
-async function awaitStartup(
-  pending: Promise<unknown>,
-  signal: AbortSignal,
-  stage: AcpFailureStage,
-  message: string,
-): Promise<unknown> {
-  void pending.catch(() => {
-    // The race below reports the cancellation, or the request failure.
-  })
-  if (signal.aborted) throw new AcpError(stage, message)
-  let release: (() => void) | undefined
-  const aborted = new Promise<never>((_resolve, reject) => {
-    release = () => { reject(new AcpError(stage, message)) }
-    signal.addEventListener('abort', release, { once: true })
-  })
-  try {
-    return await Promise.race([pending, aborted])
-  } finally {
-    if (release !== undefined) signal.removeEventListener('abort', release)
-  }
-}
-
-/** Await a promise at most `ms`, reporting whether it settled in time. */
-async function waitWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined
-  const deadline = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => { resolve(false) }, ms)
-  })
-  try {
-    return await Promise.race([promise.then(() => true, () => true), deadline])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
-}
-
-/**
- * Limit provider-authored diagnostics to 4096 UTF-8 bytes without splitting a
- * multibyte UTF-8 sequence, matching `@deepseek-ai/dsh-subagent`'s contract.
- */
-export function safeDiagnostic(value: string): string {
-  const bytes = utf8Encoder.encode(value)
-  if (bytes.byteLength <= MAX_DIAGNOSTIC_BYTES) return value
-  const suffixBytes = utf8Encoder.encode(DIAGNOSTIC_TRUNCATION_SUFFIX).byteLength
-  let prefixBytes = MAX_DIAGNOSTIC_BYTES - suffixBytes
-  while (prefixBytes > 0 && ((bytes[prefixBytes] as number) & 0b1100_0000) === 0b1000_0000) {
-    prefixBytes -= 1
-  }
-  return utf8Decoder.decode(bytes.subarray(0, prefixBytes)) + DIAGNOSTIC_TRUNCATION_SUFFIX
-}
-
-/** NDJSON JSON-RPC connection over the child's stdio. */
-class AcpConnection {
-  private nextId = 1
-  private readonly pending = new Map<number, Pending>()
-  private partialLine = ''
-  private closed = false
-
-  constructor(
-    private readonly stdin: Writable,
-    private readonly stdout: Readable,
-    private readonly onNotification: (method: string, params: unknown) => void,
-    private readonly onRequest: (method: string, params: unknown) => RequestOutcome,
-  ) {
-    // Always observe async stdin/stdout errors (for example EPIPE on a dead or
-    // failed child) so they fail pending RPCs instead of crashing the host process.
-    this.stdin.on('error', this.onStdinError)
-    stdout.on('error', this.onStdoutError)
-    stdout.once('end', this.onStdoutEnd)
-    stdout.once('close', this.onStdoutClose)
-    // The stream decoder carries incomplete UTF-8 sequences across byte chunks.
-    stdout.setEncoding('utf8').on('data', this.onStdoutData)
-  }
-
-  private readonly onStdoutData = (chunk: string): void => {
-    if (this.closed) return
-    // ACP delimits messages with LF. U+2028 and U+2029 can occur inside JSON strings.
-    let start = 0
-    for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
-      const line = this.partialLine + chunk.slice(start, end)
-      this.partialLine = ''
-      this.handleLine(line)
-      if (this.closed) return
-      start = end + 1
-    }
-    this.partialLine += chunk.slice(start)
-  }
-
-  private readonly onStdoutEnd = (): void => {
-    // Preserve the final unterminated line on orderly EOF.
-    this.handleLine(this.partialLine)
-    this.onStdoutClose()
-  }
-
-  private readonly onStdoutClose = (): void => {
-    this.close(new AcpError('process', 'the agent closed its ACP stream'))
-  }
-
-  private readonly onStdinError = (error: unknown): void => {
-    const code = errorCodeOf(error)
-    const detail = code === undefined ? '' : ` (${code})`
-    this.failAll(new AcpError('process', `could not write to the ACP agent stdin${detail}`))
-  }
-
-  private readonly onStdoutError = (error: unknown): void => {
-    const code = errorCodeOf(error)
-    const detail = code === undefined ? '' : ` (${code})`
-    this.failAll(new AcpError('process', `could not read from the ACP agent stdout${detail}`))
-  }
-
-  // A response (including an RPC error) removes its request before the next line is handled.
-  hasPendingRequest(method: string): boolean {
-    for (const request of this.pending.values()) {
-      if (request.method === method) return true
-    }
-    return false
-  }
-
-  // Apply response state before reading the next line, even when a notification
-  // shares the same stdout chunk and will run before an awaiting caller resumes.
-  request(method: string, params: unknown, onResult?: (result: unknown) => void): Promise<unknown> {
-    if (this.closed || !this.stdin.writable) return Promise.reject(new AcpError('process', 'the ACP connection is closed'))
-    const id = this.nextId++
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, {
-        method,
-        resolve(result) {
-          try {
-            onResult?.(result)
-            resolve(result)
-          } catch (error) {
-            reject(error)
-          }
-        },
-        reject,
-      })
-      try {
-        this.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
-      } catch (error) {
-        this.pending.delete(id)
-        reject(error instanceof Error ? error : new Error(String(error)))
-      }
-    })
-  }
-
-  notify(method: string, params: unknown): void {
-    if (this.closed || !this.stdin.writable) return
-    try {
-      this.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
-    } catch {
-      // A dead stdin is already reflected by the process outcome.
-    }
-  }
-
-  closeInput(): void {
-    try {
-      this.stdin.end()
-    } catch {
-      // Already closed.
-    }
-  }
-
-  close(error?: Error): void {
-    this.failAll(error ?? new AcpError('process', 'the ACP connection was closed'))
-    this.partialLine = ''
-    this.stdout.off('data', this.onStdoutData)
-    this.stdout.off('end', this.onStdoutEnd)
-    this.stdout.off('close', this.onStdoutClose)
-    this.stdout.pause()
-  }
-
-  private respond(id: JsonRpcId, outcome: RequestOutcome): void {
-    const message = outcome.error === undefined
-      ? { jsonrpc: '2.0', id, result: outcome.result ?? {} }
-      : { jsonrpc: '2.0', id, error: outcome.error }
-    try {
-      this.stdin.write(`${JSON.stringify(message)}\n`)
-    } catch {
-      // The process is gone; its pending requests are already failing.
-    }
-  }
-
-  private handleLine(line: string): void {
-    if (this.closed || line.trim() === '') return
-    let message: unknown
-    try {
-      message = JSON.parse(line)
-    } catch {
-      this.failAll(new AcpError('process', 'the agent wrote a non-JSON line to stdout'))
-      return
-    }
-    if (!isRecord(message)) {
-      this.failAll(new AcpError('process', 'the agent wrote a non-object ACP message'))
-      return
-    }
-
-    if (typeof message.method === 'string') {
-      if (message.id === undefined) {
-        try {
-          this.onNotification(message.method, message.params)
-        } catch {
-          // Notifications are advisory; a handler bug must not corrupt the stream.
-        }
-        return
-      }
-      if (!isJsonRpcId(message.id)) return
-      const { id, method, params } = message
-      // Select the outcome when writing the queued reply: cancellation may
-      // have started since the permission request arrived.
-      queueMicrotask(() => {
-        if (this.closed || !this.stdin.writable) return
-        try {
-          this.respond(id, this.onRequest(method, params))
-        } catch {
-          this.respond(id, { error: { code: -32603, message: 'client request handler failed' } })
-        }
-      })
-      return
-    }
-
-    if (typeof message.id !== 'number') return
-    const pending = this.pending.get(message.id)
-    if (pending === undefined) return
-    this.pending.delete(message.id)
-    if (isRecord(message.error) && typeof message.error.code === 'number') {
-      pending.reject(new AcpRpcError(message.error.code, typeof message.error.message === 'string' ? message.error.message : 'ACP error'))
-      return
-    }
-    pending.resolve(message.result)
-  }
-
-  private failAll(error: Error): void {
-    this.closed = true
-    for (const pending of this.pending.values()) pending.reject(error)
-    this.pending.clear()
   }
 }
 
@@ -625,12 +195,38 @@ export async function startAcpRun(
   let disposed = false
   let settled = false
   let promptSent = false
-  let promptResponse: Promise<unknown>
+  let promptResponse: Promise<unknown> | undefined
   let cancelSent = false
   let escalated = false
   let childFailure: unknown
   let disposal: Promise<void> | undefined
   const cancelController = new AbortController()
+
+  const handleRequestOutcome = (method: string, params: unknown): RequestOutcome => {
+    if (method !== 'session/request_permission') {
+      return { error: { code: -32601, message: `unsupported client method: ${method}` } }
+    }
+    // ACP prompt-turn cancellation requires answering permission requests
+    // with `cancelled` once cancellation starts, regardless of profile policy.
+    if (cancelled || disposed || request.signal.aborted) {
+      return { result: { outcome: { outcome: 'cancelled' } } }
+    }
+    const permOptions = isRecord(params) && Array.isArray(params.options) ? params.options : []
+    if (spec.permission === 'allow') {
+      const allow = findPermissionOption(permOptions, 'allow_once', 'allow_always')
+      if (allow !== undefined) {
+        return { result: { outcome: { outcome: 'selected', optionId: allow } } }
+      }
+      permissionsDenied += 1
+      return { result: { outcome: { outcome: 'cancelled' } } }
+    }
+    permissionsDenied += 1
+    const reject = findPermissionOption(permOptions, 'reject_once', 'reject_always')
+    if (reject !== undefined) {
+      return { result: { outcome: { outcome: 'selected', optionId: reject } } }
+    }
+    return { result: { outcome: { outcome: 'cancelled' } } }
+  }
 
   const connection = new AcpConnection(
     stdin,
@@ -664,16 +260,7 @@ export async function startAcpRun(
           return
         }
         case 'usage_update': {
-          const cost = isRecord(update.cost)
-            && typeof update.cost.amount === 'number'
-            && typeof update.cost.currency === 'string'
-            ? { amount: update.cost.amount, currency: update.cost.currency }
-            : undefined
-          usage = {
-            ...typeof update.used === 'number' ? { used: update.used } : {},
-            ...typeof update.size === 'number' ? { size: update.size } : {},
-            ...cost === undefined ? {} : { cost },
-          }
+          usage = readUsage(update) ?? usage
           return
         }
         case 'tool_call':
@@ -708,30 +295,17 @@ export async function startAcpRun(
           return
       }
     },
-    (method, params) => {
-      if (method !== 'session/request_permission') {
-        return { error: { code: -32601, message: `unsupported client method: ${method}` } }
-      }
-      // ACP prompt-turn cancellation requires answering permission requests
-      // with `cancelled` once cancellation starts, regardless of profile policy.
-      if (cancelled || disposed || request.signal.aborted) {
-        return { result: { outcome: { outcome: 'cancelled' } } }
-      }
-      const options = isRecord(params) && Array.isArray(params.options) ? params.options : []
-      if (spec.permission === 'allow') {
-        const allow = findPermissionOption(options, 'allow_once', 'allow_always')
-        if (allow !== undefined) {
-          return { result: { outcome: { outcome: 'selected', optionId: allow } } }
+    (method, params, respond) => {
+      // Select the outcome when writing the queued reply: cancellation may
+      // have started since the permission request arrived.
+      queueMicrotask(() => {
+        if (!connection.isOpen) return
+        try {
+          respond(handleRequestOutcome(method, params))
+        } catch {
+          respond({ error: { code: -32603, message: 'client request handler failed' } })
         }
-        permissionsDenied += 1
-        return { result: { outcome: { outcome: 'cancelled' } } }
-      }
-      permissionsDenied += 1
-      const reject = findPermissionOption(options, 'reject_once', 'reject_always')
-      if (reject !== undefined) {
-        return { result: { outcome: { outcome: 'selected', optionId: reject } } }
-      }
-      return { result: { outcome: { outcome: 'cancelled' } } }
+      })
     },
   )
 
@@ -777,60 +351,21 @@ export async function startAcpRun(
     cancelController.abort()
   }
 
-  /**
-   * The teardown ladder, following the stdin-EOF-first shape the subprocess
-   * seam documents: cancel any live turn, allow its final permission replies,
-   * close stdin so a cooperative agent can flush and exit, verify the whole
-   * managed process range is quiet within the grace, escalate if anything remains,
-   * and wait through `disposeGraceMs` plus a SIGKILL reaping window. Failing
-   * to observe quiescence rejects `dispose()` instead of claiming false quiet.
-   */
   const dispose = (): Promise<void> => (disposal ??= (async () => {
     disposed = true
     request.signal.removeEventListener('abort', onAbort)
-    const eofDeadline = Date.now() + spec.disposeEofGraceMs
     requestCancel()
-    try {
-      if (cancelSent) {
-        // Flush replies already queued, even at the minimum 1 ms budget. A
-        // reentrant abort during the prompt write also sees promptResponse assigned here.
-        await Promise.resolve()
-        const replyDeadline = eofDeadline - Math.ceil(spec.disposeEofGraceMs / 2)
-        const replyGraceMs = Math.min(MAX_CANCEL_REPLY_MS, replyDeadline - Date.now())
-        if (replyGraceMs > 0) await waitWithin(promptResponse, replyGraceMs)
-      }
-      connection.closeInput()
-      const directExited = await waitWithin(processExit, Math.max(0, eofDeadline - Date.now()))
-      let rangeQuiet = false
-      if (directExited) {
-        const remaining = Math.max(1, eofDeadline - Date.now())
-        try {
-          rangeQuiet = await withTimeoutSignal(remaining, (signal) => child.waitForExit(signal))
-        } catch {
-          rangeQuiet = false
-        }
-      }
-      if (rangeQuiet) return
-
-      escalate()
-      let finalQuiet = false
-      try {
-        finalQuiet = await withTimeoutSignal(
-          escalationWaitMs(spec.disposeGraceMs),
-          (signal) => child.waitForExit(signal),
-        )
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error)
-        spec.onDiagnostic?.(`ACP agent process range could not be observed during teardown: ${detail}`)
-        throw new AcpCleanupError('could not verify ACP agent process range exited during teardown')
-      }
-      if (!finalQuiet) {
-        spec.onDiagnostic?.('ACP agent process range did not exit within the teardown grace period')
-        throw new AcpCleanupError('the ACP agent process range did not exit within the teardown grace period')
-      }
-    } finally {
-      connection.close()
-    }
+    await teardownChildProcess({
+      child,
+      connection,
+      cancelSent,
+      promptResponse,
+      processExit,
+      disposeEofGraceMs: spec.disposeEofGraceMs,
+      disposeGraceMs: spec.disposeGraceMs,
+      onDiagnostic: spec.onDiagnostic,
+      escalate,
+    })
   })())
 
   const onAbort = (): void => {
@@ -982,10 +517,11 @@ export async function startAcpRun(
     reportModel()
     if (cancelled || cancelController.signal.aborted) return settle('aborted')
     promptSent = true
-    promptResponse = connection.request('session/prompt', {
+    const pendingPrompt = connection.request('session/prompt', {
       sessionId,
       prompt: [{ type: 'text', text: promptText }],
     })
+    promptResponse = pendingPrompt
     let releaseAbort: (() => void) | undefined
     const aborted = new Promise<'aborted'>((resolve) => {
       if (cancelled || cancelController.signal.aborted) {
@@ -998,7 +534,7 @@ export async function startAcpRun(
     let outcome: { kind: 'response', value: unknown } | { kind: 'failure', error: unknown } | { kind: 'aborted' }
     try {
       outcome = await Promise.race([
-        promptResponse.then(
+        pendingPrompt.then(
           (value) => ({ kind: 'response' as const, value }),
           (error: unknown) => ({ kind: 'failure' as const, error }),
         ),

@@ -8,13 +8,25 @@ import ru from '../../locale/ru.json'
 import zh from '../../locale/zh.json'
 
 export const NS = 'acpAgents' as const
-type Labels = typeof en.activity
+export const SESSION_NS = 'acpSessions' as const
+
+type ActivityLabels = typeof en.activity
+export type SessionLocaleKey = keyof typeof en.session
+type SessionLabels = typeof en.session
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface LocaleNamespaceMap { acpAgents: keyof Labels }
+  interface LocaleNamespaceMap {
+    acpAgents: keyof ActivityLabels
+    acpSessions: SessionLocaleKey
+  }
 }
 
 export const labels = {
   de: de.activity, en: en.activity, es: es.activity, fr: fr.activity,
   ja: ja.activity, pt: pt.activity, ru: ru.activity, zh: zh.activity,
-} satisfies Record<'de' | 'en' | 'es' | 'fr' | 'ja' | 'pt' | 'ru' | 'zh', Labels>
+} satisfies Record<'de' | 'en' | 'es' | 'fr' | 'ja' | 'pt' | 'ru' | 'zh', ActivityLabels>
+
+export const sessionLabels = {
+  de: de.session, en: en.session, es: es.session, fr: fr.session,
+  ja: ja.session, pt: pt.session, ru: ru.session, zh: zh.session,
+} satisfies Record<'de' | 'en' | 'es' | 'fr' | 'ja' | 'pt' | 'ru' | 'zh', SessionLabels>

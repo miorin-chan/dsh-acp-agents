@@ -1,0 +1,269 @@
+import { createElement, type ComponentType, type ReactNode } from 'react'
+
+interface AnyProps {
+  [key: string]: unknown
+  readonly children?: ReactNode
+}
+
+export function createUiPrimitivesStub(): Record<string, unknown> {
+  const Button: ComponentType<AnyProps> = props => createElement(
+    'button',
+    {
+      type: 'button',
+      'data-primitive': 'Button',
+      disabled: Boolean(props.disabled),
+      title: typeof props.title === 'string' ? props.title : undefined,
+      'aria-label': typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,
+      'aria-expanded': props['aria-expanded'],
+      'aria-haspopup': props['aria-haspopup'],
+      onClick: typeof props.onClick === 'function' ? props.onClick : undefined,
+    },
+    props.icon as ReactNode,
+    props.children,
+  )
+
+  const renderItems = (
+    rawItems: unknown,
+    onSelect: ((id: string) => void) | undefined,
+  ): ReactNode => {
+    if (!Array.isArray(rawItems)) return null
+    return rawItems.map((raw, index) => {
+      const item = raw as {
+        id?: string
+        type?: string
+        text?: string
+        label?: string
+        disabled?: boolean
+        submenu?: unknown
+      }
+      const key = item.id ?? String(index)
+      if (item.type === 'divider') return createElement('hr', { key })
+      if (item.type === 'label') return createElement('span', { key, 'data-menu-label': item.text ?? '' }, item.text ?? '')
+      if (Array.isArray(item.submenu)) {
+        return createElement(
+          'div',
+          { key, 'data-submenu': key },
+          createElement('span', {}, item.label ?? key),
+          renderItems(item.submenu, onSelect),
+        )
+      }
+      return createElement(
+        'button',
+        {
+          key,
+          type: 'button',
+          'data-menu-item': key,
+          disabled: Boolean(item.disabled),
+          onClick: () => { if (item.id !== undefined) onSelect?.(item.id) },
+        },
+        item.label ?? key,
+      )
+    })
+  }
+
+  const Menu: ComponentType<AnyProps> = props => {
+    const onSelect = typeof props.onSelect === 'function' ? props.onSelect as (id: string) => void : undefined
+    const items = renderItems(props.items, onSelect)
+    return createElement(
+      'div',
+      { 'data-primitive': 'Menu', 'data-open': Boolean(props.open) },
+      props.anchor as ReactNode,
+      props.open ? items : null,
+      props.open ? props.children : null,
+    )
+  }
+
+  const Modal: ComponentType<AnyProps> = props => {
+    if (!props.open) return null
+    return createElement(
+      'div',
+      { 'data-primitive': 'Modal', role: 'dialog', 'aria-label': typeof props.title === 'string' ? props.title : undefined },
+      createElement('div', { 'data-modal-title': 'true' }, props.title as ReactNode),
+      props.children,
+      props.footer as ReactNode,
+    )
+  }
+
+  const Input: ComponentType<AnyProps> = props => createElement('input', {
+    'data-primitive': 'Input',
+    value: typeof props.value === 'string' ? props.value : '',
+    placeholder: typeof props.placeholder === 'string' ? props.placeholder : undefined,
+    disabled: Boolean(props.disabled),
+    'aria-label': typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,
+    onChange: typeof props.onChange === 'function' ? props.onChange : undefined,
+  })
+
+  const SegmentedControl: ComponentType<AnyProps> = props => {
+    const options = Array.isArray(props.options)
+      ? props.options as { value: string; label: string }[]
+      : []
+    const onChange = typeof props.onChange === 'function' ? props.onChange as (value: string) => void : undefined
+    return createElement(
+      'div',
+      { 'data-primitive': 'SegmentedControl', 'data-value': String(props.value ?? '') },
+      options.map(opt => createElement(
+        'button',
+        {
+          key: opt.value,
+          type: 'button',
+          'data-segment': opt.value,
+          'data-selected': opt.value === props.value,
+          disabled: Boolean(props.disabled),
+          onClick: () => onChange?.(opt.value),
+        },
+        opt.label,
+      )),
+    )
+  }
+
+  const DisclosureRow: ComponentType<AnyProps> = props => createElement(
+    'div',
+    {
+      'data-primitive': 'DisclosureRow',
+      'data-open': Boolean(props.open),
+      'data-expandable': Boolean(props.expandable),
+    },
+    createElement(
+      'button',
+      {
+        type: 'button',
+        'data-disclosure-toggle': 'true',
+        disabled: !props.expandable,
+        onClick: typeof props.onToggle === 'function' ? props.onToggle : undefined,
+      },
+      props.icon as ReactNode,
+      props.title as ReactNode,
+      props.collapsedContent as ReactNode,
+    ),
+    props.open ? props.children : null,
+  )
+
+  const DiffBlock: ComponentType<AnyProps> = props => {
+    const diffs = Array.isArray(props.diffs)
+      ? props.diffs as { path?: string; oldText?: string; newText?: string }[]
+      : []
+    return createElement(
+      'div',
+      { 'data-primitive': 'DiffBlock', 'data-diff-count': String(diffs.length) },
+      diffs.map((d, index) => createElement(
+        'pre',
+        { key: index, 'data-diff-path': d.path ?? '' },
+        `${d.path ?? ''}\n-${d.oldText ?? ''}\n+${d.newText ?? ''}`,
+      )),
+    )
+  }
+
+  const TerminalBlock: ComponentType<AnyProps> = props => createElement(
+    'div',
+    {
+      'data-primitive': 'TerminalBlock',
+      'data-command': typeof props.command === 'string' ? props.command : '',
+      'data-exit-code': props.exitCode !== undefined ? String(props.exitCode) : '',
+    },
+    typeof props.command === 'string' ? props.command : '',
+    typeof props.output === 'string' ? props.output : '',
+  )
+
+  const JsonTree: ComponentType<AnyProps> = props => createElement(
+    'pre',
+    { 'data-primitive': 'JsonTree' },
+    JSON.stringify(props.data),
+  )
+
+  const MarkdownText: ComponentType<AnyProps> = props => createElement(
+    'div',
+    { 'data-primitive': 'MarkdownText', 'data-streaming': Boolean(props.streaming) },
+    typeof props.text === 'string' ? props.text : '',
+  )
+
+  const UserMessageBubble: ComponentType<AnyProps> = props => createElement(
+    'div',
+    { 'data-primitive': 'UserMessageBubble', className: typeof props.className === 'string' ? props.className : undefined },
+    props.children,
+  )
+
+  const StateDot: ComponentType<AnyProps> = props => createElement('span', {
+    'data-primitive': 'StateDot',
+    'data-state': typeof props.state === 'string' ? props.state : '',
+  })
+
+  const PathLabel: ComponentType<AnyProps> = props => createElement(
+    'span',
+    { 'data-primitive': 'PathLabel', 'data-path': typeof props.path === 'string' ? props.path : '' },
+    typeof props.path === 'string' ? props.path : '',
+  )
+
+  const Tag: ComponentType<AnyProps> = props => createElement(
+    'span',
+    { 'data-primitive': 'Tag', 'data-tone': typeof props.tone === 'string' ? props.tone : '' },
+    props.children,
+  )
+
+  const FishLogo: ComponentType<AnyProps> = () => createElement('svg', { 'data-primitive': 'FishLogo' })
+
+  const named: Record<string, unknown> = {
+    Button,
+    Menu,
+    Modal,
+    Input,
+    SegmentedControl,
+    DisclosureRow,
+    DiffBlock,
+    TerminalBlock,
+    JsonTree,
+    MarkdownText,
+    UserMessageBubble,
+    StateDot,
+    PathLabel,
+    Tag,
+    FishLogo,
+  }
+
+  return new Proxy(named, {
+    get(target, prop) {
+      if (typeof prop !== 'string') return undefined
+      if (prop in target) return target[prop]
+      if (prop === '__esModule') return true
+      const Fallback: ComponentType<AnyProps> = props => createElement(
+        'span',
+        { 'data-primitive': prop },
+        props.children,
+      )
+      target[prop] = Fallback
+      return Fallback
+    },
+  })
+}
+
+export async function loadClientBundle(
+  clientModuleUrl: string,
+  appRequire: NodeRequire,
+  primitives = createUiPrimitivesStub(),
+): Promise<{
+  readonly plugin: { apply(ctx: unknown): void }
+  readonly primitives: Record<string, unknown>
+}> {
+  const stubRequire = ((id: string) => {
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    return appRequire(id)
+  }) as NodeRequire
+  const globals = globalThis as Record<string, unknown>
+  let plugin: { apply(ctx: unknown): void } | undefined
+  globals.window = {
+    __ModuleLoader__: {
+      load({ id, factory }: { id: string; factory: (req: NodeRequire) => { apply(ctx: unknown): void } }) {
+        if (id !== '@miorin/dsh-acp-agents') {
+          throw new Error(`unexpected module id: ${id}`)
+        }
+        plugin = factory(stubRequire)
+      },
+    },
+  }
+  try {
+    await import(clientModuleUrl)
+  } finally {
+    delete globals.window
+  }
+  if (plugin === undefined) throw new Error('plugin bundle was not initialized')
+  return { plugin, primitives }
+}

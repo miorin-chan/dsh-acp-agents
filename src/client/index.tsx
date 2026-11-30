@@ -40,22 +40,29 @@ const VOICE_BUNDLE_ID = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 export const ACP_PANEL_ID = 'acp-sessions'
 const ACP_MAIN_KEY = ACP_PANEL_ID as MainPanelId
 
-interface OptionalSpeechScope {
-  readonly remote?: { readonly speech?: SpeechRemote }
-  readonly pluginNavigation?: { openBundle?(packageName: string): void }
+interface OptionalServiceScope {
   get?(name: string): unknown
   effect(callback: () => () => void, description?: string): void
 }
 
-function readSpeechRemote(scope: OptionalSpeechScope): SpeechRemote | undefined {
-  const fromProp = scope.remote?.speech
-  if (fromProp !== undefined) return fromProp
-  const fromGet = scope.get?.('remote') as { readonly speech?: SpeechRemote } | undefined
-  return fromGet?.speech
+function isSpeechRemote(value: unknown): value is SpeechRemote {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as SpeechRemote).catalog === 'function'
+    && typeof (value as SpeechRemote).transcribe === 'function'
 }
 
-function readPluginNavigation(scope: OptionalSpeechScope): { openBundle(packageName: string): void } | undefined {
-  const nav = (scope.pluginNavigation ?? scope.get?.('pluginNavigation')) as
+function readSpeechRemote(scope: OptionalServiceScope): SpeechRemote | undefined {
+  // Read via `scope.get('remote.speech')` because top-level `inject` omits
+  // `remote` and direct property access on `scope` throws in Cordis.
+  const direct = scope.get?.('remote.speech')
+  if (isSpeechRemote(direct)) return direct
+  const viaRemote = (scope.get?.('remote') as { readonly speech?: unknown } | undefined)?.speech
+  return isSpeechRemote(viaRemote) ? viaRemote : undefined
+}
+
+function readPluginNavigation(scope: OptionalServiceScope): { openBundle(packageName: string): void } | undefined {
+  const nav = scope.get?.('pluginNavigation') as
     | { openBundle?: (packageName: string) => void }
     | undefined
   return typeof nav?.openBundle === 'function'
@@ -106,7 +113,7 @@ export function apply(ctx: Context): void {
       : ctx.inject.bind(ctx)
 
     injectOptional(['remote.speech'], speechScope => {
-      const typed = speechScope as unknown as OptionalSpeechScope
+      const typed = speechScope as unknown as OptionalServiceScope
       const speech = readSpeechRemote(typed)
       if (speech === undefined) return
       voiceRuntime.attach(speech)
@@ -114,7 +121,7 @@ export function apply(ctx: Context): void {
     })
 
     injectOptional(['pluginNavigation'], navScope => {
-      const typed = navScope as unknown as OptionalSpeechScope
+      const typed = navScope as unknown as OptionalServiceScope
       const navigation = readPluginNavigation(typed)
       if (navigation === undefined) return
       const open = (): void => { navigation.openBundle(VOICE_BUNDLE_ID) }

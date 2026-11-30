@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test, { type TestContext } from 'node:test'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
@@ -323,21 +324,32 @@ function harness(t: TestContext, options: {
             },
           },
           inject(childDeps: readonly string[], childCb: (childScope: unknown) => void) {
+            const committed = new Set(['locale', 'slots', 'layout', ...childDeps])
+            const makeGuardedChildScope = (services: Readonly<Record<string, unknown>>) => new Proxy({
+              effect: runEffect,
+              get(name: string) {
+                return services[name]
+              },
+            }, {
+              get(target, prop, receiver) {
+                if (typeof prop === 'symbol' || prop in target) return Reflect.get(target, prop, receiver)
+                if (committed.has(prop)) return services[prop]
+                throw new Error(`cannot get property "${prop}" without inject`)
+              },
+            })
             if (childDeps.length === 1 && childDeps[0] === 'remote.speech') {
               if (options.speechRemote !== undefined) {
-                childCb({
-                  effect: runEffect,
+                childCb(makeGuardedChildScope({
+                  'remote.speech': options.speechRemote,
                   remote: { speech: options.speechRemote },
-                })
+                }))
               }
               return
             }
             if (childDeps.length === 1 && childDeps[0] === 'pluginNavigation') {
               if (options.onOpenBundle !== undefined) {
-                childCb({
-                  effect: runEffect,
-                  pluginNavigation: { openBundle: options.onOpenBundle },
-                })
+                const nav = { openBundle: options.onOpenBundle }
+                childCb(makeGuardedChildScope({ pluginNavigation: nav }))
               }
               return
             }
@@ -2102,4 +2114,202 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Nothing was recognized/)
   assert.equal(page.tree.root.findByType('textarea').props.value, 'recovered on retry')
+})
+
+test('mounts and withdraws remote.speech and pluginNavigation on a real Cordis Context without uninjected remote reads', async t => {
+  MockEventSource.instances = []
+  const prevDoc = globals.document
+  const prevStorage = globals.localStorage
+  const prevEventSource = globals.EventSource
+  const storage = createStorageStub()
+  const doc = Object.assign(new EventTarget(), {
+    hidden: false,
+    baseURI: 'https://host.invalid/harness/',
+    head: { appendChild() {} },
+    createElement() {
+      return { dataset: {} as Record<string, string>, textContent: '', remove() {} }
+    },
+  })
+  globals.document = doc
+  globals.localStorage = storage
+  globals.EventSource = MockEventSource
+
+  const state: AcpStateView = {
+    revision: 1,
+    defaultCwd: '/repo',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [],
+  }
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(String(input), 'https://host.invalid/harness/')
+    if (url.pathname.endsWith('/api/acp-agents/sessions/state')) return Response.json(state)
+    return new Response(null, { status: 404 })
+  })
+
+  const translationsByNs: Record<string, Record<string, Labels>> = {
+    common: { en: COMMON_EN },
+    conversation: { en: CONVERSATION_EN },
+    chat: { en: CHAT_EN },
+  }
+  const slots: RegisteredSlot[] = []
+  const slotRegistry = {
+    inject(_name: string, install: () => () => void) {
+      return install()
+    },
+    register(meta: Record<string, unknown>, component: ComponentType<Record<string, unknown>>) {
+      const entry = { meta, component }
+      slots.push(entry)
+      return () => {
+        const index = slots.indexOf(entry)
+        if (index >= 0) slots.splice(index, 1)
+      }
+    },
+  }
+
+  const root = new Context()
+  root.provide('locale', {
+    register(ns: string, bundle: Record<string, Labels>) {
+      translationsByNs[ns] = bundle
+      return () => { delete translationsByNs[ns] }
+    },
+    bind(ns: string) {
+      return createTranslator(translationsByNs[ns]?.en ?? {}, translationsByNs.common?.en ?? {})
+    },
+  })
+  root.provide('slots', slotRegistry)
+  root.provide('layout', { selectPanel() {} })
+
+  // Assert the Cordis proxy failure invariant that caused the regression:
+  // a fiber with `inject: ['locale', 'slots']` -> `['layout']` -> `['remote.speech']`
+  // throws if it touches `speechScope.remote`.
+  let verifiedProxyThrow = false
+  root.plugin({
+    name: 'cordis-proxy-guard-check',
+    inject: ['locale', 'slots'],
+    apply(ctx) {
+      ctx.inject(['layout'], scope => {
+        scope.inject(['remote.speech'], speechScope => {
+          assert.throws(
+            () => (speechScope as unknown as { remote?: unknown }).remote,
+            /cannot get property "remote" without inject/,
+          )
+          verifiedProxyThrow = true
+        })
+      })
+    },
+  })
+
+  const pluginFiber = root.plugin(plugin as Parameters<Context['plugin']>[0])
+  await pluginFiber
+
+  const mainSlot = slots.find(entry => entry.meta.name === 'main')
+  assert.ok(mainSlot)
+  const tSession = createTranslator(translationsByNs.acpSessions!.en, COMMON_EN)
+  const useWorkspaces = <S,>(selector: (snap: { phase: 'ready'; items: readonly TestWorkspaceItem[] }) => S) =>
+    selector({ phase: 'ready', items: [] })
+
+  let tree!: ReactTestRenderer
+  t.after(async () => {
+    await act(async () => { tree?.unmount() })
+    await pluginFiber.dispose()
+    storage.clear()
+    globals.document = prevDoc
+    globals.localStorage = prevStorage
+    globals.EventSource = prevEventSource
+  })
+
+  await act(async () => {
+    tree = create(createElement(mainSlot.component, { t: tSession, useWorkspaces }))
+  })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(tree.root.findAllByProps({ 'data-voice-action': 'start' }).length, 0)
+
+  // Mount DSH's exact `ClientRemoteService('remote')` + getter-defined `RemoteNamespaceService('remote.speech')`.
+  const openedBundles: string[] = []
+  class GatewayRemoteService extends Service {
+    constructor(ctx: Context) {
+      super(ctx, 'remote')
+    }
+  }
+  class SpeechNamespaceService extends Service {
+    constructor(ctx: Context) {
+      super(ctx, 'remote.speech')
+      Object.defineProperty(this, 'catalog', {
+        configurable: true,
+        enumerable: true,
+        get: () => () => Promise.resolve({
+          ok: true,
+          value: {
+            providers: [{
+              id: 'qwen3-asr',
+              name: 'Qwen3 ASR',
+              location: 'host-local',
+              languages: ['auto'],
+              preparation: { phase: 'unprepared' },
+            }],
+            selection: { providerId: 'qwen3-asr', language: 'auto' },
+            maxAudioBytes: 4 * 1024 * 1024,
+            maxDurationSeconds: 120,
+          },
+        }),
+      })
+      Object.defineProperty(this, 'transcribe', {
+        configurable: true,
+        enumerable: true,
+        get: () => () => Promise.resolve({
+          ok: true,
+          value: { text: 'cordis speech ok', audioSeconds: 1, inferenceSeconds: 0.1 },
+        }),
+      })
+    }
+  }
+
+  let gatewayFiber!: ReturnType<Context['plugin']>
+  let navFiber!: ReturnType<Context['plugin']>
+  await act(async () => {
+    gatewayFiber = root.plugin({
+      name: 'fake-api-gateway',
+      apply(ctx) {
+        new GatewayRemoteService(ctx)
+        ctx.plugin(SpeechNamespaceService)
+      },
+    })
+    navFiber = root.plugin({
+      name: 'fake-plugin-nav',
+      apply(ctx) {
+        ctx.provide('pluginNavigation', {
+          openBundle(pkg: string) { openedBundles.push(pkg) },
+        })
+      },
+    })
+    await Promise.all([gatewayFiber, navFiber])
+  })
+
+  assert.equal(verifiedProxyThrow, true)
+  const mic = tree.root.findByProps({ 'data-voice-action': 'start' })
+  await act(async () => { await mic.props.onClick() })
+  assert.match(textContent(tree.root.findByProps({ className: 'acp-voice-capture' })), /Voice input is not ready/)
+  const prepareBtn = tree.root.find(node =>
+    node.props['data-primitive'] === 'Button' && textContent(node).trim() === 'Prepare',
+  )
+  await act(async () => { prepareBtn.props.onClick() })
+  assert.deepEqual(openedBundles, ['@deepseek-ai/dsh-experimental-voice-input-bundle'])
+
+  // Disposing the speech Remote hides the microphone cleanly.
+  await act(async () => {
+    await Promise.all([gatewayFiber.dispose(), navFiber.dispose()])
+  })
+  assert.equal(tree.root.findAllByProps({ 'data-voice-action': 'start' }).length, 0)
+
+  // Standalone `remote.speech` without any `remote` service also attaches cleanly.
+  let standaloneFiber!: ReturnType<Context['plugin']>
+  await act(async () => {
+    standaloneFiber = root.plugin(SpeechNamespaceService)
+    await standaloneFiber
+  })
+  assert.equal(tree.root.findAllByProps({ 'data-voice-action': 'start' }).length, 1)
+  await act(async () => {
+    await standaloneFiber.dispose()
+  })
+  assert.equal(tree.root.findAllByProps({ 'data-voice-action': 'start' }).length, 0)
 })

@@ -1,5 +1,21 @@
 # 实现与验证
 
+## 2026-11-30 修复真实 Cordis `Context` 下 `remote.speech` 未注入 `remote` 属性访问异常
+
+修复 `src/client/index.tsx` 在未将 `remote` 列入顶层 `inject` 时直接读取 `speechScope.remote?.speech` 导
+致真实 `@deepseek-ai/cordis` `4.1.0` 抛出 `cannot get property "remote" without inject`、
+进而使 `voiceRuntime.attach` 静默失败且麦克风按钮永不渲染的缺陷：
+
+- `src/client/index.tsx`：移除 `OptionalServiceScope` 上的 `remote` / `pluginNavigation` 直接属性签名，
+  `readSpeechRemote` 改为优先调用 `scope.get?.('remote.speech')`（仅通过 `scope.get?.('remote')`
+  兼容无点号测试桩）并经 `isSpeechRemote` 校验 `catalog` / `transcribe` 方法；
+  `readPluginNavigation` 同样统一经 `scope.get?.('pluginNavigation')` 读取。
+- `test/client-session.test.mts`：为同步测试桩的子作用域增加未注入属性 `Proxy` 抛错守卫，
+  并新增基于真实 `@deepseek-ai/cordis` `Context` + `Service` 的端到端回归测试，
+  覆盖未挂载隐藏、`ClientRemoteService('remote')` + `RemoteNamespaceService('remote.speech')` +
+  `pluginNavigation` 挂载与「去准备」跳转、卸载回收，
+  以及无父级 `remote` 服务时的独立 `remote.speech` 挂载（同时断言直接访问 `speechScope.remote` 的预期抛错不变量）。
+
 ## 2026-11-30 交互式会话补齐语音输入、合并 Model+Effort 选择器、全量原生图标与上下文占用环
 
 在不改动 Host 代码与 DSH 本体的前提下，补齐交互式 ACP 会话界面与 DSH `0.2.2-rc.5` 原生对话在语音输入、

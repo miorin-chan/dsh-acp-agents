@@ -105,8 +105,14 @@ export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning
   if (conv.pendingPermission) return 'warning'
   if (conv.status === 'running' || conv.status === 'starting') return 'ongoing'
   if (conv.status === 'error') return 'error'
-  if (conv.live && conv.status === 'idle') return 'done'
   return 'idle'
+}
+
+function runtimeSummaryText(conv: AcpConversationView, t: SessionT): string {
+  if (conv.status === 'starting') return conv.hasSession ? t('resuming') : t('creating')
+  if (conv.live) return conv.canLoadSession === false ? t('runtimeLiveMemoryOnly') : t('runtimeLive')
+  if (conv.hasSession) return conv.canLoadSession === false ? t('runtimeEnded') : t('runtimeSleeping')
+  return t('runtimeUnstarted')
 }
 
 function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined, t: SessionT): string {
@@ -167,9 +173,21 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
           ? 'loading'
           : 'active'
 
-  const running = active?.status === 'running' || active?.status === 'starting'
+  const starting = active?.status === 'starting'
+  const running = active?.status === 'running' || starting
+  const sending = active !== undefined && snapshot.sendingIds.includes(active.id)
+  const convBusy = active !== undefined && snapshot.busyIds.includes(active.id)
   const cancelling = active !== undefined && (active.cancelling || snapshot.cancellingIds.includes(active.id))
-  const readOnly = active !== undefined && !active.live
+  const profileMissing = active !== undefined && profiles.length > 0 && !profiles.some(p => p.id === active.profileId)
+  const cannotResume = active !== undefined && !active.live && !starting && active.hasSession && active.canLoadSession === false
+  const readOnly = profileMissing || cannotResume
+  const resumeFailed = active !== undefined
+    && !active.live
+    && !starting
+    && active.status === 'error'
+    && active.hasSession
+    && active.canLoadSession !== false
+    && !profileMissing
   const queuedItems = active !== undefined ? (snapshot.queues[active.id] ?? []) : []
 
   useEffect(() => {
@@ -239,26 +257,26 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
     ? []
     : [
         { type: 'label', id: 'meta-cwd', text: active.cwd },
+        { type: 'label', id: 'meta-runtime', text: runtimeSummaryText(active, t) },
         { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
-        { type: 'separator', id: 'sep-1' },
-        {
-          id: 'resume',
-          label: t('resume'),
-          icon: <IconRefreshOutlineRegular size={14} />,
-          disabled: running || snapshot.busy,
-        },
-        {
-          id: 'fresh',
-          label: t('restartFresh'),
+        ...!profileMissing ? [{
+          id: 'newSame',
+          label: t('newSameConfig'),
           icon: <IconNewChatOutlineRegular size={14} />,
-          disabled: running || snapshot.busy,
-        },
-        {
-          id: 'close',
-          label: tConv('close'),
+        }] : [],
+        { type: 'separator', id: 'sep-1' },
+        ...!active.live && !starting && !profileMissing && active.hasSession && active.canLoadSession !== false ? [{
+          id: 'wake',
+          label: t('wakeProcess'),
+          icon: <IconRefreshOutlineRegular size={14} />,
+          disabled: convBusy || sending,
+        }] : [],
+        ...active.live || starting ? [{
+          id: 'disconnect',
+          label: t('disconnectProcess'),
           icon: <IconCloseOutlineRegular size={14} />,
-          disabled: !active.live,
-        },
+          disabled: convBusy,
+        }] : [],
         { type: 'separator', id: 'sep-2' },
         {
           id: 'delete',
@@ -389,12 +407,12 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
                     setActionsOpen(false)
                     if (id === 'rename') {
                       beginRename()
-                    } else if (id === 'resume') {
+                    } else if (id === 'newSame') {
+                      void store.openHeroWith(active.profileId, active.cwd)
+                    } else if (id === 'wake') {
                       void store.restart(false)
-                    } else if (id === 'fresh') {
-                      void store.restart(true)
-                    } else if (id === 'close') {
-                      void store.close()
+                    } else if (id === 'disconnect') {
+                      void store.disconnect()
                     } else if (id === 'delete') {
                       setConfirmDelete(true)
                     }
@@ -497,8 +515,10 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
             <HeroNewSession
               profiles={profiles}
               defaultCwd={defaultCwd}
+              selectedProfileId={snapshot.heroProfileId}
+              selectedCwd={snapshot.heroCwd}
               draft={snapshot.heroDraft}
-              creating={snapshot.busy}
+              creating={snapshot.heroBusy}
               cardRef={composerCardRef}
               blankLaunchRef={heroBlankRef}
               voiceRuntime={voiceRuntime}
@@ -506,6 +526,8 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               renderFactorySlot={renderFactorySlot}
               t={t}
               tConv={tConv}
+              onProfileChange={profileId => store.setHeroProfile(profileId)}
+              onCwdChange={cwd => store.setHeroCwd(cwd)}
               onDraftChange={text => store.setHeroDraft(text)}
               onCreate={(profileId, cwd, initialPrompt) => {
                 void store.create(profileId, cwd, undefined, initialPrompt)
@@ -560,8 +582,8 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
                   {queuedItems.length > 0 && !readOnly ? (
                     <AcpQueueDock
                       items={queuedItems}
-                      canSendNow={!running && active.live && pendingPermissions.length === 0}
-                      sending={snapshot.sending}
+                      canSendNow={!running && pendingPermissions.length === 0}
+                      sending={sending}
                       onEdit={(itemId, text) => store.updateQueued(itemId, text, active.id)}
                       onRemove={itemId => store.removeQueued(itemId, active.id)}
                       onSendNow={itemId => { void store.sendQueuedNow(itemId, active.id) }}
@@ -569,40 +591,50 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
                     />
                   ) : null}
 
-                  {active.status === 'starting' || snapshot.busy ? (
+                  {resumeFailed ? (
                     <div className="acp-readonly-wrap">
-                      <div className="acp-readonly-banner" role="status">
-                        <span className="acp-loading-row">
-                          <IconLoadingOutlineRegular size={14} className="acp-spin-icon" />
-                          <TextShimmer active>{t('creating')}</TextShimmer>
-                        </span>
-                      </div>
-                    </div>
-                  ) : readOnly ? (
-                    <div className="acp-readonly-wrap">
-                      <div className="acp-readonly-banner">
+                      <div className="acp-resume-error-strip" role="status">
                         <span className="acp-readonly-lead">
-                          <IconInfoOutlineRegular size={15} />
-                          <span>{active.status === 'closed' ? t('closedHint') : t('restartHint')}</span>
+                          <IconWarningOutlineRegular size={15} />
+                          <span>{active.lastError ?? t('resumeFailedHint')}</span>
                         </span>
                         <div className="acp-readonly-actions">
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            icon={<IconRefreshOutlineRegular size={13} />}
-                            onClick={() => { void store.restart(false) }}
-                          >
-                            {t('resume')}
-                          </Button>
                           <Button
                             variant="outline"
                             size="sm"
                             icon={<IconNewChatOutlineRegular size={13} />}
-                            onClick={() => { void store.restart(true) }}
+                            onClick={() => { void store.openHeroWith(active.profileId, active.cwd) }}
                           >
-                            {t('restartFresh')}
+                            {t('newSameConfig')}
                           </Button>
                         </div>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {readOnly ? (
+                    <div className="acp-readonly-wrap">
+                      <div className="acp-readonly-banner">
+                        <span className="acp-readonly-lead">
+                          <IconInfoOutlineRegular size={15} />
+                          <span>
+                            {profileMissing
+                              ? t('profileMissingHint', { profile: active.profileLabel })
+                              : t('noLoadSessionHint')}
+                          </span>
+                        </span>
+                        {!profileMissing ? (
+                          <div className="acp-readonly-actions">
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              icon={<IconNewChatOutlineRegular size={13} />}
+                              onClick={() => { void store.openHeroWith(active.profileId, active.cwd) }}
+                            >
+                              {t('newSameConfig')}
+                            </Button>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   ) : (
@@ -610,11 +642,11 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
                       conversation={active}
                       draft={snapshot.drafts[active.id] ?? ''}
                       onDraftChange={text => store.setDraft(active.id, text)}
-                      sending={snapshot.sending}
+                      sending={sending || convBusy}
                       cancelling={cancelling}
-                      onSend={text => { void store.send(text) }}
+                      onSend={text => { void store.send(text, active.id) }}
                       onQueue={text => { store.enqueue(text, active.id) }}
-                      onStop={() => { void store.cancel() }}
+                      onStop={force => { void store.cancel(active.id, force) }}
                       onConfig={(optionId, value) => { void store.setConfig(optionId, value) }}
                       voiceRuntime={voiceRuntime}
                       cardRef={composerCardRef}
@@ -661,6 +693,8 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
 function HeroNewSession({
   profiles,
   defaultCwd,
+  selectedProfileId,
+  selectedCwd,
   draft,
   creating,
   cardRef,
@@ -670,11 +704,15 @@ function HeroNewSession({
   renderFactorySlot,
   t,
   tConv,
+  onProfileChange,
+  onCwdChange,
   onDraftChange,
   onCreate,
 }: {
   readonly profiles: readonly AcpProfileView[]
   readonly defaultCwd: string
+  readonly selectedProfileId: string | undefined
+  readonly selectedCwd: string | undefined
   readonly draft: string
   readonly creating: boolean
   readonly cardRef: RefObject<HTMLDivElement>
@@ -684,11 +722,11 @@ function HeroNewSession({
   readonly renderFactorySlot?: RenderFactorySlot
   readonly t: SessionT
   readonly tConv: ConversationT
+  readonly onProfileChange: (profileId: string) => void
+  readonly onCwdChange: (cwd: string) => void
   readonly onDraftChange: (text: string) => void
   readonly onCreate: (profileId: string, cwd: string, initialPrompt?: string) => void
 }) {
-  const [profileId, setProfileId] = useState(profiles[0]?.id ?? '')
-  const [pickedWorkspaceId, setPickedWorkspaceId] = useState<WorkspacePickId | undefined>(undefined)
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -699,25 +737,21 @@ function HeroNewSession({
   )
 
   useEffect(() => {
-    if (profileId === '' || !profiles.some(p => p.id === profileId)) {
-      setProfileId(profiles[0]?.id ?? '')
-    }
-  }, [profiles, profileId])
-
-  useEffect(() => {
     const element = areaRef.current
     if (element === null) return
     element.style.height = 'auto'
     element.style.height = `${Math.min(element.scrollHeight, 336)}px`
   }, [draft])
 
-  const selectedProfile = profiles.find(p => p.id === profileId) ?? profiles[0]
-  const cleanDefaultCwd = defaultCwd.trim()
-  const selectedWorkspace = pickedWorkspaceId !== undefined
-    ? workspaces.find(w => w.workspaceId === pickedWorkspaceId)
-    : (cleanDefaultCwd !== '' ? workspaces.find(w => w.path === cleanDefaultCwd) : undefined)
+  const selectedProfile = (selectedProfileId !== undefined
+    ? profiles.find(p => p.id === selectedProfileId)
+    : undefined) ?? profiles[0]
+  const cleanCwd = (selectedCwd ?? defaultCwd).trim()
+  const selectedWorkspace = cleanCwd !== ''
+    ? workspaces.find(w => w.path === cleanCwd)
+    : undefined
   // Adopt only `workspace.path`; ACP sessions own their own lifecycle.
-  const effectiveCwd = selectedWorkspace?.path ?? cleanDefaultCwd
+  const effectiveCwd = selectedWorkspace?.path ?? cleanCwd
   const chipLabel = selectedWorkspace !== undefined
     ? (selectedWorkspace.title === 'default-workspace'
         ? tConv('workspace.defaultName')
@@ -786,7 +820,8 @@ function HeroNewSession({
                 anchorRef: workspaceAnchorRef,
                 selectedId: selectedWorkspace?.workspaceId,
                 onPick: workspaceId => {
-                  setPickedWorkspaceId(workspaceId)
+                  const picked = workspaces.find(w => w.workspaceId === workspaceId)
+                  if (picked !== undefined) onCwdChange(picked.path)
                   setWorkspacePickerOpen(false)
                 },
                 onClose: () => setWorkspacePickerOpen(false),
@@ -812,7 +847,7 @@ function HeroNewSession({
                     }))}
                     onSelect={next => {
                       setProfileMenuOpen(false)
-                      setProfileId(next)
+                      onProfileChange(next)
                     }}
                     anchor={(
                       <button

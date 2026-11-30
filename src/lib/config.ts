@@ -59,6 +59,8 @@ export interface AcpAgentsConfig {
   readonly defaultCwd?: string
   /** Per-turn timeout for interactive sessions (defaults to 30 minutes). */
   readonly sessionTimeoutMs?: number
+  /** Idle hibernation timeout for resumable (`session/load`) sessions in ms (`0` disables, defaults to 15 minutes). */
+  readonly sessionIdleTimeoutMs?: number
 }
 
 const PROFILE_KEYS = new Set([
@@ -67,7 +69,7 @@ const PROFILE_KEYS = new Set([
 ])
 const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
-  'disposeEofGraceMs', 'disposeGraceMs', 'sessions', 'defaultCwd', 'sessionTimeoutMs',
+  'disposeEofGraceMs', 'disposeGraceMs', 'sessions', 'defaultCwd', 'sessionTimeoutMs', 'sessionIdleTimeoutMs',
 ])
 const PROFILE_ID = /^[a-z][a-z0-9-]{0,31}$/u
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/u
@@ -230,6 +232,12 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
   const sessionTimeoutMs = source.sessionTimeoutMs === undefined
     ? undefined
     : positiveInteger(source.sessionTimeoutMs, 'config.sessionTimeoutMs', 30 * 60_000, MAX_TIMEOUT_MS)
+  const sessionIdleTimeoutMs = source.sessionIdleTimeoutMs === undefined
+    ? undefined
+    : nonNegativeInteger(source.sessionIdleTimeoutMs, 'config.sessionIdleTimeoutMs', 15 * 60_000)
+  if (sessionIdleTimeoutMs !== undefined && sessionIdleTimeoutMs > MAX_TIMER_DELAY_MS) {
+    invalid('config.sessionIdleTimeoutMs', `must be no greater than ${String(MAX_TIMER_DELAY_MS)}`)
+  }
 
   return {
     profiles,
@@ -242,5 +250,6 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
     ...sessions === undefined ? {} : { sessions },
     ...defaultCwd === undefined ? {} : { defaultCwd },
     ...sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs },
+    ...sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs },
   }
 }

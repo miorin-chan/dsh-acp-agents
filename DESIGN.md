@@ -79,13 +79,30 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
   移除、立即发送，正常结束自动发出，主动停止保留队列不自动发出），停止按钮沿用原生主色圆底与圆角方块图标，
   已结算权限以折叠回执保留在对话流中；瞬时错误通过原生 `Toast` 气泡提示；按会话保留输入草稿，
   仅在发送被 Host 受理后清空。
-- **上下文恢复（`session/load`）**：重启已关闭或崩溃的会话时，
-  若 agent 广告 `agentCapabilities.loadSession: true` 且未指定新开（`fresh`），
-  发送 `session/load` 恢复既有上下文并抑制加载阶段回放的历史通知，避免界面出现重复条目；
-  若 agent 拒绝 `session/load`（`AcpRpcError`），平滑回退到 `session/new` 并给出明确通知；
-  界面同时提供强制重新开始的入口。
+- **诚实的 ACP 进程生命周期与无阻力续聊（`session/load`）**：将「持久对话」与「ACP 子进程」分层并诚实暴露实际执行方式，
+  不替用户静默兜底：
+  - **持久化能力与真实状态展示**：持久化 `canLoadSession`，在会话摘要与详情透传 `hasSession`、
+    `canLoadSession` 与 `acpSessionId`；输入区底栏与「更多」菜单以轻量文字如实反映当前是「进程运行中」、
+    「进程运行中 · 仅当前进程内保活」、「进程已休眠 · 发送时自动恢复」还是「进程已停止 · 不支持恢复上下文」；
+    侧栏与顶栏 `StateDot` 只反映对话活动、待审批与错误状态，不用绿点表示空闲进程常驻内存。
+  - **严格 `session/load`（不静默回退 `session/new`）**：
+    恢复已有会话时若 agent 广告 `agentCapabilities.loadSession: true`，
+    调用 `session/load` 恢复上下文并抑制加载期回放的历史通知；
+    若 agent 不支持 `loadSession` 或拒绝 `session/load`（`AcpRpcError`），
+    直接向用户报错并保留输入框草稿，绝不静默回退 `session/new` 伪装成续聊，
+    同时在界面提供「以此配置新建对话」（预填相同 profile 与工作区跳转到 Hero）出口。
+  - **按需自动唤醒与空闲休眠**：支持 `session/load` 的会话在离线/休眠后始终保留可编辑输入框，
+    用户发送消息或修改配置时自动 `session/load` 唤醒；闲置超过 `sessionIdleTimeoutMs`（默认 15 分钟，
+    `0` 关闭）后 Host 自动优雅回收子进程，不污染对话记录也不刷新 `updatedAt`；
+    不支持 `session/load` 的会话不会自动休眠销毁上下文，仅在进程结束后诚实呈现只读提示与「以此配置新建对话」。
+  - **创建即进页、两段式停止与跨会话隔离**：`create` 校验后立即建立记录（写入首条用户消息与自动标题）并返回 `id`，
+    后台拉起进程，前端立刻切入对话页且启动期间可随时取消；
+    运行中首次点击停止发 `session/cancel`（不往聊天流写永久 `cancelling` notice），
+    若 agent 挂死未收敛可二次点击「强制停止进程」直接终止子进程；菜单以「断开进程」（`disconnect`，不污染记录、
+    不改变侧栏排序）替代易混淆的「关闭」；`busy`/`sending` 按会话隔离，Hero 所选工作区与 Agent 随 Store 保持，
+    追问队列监听全量 `state` 变更，切走会话或切回原生 DSH 面板后仍能在本轮结束时自动发出。
 - **逐条权限策略**：交互式会话默认遵循 `profile.sessionPermission ?? 'ask'`（可在 `ask`、`allow`、
-  `reject` 间按 profile 配置）；每次权限请求只允许单一最终答复，取消、关闭或退出时未决请求统一以 `cancelled` 结案。
+  `reject` 间按 profile 配置）；每次权限请求只允许单一最终答复，取消、断开或退出时未决请求统一以 `cancelled` 结案。
 
 ### 共有边界与限制
 
@@ -142,7 +159,8 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 命令注册冲突（如已有同名 `/acp-<profile>`） | 仅跳过冲突命令并记录警告，其余 profile 的命令以及工具和所有 provider 正常可用；无命令服务时 `ask_acp` 仍正常挂载 |
 | 斜杠命令收到空输入、附件、超深度调用或启动失败 | 返回对应语言的错误提示并保留失败原因，不吞错；切换界面语言后命令描述与回执同步更新且不泄漏旧注册 |
 | `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
-| 重启历史 ACP 会话（支持或不支持 `session/load`） | 广告 `loadSession` 时调用 `session/load` 并抑制回放历史重复条目；遇 `AcpRpcError` 回退 `session/new`；传 `fresh: true` 直接新开会话 |
+| 历史 ACP 会话休眠、按需唤醒与严格 `session/load` | 支持 `session/load` 的会话空闲超时后静默休眠（不刷新 `updatedAt`、不写 notice），界面保持可输入并标注休眠态，发送消息或改配置时自动 `session/load` 唤醒并抑制回放重复；若 `session/load` 被拒或 agent 不支持 `loadSession`，严格报错不静默回退 `session/new`，保留草稿并提供「以此配置新建对话」；不支持 `loadSession` 的会话不被自动休眠，离线后诚实展示只读说明 |
+| 创建首轮对话、两段式停止与跨会话隔离 | Hero 发送首条消息后立即返回并切入对话页（含首条消息、标题与可取消启动）；运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程；A 会话发送/启动不锁死 B 会话；Hero 所选工作区与 Agent 切走再返回不重置；追问队列在切换会话或面板后仍随 `state` 结束事件自动发出；侧栏空闲会话圆点保持 `idle` |
 | 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 在输入区上方停靠原生警告色审批卡（含 `StateDot`、命令/diff/队列计数与选项按钮），支持非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝快捷键且仅接受首次答复，完成后在对话流记一条可展开回执；`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`；取消或关闭时挂起请求结算为 `cancelled` |
 | 多轮复杂过程、用量与列宽偏好 | 已完成且含最终回复的轮次默认在 `TurnProcessBar` 后折叠过程，展开可见 `StepProcessGroup` 与带内联 diff 统计/非零 `ExitCodeBadge` 的工具行；轮末显示复制、时间与可点开详情的 `TurnUsagePanel`；同步遵循原生 `dsh.conversation.contentWidth` 列宽设置 |
 | 运行中继续输入追问与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast` |

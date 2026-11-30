@@ -151,3 +151,10 @@ test('rejects the superseded rootOnly key', () => {
     /rootOnly is not a recognized field/u,
   )
 })
+
+test('validates sessionIdleTimeoutMs including zero to disable hibernation', () => {
+  assert.equal(normalizeConfig({ sessionIdleTimeoutMs: 0 }).sessionIdleTimeoutMs, 0)
+  assert.equal(normalizeConfig({ sessionIdleTimeoutMs: 60_000 }).sessionIdleTimeoutMs, 60_000)
+  assert.throws(() => normalizeConfig({ sessionIdleTimeoutMs: -1 }), /non-negative safe integer/u)
+  assert.throws(() => normalizeConfig({ sessionIdleTimeoutMs: 2_147_483_648 }), /no greater than/u)
+})

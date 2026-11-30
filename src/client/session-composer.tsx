@@ -60,7 +60,7 @@ interface ComposerProps {
   readonly cancelling: boolean
   readonly onSend: (text: string) => void
   readonly onQueue: (text: string) => void
-  readonly onStop: () => void
+  readonly onStop: (force: boolean) => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly cardRef?: RefObject<HTMLDivElement>
@@ -651,7 +651,52 @@ export function AcpContextMeter({
   )
 }
 
-/** Render the floating native-style composer card for one live conversation. */
+function AcpRuntimeBadge({
+  conversation,
+  t,
+}: {
+  readonly conversation: AcpConversationView
+  readonly t: SessionT
+}) {
+  let state: 'live' | 'memory' | 'starting' | 'sleeping' | 'unstarted'
+  let label: string
+  let tip: string
+
+  if (conversation.status === 'starting') {
+    state = 'starting'
+    label = conversation.hasSession ? t('resuming') : t('creating')
+    tip = label
+  } else if (conversation.live) {
+    if (conversation.canLoadSession === false) {
+      state = 'memory'
+      label = t('runtimeLiveMemoryOnly')
+      tip = t('runtimeLiveMemoryOnlyTip', { agent: conversation.profileLabel })
+    } else {
+      state = 'live'
+      label = t('runtimeLive')
+      tip = t('runtimeLiveTip', { agent: conversation.profileLabel })
+    }
+  } else if (conversation.hasSession) {
+    state = 'sleeping'
+    label = t('runtimeSleeping')
+    tip = t('runtimeSleepingTip')
+  } else {
+    state = 'unstarted'
+    label = t('runtimeUnstarted')
+    tip = label
+  }
+
+  return (
+    <Tooltip label={tip} side="top" delayMs={200} portal>
+      <span className="acp-runtime-status" data-acp-runtime={state}>
+        <span className="acp-runtime-dot" aria-hidden="true" />
+        <span className="acp-runtime-label">{label}</span>
+      </span>
+    </Tooltip>
+  )
+}
+
+/** Render the floating native-style composer card for one interactive conversation. */
 export function AcpComposer({
   conversation,
   draft,
@@ -669,8 +714,9 @@ export function AcpComposer({
 }: ComposerProps) {
   const [extraOpen, setExtraOpen] = useState(false)
   const areaRef = useRef<HTMLTextAreaElement>(null)
-  const running = conversation.status === 'running' || conversation.status === 'starting'
-  const disabled = !conversation.live || conversation.status === 'closed'
+  const starting = conversation.status === 'starting'
+  const running = conversation.status === 'running' || starting
+  const disabled = !conversation.live && !starting && conversation.hasSession && conversation.canLoadSession === false
   const hasDraft = draft.trim() !== ''
 
   const voice = useVoiceInput({
@@ -737,7 +783,12 @@ export function AcpComposer({
 
   const placeholder = t('placeholder', { agent: conversation.profileLabel })
   const sendLabel = sending ? tConv('input.sending') : tConv('input.send')
-  const stopLabel = cancelling ? t('cancelling') : tConv('input.stop')
+  const forceStop = cancelling && conversation.status === 'running'
+  const stopLabel = forceStop
+    ? t('forceStop')
+    : cancelling
+      ? t('cancelling')
+      : tConv('input.stop')
   const queueLabel = tConv('input.send.queue')
 
   return (
@@ -842,9 +893,10 @@ export function AcpComposer({
                 <button
                   type="button"
                   className="acp-send acp-stop"
-                  disabled={cancelling}
+                  data-force-stop={forceStop ? '' : undefined}
+                  disabled={cancelling && !forceStop}
                   aria-label={stopLabel}
-                  onClick={onStop}
+                  onClick={() => onStop(forceStop)}
                 >
                   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                     <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
@@ -873,6 +925,7 @@ export function AcpComposer({
 
       {!voice.expanded ? (
         <div className="acp-composer-dock">
+          <AcpRuntimeBadge conversation={conversation} t={t} />
           <AcpContextMeter
             usage={conversation.usage}
             profileLabel={conversation.profileLabel}

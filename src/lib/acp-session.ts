@@ -3,9 +3,9 @@
  *
  * Built on the shared `acp-core` transport and teardown ladder: validates
  * `protocolVersion === 1`, classifies `subprocess` errors, extracts `authMethods`
- * login hints, preserves grouped `configOptions`, supports `session/load`
- * context resume (with safe fallback to `session/new` and history-replay
- * suppression), and enforces safe prompt-timeout cancellation.
+ * login hints, preserves grouped `configOptions`, enforces strict `session/load`
+ * context resume (with history-replay suppression and no silent `session/new`
+ * fallback), and enforces safe prompt-timeout cancellation.
  *
  * @module @miorin/dsh-acp-agents/acp-session
  */
@@ -48,6 +48,14 @@ const RAW_INPUT_LIMIT = 16_000
 const DIFF_TEXT_LIMIT = 64_000
 const DIFF_TOTAL_LIMIT = 200_000
 const MAX_DIFFS_PER_TOOL = 20
+
+/** Thrown when `resumeSessionId` is requested on an ACP agent that does not advertise `loadSession`. */
+export class AcpResumeUnsupportedError extends AcpError {
+  constructor(message: string) {
+    super('session', message)
+    this.name = 'AcpResumeUnsupportedError'
+  }
+}
 
 /** One pending permission request as the session manager sees it. */
 export interface AcpPermissionRequest {
@@ -447,7 +455,12 @@ export class AcpSessionProcess {
       let sessionId: string | undefined
       let resumed = false
 
-      if (launch.resumeSessionId !== undefined && canLoadSession) {
+      if (launch.resumeSessionId !== undefined) {
+        if (!canLoadSession) {
+          throw new AcpResumeUnsupportedError(
+            'this ACP agent does not support session/load; previous context cannot be resumed',
+          )
+        }
         activeSessionId = launch.resumeSessionId
         replayingHistory = true
         try {
@@ -467,19 +480,19 @@ export class AcpSessionProcess {
           sessionId = launch.resumeSessionId
           resumed = true
         } catch (error) {
-          if (error instanceof AcpRpcError && !signal.aborted && connection.isOpen) {
-            // Session no longer exists on the agent; fall back cleanly to session/new.
-            activeSessionId = undefined
-            options = []
-          } else {
-            throw error
+          if (error instanceof AcpRpcError) {
+            const hint = authRequiredHint(error.code, authMethodNames)
+            const detail = error.message.trim()
+            throw new AcpError(
+              'session',
+              `ACP session/load failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`,
+            )
           }
+          throw error
         } finally {
           replayingHistory = false
         }
-      }
-
-      if (!resumed) {
+      } else {
         await runStartupRpc(
           'session',
           connection.request('session/new', { cwd: launch.cwd, mcpServers: [] }, (created) => {

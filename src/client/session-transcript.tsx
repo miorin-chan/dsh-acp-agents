@@ -350,6 +350,7 @@ export function AcpTranscript({
       {showRunning ? (
         <AcpRunningStatus
           starting={conversation.status === 'starting'}
+          resuming={conversation.status === 'starting' && conversation.hasSession}
           startTime={activeTurn?.startedAt}
           showDivider={showRunningDivider}
           t={t}

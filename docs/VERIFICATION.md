@@ -1,5 +1,41 @@
 # 实现与验证
 
+## 2026-11-30 解耦交互式 ACP 会话与子进程生命周期（诚实暴露 + 无阻力续聊）
+
+针对交互式 ACP 会话将底层子进程存活态直接等同于对话可用态导致的一系列体验错位，完成 Host 状态机与 Client 交互重构：
+
+- `src/lib/config.ts`、`src/lib/session-schema.ts`、`src/lib/session-protocol.ts`、
+  `src/lib/acp-session.ts` 与 `src/lib/session-manager.ts`：
+  - 新增可选配置 `sessionIdleTimeoutMs`（默认 15 分钟，`0` 关闭自动休眠）；
+    持久化 `canLoadSession` 并在会话摘要/详情透传 `hasSession`、`canLoadSession` 与 `acpSessionId`。
+  - `AcpSessionProcess.start` 新增 `AcpResumeUnsupportedError` 并实行严格 `session/load`：
+    agent 未声明 `loadSession` 或拒绝 `session/load` 时直接报错，不再静默回退 `session/new` 伪装续聊。
+  - `create` 改为校验后立即建立记录（写入首条用户消息与自动标题）并返回 `id`，后台拉起进程；
+    `prompt` 与 `setConfig` 对休眠的可恢复会话按需 `session/load` 自动唤醒，唤醒失败不写孤立用户条目并保留草稿。
+  - 仅对 `canLoadSession === true` 的空闲会话启用自动休眠（不刷新 `updatedAt`、不写 notice）；
+    `canLoadSession !== true` 的会话不自动杀进程，防止静默销毁内存上下文。
+  - `cancel` 支持中止启动中进程与两段式强停（首次发 `session/cancel` 且不再写永久 `cancelling` notice；
+    二次点击或 `force: true` 强制终止挂死子进程）；以 `disconnect` 替代易混淆的 `close`（不刷新排序、不污染记录）。
+- `src/client/session-store.ts`、`src/client/session-page.tsx`、`src/client/session-composer.tsx`、
+  `src/client/session-actions.tsx`、`src/client/session-transcript.tsx`、
+  `src/client/session-styles.ts` 与 8 份 `locale/*.json`：
+  - `summaryDotState` 去除空闲 live 会话亮绿点逻辑，回归对话活动/审批/错误语义；
+  - 输入区底栏新增轻量的 `AcpRuntimeBadge` 与「更多」菜单运行态元数据，
+    诚实展示进程运行/仅内存保活/休眠自动恢复/不可恢复状态；
+  - 休眠可恢复会话始终保留输入框，唤醒失败时保留草稿并展示「以此配置新建对话」恢复条；
+    不可恢复离线会话诚实呈现只读提示与预填同 profile/工作区的「以此配置新建对话」按钮；
+  - `busy`/`sending` 改为按会话 ID 隔离（`busyIds`/`sendingIds`），Hero 所选工作区与 Agent 提升至 Store 跨切页保持；
+    停止按钮在 `cancelling && running` 阶段保持可点并切为「强制停止进程」；追问队列同步监听全量 `state` 状态流转，
+    切走会话或切回原生面板后仍自动发出。
+- `test/config.test.mts`、`test/acp-session.test.mts` 与 `test/client-session.test.mts`：
+  更新受契约变更影响的旧断言，新增 6 组正反对照回归测试覆盖严格 `session/load` 拒退、
+  按需唤醒、可恢复空闲休眠 vs 仅内存保活、启动期取消与两段式强停、传统持久化记录补写 `canLoadSession: false`、
+  按会话并发隔离、Hero 选型跨切页保持、两段式强停按钮及后台切页自动发队列。
+- 已执行检查：`npm test`（223/223 通过；`client.js` 359.5 KiB）、
+  `npm run typecheck`（0 错误）、`node scripts/build.mjs --check`（全部产物一致）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）；
+  本环境未设 `DSH_INSTALL_DIR`，`sync-types --check` 跳过，且未启动 DSH Desktop Electron 实机界面做视觉冒烟。
+
 ## 2026-11-30 修复真实 Cordis `Context` 下 `remote.speech` 未注入 `remote` 属性访问异常
 
 修复 `src/client/index.tsx` 在未将 `remote` 列入顶层 `inject` 时直接读取 `speechScope.remote?.speech` 导

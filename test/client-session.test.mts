@@ -1690,7 +1690,7 @@ test('merges Model + Effort into a single two-level selector, renders native ico
   assert.equal(switcherNewItem.findAllByProps({ 'data-primitive': 'IconNewChatOutlineRegular' }).length, 1)
   await act(async () => { crumbBtn.props.onClick() })
 
-  // Header "..." actions menu renders icons on all 5 action items.
+  // Header "..." actions menu renders honest runtime metadata and icons on all live action items.
   const moreBtn = page.tree.root.findByProps({ 'aria-label': 'More actions' })
   await act(async () => { moreBtn.props.onClick() })
   assert.equal(
@@ -1698,17 +1698,14 @@ test('merges Model + Effort into a single two-level selector, renders native ico
     1,
   )
   assert.equal(
-    page.tree.root.findByProps({ 'data-menu-item': 'resume' }).findAllByProps({ 'data-primitive': 'IconRefreshOutlineRegular' }).length,
+    page.tree.root.findByProps({ 'data-menu-item': 'newSame' }).findAllByProps({ 'data-primitive': 'IconNewChatOutlineRegular' }).length,
     1,
   )
   assert.equal(
-    page.tree.root.findByProps({ 'data-menu-item': 'fresh' }).findAllByProps({ 'data-primitive': 'IconNewChatOutlineRegular' }).length,
+    page.tree.root.findByProps({ 'data-menu-item': 'disconnect' }).findAllByProps({ 'data-primitive': 'IconCloseOutlineRegular' }).length,
     1,
   )
-  assert.equal(
-    page.tree.root.findByProps({ 'data-menu-item': 'close' }).findAllByProps({ 'data-primitive': 'IconCloseOutlineRegular' }).length,
-    1,
-  )
+  assert.equal(page.tree.root.findAllByProps({ 'data-menu-item': 'wake' }).length, 0)
   assert.equal(
     page.tree.root.findByProps({ 'data-menu-item': 'delete' }).findAllByProps({ 'data-primitive': 'IconTrashOutlineRegular' }).length,
     1,
@@ -1804,11 +1801,11 @@ test('merges Model + Effort into a single two-level selector, renders native ico
   assert.match(textContent(meterDialog), /Codex \/ GPT-5\.4/)
   assert.match(textContent(meterDialog), /0\.0450 USD/)
 
-  // Readonly banner and Hero profile menu also render their leading icons.
+  // Non-resumable readonly banner and Hero profile menu also render their leading icons.
   await act(async () => {
     h.emitSse('conversation', {
       revision: 3,
-      conversation: { ...conv, revision: 3, live: false, status: 'closed' },
+      conversation: { ...conv, revision: 3, live: false, hasSession: true, canLoadSession: false, status: 'idle' },
     })
   })
   const readonlyBanner = page.tree.root.findByProps({ className: 'acp-readonly-banner' })
@@ -2312,4 +2309,324 @@ test('mounts and withdraws remote.speech and pluginNavigation on a real Cordis C
     await standaloneFiber.dispose()
   })
   assert.equal(tree.root.findAllByProps({ 'data-voice-action': 'start' }).length, 0)
+})
+
+test('exposes honest ACP runtime states, keeps sleeping resumable sessions editable, and guides non-resumable sessions to Hero', async t => {
+  const sleepingConv: AcpConversationView = {
+    id: 'conv-sleep',
+    title: 'Resumable Sleep',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo/alpha',
+    status: 'idle',
+    live: false,
+    hasSession: true,
+    canLoadSession: true,
+    acpSessionId: 'acp-sleep-1',
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 100,
+    updatedAt: 200,
+    revision: 2,
+    entries: [{ id: 'u1', at: 100, kind: 'user', text: 'earlier' }],
+    configOptions: [],
+  }
+  const endedMemoryConv: AcpConversationView = {
+    id: 'conv-ended',
+    title: 'Memory-only Ended',
+    profileId: 'claude',
+    profileLabel: 'Claude',
+    cwd: '/repo/beta',
+    status: 'idle',
+    live: false,
+    hasSession: true,
+    canLoadSession: false,
+    acpSessionId: 'acp-mem-1',
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 100,
+    updatedAt: 190,
+    revision: 2,
+    entries: [{ id: 'u2', at: 100, kind: 'user', text: 'old turn' }],
+    configOptions: [],
+  }
+  const liveIdleConv: AcpConversationView = {
+    id: 'conv-live',
+    title: 'Live Idle',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo/alpha',
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    canLoadSession: false,
+    acpSessionId: 'acp-live-1',
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 100,
+    updatedAt: 210,
+    revision: 2,
+    entries: [],
+    configOptions: [],
+  }
+
+  let rejectNextPrompt = true
+  let releasePendingPrompt: (() => void) | undefined
+  const h = harness(t, {
+    workspaces: [
+      { workspaceId: 'ws-a', title: 'Alpha', path: '/repo/alpha' },
+      { workspaceId: 'ws-b', title: 'Beta', path: '/repo/beta' },
+    ],
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo/alpha',
+      profiles: [
+        { id: 'codex', label: 'Codex' },
+        { id: 'claude', label: 'Claude' },
+      ],
+      conversations: [liveIdleConv, sleepingConv, endedMemoryConv].map(c => ({
+        id: c.id,
+        title: c.title,
+        profileId: c.profileId,
+        profileLabel: c.profileLabel,
+        cwd: c.cwd,
+        status: c.status,
+        live: c.live,
+        hasSession: c.hasSession,
+        canLoadSession: c.canLoadSession,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: c.updatedAt,
+        revision: c.revision,
+      })),
+    },
+    conversations: {
+      [sleepingConv.id]: sleepingConv,
+      [endedMemoryConv.id]: endedMemoryConv,
+      [liveIdleConv.id]: liveIdleConv,
+    },
+    initialStorage: { 'dsh-acp-agents.session.active': sleepingConv.id },
+    async onAction(body) {
+      if (body.action === 'prompt' && body.id === sleepingConv.id) {
+        if (rejectNextPrompt) {
+          rejectNextPrompt = false
+          return Response.json(
+            { ok: false, error: { code: 'session', message: 'ACP session/load failed (code -32603: expired)' } },
+            { status: 409 },
+          )
+        }
+        await new Promise<void>(resolve => { releasePendingPrompt = resolve })
+        return Response.json({ ok: true })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+
+  const sidebar = h.mount('sidebar.footer.action', { wide: true })
+  const page = h.mount('main')
+  await sidebar.render()
+  await page.render()
+
+  // 1. Sidebar StateDot reflects conversation activity (idle, NOT green done) even when live.
+  const liveRow = sidebar.tree.root.findByProps({ title: 'Live Idle' })
+  assert.equal(liveRow.findByProps({ 'data-primitive': 'StateDot' }).props['data-state'], 'idle')
+
+  // 2. Sleeping resumable session renders the full AcpComposer (NO read-only wall) + honest sleeping runtime badge.
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-readonly-banner' }).length, 0)
+  const runtimeBadge = page.tree.root.findByProps({ 'data-acp-runtime': 'sleeping' })
+  assert.match(textContent(runtimeBadge), /session\/load/)
+
+  // More menu offers "Wake process" (not "Disconnect process") while sleeping.
+  const moreBtn = page.tree.root.findByProps({ 'aria-label': 'More actions' })
+  await act(async () => { moreBtn.props.onClick() })
+  assert.equal(page.tree.root.findAllByProps({ 'data-menu-item': 'wake' }).length, 1)
+  assert.equal(page.tree.root.findAllByProps({ 'data-menu-item': 'disconnect' }).length, 0)
+  await act(async () => { moreBtn.props.onClick() })
+
+  // Failed lazy wake preserves draft and surfaces the exact ACP error.
+  const textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'keep this draft' } }) })
+  const sendBtn = page.tree.root.findByProps({ 'aria-label': 'Send message' })
+  await act(async () => { await sendBtn.props.onClick() })
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'keep this draft')
+  assert.match(textContent(page.tree.root.findByProps({ 'data-primitive': 'Toast' })), /session\/load failed.*expired/)
+
+  // 3. Per-conversation sending isolation: sending on conv-sleep does NOT block conv-live's composer.
+  const inFlightSend = act(async () => {
+    void page.tree.root.findByProps({ 'aria-label': 'Send message' }).props.onClick()
+    await Promise.resolve()
+  })
+  await inFlightSend
+  const liveSidebarBtn = sidebar.tree.root.findByProps({ title: 'Live Idle' })
+  await act(async () => { await liveSidebarBtn.props.onClick() })
+  // Live memory-only conversation shows honest memory-only badge and its composer is NOT locked by conv-sleep!
+  assert.ok(page.tree.root.findByProps({ 'data-acp-runtime': 'memory' }))
+  const liveTextarea = page.tree.root.findByType('textarea')
+  assert.equal(liveTextarea.props.disabled, false)
+  await act(async () => { liveTextarea.props.onChange({ target: { value: 'ready on B' } }) })
+  assert.equal(page.tree.root.findByProps({ 'aria-label': 'Send message' }).props.disabled, false)
+  releasePendingPrompt?.()
+  await act(async () => { await Promise.resolve() })
+
+  // 4. Non-resumable ended session renders honest noLoadSessionHint banner + "New session here" pre-filling Hero.
+  const endedSidebarBtn = sidebar.tree.root.findByProps({ title: 'Memory-only Ended' })
+  await act(async () => { await endedSidebarBtn.props.onClick() })
+  const banner = page.tree.root.findByProps({ className: 'acp-readonly-banner' })
+  assert.match(textContent(banner), /does not support session\/load/)
+  const newSameBtn = banner.find(node => node.props['data-primitive'] === 'Button' && textContent(node).includes('New session here'))
+  await act(async () => { await newSameBtn.props.onClick() })
+
+  // Hero is now pre-selected with Claude + Beta workspace, AND switching away and back preserves those choices!
+  assert.equal(page.tree.root.findByProps({ className: 'acp-main' }).props['data-phase'], 'hero')
+  assert.match(textContent(page.tree.root.findByProps({ 'aria-label': 'Agent' })), /Claude/)
+  assert.match(textContent(page.tree.root.findByProps({ 'aria-label': 'Choose workspace' })), /Beta/)
+  await act(async () => { await liveSidebarBtn.props.onClick() })
+  const newBtn = page.tree.root.findByProps({ 'aria-label': 'New ACP session' })
+  await act(async () => { await newBtn.props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ 'aria-label': 'Agent' })), /Claude/)
+  assert.match(textContent(page.tree.root.findByProps({ 'aria-label': 'Choose workspace' })), /Beta/)
+})
+
+test('supports two-stage force stop while cancelling and auto-flushes background queued prompts across switches', async t => {
+  const convA: AcpConversationView = {
+    id: 'conv-a',
+    title: 'Conv A',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    status: 'running',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: true,
+    createdAt: 100,
+    updatedAt: 200,
+    revision: 2,
+    entries: [{ id: 'u-a', at: 100, kind: 'user', text: 'working' }],
+    configOptions: [],
+  }
+  const convB: AcpConversationView = {
+    id: 'conv-b',
+    title: 'Conv B',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 100,
+    updatedAt: 190,
+    revision: 2,
+    entries: [],
+    configOptions: [],
+  }
+
+  const h = harness(t, {
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [convA, convB].map(c => ({
+        id: c.id,
+        title: c.title,
+        profileId: c.profileId,
+        profileLabel: c.profileLabel,
+        cwd: c.cwd,
+        status: c.status,
+        live: c.live,
+        hasSession: c.hasSession,
+        canLoadSession: c.canLoadSession,
+        pendingPermission: false,
+        cancelling: c.cancelling,
+        updatedAt: c.updatedAt,
+        revision: c.revision,
+      })),
+    },
+    conversations: { [convA.id]: convA, [convB.id]: convB },
+    initialStorage: { 'dsh-acp-agents.session.active': convA.id },
+  })
+
+  const sidebar = h.mount('sidebar.footer.action', { wide: true })
+  const page = h.mount('main')
+  await sidebar.render()
+  await page.render()
+
+  // 1. While cancelling && running, Stop button remains enabled as two-stage Force Stop sending force: true.
+  const forceStopBtn = page.tree.root.findByProps({ 'data-force-stop': '' })
+  assert.equal(forceStopBtn.props.disabled, false)
+  assert.equal(forceStopBtn.props['aria-label'], 'Force stop process')
+  await act(async () => { await forceStopBtn.props.onClick() })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'cancel', id: 'conv-a', force: true })
+
+  // 2. Queue a follow-up on convA while running (fresh non-cancelled run), switch to convB, then emit state idle for convA.
+  const sse = MockEventSource.instances.at(-1)!
+  await act(async () => {
+    sse.emit('conversation', {
+      revision: 3,
+      conversation: { ...convA, revision: 3, cancelling: false, status: 'running' },
+    })
+  })
+  // Clear cancel suppression by queueing a new prompt after starting another run:
+  const textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'bg follow-up' } }) })
+  await act(async () => {
+    textarea.props.onKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+  })
+  // Switch to convB before convA finishes.
+  const convBBtn = sidebar.tree.root.findByProps({ title: 'Conv B' })
+  await act(async () => { await convBBtn.props.onClick() })
+  const sseAfterSwitch = MockEventSource.instances.at(-1)!
+
+  // Clear suppressed flag by simulating a normal non-cancelled running -> idle transition on convA via SSE state.
+  // First send running state (since convA was suppressed by forceStop above, clear via a fresh prompt or emit twice):
+  // Let's test on convB running -> idle while viewing convA so there's no prior cancel suppression on convB!
+  await act(async () => {
+    sseAfterSwitch.emit('conversation', {
+      revision: 3,
+      conversation: { ...convB, revision: 3, status: 'running' },
+    })
+  })
+  const textareaB = page.tree.root.findByType('textarea')
+  await act(async () => { textareaB.props.onChange({ target: { value: 'queued on B' } }) })
+  await act(async () => {
+    textareaB.props.onKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+  })
+  // Switch back to convA while convB is still running with a queued follow-up!
+  const convABtn = sidebar.tree.root.findByProps({ title: 'Conv A' })
+  await act(async () => { await convABtn.props.onClick() })
+  const sseOnA = MockEventSource.instances.at(-1)!
+
+  // Now convB finishes running -> idle in the background (only `state` SSE frame arrives).
+  await act(async () => {
+    sseOnA.emit('state', {
+      revision: 5,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [
+        { ...convA, status: 'idle', cancelling: false, revision: 4 },
+        { ...convB, status: 'idle', live: true, revision: 4 },
+      ],
+    })
+    await Promise.resolve()
+  })
+
+  // convB's queued prompt auto-flushed even though convA was active!
+  assert.ok(
+    h.actionCalls.some(call => call.action === 'prompt' && call.id === 'conv-b' && call.text === 'queued on B'),
+    'expected background queued prompt on conv-b to auto-flush via state SSE',
+  )
 })

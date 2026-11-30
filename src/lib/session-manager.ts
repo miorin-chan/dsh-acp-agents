@@ -18,7 +18,12 @@ import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-d
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { AcpError, isRecord, parseConfigOptions, readUsage, textOf, truncateSafe } from './acp-core.js'
-import { AcpSessionProcess, extractToolFields, type AcpPermissionRequest } from './acp-session.js'
+import {
+  AcpResumeUnsupportedError,
+  AcpSessionProcess,
+  extractToolFields,
+  type AcpPermissionRequest,
+} from './acp-session.js'
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import type {
   AcpConfigOption,
@@ -33,6 +38,7 @@ import { conversationDomain, type ActionRequest, type ConversationRecord } from 
 const TITLE_LIMIT = 80
 const TEXT_LIMIT = 400_000
 const DEFAULT_SESSION_TIMEOUT_MS = 30 * 60_000
+const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
 
 type PermissionEntry = Extract<ConversationRecord['entries'][number], { kind: 'permission' }>
 
@@ -110,8 +116,10 @@ export class AcpSessionManager {
   private readonly runtimes = new Map<string, AcpSessionProcess>()
   private readonly starts = new Map<string, RuntimeStart>()
   private readonly stops = new Map<string, Promise<void>>()
-  private readonly restarts = new Set<string>()
+  private readonly waking = new Set<string>()
   private readonly cancelling = new Set<string>()
+  private readonly startCancelled = new Set<string>()
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly subscribers = new Set<(change: SessionChange) => void>()
   private readonly profiles: ReadonlyMap<string, ProfileConfig>
@@ -185,11 +193,19 @@ export class AcpSessionManager {
         if (this.records.has(id)) continue
         loadedAny = true
         if (record.status === 'running' || record.status === 'starting') {
-          record.status = 'error'
-          record.lastError = 'DSH closed while this turn was running'
+          const lastUser = findLastEntry(record.entries, entry => entry.kind === 'user')
+          const unfinishedTurn = record.status === 'running'
+            || (lastUser?.kind === 'user' && lastUser.endedAt === undefined)
           this.cancelPendingPermissions(record)
-          record.entries = [...record.entries, this.errorEntry(record.lastError, 'interrupted')]
-          this.finishTurn(record)
+          this.finishStreaming(record)
+          if (unfinishedTurn) {
+            record.status = 'error'
+            record.lastError = 'DSH closed while this turn was running'
+            record.entries = [...record.entries, this.errorEntry(record.lastError, 'interrupted')]
+            this.finishTurn(record)
+          } else {
+            record.status = 'idle'
+          }
           record.revision += 1
           interrupted.push(id)
         }
@@ -228,11 +244,10 @@ export class AcpSessionManager {
   conversation(id: string): AcpConversationView | undefined {
     const record = this.records.get(id)
     if (record === undefined) return undefined
-    const runtime = this.runtimes.get(id)
     return {
       ...this.summaryOf(record),
       createdAt: record.createdAt,
-      ...runtime === undefined ? {} : { canLoadSession: runtime.canLoadSession },
+      ...record.acpSessionId === undefined ? {} : { acpSessionId: record.acpSessionId },
       ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
       ...record.lastError === undefined ? {} : { lastError: record.lastError },
       entries: record.entries,
@@ -247,10 +262,10 @@ export class AcpSessionManager {
     switch (request.action) {
       case 'create': return this.create(request.profileId, request.cwd, request.title, request.initialPrompt)
       case 'prompt': await this.prompt(request.id, request.text); return undefined
-      case 'cancel': this.cancel(request.id); return undefined
+      case 'cancel': this.cancel(request.id, request.force === true); return undefined
       case 'config': await this.setConfig(request.id, request.optionId, request.value); return undefined
       case 'permission': await this.answerPermission(request.id, request.requestId, request.optionId); return undefined
-      case 'close': await this.close(request.id); return undefined
+      case 'disconnect': await this.disconnect(request.id); return undefined
       case 'restart': await this.restart(request.id, request.fresh === true); return undefined
       case 'rename': await this.rename(request.id, request.title); return undefined
       case 'delete': await this.delete(request.id); return undefined
@@ -260,6 +275,8 @@ export class AcpSessionManager {
   /** Stop every starting or live child and flush pending transcript writes. */
   dispose(): Promise<void> {
     this.disposal ??= Promise.resolve().then(async () => {
+      for (const timer of this.idleTimers.values()) clearTimeout(timer)
+      this.idleTimers.clear()
       const owned = new Set([...this.starts.keys(), ...this.runtimes.keys(), ...this.stops.keys()])
       await Promise.allSettled([...owned].map(id => this.stopRuntime(id)))
       await Promise.allSettled([...this.writes.values()])
@@ -274,6 +291,8 @@ export class AcpSessionManager {
   }
 
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
+    const runtime = this.runtimes.get(record.id)
+    const canLoadSession = runtime?.canLoadSession ?? record.canLoadSession
     return {
       id: record.id,
       title: record.title,
@@ -281,11 +300,63 @@ export class AcpSessionManager {
       profileLabel: record.profileLabel,
       cwd: record.cwd,
       status: record.status,
-      live: this.runtimes.has(record.id),
+      live: runtime !== undefined,
+      hasSession: record.acpSessionId !== undefined,
+      ...canLoadSession === undefined ? {} : { canLoadSession },
       pendingPermission: record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending'),
       cancelling: this.cancelling.has(record.id),
       updatedAt: record.updatedAt,
       revision: record.revision,
+    }
+  }
+
+  private clearIdleTimer(id: string): void {
+    const timer = this.idleTimers.get(id)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.idleTimers.delete(id)
+    }
+  }
+
+  private scheduleIdleTimer(record: ConversationRecord): void {
+    this.clearIdleTimer(record.id)
+    const timeoutMs = this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    if (
+      this.disposal !== undefined
+      || timeoutMs <= 0
+      || record.status !== 'idle'
+      || record.canLoadSession !== true
+      || !this.runtimes.has(record.id)
+      || record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending')
+    ) {
+      return
+    }
+    const id = record.id
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(id)
+      const current = this.records.get(id)
+      if (
+        this.disposal !== undefined
+        || current !== record
+        || current.status !== 'idle'
+        || current.canLoadSession !== true
+        || !this.runtimes.has(id)
+        || this.starts.has(id)
+        || this.waking.has(id)
+        || current.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending')
+      ) {
+        return
+      }
+      void this.hibernateRuntime(id, current)
+    }, timeoutMs)
+    timer.unref?.()
+    this.idleTimers.set(id, timer)
+  }
+
+  private async hibernateRuntime(id: string, record: ConversationRecord): Promise<void> {
+    await this.stopRuntime(id)
+    if (this.disposal === undefined && this.records.get(id) === record && !this.runtimes.has(id)) {
+      this.bump(record, { touchTime: false, immediate: true, catalog: true })
     }
   }
 
@@ -331,53 +402,86 @@ export class AcpSessionManager {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
     const now = Date.now()
+    const firstPrompt = initialPrompt?.trim() || undefined
     const trimmedTitle = title?.trim().slice(0, TITLE_LIMIT) ?? ''
+    const initialTitle = trimmedTitle !== '' ? trimmedTitle : (firstPrompt !== undefined ? firstLine(firstPrompt) : '')
     const record: ConversationRecord = {
       id: newId(),
       profileId: profile.id,
       profileLabel: profile.label,
-      title: trimmedTitle,
+      title: initialTitle,
       cwd,
       createdAt: now,
       updatedAt: now,
       revision: 1,
       status: 'starting',
-      entries: [],
+      entries: firstPrompt !== undefined ? [{ id: newId(), at: now, kind: 'user', text: firstPrompt }] : [],
       configOptions: [],
       ...trimmedTitle === '' ? {} : { titlePinned: true },
     }
     this.records.set(record.id, record)
     this.catalogRevision += 1
     this.emit({ kind: 'state', immediate: true })
+    void this.persist(record.id)
+    void this.launchInitialRuntime(record, profile, firstPrompt)
+    return record.id
+  }
+
+  private async launchInitialRuntime(
+    record: ConversationRecord,
+    profile: ProfileConfig,
+    firstPrompt: string | undefined,
+  ): Promise<void> {
+    const id = record.id
+    this.waking.add(id)
     try {
-      await this.startRuntime(record, profile, false)
-      await this.persist(record.id)
-      const firstPrompt = initialPrompt?.trim()
-      if (firstPrompt !== undefined && firstPrompt !== '') {
-        await this.prompt(record.id, firstPrompt)
+      const process = await this.startRuntime(record, profile, { announceFresh: false })
+      if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+        return
       }
-      return record.id
+      if (firstPrompt !== undefined) {
+        await this.beginPromptTurn(record, process, firstPrompt)
+      } else {
+        record.status = 'idle'
+        this.bump(record, { touchTime: true, immediate: true })
+        this.scheduleIdleTimer(record)
+        await this.persist(id)
+      }
     } catch (error) {
-      if (this.records.get(record.id) === record && record.status === 'starting') {
-        this.records.delete(record.id)
-        this.catalogRevision += 1
-        this.emit({ kind: 'deleted', id: record.id, immediate: true })
+      const userCancelled = this.startCancelled.delete(id)
+      this.cancelling.delete(id)
+      if (this.disposal === undefined && this.records.get(id) === record && record.status === 'starting') {
+        if (userCancelled) {
+          record.stopReason = 'cancelled'
+          record.status = 'idle'
+          if (firstPrompt !== undefined) this.finishTurn(record)
+        } else {
+          record.status = 'error'
+          record.lastError = error instanceof Error ? error.message : String(error)
+          record.entries.push(this.errorEntry(record.lastError))
+          if (firstPrompt !== undefined) this.finishTurn(record)
+        }
+        this.bump(record, { touchTime: true, immediate: true })
+        await this.persist(id)
       }
-      throw error
+    } finally {
+      this.startCancelled.delete(id)
+      this.cancelling.delete(id)
+      this.waking.delete(id)
     }
   }
 
   private startRuntime(
     record: ConversationRecord,
     profile: ProfileConfig,
-    restarting: boolean,
-    resumeSessionId?: string,
+    options: { readonly announceFresh: boolean; readonly resumeSessionId?: string },
   ): Promise<AcpSessionProcess> {
     this.assertStarting(record)
     const id = record.id
     const controller = new AbortController()
     const { signal } = controller
     const policy: SessionPermissionPolicy = profile.sessionPermission ?? 'ask'
+    const { announceFresh, resumeSessionId } = options
     const ready = Promise.resolve().then(async () => {
       let process: AcpSessionProcess | undefined
       let startupFailure: AcpError | undefined
@@ -419,26 +523,17 @@ export class AcpSessionManager {
         this.assertStarting(record)
         this.runtimes.set(id, process)
         record.acpSessionId = process.sessionId
+        record.canLoadSession = process.canLoadSession
         record.configOptions = cloneConfigOptions(process.configOptions)
-        if (restarting) {
-          record.entries.push(process.resumed
-            ? {
-                id: newId(),
-                at: Date.now(),
-                kind: 'notice',
-                code: 'restarted_resumed',
-                message: 'Resumed the previous ACP session context',
-              }
-            : {
-                id: newId(),
-                at: Date.now(),
-                kind: 'notice',
-                code: 'restarted_new',
-                message: 'Started a new ACP session; the previous context is not carried over',
-              })
+        if (announceFresh) {
+          record.entries.push({
+            id: newId(),
+            at: Date.now(),
+            kind: 'notice',
+            code: 'restarted_new',
+            message: 'Started a new ACP session; the previous context is not carried over',
+          })
         }
-        record.status = 'idle'
-        this.bump(record, { touchTime: true, immediate: true })
         return process
       } catch (error) {
         await this.disposeProcess(process)
@@ -451,7 +546,55 @@ export class AcpSessionManager {
     return ready
   }
 
+  private async ensureLiveRuntime(record: ConversationRecord): Promise<AcpSessionProcess> {
+    const id = record.id
+    const existing = this.runtimes.get(id)
+    if (existing !== undefined) {
+      this.clearIdleTimer(id)
+      return existing
+    }
+    if (record.status === 'starting' || this.starts.has(id) || this.waking.has(id)) {
+      throw new AcpError('session', 'this ACP session is already starting')
+    }
+    if (record.acpSessionId !== undefined && record.canLoadSession === false) {
+      throw new AcpError('session', 'this ACP agent does not support session/load; start a new conversation to continue')
+    }
+    const profile = this.profileOf(record.profileId)
+    const resumeId = record.acpSessionId
+    this.waking.add(id)
+    this.clearIdleTimer(id)
+    record.status = 'starting'
+    record.lastError = undefined
+    record.stopReason = undefined
+    this.bump(record, { touchTime: false, immediate: true })
+    try {
+      return await this.startRuntime(record, profile, { announceFresh: false, resumeSessionId: resumeId })
+    } catch (error) {
+      const userCancelled = this.startCancelled.delete(id)
+      this.cancelling.delete(id)
+      if (error instanceof AcpResumeUnsupportedError) {
+        record.canLoadSession = false
+      }
+      if (this.disposal === undefined && this.records.get(id) === record && record.status === 'starting') {
+        if (userCancelled) {
+          record.status = 'idle'
+        } else {
+          record.status = 'error'
+          record.lastError = error instanceof Error ? error.message : String(error)
+        }
+        this.bump(record, { touchTime: false, immediate: true })
+        await this.persist(id)
+      }
+      throw error
+    } finally {
+      this.startCancelled.delete(id)
+      this.cancelling.delete(id)
+      this.waking.delete(id)
+    }
+  }
+
   private stopRuntime(id: string): Promise<void> {
+    this.clearIdleTimer(id)
     const stopping = this.stops.get(id)
     if (stopping !== undefined) return stopping
     const start = this.starts.get(id)
@@ -477,17 +620,29 @@ export class AcpSessionManager {
 
   private async prompt(id: string, text: string): Promise<void> {
     const record = this.recordOf(id)
-    const process = this.runtimes.get(id)
-    if (process === undefined) throw new AcpError('session', 'the ACP session is not running; restart it first')
     if (record.status === 'running') throw new AcpError('prompt', 'this conversation is already running')
     const trimmed = text.trim()
     if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
 
-    const profile = this.profiles.get(record.profileId)
-    const timeoutMs = this.config.sessionTimeoutMs ?? profile?.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS
+    const process = await this.ensureLiveRuntime(record)
+    if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+      throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
+    }
     const hadUser = record.entries.some(entry => entry.kind === 'user')
     record.entries.push({ id: newId(), at: Date.now(), kind: 'user', text: trimmed })
     if (!hadUser && !record.titlePinned) record.title = firstLine(trimmed)
+    await this.beginPromptTurn(record, process, trimmed)
+  }
+
+  private async beginPromptTurn(
+    record: ConversationRecord,
+    process: AcpSessionProcess,
+    trimmed: string,
+  ): Promise<void> {
+    const id = record.id
+    const profile = this.profiles.get(record.profileId)
+    const timeoutMs = this.config.sessionTimeoutMs ?? profile?.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS
+    this.clearIdleTimer(id)
     record.status = 'running'
     record.lastError = undefined
     record.stopReason = undefined
@@ -496,11 +651,11 @@ export class AcpSessionManager {
     await this.persist(id)
     if (this.disposal !== undefined || this.runtimes.get(id) !== process) {
       if (this.records.get(id) === record && record.status === 'running' && !this.runtimes.has(id)) {
-        record.status = 'closed'
-        this.bump(record, { touchTime: true, immediate: true })
+        record.status = 'idle'
+        this.bump(record, { touchTime: false, immediate: true })
         await this.persist(id)
       }
-      throw new AcpError('session', 'the ACP session closed before sending the prompt')
+      throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
     }
 
     void process.prompt(trimmed, timeoutMs).then(async stopReason => {
@@ -513,6 +668,7 @@ export class AcpSessionManager {
       this.finishStreaming(record)
       this.finishTurn(record)
       this.bump(record, { touchTime: true, immediate: true })
+      this.scheduleIdleTimer(record)
       await this.persist(id)
     }).catch(async error => {
       this.cancelling.delete(id)
@@ -530,35 +686,72 @@ export class AcpSessionManager {
     })
   }
 
-  private cancel(id: string): void {
+  private cancel(id: string, force = false): void {
     const record = this.recordOf(id)
+    const start = this.starts.get(id)
+    if (start !== undefined) {
+      this.startCancelled.add(id)
+      this.cancelling.add(id)
+      start.controller.abort(new AcpError('session', 'ACP session startup was cancelled'))
+      this.bump(record, { touchTime: false, immediate: true })
+      return
+    }
     const process = this.runtimes.get(id)
-    if (process === undefined || record.status !== 'running' || this.cancelling.has(id)) return
+    if (process === undefined || record.status !== 'running') return
+    if (force || this.cancelling.has(id)) {
+      this.cancelling.delete(id)
+      this.clearIdleTimer(id)
+      this.cancelPendingPermissions(record)
+      record.stopReason = 'cancelled'
+      record.status = 'idle'
+      this.finishStreaming(record)
+      this.finishTurn(record)
+      this.bump(record, { touchTime: true, immediate: true })
+      void this.stopRuntime(id)
+      void this.persist(id)
+      return
+    }
     this.cancelling.add(id)
     process.cancel()
     this.cancelPendingPermissions(record)
-    record.entries.push({
-      id: newId(),
-      at: Date.now(),
-      kind: 'notice',
-      code: 'cancelling',
-      message: 'Cancellation requested',
-    })
-    this.bump(record, { touchTime: true, immediate: true })
+    this.bump(record, { touchTime: false, immediate: true })
     void this.persist(id)
   }
 
   private async setConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
     const record = this.recordOf(id)
-    const process = this.runtimes.get(id)
-    if (process === undefined) throw new AcpError('session', 'the ACP session is not running; restart it first')
-    const option = record.configOptions.find(candidate => candidate.id === optionId)
-    if (option === undefined) throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
-    await process.setConfigOption(optionId, value)
-    if (this.runtimes.get(id) !== process) throw new AcpError('session', 'the ACP session closed while applying configuration')
-    record.configOptions = cloneConfigOptions(process.configOptions)
-    this.bump(record, { touchTime: true, immediate: true })
-    await this.persist(id)
+    if (record.status === 'running') {
+      throw new AcpError('configuration', 'cannot change configuration while a turn is running')
+    }
+    const process = await this.ensureLiveRuntime(record)
+    if (this.runtimes.get(id) !== process) {
+      throw new AcpError('session', 'the ACP session disconnected while applying configuration')
+    }
+    const option = process.configOptions.find(candidate => candidate.id === optionId)
+    if (option === undefined) {
+      record.status = 'idle'
+      this.bump(record, { touchTime: false, immediate: true })
+      this.scheduleIdleTimer(record)
+      throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
+    }
+    try {
+      await process.setConfigOption(optionId, value)
+      if (this.runtimes.get(id) !== process) {
+        throw new AcpError('session', 'the ACP session disconnected while applying configuration')
+      }
+      record.configOptions = cloneConfigOptions(process.configOptions)
+      record.status = 'idle'
+      this.bump(record, { touchTime: false, immediate: true })
+      this.scheduleIdleTimer(record)
+      await this.persist(id)
+    } catch (error) {
+      if (this.runtimes.get(id) === process && record.status === 'starting') {
+        record.status = 'idle'
+        this.bump(record, { touchTime: false, immediate: true })
+        this.scheduleIdleTimer(record)
+      }
+      throw error
+    }
   }
 
   private addPermission(
@@ -616,60 +809,86 @@ export class AcpSessionManager {
     return true
   }
 
-  private async close(id: string): Promise<void> {
+  private async disconnect(id: string): Promise<void> {
     const record = this.records.get(id)
     if (record === undefined) return
-    if (record.status !== 'closed') {
-      record.status = 'closed'
-      this.cancelPendingPermissions(record)
-      record.entries.push({
-        id: newId(),
-        at: Date.now(),
-        kind: 'notice',
-        code: 'closed',
-        message: 'Session closed',
-      })
-      this.finishStreaming(record)
+    this.clearIdleTimer(id)
+    const hadStart = this.starts.has(id)
+    const hadRuntime = this.runtimes.has(id)
+    if (!hadStart && !hadRuntime) return
+    if (hadStart) this.startCancelled.add(id)
+    const wasRunning = record.status === 'running'
+    this.cancelPendingPermissions(record)
+    this.finishStreaming(record)
+    if (wasRunning) {
+      record.stopReason = 'cancelled'
       this.finishTurn(record)
-      this.bump(record, { touchTime: true, immediate: true })
+    }
+    if (record.status === 'running' || record.status === 'starting') {
+      record.status = 'idle'
     }
     await this.stopRuntime(id)
+    if (this.records.get(id) !== record) return
+    this.bump(record, { touchTime: false, immediate: true, catalog: true })
     await this.persist(id)
   }
 
   private async restart(id: string, fresh: boolean): Promise<void> {
     const record = this.recordOf(id)
     if (record.status === 'running') throw new AcpError('session', 'cancel the running turn before restarting')
-    if (record.status === 'starting' || this.starts.has(id) || this.restarts.has(id)) {
+    if (record.status === 'starting' || this.starts.has(id) || this.waking.has(id)) {
       throw new AcpError('session', 'this ACP session is already starting')
     }
+    if (!fresh) {
+      if (this.runtimes.has(id)) {
+        throw new AcpError('session', 'this ACP session is already connected')
+      }
+      await this.ensureLiveRuntime(record)
+      if (this.records.get(id) !== record) return
+      record.status = 'idle'
+      this.bump(record, { touchTime: false, immediate: true })
+      this.scheduleIdleTimer(record)
+      await this.persist(id)
+      return
+    }
     const profile = this.profileOf(record.profileId)
-    const resumeId = fresh ? undefined : record.acpSessionId
-    this.restarts.add(id)
+    this.waking.add(id)
+    this.clearIdleTimer(id)
     record.status = 'starting'
-    if (fresh) record.acpSessionId = undefined
+    record.acpSessionId = undefined
     record.stopReason = undefined
     record.lastError = undefined
-    record.configOptions = []
     this.cancelPendingPermissions(record)
-    this.bump(record, { touchTime: true, immediate: true })
+    this.bump(record, { touchTime: false, immediate: true })
     const stopping = this.stopRuntime(id)
     try {
       await this.persist(id)
       await stopping
-      await this.startRuntime(record, profile, true, resumeId)
+      await this.startRuntime(record, profile, { announceFresh: true })
+      if (this.records.get(id) !== record) return
+      record.status = 'idle'
+      this.bump(record, { touchTime: true, immediate: true })
+      this.scheduleIdleTimer(record)
       await this.persist(id)
     } catch (error) {
+      const userCancelled = this.startCancelled.delete(id)
+      this.cancelling.delete(id)
       if (this.disposal === undefined && this.records.get(id) === record && record.status === 'starting') {
-        record.status = 'error'
-        record.lastError = error instanceof Error ? error.message : String(error)
-        record.entries.push(this.errorEntry(record.lastError))
+        if (userCancelled) {
+          record.status = 'idle'
+        } else {
+          record.status = 'error'
+          record.lastError = error instanceof Error ? error.message : String(error)
+          record.entries.push(this.errorEntry(record.lastError))
+        }
         this.bump(record, { touchTime: true, immediate: true })
         await this.persist(id)
       }
       throw error
     } finally {
-      this.restarts.delete(id)
+      this.startCancelled.delete(id)
+      this.cancelling.delete(id)
+      this.waking.delete(id)
     }
   }
 
@@ -684,6 +903,7 @@ export class AcpSessionManager {
   }
 
   private async delete(id: string): Promise<void> {
+    this.clearIdleTimer(id)
     const existed = this.records.delete(id)
     if (existed) {
       this.catalogRevision += 1
@@ -701,6 +921,7 @@ export class AcpSessionManager {
 
   private handleExit(record: ConversationRecord, process: AcpSessionProcess, error: AcpError): void {
     if (this.runtimes.get(record.id) !== process) return
+    this.clearIdleTimer(record.id)
     void this.stopRuntime(record.id)
     record.status = 'error'
     record.lastError = error.message

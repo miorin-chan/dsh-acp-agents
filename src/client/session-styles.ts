@@ -1809,15 +1809,52 @@ export const SESSION_STYLES = `
   }
 }
 
+.acp-send.acp-stop[data-force-stop] {
+  background: var(--dsw-alias-state-error-primary, #e5484d);
+  color: var(--dsw-alias-label-inverse, #fff);
+}
+
 /* --- Composer Bottom Dock & ContextMeter (mirrors InputBar .dock + ContextMeter.module.css) --- */
 .acp-composer-dock {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   max-width: 100%;
   min-height: calc(22px + var(--dsh-content-font-delta-secondary, 0px));
   padding-top: 4px;
+}
+
+.acp-runtime-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 20px;
+  user-select: none;
+}
+
+.acp-runtime-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--dsw-alias-label-quaternary, var(--dsw-alias-border-l2));
+}
+
+.acp-runtime-status[data-acp-runtime="live"] .acp-runtime-dot {
+  background: var(--dsw-alias-state-success-primary, #30a46c);
+}
+
+.acp-runtime-status[data-acp-runtime="memory"] .acp-runtime-dot {
+  background: var(--dsw-alias-state-warning-primary, #e5933a);
+}
+
+.acp-runtime-status[data-acp-runtime="starting"] .acp-runtime-dot {
+  background: var(--dsw-alias-state-business-primary, #3b82f6);
 }
 
 .acp-context-root {
@@ -1944,7 +1981,8 @@ export const SESSION_STYLES = `
   padding: 0 var(--dsh-composer-side-clearance) 12px;
 }
 
-.acp-readonly-banner {
+.acp-readonly-banner,
+.acp-resume-error-strip {
   width: 100%;
   max-width: var(--dsh-composer-card-max-width);
   box-sizing: border-box;
@@ -1959,6 +1997,11 @@ export const SESSION_STYLES = `
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
+}
+
+.acp-resume-error-strip {
+  padding: 9px 12px;
+  border-color: var(--dsw-alias-state-warning-border, var(--dsw-alias-border-l2));
 }
 
 .acp-readonly-actions {

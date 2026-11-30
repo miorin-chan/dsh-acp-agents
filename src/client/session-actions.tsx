@@ -192,12 +192,14 @@ export const TurnUsagePanel = memo(function TurnUsagePanel({
 /** Live ticking running indicator with animated FishLogo and elapsed turn clock. */
 export const AcpRunningStatus = memo(function AcpRunningStatus({
   starting,
+  resuming,
   startTime,
   showDivider,
   t,
   tChat,
 }: {
   readonly starting: boolean
+  readonly resuming?: boolean
   readonly startTime: number | undefined
   readonly showDivider: boolean
   readonly t: SessionT
@@ -213,7 +215,7 @@ export const AcpRunningStatus = memo(function AcpRunningStatus({
   }, [starting, startTime])
 
   const label = starting
-    ? t('creating')
+    ? (resuming ? t('resuming') : t('creating'))
     : startTime === undefined
       ? tChat('chat.deepDiving')
       : tChat('chat.deepDivingFor', {

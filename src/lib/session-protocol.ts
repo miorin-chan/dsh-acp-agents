@@ -183,6 +183,10 @@ export interface AcpConversationSummary {
   readonly cwd: string
   readonly status: AcpConversationStatus
   readonly live: boolean
+  /** Whether an ACP session id has been established on the agent side. */
+  readonly hasSession: boolean
+  /** Whether the agent advertised `agentCapabilities.loadSession: true` (undefined until known). */
+  readonly canLoadSession?: boolean
   readonly pendingPermission: boolean
   readonly cancelling: boolean
   readonly updatedAt: number
@@ -192,7 +196,7 @@ export interface AcpConversationSummary {
 /** A full conversation, including its transcript. */
 export interface AcpConversationView extends AcpConversationSummary {
   readonly createdAt: number
-  readonly canLoadSession?: boolean
+  readonly acpSessionId?: string
   readonly stopReason?: string
   readonly lastError?: string
   readonly entries: readonly AcpEntry[]
@@ -237,10 +241,10 @@ export type AcpActionRequest =
       readonly initialPrompt?: string
     }
   | { readonly action: 'prompt'; readonly id: string; readonly text: string }
-  | { readonly action: 'cancel'; readonly id: string }
+  | { readonly action: 'cancel'; readonly id: string; readonly force?: boolean }
   | { readonly action: 'config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
   | { readonly action: 'permission'; readonly id: string; readonly requestId: string; readonly optionId?: string }
-  | { readonly action: 'close'; readonly id: string }
+  | { readonly action: 'disconnect'; readonly id: string }
   | { readonly action: 'restart'; readonly id: string; readonly fresh?: boolean }
   | { readonly action: 'rename'; readonly id: string; readonly title: string }
   | { readonly action: 'delete'; readonly id: string }

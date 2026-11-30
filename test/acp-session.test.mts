@@ -53,7 +53,7 @@ function makeHarness(
   t: TestContext,
   fakeOptions: FakeAgentOptions | ((count: number) => FakeAgentOptions) = {},
   profileOverrides: Partial<ProfileConfig> = {},
-  topOverrides: { readonly sessionTimeoutMs?: number } = {},
+  topOverrides: { readonly sessionTimeoutMs?: number; readonly sessionIdleTimeoutMs?: number } = {},
   existingStorage?: ReturnType<typeof createMemoryStorage>['domains'],
 ) {
   const ctx = new Context()
@@ -93,6 +93,7 @@ function makeHarness(
     disposeEofGraceMs: 40,
     disposeGraceMs: 25,
     ...topOverrides.sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs: topOverrides.sessionTimeoutMs },
+    ...topOverrides.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: topOverrides.sessionIdleTimeoutMs },
   })
 
   const manager = new AcpSessionManager(ctx, config, spawn)
@@ -216,10 +217,13 @@ test('manages multi-turn conversation, initialPrompt, rename, persistence restor
     assert.deepEqual(userEntry.turnUsage, { used: 1200, size: 8000, cost: { amount: 0.0125, currency: 'USD' } })
   }
 
-  await manager.act({ action: 'close', id })
+  const updatedAtBeforeDisconnect = manager.conversation(id)!.updatedAt
+  const entryCountBeforeDisconnect = manager.conversation(id)!.entries.length
+  await manager.act({ action: 'disconnect', id })
   assert.equal(manager.conversation(id)?.live, false)
-  assert.equal(manager.conversation(id)?.status, 'closed')
-  assert.equal(manager.conversation(id)?.entries.at(-1)?.kind, 'notice')
+  assert.equal(manager.conversation(id)?.status, 'idle')
+  assert.equal(manager.conversation(id)?.updatedAt, updatedAtBeforeDisconnect)
+  assert.equal(manager.conversation(id)?.entries.length, entryCountBeforeDisconnect)
 
   // Simulate process restart against persisted storage (including interrupted turn conversion).
   const snapshot = structuredClone(domains)
@@ -231,7 +235,8 @@ test('manages multi-turn conversation, initialPrompt, rename, persistence restor
   } as unknown as { status: string }
   const restored = makeHarness(t, {}, {}, {}, snapshot)
   await restored.ready
-  assert.equal(restored.manager.conversation(id)?.status, 'closed')
+  assert.equal(restored.manager.conversation(id)?.status, 'idle')
+  assert.equal(restored.manager.conversation(id)?.live, false)
   const interrupted = restored.manager.conversation('interrupted-conv')!
   assert.equal(interrupted.status, 'error')
   assert.equal(interrupted.entries.at(-1)?.kind, 'error')
@@ -244,7 +249,7 @@ test('manages multi-turn conversation, initialPrompt, rename, persistence restor
   assert.equal(restored.manager.state().conversations.some(c => c.id === id), false)
 })
 
-test('handles session/load resume, replay suppression, error fallback, and fresh restart', async t => {
+test('handles strict session/load resume, lazy wake on prompt, error without silent fallback, and explicit fresh restart', async t => {
   const { manager, ready, acps } = makeHarness(t, spawnIndex => {
     if (spawnIndex === 0) {
       return {
@@ -271,7 +276,7 @@ test('handles session/load resume, replay suppression, error fallback, and fresh
     if (spawnIndex === 2) {
       return {
         loadSession: true,
-        sessionId: 'acp-fallback-3',
+        sessionId: 'acp-never-used-3',
         loadSessionError: { code: -32603, message: 'session expired' },
       }
     }
@@ -283,36 +288,42 @@ test('handles session/load resume, replay suppression, error fallback, and fresh
   await ready
 
   const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'hi' }))!
+  // create returns immediately with initial user entry and title already present.
+  assert.equal(manager.conversation(id)?.title, 'hi')
+  assert.equal(manager.conversation(id)?.entries[0]?.kind, 'user')
   await waitUntil(() => manager.conversation(id)?.status === 'idle')
+  assert.equal(manager.conversation(id)?.canLoadSession, true)
   const beforeEntries = manager.conversation(id)!.entries.length
 
-  await manager.act({ action: 'close', id })
-  await manager.act({ action: 'restart', id, fresh: false })
+  // Disconnecting does not add notices; next prompt lazily wakes via session/load and suppresses replayed history.
+  await manager.act({ action: 'disconnect', id })
+  assert.equal(manager.conversation(id)?.live, false)
+  assert.equal(manager.conversation(id)?.entries.length, beforeEntries)
+
+  await manager.act({ action: 'prompt', id, text: 'after lazy wake' })
+  await waitUntil(() => manager.conversation(id)?.status === 'idle')
   const afterResume = manager.conversation(id)!
   assert.equal(afterResume.live, true)
   assert.equal(afterResume.entries.some(e => 'text' in e && typeof e.text === 'string' && e.text.includes('replayed duplicate text')), false)
-  const resumeNotice = afterResume.entries.at(-1)
-  assert.equal(resumeNotice?.kind, 'notice')
-  if (resumeNotice?.kind === 'notice') assert.equal(resumeNotice.code, 'restarted_resumed')
+  assert.equal(afterResume.entries.some(e => e.kind === 'notice'), false)
   assert.equal(acps[1]?.recorded.some(r => r.method === 'session/load'), true)
   assert.equal(acps[1]?.recorded.some(r => r.method === 'session/new'), false)
+  assert.match(afterResume.entries.at(-1)?.kind === 'assistant' ? (afterResume.entries.at(-1) as { text: string }).text : '', /resumed got acp-original-1/)
 
-  await manager.act({ action: 'prompt', id, text: 'after resume' })
-  await waitUntil(() => manager.conversation(id)?.status === 'idle')
-  assert.match(manager.conversation(id)?.entries.at(-1)?.kind === 'assistant' ? (manager.conversation(id)!.entries.at(-1) as { text: string }).text : '', /resumed got acp-original-1/)
-  assert.ok(beforeEntries >= 2)
-
-  // Spawn 2: session/load throws AcpRpcError -> falls back cleanly to session/new
-  await manager.act({ action: 'close', id })
-  await manager.act({ action: 'restart', id, fresh: false })
+  // Spawn 2: session/load throws AcpRpcError -> fails honestly WITHOUT silent fallback to session/new or orphaned user entry!
+  await manager.act({ action: 'disconnect', id })
+  const countBeforeFailedWake = manager.conversation(id)!.entries.length
+  await assert.rejects(
+    () => manager.act({ action: 'prompt', id, text: 'should stay in draft' }),
+    /session\/load failed.*session expired/i,
+  )
   assert.equal(acps[2]?.recorded.some(r => r.method === 'session/load'), true)
-  assert.equal(acps[2]?.recorded.some(r => r.method === 'session/new'), true)
-  const fallbackNotice = manager.conversation(id)?.entries.at(-1)
-  assert.equal(fallbackNotice?.kind, 'notice')
-  if (fallbackNotice?.kind === 'notice') assert.equal(fallbackNotice.code, 'restarted_new')
+  assert.equal(acps[2]?.recorded.some(r => r.method === 'session/new'), false)
+  assert.equal(manager.conversation(id)?.live, false)
+  assert.equal(manager.conversation(id)?.status, 'error')
+  assert.equal(manager.conversation(id)?.entries.length, countBeforeFailedWake)
 
-  // Spawn 3: fresh restart skips session/load even when agent advertises loadSession: true
-  await manager.act({ action: 'close', id })
+  // Spawn 3: explicit fresh restart skips session/load and announces the fresh context boundary.
   await manager.act({ action: 'restart', id, fresh: true })
   assert.equal(acps[3]?.recorded.some(r => r.method === 'session/load'), false)
   assert.equal(acps[3]?.recorded.some(r => r.method === 'session/new'), true)
@@ -456,6 +467,7 @@ test('preserves grouped configOptions, distinguishes boolean vs string true/fals
   await ready
 
   const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd() }))!
+  await waitUntil(() => manager.conversation(id)?.status === 'idle')
   const conv = manager.conversation(id)!
   assert.equal(conv.configOptions[0]?.groups?.length, 2)
 
@@ -592,7 +604,7 @@ test('enforces TEXT_LIMIT across chunks, protocolVersion v1, auth hint, prompt t
   assert.equal(timeoutHarness.manager.conversation(timedId)?.live, false)
   await assert.rejects(
     () => timeoutHarness.manager.act({ action: 'prompt', id: timedId, text: 'after hang' }),
-    /not running; restart it first/i,
+    /does not support session\/load/i,
   )
   await timeoutHarness.manager.act({ action: 'restart', id: timedId, fresh: true })
   assert.equal(timeoutHarness.manager.conversation(timedId)?.live, true)
@@ -832,7 +844,7 @@ test('attaches late-mounted storageDomain and reads dynamic workingDirectory', a
 
 test('HTTP and SSE routes serve initial events, coalesce streams, return 204 for current revisions, and handle aborts', async t => {
   let resumePrompt: (() => void) | undefined
-  const { routes, ready } = makeHarness(t, {
+  const { manager, routes, ready } = makeHarness(t, {
     async onPrompt(_p, api) {
       api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'chunk-1 ' } })
       api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'chunk-2' } })
@@ -857,6 +869,7 @@ test('HTTP and SSE routes serve initial events, coalesce streams, return 204 for
   }))
   assert.equal(createdRes.status, 200)
   const { id } = await createdRes.json() as { id: string }
+  await waitUntil(() => manager.conversation(id)?.status === 'idle')
 
   const stateRes = await getState.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/state`))
   assert.equal(stateRes.status, 200)
@@ -925,6 +938,7 @@ test('SSE separates catalogRevision from streaming deltas and emits incremental 
 
   const getEvents = routes.get(`${SESSION_API_PREFIX}/events`)!
   const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd() }))!
+  await waitUntil(() => manager.conversation(id)?.status === 'idle')
 
   const watchAbort = new AbortController()
   const sidebarAbort = new AbortController()
@@ -992,4 +1006,132 @@ test('SSE separates catalogRevision from streaming deltas and emits incremental 
   watchAbort.abort()
   sidebarAbort.abort()
   await Promise.all([watchPump, sidebarPump])
+})
+
+test('hibernates idle loadSession conversations silently while keeping non-resumable sessions alive', async t => {
+  const resumable = makeHarness(t, {
+    loadSession: true,
+    sessionId: 'acp-hibernate-1',
+    configOptions: [
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] },
+    ],
+    async onPrompt(_p, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'woken ok' } })
+      return 'end_turn'
+    },
+  }, {}, { sessionIdleTimeoutMs: 40 })
+  await resumable.ready
+
+  const id = (await resumable.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'hi' }))!
+  await waitUntil(() => resumable.manager.conversation(id)?.status === 'idle')
+  const updatedAtBeforeSleep = resumable.manager.conversation(id)!.updatedAt
+  const entriesBeforeSleep = resumable.manager.conversation(id)!.entries.length
+
+  // Idle timer hibernates the child process without touching updatedAt or adding transcript notices.
+  await waitUntil(() => resumable.manager.conversation(id)?.live === false, 1_500)
+  assert.equal(resumable.manager.conversation(id)?.status, 'idle')
+  assert.equal(resumable.manager.conversation(id)?.updatedAt, updatedAtBeforeSleep)
+  assert.equal(resumable.manager.conversation(id)?.entries.length, entriesBeforeSleep)
+
+  // setConfig wakes the hibernated session lazily via session/load and applies the real option.
+  await resumable.manager.act({ action: 'config', id, optionId: 'mode', value: 'auto' })
+  assert.equal(resumable.manager.conversation(id)?.live, true)
+  assert.equal(resumable.manager.conversation(id)?.configOptions[0]?.currentValue, 'auto')
+  assert.equal(resumable.acps[1]?.recorded.some(r => r.method === 'session/load'), true)
+
+  // Counterpart: agent without loadSession MUST NOT be auto-hibernated (would destroy in-memory context).
+  const memoryOnly = makeHarness(t, {
+    loadSession: false,
+    sessionId: 'acp-mem-only-1',
+  }, {}, { sessionIdleTimeoutMs: 30 })
+  await memoryOnly.ready
+
+  const memId = (await memoryOnly.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd() }))!
+  await waitUntil(() => memoryOnly.manager.conversation(memId)?.status === 'idle')
+  assert.equal(memoryOnly.manager.conversation(memId)?.canLoadSession, false)
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(memoryOnly.manager.conversation(memId)?.live, true)
+})
+
+test('cancels in-flight startup immediately and supports two-stage force stop on hung agents', async t => {
+  // 1. Cancel during hung initialize aborts startup immediately and settles cleanly.
+  const hangStart = makeHarness(t, { silentInitialize: true })
+  await hangStart.ready
+
+  const startId = (await hangStart.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'boot me' }))!
+  assert.equal(hangStart.manager.conversation(startId)?.status, 'starting')
+  assert.equal(hangStart.manager.conversation(startId)?.title, 'boot me')
+  await hangStart.manager.act({ action: 'cancel', id: startId })
+  await waitUntil(() => hangStart.manager.conversation(startId)?.status === 'idle')
+  assert.equal(hangStart.manager.conversation(startId)?.stopReason, 'cancelled')
+  assert.equal(hangStart.manager.conversation(startId)?.hasSession, false)
+
+  // 2. Two-stage cancel: first cancel sends session/cancel without polluting transcript; second/force stops hung process.
+  let cancelNotified = false
+  const hungTurn = makeHarness(t, {
+    loadSession: true,
+    async onPrompt(_p, api) {
+      void api.cancelled.then(() => { cancelNotified = true })
+      await new Promise(() => {})
+      return 'end_turn'
+    },
+  })
+  await hungTurn.ready
+
+  const turnId = (await hungTurn.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'stuck turn' }))!
+  await waitUntil(() => hungTurn.manager.conversation(turnId)?.status === 'running')
+
+  const entriesBeforeCancel = hungTurn.manager.conversation(turnId)!.entries.length
+  await hungTurn.manager.act({ action: 'cancel', id: turnId })
+  await waitUntil(() => cancelNotified)
+  assert.equal(hungTurn.manager.conversation(turnId)?.cancelling, true)
+  assert.equal(hungTurn.manager.conversation(turnId)?.status, 'running')
+  assert.equal(hungTurn.manager.conversation(turnId)?.entries.length, entriesBeforeCancel)
+
+  await hungTurn.manager.act({ action: 'cancel', id: turnId, force: true })
+  assert.equal(hungTurn.manager.conversation(turnId)?.status, 'idle')
+  assert.equal(hungTurn.manager.conversation(turnId)?.stopReason, 'cancelled')
+  assert.equal(hungTurn.manager.conversation(turnId)?.live, false)
+})
+
+test('persists canLoadSession: false when a legacy record discovers the agent lacks loadSession', async t => {
+  const { manager, ready, domains } = makeHarness(t, { loadSession: false })
+  await ready
+
+  // Inject a legacy persisted record (has acpSessionId, but canLoadSession is undefined).
+  const snapshot = structuredClone(domains)
+  snapshot.set('acp_session', {
+    global: null,
+    tables: {
+      conversations: {
+        'legacy-1': {
+          id: 'legacy-1',
+          profileId: 'codex',
+          profileLabel: 'Codex',
+          title: 'Legacy',
+          cwd: process.cwd(),
+          createdAt: 100,
+          updatedAt: 200,
+          revision: 2,
+          status: 'idle',
+          acpSessionId: 'old-acp-id',
+          entries: [{ id: 'u1', at: 150, kind: 'user', text: 'before' }],
+          configOptions: [],
+        },
+      },
+    },
+  })
+  const restored = makeHarness(t, { loadSession: false }, {}, {}, snapshot)
+  await restored.ready
+  assert.equal(restored.manager.conversation('legacy-1')?.canLoadSession, undefined)
+  assert.equal(restored.manager.conversation('legacy-1')?.hasSession, true)
+
+  await assert.rejects(
+    () => restored.manager.act({ action: 'prompt', id: 'legacy-1', text: 'try wake' }),
+    /does not support session\/load/i,
+  )
+  assert.equal(restored.manager.conversation('legacy-1')?.canLoadSession, false)
+  assert.equal(restored.manager.conversation('legacy-1')?.entries.length, 1)
+  assert.equal(restored.acps[0]?.recorded.some(r => r.method === 'session/new'), false)
+  void manager
 })

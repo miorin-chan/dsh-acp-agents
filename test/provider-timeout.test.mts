@@ -27,9 +27,9 @@ const stalledPrompt: FakeAgentOptions = {
 type Ask = (args: unknown, exec: unknown) => Promise<{ state: string, text?: string }>
 
 async function host(t: TestContext, acp: FakeAgentOptions, options: {
-  globalMs: number, profileMs?: number, disposeEofGraceMs?: number, ensureDirectory?: () => Promise<string>,
+  globalMs?: number, profileMs?: number, disposeEofGraceMs?: number, ensureDirectory?: () => Promise<string>,
   sessionOptions?: Record<string, string>
-}) {
+} = {}) {
   const ctx = new Context()
   const fake = createFakeAcp(acp)
   const notice = Promise.withResolvers<UserMessage>()
@@ -396,3 +396,77 @@ for (const outcome of ['prompt completion', 'handshake failure'] as const) {
     assert.equal(callbacksFired, 0, 'a timer fired after the provider settled')
   })
 }
+
+for (const [label, options] of [
+  ['default config without timeouts', {}],
+  ['profile timeoutMs:0 overriding a short global timeout', { globalMs: 40, profileMs: 0 }],
+] as const) {
+  test(`registered provider has no execution time limit with ${label}`, async (t) => {
+    const release = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const h = await host(t, {
+      async onPrompt(_params, api) {
+        started.resolve()
+        await release.promise
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'finished late' } })
+        return 'end_turn'
+      },
+    }, options)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const run = await h.start()
+    await started.promise
+    t.mock.timers.tick(2 * 60 * 60 * 1000)
+    await nextTurn()
+    assert.equal(h.fake.recorded.some(({ method }) => method === 'session/cancel'), false)
+    release.resolve()
+    const result = await h.bounded(run.result)
+    assert.equal(result.stopReason, 'completed')
+    assert.deepEqual(result.output, [{ type: 'text', text: 'finished late' }])
+  })
+}
+
+test('ask_acp timeoutMs:0 disables configured profile and global timeouts', async (t) => {
+  const h = await host(t, {
+    async onPrompt(_params, api) {
+      await delay(100)
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unlimited ok' } })
+      return 'end_turn'
+    },
+  }, { profileMs: 30, globalMs: 20 })
+  const value = await h.ask({ timeoutMs: 0, wait: true })
+  assert.equal(value.state, 'completed')
+  assert.equal(value.text, 'unlimited ok')
+  assert.equal(h.fake.recorded.some(({ method }) => method === 'session/cancel'), false)
+})
+
+test('explicit timeoutMs exceeding 32-bit timer max does not fire prematurely and fires at full duration', async (t) => {
+  const started = Promise.withResolvers<void>()
+  const h = await host(t, {
+    async onPrompt(_params, api) {
+      started.resolve()
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: partial } })
+      await api.cancelled
+      return 'cancelled'
+    },
+  }, { profileMs: 2_500_000_000 })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const run = await h.start()
+  await started.promise
+  // A naive setTimeout(fn, 2_500_000_000) overflows 32-bit int and fires at 1 ms.
+  t.mock.timers.tick(1_000)
+  await nextTurn()
+  assert.equal(h.fake.recorded.some(({ method }) => method === 'session/cancel'), false)
+  // Finish the first 2^31-1 chunk and stop 1 ms short of the full 2,500,000,000 ms budget.
+  t.mock.timers.tick(2_147_483_647 - 1_000)
+  await nextTurn()
+  assert.equal(h.fake.recorded.some(({ method }) => method === 'session/cancel'), false)
+  t.mock.timers.tick(2_500_000_000 - 2_147_483_647 - 1)
+  await nextTurn()
+  assert.equal(h.fake.recorded.some(({ method }) => method === 'session/cancel'), false)
+  // The final millisecond expires the full budget.
+  t.mock.timers.tick(1)
+  const result = await h.bounded(run.result)
+  assert.equal(result.stopReason, 'aborted')
+  assert.match(result.diagnostic ?? '', /\b2500000000 ms\b/u)
+  assert.deepEqual(result.output, [{ type: 'text', text: partial }])
+})

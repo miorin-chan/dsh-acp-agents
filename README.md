@@ -124,7 +124,7 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
 | `sessionOptions` | Other ACP config options applied by exact id, such as `{ mode: auto }`; an id the agent does not advertise fails startup with the available ids. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |
-| `timeoutMs` | Per-profile cancellation budget. |
+| `timeoutMs` | Optional per-profile cancellation budget in milliseconds; inherits plugin `timeoutMs` when omitted (unlimited by default), or `0` to disable an inherited plugin timeout. |
 
 Plugin-wide fields:
 
@@ -132,11 +132,12 @@ Plugin-wide fields:
 | --- | --- | --- |
 | `toolName` | `ask_acp` | Model-facing tool name. |
 | `maxDepth` | `1` | Deepest delegation depth allowed to call the tool or slash commands; `0` disables both. |
-| `timeoutMs` | 15 minutes | Default cancellation budget for delegation. |
+| `timeoutMs` | None (unlimited) | Optional default cancellation budget in milliseconds for delegation; omit or set `0` for no time limit. |
 | `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the delegation final answer. |
 | `sessions` | `true` | Enable interactive multi-turn ACP session routes and UI panel when `connection` / `layout` services exist. |
 | `defaultCwd` | workspace default | Optional default working directory pre-filled when creating interactive ACP sessions. |
-| `sessionTimeoutMs` | `profile.timeoutMs` or 30 minutes | Per-turn prompt cancellation timeout for interactive ACP sessions. |
+| `sessionTimeoutMs` | `profile.timeoutMs` or none (unlimited) | Optional per-turn prompt cancellation timeout in milliseconds for interactive ACP sessions; omit or set `0` for no time limit (`0` overrides `profile.timeoutMs`). |
+| `sessionIdleTimeoutMs` | 15 minutes | Optional idle hibernation timeout in milliseconds for resumable (`session/load`) interactive sessions; set `0` to disable hibernation. |
 | `disposeEofGraceMs` | 6000 | Grace before forced termination. On cancellation, this includes time to answer in-flight permission requests before closing stdin. |
 | `disposeGraceMs` | 3000 | Bound for the terminal escalation and the managed-range wait. |
 
@@ -181,11 +182,12 @@ with a written report naming the denial and the remaining work.
 If the child still ends with empty text after a denied request, the result carries a diagnostic with the denial
 and observed tool counts instead of a silent empty completion.
 
-`timeoutMs` covers startup and the prompt.
+By default there is no execution time limit: runs continue until they settle or are cancelled.
+When a positive `timeoutMs` is explicitly configured or passed, it covers startup and the prompt.
 The tool starts the clock when called, including time spent waiting for DSH to start the provider.
 Direct `acp:<profile>` calls start the clock when the provider is invoked.
-Both use the profile timeout or the plugin default.
-A tool call can override it in either direction.
+Both use the profile timeout or the plugin configuration (`0` disables an inherited timeout).
+A tool call can set, extend, shorten, or pass `0` to disable an inherited budget.
 If a background prompt times out, the parent notice includes the effective time limit and any partial text.
 With `wait: true`, the budget also covers the wait for the child to exit.
 If the deadline expires or the caller cancels after the answer arrives,

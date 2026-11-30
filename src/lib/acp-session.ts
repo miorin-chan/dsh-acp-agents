@@ -33,6 +33,7 @@ import {
   type AcpFailureStage,
   type Respond,
 } from './acp-core.js'
+import { scheduleLongTimeout } from './deadline.js'
 import type {
   AcpConfigOption,
   AcpConfigValue,
@@ -607,11 +608,11 @@ export class AcpSessionProcess {
 
   /**
    * Send one text prompt and wait for the turn to settle.
-   * On timeout, sends `session/cancel` and waits briefly for turn settlement;
-   * if the agent still does not settle, disposes the hung process so a later
-   * prompt cannot collide with an orphaned turn.
+   * When a positive `timeoutMs` is supplied, timing out sends `session/cancel`
+   * and waits briefly for turn settlement; if the agent still does not settle,
+   * disposes the hung process so a later prompt cannot collide with an orphaned turn.
    */
-  async prompt(text: string, timeoutMs: number): Promise<string | undefined> {
+  async prompt(text: string, timeoutMs?: number): Promise<string | undefined> {
     if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
     if (this.running) throw new AcpError('prompt', 'a prompt is already running')
     this.running = true
@@ -623,17 +624,23 @@ export class AcpSessionProcess {
     this.currentPrompt = pending
     void pending.catch(() => {})
 
-    let timer: ReturnType<typeof setTimeout> | undefined
+    let clearTimer: (() => void) | undefined
     let timedOut = false
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        timedOut = true
-        reject(new AcpError('prompt', `ACP prompt timed out after ${formatTimeoutDuration(timeoutMs)}`))
-      }, timeoutMs)
-    })
+    const effectiveTimeoutMs = timeoutMs !== undefined && timeoutMs > 0 ? timeoutMs : undefined
+    const race = effectiveTimeoutMs === undefined
+      ? pending
+      : Promise.race([
+          pending,
+          new Promise<never>((_, reject) => {
+            clearTimer = scheduleLongTimeout(() => {
+              timedOut = true
+              reject(new AcpError('prompt', `ACP prompt timed out after ${formatTimeoutDuration(effectiveTimeoutMs)}`))
+            }, effectiveTimeoutMs)
+          }),
+        ])
 
     try {
-      const result = await Promise.race([pending, timeoutPromise])
+      const result = await race
       return isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
     } catch (error) {
       if (timedOut) {
@@ -650,7 +657,7 @@ export class AcpSessionProcess {
       }
       throw error instanceof AcpError ? error : new AcpError('prompt', error instanceof Error ? error.message : 'ACP prompt failed')
     } finally {
-      if (timer !== undefined) clearTimeout(timer)
+      clearTimer?.()
       this.currentPrompt = undefined
       this.cancelSent = false
       this.running = false

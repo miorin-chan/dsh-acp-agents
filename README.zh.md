@@ -116,7 +116,7 @@ profiles:
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
 | `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，例如 `{ mode: auto }`；agent 没有广告该 id 时启动失败并列出可用 id。 |
 | `modelConfigId`、`effortConfigId` | 自动按 category/id 发现不适用时，显式指定的配置项 id。 |
-| `timeoutMs` | 每个 profile 的取消预算。 |
+| `timeoutMs` | 可选，每个 profile 的取消预算（毫秒）；省略时沿用插件 `timeoutMs`（默认不限时），设为 `0` 可关闭继承的插件时限。 |
 
 插件级字段：
 
@@ -124,11 +124,12 @@ profiles:
 | --- | --- | --- |
 | `toolName` | `ask_acp` | 模型可见的工具名。 |
 | `maxDepth` | `1` | 允许调用该工具与斜杠命令的最深委派层级；`0` 表示两者均不注册。 |
-| `timeoutMs` | 15 分钟 | 委派任务的默认取消预算。 |
+| `timeoutMs` | 无（不限时） | 可选，委派任务的默认取消预算（毫秒）；省略或设为 `0` 不限时。 |
 | `maxOutputChars` | 100000 | 委派最终答案保留的 Unicode 码点数上限。 |
 | `sessions` | `true` | 在宿主提供 `connection` / `layout` 服务时是否启用交互式多轮 ACP 会话路由与面板。 |
 | `defaultCwd` | 工作区默认目录 | 可选，新建交互式 ACP 会话时的默认工作目录。 |
-| `sessionTimeoutMs` | `profile.timeoutMs` 或 30 分钟 | 交互式 ACP 会话单轮 prompt 的超时预算。 |
+| `sessionTimeoutMs` | `profile.timeoutMs` 或不限时 | 可选，交互式 ACP 会话单轮 prompt 的超时预算（毫秒）；省略或设为 `0` 不限时（`0` 覆盖 `profile.timeoutMs`）。 |
+| `sessionIdleTimeoutMs` | 15 分钟 | 可选，支持 `session/load` 的交互式会话空闲自动休眠时长（毫秒）；设为 `0` 关闭自动休眠。 |
 | `disposeEofGraceMs` | 6000 | 强制终止前的退出宽限。取消时，在这段时间内先应答在途权限请求，再关闭 stdin 等待退出。 |
 | `disposeGraceMs` | 3000 | 逐级终止与等待进程范围静默的上限。 |
 
@@ -166,10 +167,12 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 如果子 agent 仍然以空文本结束，而期间有权限请求被拒，完成结果会带一条诊断，记录被拒次数与观察到的工具调用数，
 避免完成通知只剩「没有留下消息」。
 
-`timeoutMs` 覆盖启动和 prompt 执行。工具从调用时开始计时，包括等待 DSH 启动 provider 的时间。
-直接调用 `acp:<profile>` 时，从进入 provider 开始计时。
-两种入口都优先使用 profile 配置，缺省时采用插件默认值。
-单次工具调用可以缩短或延长预算。后台 prompt 超时后，父会话的通知会列出实际时限，并附上已收到的文本。
+默认不设执行时长限制，任务会运行至结束或被主动取消。
+显式配置或传入正整数 `timeoutMs` 时，它覆盖启动和 prompt 执行：工具从调用时开始计时，
+包括等待 DSH 启动 provider 的时间；直接调用 `acp:<profile>` 时，从进入 provider 开始计时。
+两种入口都优先使用 profile 配置，缺省时采用插件配置（`0` 表示关闭继承时限）。
+单次工具调用可按需设置、延长、缩短或传 `0` 取消超时预算。
+后台 prompt 超时后，父会话的通知会列出实际时限，并附上已收到的文本。
 `wait: true` 的预算也包括等待子进程退出的时间。
 答案已到达时，若收尾期间先发生超时或调用方取消，工具在清理完成后报告相应错误，并附上答案。
 若无法确认托管的子进程已全部退出，同步调用报错，后台通知标记为 `error`。

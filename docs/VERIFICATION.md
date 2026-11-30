@@ -1,5 +1,35 @@
 # 实现与验证
 
+## 2026-11-30 去除 ACP Agents 默认任务与单轮执行时长限制
+
+按产品决定去除单次委派（`ask_acp`、
+`/acp-<profile>` 与直接调用 `acp:<profile>`）和交互式多轮会话单轮 prompt 的默认最长时间限制及 24 小时校验上限，
+改为默认不限时、显式配置/传参才生效；保留 60 秒启动/配置握手超时（`INITIALIZE_TIMEOUT_MS`）、
+交互式空闲自动休眠（`sessionIdleTimeoutMs`）与进程退出宽限：
+
+- `src/lib/deadline.ts`：
+  - 新增 `resolveTimeoutMs` 统一处理多级超时优先级（首个非 `undefined` 值生效，`0` 表示显式关闭继承时限，
+    全部缺省返回 `undefined` 不限时）。
+  - 新增 `scheduleLongTimeout` 按 `MAX_TIMER_DELAY_MS`（`2_147_483_647` ms）分段调度，
+    避免显式配置大于 32 位上限的超时在 Node.js `setTimeout` 中溢出误触发；`createAcpDeadline` 改用该调度器。
+- `src/lib/config.ts`、`src/lib/tool.ts`、`src/lib/command.ts`、`src/lib/delegation.ts` 与 `src/lib/provider.ts`：
+  - 移除 `DEFAULT_TIMEOUT_MS`（15 分钟）与 `MAX_TIMEOUT_MS`（24 小时）；`config.timeoutMs`、`profile.timeoutMs`、
+    `config.sessionTimeoutMs` 与 `ask_acp` 的 `timeoutMs` 均接受非负安全整数（省略或 `0` 不限时，正整数不设上限）。
+  - 当最终有效超时为 `undefined` 时，不创建定时器也不包装额外的超时 `AbortSignal`；`provider.ts` 在
+    `override !== undefined` 时严格遵循调用方解析结果（避免工具调用 `timeoutMs: 0` 被 `profile.timeoutMs` 回退覆盖）。
+- `src/lib/acp-session.ts` 与 `src/lib/session-manager.ts`：
+  - 移除 `DEFAULT_SESSION_TIMEOUT_MS`（30 分钟），
+    `beginPromptTurn` 经 `resolveTimeoutMs(config.sessionTimeoutMs, profile?.timeoutMs)` 计算可选超时；
+    `AcpSessionProcess.prompt` 在无有效超时时不挂定时器，有正整数超时时使用 `scheduleLongTimeout`。
+- `test/config.test.mts`、`test/tool.test.mts`、`test/provider-timeout.test.mts` 与 `test/acp-session.test.mts`：
+  - 新增并更新配置校验、默认不限时（推进模拟时钟 2 小时仍正常运行）、
+    `timeoutMs: 0` / `sessionTimeoutMs: 0` 覆盖继承超时、
+    以及超过 `2^31 - 1` ms（`2_500_000_000` ms）不提前溢出并在足额到期时触发的回归测试。
+- 已执行检查：`npm test`（240/240 通过）、`npm run typecheck`（0 错误）、
+  `node scripts/build.mjs --check`（全部 17 项产物一致）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）
+  与 `docs/scripts/reflow md --check` 通过。
+
 ## 2026-11-30 交互式会话遵循 DSH 会话细节展示与折叠设置（`ui-chat`）
 
 在不修改 DSH 本体与 Host 协议的前提下，让交互式 ACP 会话界面完整读取并实时响应 DSH 通用设置中的会话细节展示偏好：

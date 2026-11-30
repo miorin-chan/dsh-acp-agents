@@ -40,7 +40,7 @@ export interface ProfileConfig {
   readonly modelConfigId?: string
   /** Exact config option id to use for effort; defaults to semantic discovery. */
   readonly effortConfigId?: string
-  /** Per-profile timeout; defaults to the plugin's `timeoutMs`. */
+  /** Optional per-profile timeout in ms (`0` disables an inherited plugin timeout; unlimited by default). */
   readonly timeoutMs?: number
 }
 
@@ -49,7 +49,8 @@ export interface AcpAgentsConfig {
   readonly profiles: readonly ProfileConfig[]
   readonly toolName: string
   readonly maxDepth: number
-  readonly timeoutMs: number
+  /** Optional default delegation timeout in ms (`0` or omitted means no time limit). */
+  readonly timeoutMs?: number
   readonly maxOutputChars: number
   readonly disposeEofGraceMs: number
   readonly disposeGraceMs: number
@@ -57,7 +58,7 @@ export interface AcpAgentsConfig {
   readonly sessions?: boolean
   /** Default working directory for new interactive sessions. */
   readonly defaultCwd?: string
-  /** Per-turn timeout for interactive sessions (defaults to 30 minutes). */
+  /** Optional per-turn timeout for interactive sessions in ms (`0` disables inherited timeout; unlimited by default). */
   readonly sessionTimeoutMs?: number
   /** Idle hibernation timeout for resumable (`session/load`) sessions in ms (`0` disables, defaults to 15 minutes). */
   readonly sessionIdleTimeoutMs?: number
@@ -73,8 +74,6 @@ const CONFIG_KEYS = new Set([
 ])
 const PROFILE_ID = /^[a-z][a-z0-9-]{0,31}$/u
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/u
-const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
-const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000
 const DEFAULT_MAX_OUTPUT_CHARS = 100_000
 /** Every Node timer that observes or terminates the child must fit this bound. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -109,12 +108,16 @@ function requiredString(value: unknown, path: string): string {
   return text
 }
 
-function nonNegativeInteger(value: unknown, path: string, fallback: number): number {
-  if (value === undefined) return fallback
+function optionalNonNegativeInteger(value: unknown, path: string): number | undefined {
+  if (value === undefined) return undefined
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     invalid(path, 'must be a non-negative safe integer')
   }
   return value
+}
+
+function nonNegativeInteger(value: unknown, path: string, fallback: number): number {
+  return optionalNonNegativeInteger(value, path) ?? fallback
 }
 
 function positiveInteger(value: unknown, path: string, fallback: number, max: number): number {
@@ -186,9 +189,7 @@ function profile(value: unknown, path: string): ProfileConfig {
   const modelConfigId = optionalString(raw.modelConfigId, `${path}.modelConfigId`)
   const effortConfigId = optionalString(raw.effortConfigId, `${path}.effortConfigId`)
   const sessionPerm = sessionPermission(raw.sessionPermission, `${path}.sessionPermission`)
-  const timeoutMs = raw.timeoutMs === undefined
-    ? undefined
-    : positiveInteger(raw.timeoutMs, `${path}.timeoutMs`, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+  const timeoutMs = optionalNonNegativeInteger(raw.timeoutMs, `${path}.timeoutMs`)
   return {
     id,
     label,
@@ -229,12 +230,9 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
 
   const sessions = optionalBoolean(source.sessions, 'config.sessions')
   const defaultCwd = optionalString(source.defaultCwd, 'config.defaultCwd')
-  const sessionTimeoutMs = source.sessionTimeoutMs === undefined
-    ? undefined
-    : positiveInteger(source.sessionTimeoutMs, 'config.sessionTimeoutMs', 30 * 60_000, MAX_TIMEOUT_MS)
-  const sessionIdleTimeoutMs = source.sessionIdleTimeoutMs === undefined
-    ? undefined
-    : nonNegativeInteger(source.sessionIdleTimeoutMs, 'config.sessionIdleTimeoutMs', 15 * 60_000)
+  const timeoutMs = optionalNonNegativeInteger(source.timeoutMs, 'config.timeoutMs')
+  const sessionTimeoutMs = optionalNonNegativeInteger(source.sessionTimeoutMs, 'config.sessionTimeoutMs')
+  const sessionIdleTimeoutMs = optionalNonNegativeInteger(source.sessionIdleTimeoutMs, 'config.sessionIdleTimeoutMs')
   if (sessionIdleTimeoutMs !== undefined && sessionIdleTimeoutMs > MAX_TIMER_DELAY_MS) {
     invalid('config.sessionIdleTimeoutMs', `must be no greater than ${String(MAX_TIMER_DELAY_MS)}`)
   }
@@ -243,7 +241,7 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
     profiles,
     toolName,
     maxDepth: nonNegativeInteger(source.maxDepth, 'config.maxDepth', 1),
-    timeoutMs: positiveInteger(source.timeoutMs, 'config.timeoutMs', DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS),
+    ...timeoutMs === undefined ? {} : { timeoutMs },
     maxOutputChars: positiveInteger(source.maxOutputChars, 'config.maxOutputChars', DEFAULT_MAX_OUTPUT_CHARS, 1_000_000),
     disposeEofGraceMs: positiveInteger(source.disposeEofGraceMs, 'config.disposeEofGraceMs', DEFAULT_DISPOSE_EOF_GRACE_MS, MAX_TIMER_DELAY_MS),
     disposeGraceMs: positiveInteger(source.disposeGraceMs, 'config.disposeGraceMs', DEFAULT_DISPOSE_GRACE_MS, MAX_TIMER_DELAY_MS),

@@ -20,6 +20,7 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type enLocale from '../../locale/en.json'
 import { singleLineTitle, type PublishActivity } from './activity.js'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
+import { resolveTimeoutMs } from './deadline.js'
 import { delegationDepth, runAcpDelegation } from './delegation.js'
 import type { AcpRunOverrides } from './provider.js'
 
@@ -265,6 +266,7 @@ export function createProfileCommand(
       }
 
       const title = commandTaskTitle(task, profile.label)
+      const timeoutMs = resolveTimeoutMs(profile.timeoutMs, config.timeoutMs)
       try {
         const started = await runAcpDelegation(ctx, {
           parent: invocation.agent,
@@ -272,7 +274,7 @@ export function createProfileCommand(
           activityId: `command:${invocation.commandId}`,
           title,
           prompt: task,
-          timeoutMs: profile.timeoutMs ?? config.timeoutMs,
+          ...timeoutMs === undefined ? {} : { timeoutMs },
           signal: invocation.signal,
           wait: false,
         }, { overrides, publish })

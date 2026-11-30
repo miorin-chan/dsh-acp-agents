@@ -25,6 +25,7 @@ import {
   type AcpPermissionRequest,
 } from './acp-session.js'
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
+import { resolveTimeoutMs } from './deadline.js'
 import type {
   AcpConfigOption,
   AcpConfigValue,
@@ -38,7 +39,6 @@ import { conversationDomain, type ActionRequest, type ConversationRecord } from 
 
 const TITLE_LIMIT = 80
 const TEXT_LIMIT = 400_000
-const DEFAULT_SESSION_TIMEOUT_MS = 30 * 60_000
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
 
 type PermissionEntry = Extract<ConversationRecord['entries'][number], { kind: 'permission' }>
@@ -1021,7 +1021,7 @@ export class AcpSessionManager {
   ): Promise<void> {
     const id = record.id
     const profile = this.profiles.get(record.profileId)
-    const timeoutMs = this.config.sessionTimeoutMs ?? profile?.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS
+    const timeoutMs = resolveTimeoutMs(this.config.sessionTimeoutMs, profile?.timeoutMs)
     this.clearIdleTimer(id)
     record.status = 'running'
     record.lastError = undefined

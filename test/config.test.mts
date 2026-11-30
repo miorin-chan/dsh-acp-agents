@@ -15,7 +15,8 @@ test('normalizes profiles and plugin defaults', () => {
   })
   assert.equal(config.toolName, 'ask_acp')
   assert.equal(config.maxDepth, 1)
-  assert.equal(config.timeoutMs, 15 * 60 * 1000)
+  assert.equal(config.timeoutMs, undefined)
+  assert.equal(config.sessionTimeoutMs, undefined)
   assert.equal(config.maxOutputChars, 100_000)
   assert.equal(config.disposeEofGraceMs, 6_000)
   assert.equal(config.disposeGraceMs, 3_000)
@@ -106,18 +107,40 @@ test('rejects unknown fields and malformed values', () => {
   )
 })
 
-test('rejects malformed timeouts', () => {
+test('accepts unlimited and arbitrarily long execution timeouts while rejecting malformed values', () => {
+  const unlimited = normalizeConfig({
+    timeoutMs: 0,
+    sessionTimeoutMs: 0,
+    profiles: [{ id: 'x', command: 'x', timeoutMs: 0 }],
+  })
+  assert.equal(unlimited.timeoutMs, 0)
+  assert.equal(unlimited.sessionTimeoutMs, 0)
+  assert.equal(unlimited.profiles[0]?.timeoutMs, 0)
+
+  const multiDay = normalizeConfig({
+    timeoutMs: 86_400_001,
+    sessionTimeoutMs: 3_000_000_000,
+    profiles: [{ id: 'x', command: 'x', timeoutMs: 3_000_000_000 }],
+  })
+  assert.equal(multiDay.timeoutMs, 86_400_001)
+  assert.equal(multiDay.sessionTimeoutMs, 3_000_000_000)
+  assert.equal(multiDay.profiles[0]?.timeoutMs, 3_000_000_000)
+
   assert.throws(
-    () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', timeoutMs: 0 }] }),
-    /positive integer/u,
-  )
-  assert.throws(
-    () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', timeoutMs: 86_400_001 }] }),
-    /positive integer/u,
+    () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', timeoutMs: -1 }] }),
+    /non-negative safe integer/u,
   )
   assert.throws(
     () => normalizeConfig({ timeoutMs: 1.5 }),
-    /positive integer/u,
+    /non-negative safe integer/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ sessionTimeoutMs: -10 }),
+    /non-negative safe integer/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ sessionTimeoutMs: Number.POSITIVE_INFINITY }),
+    /non-negative safe integer/u,
   )
 })
 

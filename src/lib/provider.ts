@@ -15,11 +15,11 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import { AcpError, safeDiagnostic, startAcpRun, type AcpActivity } from './acp.js'
-import { createAcpDeadline, type AcpDeadline } from './deadline.js'
+import { createAcpDeadline, resolveTimeoutMs, type AcpDeadline } from './deadline.js'
 
 /** The tool's running deadline and any per-invocation model or effort selection. */
 export interface AcpRunOverride {
-  readonly deadline: AcpDeadline
+  readonly deadline?: AcpDeadline
   readonly deadlineIncludesCleanup: boolean
   readonly onActivity?: (activity: AcpActivity) => void
   readonly model?: string
@@ -91,8 +91,15 @@ export function createProvider(
       const override = overrides?.take(request.prompt)
       const model = override?.model ?? profile.model
       const effort = override?.effort ?? profile.effort
-      const deadline = override?.deadline ?? createAcpDeadline(profile.id, profile.timeoutMs ?? config.timeoutMs)
-      const signal = AbortSignal.any([request.signal, deadline.signal])
+      const effectiveTimeoutMs = resolveTimeoutMs(profile.timeoutMs, config.timeoutMs)
+      const deadline = override !== undefined
+        ? override.deadline
+        : effectiveTimeoutMs === undefined
+          ? undefined
+          : createAcpDeadline(profile.id, effectiveTimeoutMs)
+      const signal = deadline === undefined
+        ? request.signal
+        : AbortSignal.any([request.signal, deadline.signal])
       const starting = startAcpRun({ ...request, signal }, {
         onActivity: override?.onActivity,
         command: profile.command,
@@ -112,10 +119,12 @@ export function createProvider(
       })
       return starting.then(run => {
         // Inline callers also time the wait for cleanup. Background and direct calls time the prompt.
-        if (!override?.deadlineIncludesCleanup) void run.result.then(deadline.clear, deadline.clear)
+        if (deadline !== undefined && !override?.deadlineIncludesCleanup) {
+          void run.result.then(deadline.clear, deadline.clear)
+        }
         return { ...run, result: resultAfterCleanup(run) }
       }, (error: unknown) => {
-        if (override === undefined) deadline.clear()
+        if (override === undefined) deadline?.clear()
         throw error
       })
     },

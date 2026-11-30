@@ -1341,3 +1341,61 @@ test('cancels in-flight Hero staging via unstage and auto-closes idle staged cli
   assert.equal(delayed.manager.conversation(convId)?.acpSessionId, 'acp-promoted-starting')
   assert.ok(delayed.manager.conversation(convId)?.entries.some(e => e.kind === 'assistant' && e.text === 'promoted-reply'))
 })
+
+test('interactive sessions impose no default prompt timeout and let sessionTimeoutMs:0 override profile.timeoutMs', async t => {
+  // 1. Default config has no per-turn execution time limit (well past the former 30-minute default).
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const unlimited = makeHarness(t, {
+    async onPrompt(_p, api) {
+      started.resolve()
+      await release.promise
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'completed after long run' } })
+      return 'end_turn'
+    },
+  })
+  await unlimited.ready
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const id = (await unlimited.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'long work' }))!
+  await started.promise
+  t.mock.timers.tick(2 * 60 * 60 * 1000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(unlimited.manager.conversation(id)?.status, 'running')
+  assert.equal(unlimited.acps[0]?.recorded.some(call => call.method === 'session/cancel'), false)
+  release.resolve()
+  for (let i = 0; i < 20 && unlimited.manager.conversation(id)?.status !== 'idle'; i += 1) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(unlimited.manager.conversation(id)?.status, 'idle')
+  assert.equal(
+    unlimited.manager.conversation(id)?.entries.filter(e => e.kind === 'assistant').at(-1)?.text,
+    'completed after long run',
+  )
+
+  // 2. sessionTimeoutMs: 0 disables a short profile.timeoutMs in interactive sessions.
+  const started2 = Promise.withResolvers<void>()
+  const release2 = Promise.withResolvers<void>()
+  const overridden = makeHarness(t, {
+    async onPrompt(_p, api) {
+      started2.resolve()
+      await release2.promise
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'override ok' } })
+      return 'end_turn'
+    },
+  }, { timeoutMs: 30 }, { sessionTimeoutMs: 0 })
+  await overridden.ready
+  const id2 = (await overridden.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'long override' }))!
+  await started2.promise
+  t.mock.timers.tick(5_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(overridden.manager.conversation(id2)?.status, 'running')
+  release2.resolve()
+  for (let i = 0; i < 20 && overridden.manager.conversation(id2)?.status !== 'idle'; i += 1) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(overridden.manager.conversation(id2)?.status, 'idle')
+  assert.equal(
+    overridden.manager.conversation(id2)?.entries.filter(e => e.kind === 'assistant').at(-1)?.text,
+    'override ok',
+  )
+})

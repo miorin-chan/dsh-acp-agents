@@ -15,7 +15,7 @@ import type { SubagentActivation, SubagentStopReason } from '@deepseek-ai/dsh-su
 import { startupCleanupDiagnostic } from './acp.js'
 import { startActivity, type PublishActivity, type TerminalState } from './activity.js'
 import type { ProfileConfig } from './config.js'
-import { createAcpDeadline } from './deadline.js'
+import { createAcpDeadline, resolveTimeoutMs } from './deadline.js'
 import type { AcpRunOverrides } from './provider.js'
 
 /**
@@ -35,7 +35,7 @@ export interface AcpDelegationRequest {
   readonly activityId: string
   readonly title: string
   readonly prompt: string
-  readonly timeoutMs: number
+  readonly timeoutMs?: number
   readonly signal: AbortSignal
   readonly wait: boolean
   readonly model?: string
@@ -153,11 +153,13 @@ export async function runAcpDelegation(
 
   const model = request.model ?? request.profile.model
   const effort = request.effort ?? request.profile.effort
+  const timeoutMs = resolveTimeoutMs(request.timeoutMs)
 
   // `startActivation`'s signal only owns cancellation before publication;
   // after publication the manager unbinds it and callers cancel through
-  // `activation.dispose()`. One timer enforces `timeoutMs` across both
-  // phases so background runs keep their budget and never leak timers.
+  // `activation.dispose()`. When an explicit `timeoutMs` is set, one timer
+  // enforces it across both phases so background runs keep their budget and
+  // never leak timers.
   let cancelCause: 'timeout' | 'caller' | undefined
   let activation: SubagentActivation | undefined
   const activity = startActivity(
@@ -172,7 +174,7 @@ export async function runAcpDelegation(
     const detail = cleanup ? `\n${cleanup}` : ''
     if (cancelCause === 'timeout') {
       activity.finish('timeout')
-      throw new Error(`ACP ${request.profile.id} did not start within ${String(request.timeoutMs)} ms${detail}`)
+      throw new Error(`ACP ${request.profile.id} did not start within ${String(timeoutMs)} ms${detail}`)
     }
     activity.finish('cancelled')
     throw abortError(`ACP ${request.profile.id} was cancelled before it started${detail}`)
@@ -184,23 +186,25 @@ export async function runAcpDelegation(
     })
   }
 
-  const deadline = createAcpDeadline(request.profile.id, request.timeoutMs, reason => {
-    if (cancelCause !== undefined) return
-    cancelCause = 'timeout'
-    if (activation !== undefined) stopActivation(activation)
-    else startupController.abort(reason)
-  })
+  const deadline = timeoutMs === undefined
+    ? undefined
+    : createAcpDeadline(request.profile.id, timeoutMs, reason => {
+      if (cancelCause !== undefined) return
+      cancelCause = 'timeout'
+      if (activation !== undefined) stopActivation(activation)
+      else startupController.abort(reason)
+    })
 
   const onCallerStartupAbort = (): void => {
     cancelCause ??= 'caller'
-    deadline.clear()
+    deadline?.clear()
     startupController.abort(request.signal.reason)
   }
   request.signal.addEventListener('abort', onCallerStartupAbort, { once: true })
 
   const prompt: ContentBlock[] = [{ type: 'text', text: `${request.prompt}\n\n${DELEGATION_CONSTRAINTS}` }]
   deps?.overrides?.set(prompt, {
-    deadline,
+    ...deadline === undefined ? {} : { deadline },
     deadlineIncludesCleanup: request.wait,
     onActivity: activity.running,
     ...request.model === undefined ? {} : { model: request.model },
@@ -219,7 +223,7 @@ export async function runAcpDelegation(
     })
   } catch (error) {
     request.signal.removeEventListener('abort', onCallerStartupAbort)
-    deadline.clear()
+    deadline?.clear()
     if (startupController.signal.aborted) rejectCancelledStartup(startupCleanupDiagnostic(error))
     activity.finish('error')
     throw new Error(`ACP ${request.profile.id} could not start: ${error instanceof Error ? error.message : String(error)}`)
@@ -234,7 +238,7 @@ export async function runAcpDelegation(
   // Handle a timeout or caller abort that raced with publication after the
   // activation manager detached `startupController.signal`.
   if (startupController.signal.aborted) {
-    deadline.clear()
+    deadline?.clear()
     const cleanup = await activation.dispose().then(() => undefined, () => 'ACP activation cleanup failed.')
     rejectCancelledStartup(cleanup)
   }
@@ -243,10 +247,10 @@ export async function runAcpDelegation(
     // The manager sends the provider's result to the parent after cleanup.
     // Use that result for history as well.
     void activation.result.then(result => {
-      deadline.clear()
+      deadline?.clear()
       activity.finish(terminalState(result.stopReason))
     }, () => {
-      deadline.clear()
+      deadline?.clear()
       activity.finish('error')
     })
     return {
@@ -261,7 +265,7 @@ export async function runAcpDelegation(
   const published = activation
   const onCallerRunAbort = (): void => {
     cancelCause ??= 'caller'
-    deadline.clear()
+    deadline?.clear()
     stopActivation(published)
   }
   request.signal.addEventListener('abort', onCallerRunAbort, { once: true })
@@ -269,7 +273,7 @@ export async function runAcpDelegation(
   const checkWaitCancellation = (detail = '', output = ''): void => {
     if (cancelCause === 'timeout') {
       activity.finish('timeout')
-      const limit = detail === '' ? ` after ${String(request.timeoutMs)} ms` : ''
+      const limit = detail === '' ? ` after ${String(timeoutMs)} ms` : ''
       throw new Error(`ACP ${request.profile.id} did not complete (timed out)${limit}.${detail}${output}`)
     }
     if (cancelCause === 'caller' || request.signal.aborted) {
@@ -312,7 +316,7 @@ export async function runAcpDelegation(
       ...effort === undefined ? {} : { effort },
     }
   } finally {
-    deadline.clear()
+    deadline?.clear()
     request.signal.removeEventListener('abort', onCallerRunAbort)
   }
 }

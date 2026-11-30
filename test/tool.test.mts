@@ -585,3 +585,56 @@ test('renders the start notice instead of an empty answer', () => {
   const rendered = tool(ctx).output.render({}, { profile: 'codex', state: 'started', name: 'agent-1' })
   assert.match(rendered[0]?.text ?? '', /Started ACP codex as agent-1/u)
 })
+
+test('imposes no default timeout, lets timeoutMs:0 disable configured limits, and validates call timeouts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const unlimitedConfig = normalizeConfig({
+    profiles: [{ id: 'codex', command: 'npx', args: ['-y', 'codex-acp'], label: 'Codex' }],
+  })
+  const defaultFake = fakeContext({ manualResult: true })
+  const defaultPending = tool(defaultFake.ctx, unlimitedConfig).execute(
+    { profile: 'codex', prompt: 'long task', wait: true },
+    makeExec(),
+  )
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(2 * 60 * 60 * 1000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(defaultFake.disposed(), 0)
+  defaultFake.resolveResult()
+  const defaultValue = await defaultPending
+  assert.equal(defaultValue.state, 'completed')
+
+  const strictConfig = normalizeConfig({
+    timeoutMs: 25,
+    profiles: [{ id: 'codex', command: 'npx', args: ['-y', 'codex-acp'], label: 'Codex', timeoutMs: 30 }],
+  })
+  const overrideFake = fakeContext({ manualResult: true })
+  const overridePending = tool(overrideFake.ctx, strictConfig).execute(
+    { profile: 'codex', prompt: 'override unlimited', wait: true, timeoutMs: 0 },
+    makeExec(),
+  )
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(2 * 60 * 60 * 1000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(overrideFake.disposed(), 0)
+  overrideFake.resolveResult()
+  assert.equal((await overridePending).state, 'completed')
+
+  const hugeFake = fakeContext()
+  assert.equal(
+    (await tool(hugeFake.ctx, unlimitedConfig).execute(
+      { profile: 'codex', prompt: 'multi-day', timeoutMs: 3_000_000_000 },
+      makeExec(),
+    )).state,
+    'started',
+  )
+  for (const invalid of [-1, 1.5, Number.NaN, '60']) {
+    await assert.rejects(
+      () => tool(hugeFake.ctx, unlimitedConfig).execute(
+        { profile: 'codex', prompt: 'bad timeout', timeoutMs: invalid },
+        makeExec(),
+      ),
+      /non-negative safe integer/u,
+    )
+  }
+})

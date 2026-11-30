@@ -15,6 +15,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { singleLineTitle, type PublishActivity } from './activity.js'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
+import { resolveTimeoutMs } from './deadline.js'
 import {
   canDelegate,
   delegationDepth,
@@ -25,8 +26,6 @@ import type { AcpRunOverrides } from './provider.js'
 
 export { canDelegate, delegationDepth }
 
-const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
-
 interface AskAcpCall {
   readonly profile: ProfileConfig
   readonly title: string
@@ -35,7 +34,7 @@ interface AskAcpCall {
   readonly effort?: string
   readonly cwd?: string
   readonly wait: boolean
-  readonly timeoutMs: number
+  readonly timeoutMs?: number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -74,10 +73,10 @@ function parseCall(args: unknown, config: AcpAgentsConfig): AskAcpCall {
   const requestedTimeout = args.timeoutMs
   if (requestedTimeout !== undefined && (typeof requestedTimeout !== 'number'
     || !Number.isSafeInteger(requestedTimeout)
-    || requestedTimeout <= 0
-    || requestedTimeout > MAX_TIMEOUT_MS)) {
-    throw new Error(`timeoutMs must be a positive integer no greater than ${String(MAX_TIMEOUT_MS)}`)
+    || requestedTimeout < 0)) {
+    throw new Error('timeoutMs must be a non-negative safe integer')
   }
+  const timeoutMs = resolveTimeoutMs(requestedTimeout as number | undefined, profile.timeoutMs, config.timeoutMs)
   return {
     profile,
     title: title ?? `ACP ${profile.label}`,
@@ -86,7 +85,7 @@ function parseCall(args: unknown, config: AcpAgentsConfig): AskAcpCall {
     ...effort === undefined ? {} : { effort },
     ...cwd === undefined ? {} : { cwd },
     wait: optionalBoolean(args.wait, 'wait') ?? false,
-    timeoutMs: (requestedTimeout as number | undefined) ?? profile.timeoutMs ?? config.timeoutMs,
+    ...timeoutMs === undefined ? {} : { timeoutMs },
   }
 }
 
@@ -154,7 +153,8 @@ export function createTool(
         },
         timeoutMs: {
           type: 'integer',
-          description: 'Cancellation budget for this run; the plugin default applies when omitted.',
+          minimum: 0,
+          description: 'Optional cancellation budget in milliseconds for this run; omit or pass 0 for no time limit (overrides any profile/plugin timeout).',
         },
       },
     },
@@ -211,7 +211,7 @@ export function createTool(
         activityId: exec.callId,
         title: call.title,
         prompt: call.prompt,
-        timeoutMs: call.timeoutMs,
+        ...call.timeoutMs === undefined ? {} : { timeoutMs: call.timeoutMs },
         signal: exec.signal,
         wait: call.wait,
         ...call.model === undefined ? {} : { model: call.model },

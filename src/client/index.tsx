@@ -6,7 +6,8 @@
  *    (`conversation.session.header.actions.subagent.footer`).
  * 2. Scheme B interactive ACP sessions inside DSH's native shell:
  *    - left-sidebar global navigation entry (`sidebar.panellist`)
- *    - full-stage main panel (`main`)
+ *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale
+ *      and `workspace.picker` Component Factory (reading only `workspace.path`)
  *    - left-sidebar footer quick session list (`sidebar.footer.action`)
  *
  * @module @miorin/dsh-acp-agents/client
@@ -14,15 +15,16 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-subagent/client'
 import { createActivityFeed } from './activity-feed.js'
 import { ActivityView } from './activity-view.js'
-import { labels, NS, SESSION_NS, sessionLabels } from './locale.js'
+import { labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
 import { AcpMainPage } from './session-page.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
 import { SESSION_STYLES } from './session-styles.js'
@@ -32,21 +34,6 @@ export const ACP_PANEL_ID = 'acp-sessions'
 const ACP_MAIN_KEY = ACP_PANEL_ID as MainPanelId
 
 export const inject = ['locale', 'slots']
-
-function resolveDirectoryPicker(ctx: Context): (() => Promise<string | null>) | undefined {
-  const desktop = (globalThis as typeof globalThis & {
-    __DSH_DIRECTORY_PICKER__?: { pick?: () => Promise<string | null> }
-  }).__DSH_DIRECTORY_PICKER__
-  if (typeof desktop?.pick === 'function') {
-    return () => desktop.pick!()
-  }
-  const get = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof get !== 'function') return undefined
-  return () => {
-    const workspace = get.call(ctx, 'uiWorkspace') as { pickDirectory?: () => Promise<string | null> } | undefined
-    return workspace?.pickDirectory?.() ?? Promise.resolve(null)
-  }
-}
 
 export function apply(ctx: Context): void {
   const feed = createActivityFeed()
@@ -72,7 +59,9 @@ export function apply(ctx: Context): void {
   if (typeof ctx.inject !== 'function') return
 
   const tSession = ctx.locale.bind?.(SESSION_NS)
-  const pickDirectory = resolveDirectoryPicker(ctx)
+  const tConv: ConversationT = ctx.locale.bind
+    ? ctx.locale.bind('conversation')
+    : ((key: string) => key) as ConversationT
 
   ctx.inject(['layout'], scope => {
     const openMainPanel = (): void => {
@@ -87,8 +76,13 @@ export function apply(ctx: Context): void {
       name: 'main',
       key: ACP_MAIN_KEY,
       locale: SESSION_NS,
-    }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS>) => (
-      <AcpMainPage t={props.t} pickDirectory={pickDirectory} />
+    }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
+      <AcpMainPage
+        t={props.t}
+        tConv={tConv}
+        useWorkspaces={props.useWorkspaces}
+        renderFactorySlot={props.renderFactorySlot}
+      />
     ))), 'acp-agents: main session panel')
 
     scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({

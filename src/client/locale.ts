@@ -1,3 +1,5 @@
+import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import de from '../../locale/de.json'
 import en from '../../locale/en.json'
 import es from '../../locale/es.json'
@@ -19,7 +21,17 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     acpAgents: keyof ActivityLabels
     acpSessions: SessionLocaleKey
   }
+
+  interface SlotFactoryMap {
+    'workspace.picker': {
+      scope: 'root'
+      props: EmptyWorkspaceOwnerProps
+    }
+  }
 }
+
+export type SessionT = TranslateNS<typeof SESSION_NS>
+export type ConversationT = TranslateNS<'conversation'>
 
 export const labels = {
   de: de.activity, en: en.activity, es: es.activity, fr: fr.activity,

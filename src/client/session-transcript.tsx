@@ -3,13 +3,12 @@
  *
  * Mirrors DSH's native `ChatView`, `ReasoningRow`, and `RunningStatus` flows
  * using native primitives (`UserMessageBubble`, `MarkdownText`, `DisclosureRow`,
- * `ReadBlock`, `SearchBlock`, `WebBlock`, `DiffBlock`, `TerminalBlock`,
- * `CommandText`, `CodeBlock`, `JsonTree`, `FileTypeIcon`, `PathLabel`,
- * `TextShimmer`, `FishLogo`, `StateDot`).
+ * `ReadBlock`, `DiffBlock`, `TerminalBlock`, `CommandText`, `CodeBlock`,
+ * `JsonTree`, `FileTypeIcon`, `PathLabel`, `TextShimmer`, `FishLogo`, `StateDot`)
+ * with shared copy read directly from DSH's `'conversation'`/`'common'` locales.
  *
- * Pending permission requests are rendered outside the transcript inside
- * `AcpApprovalDock`; settled permission decisions stay inline as compact
- * `DisclosureRow` receipts.
+ * Pending permission requests render in `AcpApprovalDock`; settled permission
+ * decisions stay inline as compact `DisclosureRow` receipts.
  *
  * @module @miorin/dsh-acp-agents/client/session-transcript
  */
@@ -37,23 +36,19 @@ import {
   MarkdownText,
   PathLabel,
   ReadBlock,
-  SearchBlock,
   StateDot,
   TerminalBlock,
   TextShimmer,
   UserMessageBubble,
-  WebBlock,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
+  CodeToolbarLabels,
   DiffBlockLabels,
   JsonTreeLabels,
   MarkdownLabels,
   ReadBlockLabels,
-  SearchBlockLabels,
   TerminalBlockLabels,
-  WebBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   AcpConversationView,
   AcpEntry,
@@ -62,31 +57,37 @@ import type {
   AcpNoticeEntry,
   AcpPermissionEntry,
   AcpToolEntry,
-  AcpToolStatus,
 } from '../lib/session-protocol.js'
-import type { SESSION_NS, SessionLocaleKey } from './locale.js'
+import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
 import { classifyToolView, thoughtPreview } from './session-tool-view.js'
 
-export type SessionT = TranslateNS<typeof SESSION_NS>
+export type { SessionT }
 
 interface TranscriptProps {
   readonly conversation: AcpConversationView
   readonly t: SessionT
+  readonly tConv: ConversationT
   readonly hasPendingPermission: boolean
 }
 
-/** Shared `DiffBlockLabels` factory reused by `AcpTranscript` and `AcpApprovalDock`. */
-export function buildDiffLabels(t: SessionT): DiffBlockLabels {
+function codeToolbarLabels(tConv: ConversationT): CodeToolbarLabels {
   return {
-    codeLabel: t('codeLabel'),
-    wrapLabel: t('wrapLabel'),
-    unwrapLabel: t('unwrapLabel'),
-    copy: t('copy'),
-    copied: t('copied'),
-    collapseAria: t('collapseAria'),
-    expandAria: (hidden) => t('expandAria', { hidden }),
-    collapse: t('collapse'),
-    expand: (hidden) => t('expand', { hidden }),
+    codeLabel: tConv('codeBlock.title'),
+    wrapLabel: tConv('codeBlock.wrap'),
+    unwrapLabel: tConv('codeBlock.unwrap'),
+  }
+}
+
+/** Shared `DiffBlockLabels` factory reused by `AcpTranscript` and `AcpApprovalDock`. */
+export function buildDiffLabels(tConv: ConversationT): DiffBlockLabels {
+  return {
+    ...codeToolbarLabels(tConv),
+    copy: tConv('copy'),
+    copied: tConv('copied'),
+    collapseAria: tConv('diff.collapseAria'),
+    expandAria: (count) => tConv('diff.expandAria', { count }),
+    collapse: tConv('collapse'),
+    expand: (count) => tConv('diff.expandRest', { count }),
   }
 }
 
@@ -99,12 +100,12 @@ function statusState(status: string): 'done' | 'warning' | 'ongoing' | 'error' |
   }
 }
 
-function toolStatusKey(status: AcpToolStatus): SessionLocaleKey {
-  switch (status) {
-    case 'pending': return 'toolPending'
-    case 'in_progress': return 'toolRunning'
-    case 'completed': return 'toolCompleted'
-    case 'failed': return 'toolFailed'
+function toolStatusText(entry: AcpToolEntry, t: SessionT, tConv: ConversationT): string {
+  switch (entry.status) {
+    case 'pending': return t('toolPending')
+    case 'in_progress': return tConv('row.running')
+    case 'completed': return tConv('terminal.done')
+    case 'failed': return tConv('row.failed')
   }
 }
 
@@ -186,92 +187,65 @@ function currentRunningLabel(conversation: AcpConversationView, t: SessionT): st
 }
 
 /** Render one conversation transcript column (scroll container lives in `AcpMainPage`). */
-export function AcpTranscript({ conversation, t, hasPendingPermission }: TranscriptProps) {
+export function AcpTranscript({ conversation, t, tConv, hasPendingPermission }: TranscriptProps) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
 
   const markdownLabels = useMemo<MarkdownLabels>(() => ({
-    code: { copyLabel: t('copy'), copiedLabel: t('copied') },
-    footnotes: t('footnotes'),
-  }), [t])
+    code: {
+      copyLabel: tConv('copy'),
+      copiedLabel: tConv('copied'),
+      toolbarLabels: codeToolbarLabels(tConv),
+    },
+    footnotes: tConv('markdown.footnotes'),
+  }), [tConv])
 
-  const diffLabels = useMemo<DiffBlockLabels>(() => buildDiffLabels(t), [t])
+  const diffLabels = useMemo<DiffBlockLabels>(() => buildDiffLabels(tConv), [tConv])
 
   const readLabels = useMemo<ReadBlockLabels>(() => ({
-    codeLabel: t('readCodeLabel'),
-    wrapLabel: t('wrapLabel'),
-    unwrapLabel: t('unwrapLabel'),
-    window: (shown, total) => t('readWindow', { shown, total }),
-    copy: t('copy'),
-    copied: t('copied'),
-    collapseAria: t('collapseAria'),
-    expandAria: (hidden) => t('expandAria', { hidden }),
-    collapse: t('collapse'),
-    expand: (hidden) => t('expand', { hidden }),
-  }), [t])
-
-  const searchLabels = useMemo<SearchBlockLabels>(() => ({
-    pathsSummary: (shown, total, truncated) => (
-      truncated
-        ? t('searchPathsTruncated', { shown, total })
-        : t('searchPathsSummary', { total })
-    ),
-    matchesSummary: (shown, total, files, truncated) => (
-      truncated
-        ? t('searchMatchesTruncated', { shown, total, files })
-        : t('searchMatchesSummary', { total, files })
-    ),
-    copy: t('copy'),
-    copied: t('copied'),
-    noResults: t('searchNoResults'),
-    collapseAria: t('collapseAria'),
-    expandAria: (hidden) => t('expandAria', { hidden }),
-    collapse: t('collapse'),
-    expand: (hidden) => t('expand', { hidden }),
-  }), [t])
-
-  const webLabels = useMemo<WebBlockLabels>(() => ({
-    noResults: t('webNoResults'),
-    sourcesTruncated: t('webSourcesTruncated'),
-    http: t('webHttp'),
-    contentTruncated: t('webContentTruncated'),
-    markdown: markdownLabels,
-  }), [t, markdownLabels])
+    ...codeToolbarLabels(tConv),
+    window: (shown, total) => tConv('read.window', { shown, total }),
+    copy: tConv('copy'),
+    copied: tConv('copied'),
+    collapseAria: tConv('read.collapseAria'),
+    expandAria: (count) => tConv('read.expandAria', { count }),
+    collapse: tConv('collapse'),
+    expand: (count) => tConv('read.expandRest', { count }),
+  }), [tConv])
 
   const terminalLabels = useMemo<TerminalBlockLabels>(() => ({
-    commandLine: (line) => t('commandLine', { line }),
-    signal: (signal) => t('signal', { signal }),
-    exitCode: (exitCode) => t('exitCode', { exitCode }),
-    noExitCode: t('noExitCode'),
-    running: t('toolRunning'),
-    failed: t('toolFailed'),
-    done: t('toolCompleted'),
-    copy: t('copy'),
-    copied: t('copied'),
-    noOutput: t('noOutput'),
-    collapseAria: t('collapseAria'),
-    collapse: t('collapse'),
-    expandAria: (hidden) => t('expandAria', { hidden }),
-    expand: (hidden) => t('expand', { hidden }),
-  }), [t])
+    commandLine: (n) => tConv('terminal.commandLine', { n }),
+    signal: (signal) => tConv('terminal.signal', { signal }),
+    exitCode: (code) => tConv('terminal.exitCode', { code }),
+    noExitCode: tConv('terminal.noExitCode'),
+    running: tConv('terminal.running'),
+    failed: tConv('terminal.failed'),
+    done: tConv('terminal.done'),
+    copy: tConv('copy'),
+    copied: tConv('copied'),
+    noOutput: tConv('terminal.noOutput'),
+    collapseAria: tConv('terminal.collapseAria'),
+    collapse: tConv('collapse'),
+    expandAria: (hidden) => tConv('terminal.expandAria', { n: hidden }),
+    expand: (hidden) => tConv('terminal.expandRest', { n: hidden }),
+  }), [tConv])
 
   const jsonLabels = useMemo<JsonTreeLabels>(() => ({
-    copyValue: t('copyValue'),
-    copyJson: t('copyJson'),
-    copyPath: t('copyPath'),
-    copyPrettyJson: t('copyPrettyJson'),
-    copyCompactJson: t('copyCompactJson'),
-    copied: t('copied'),
-    copyFailed: t('copyFailed'),
-    collapseNode: t('collapseNode'),
-    expandNode: t('expandNode'),
-    copyButtonTitle: (action) => t('copyButtonTitle', { action }),
-  }), [t])
+    copyValue: tConv('copy.value'),
+    copyJson: tConv('copy.json'),
+    copyPath: tConv('copy.path'),
+    copyPrettyJson: tConv('copy.prettyJson'),
+    copyCompactJson: tConv('copy.compactJson'),
+    copied: tConv('copied'),
+    copyFailed: tConv('copy.failed'),
+    collapseNode: tConv('collapse'),
+    expandNode: tConv('expand'),
+    copyButtonTitle: (action) => tConv('copy.optionsHint', { action }),
+  }), [tConv])
 
   useEffect(() => {
     setOpen(new Set())
   }, [conversation.id])
 
-  // Retain toggle callback stability without re-rendering untouched rows unnecessarily.
   const toggleRef = useRef<(id: string) => void>(undefined)
   toggleRef.current = (id: string): void => {
     setOpen(previous => {
@@ -306,11 +280,10 @@ export function AcpTranscript({ conversation, t, hasPendingPermission }: Transcr
         open,
         toggle,
         t,
+        tConv,
         markdownLabels,
         diffLabels,
         readLabels,
-        searchLabels,
-        webLabels,
         terminalLabels,
         jsonLabels,
       }))}
@@ -336,11 +309,10 @@ interface RenderEntryArgs {
   readonly open: ReadonlySet<string>
   readonly toggle: (id: string) => void
   readonly t: SessionT
+  readonly tConv: ConversationT
   readonly markdownLabels: MarkdownLabels
   readonly diffLabels: DiffBlockLabels
   readonly readLabels: ReadBlockLabels
-  readonly searchLabels: SearchBlockLabels
-  readonly webLabels: WebBlockLabels
   readonly terminalLabels: TerminalBlockLabels
   readonly jsonLabels: JsonTreeLabels
 }
@@ -351,11 +323,10 @@ function renderEntry({
   open,
   toggle,
   t,
+  tConv,
   markdownLabels,
   diffLabels,
   readLabels,
-  searchLabels,
-  webLabels,
   terminalLabels,
   jsonLabels,
 }: RenderEntryArgs) {
@@ -442,7 +413,7 @@ function renderEntry({
             running={entry.status === 'in_progress' || entry.status === 'pending'}
             collapsedContent={(
               <span className="acp-tool-status" data-status={entry.status}>
-                {t(toolStatusKey(entry.status))}
+                {toolStatusText(entry, t, tConv)}
               </span>
             )}
           >
@@ -473,44 +444,6 @@ function renderEntry({
                   labels={readLabels}
                 />
               ) : null}
-              {classified.searchView !== undefined ? (
-                classified.searchView.kind === 'matches' ? (
-                  <SearchBlock
-                    kind="matches"
-                    files={classified.searchView.files}
-                    total={classified.searchView.total}
-                    truncated={false}
-                    labels={searchLabels}
-                  />
-                ) : (
-                  <SearchBlock
-                    kind="paths"
-                    paths={classified.searchView.paths}
-                    total={classified.searchView.total}
-                    truncated={false}
-                    labels={searchLabels}
-                  />
-                )
-              ) : null}
-              {classified.webView !== undefined ? (
-                classified.webView.kind === 'fetch' ? (
-                  <WebBlock
-                    kind="fetch"
-                    url={classified.webView.url}
-                    statusCode={classified.webView.statusCode}
-                    truncated={classified.webView.truncated}
-                    labels={webLabels}
-                  />
-                ) : (
-                  <WebBlock
-                    kind="search"
-                    answer={classified.webView.answer}
-                    sources={classified.webView.sources}
-                    truncated={classified.webView.truncated}
-                    labels={webLabels}
-                  />
-                )
-              ) : null}
               {entry.locations !== undefined && entry.locations.length > 0 ? (
                 <div className="acp-tool-locations">
                   {entry.locations.map((loc, index) => (
@@ -536,8 +469,8 @@ function renderEntry({
                   lang={fallbackLang}
                   showHeader={false}
                   wrap
-                  copyLabel={t('copy')}
-                  copiedLabel={t('copied')}
+                  copyLabel={tConv('copy')}
+                  copiedLabel={tConv('copied')}
                 />
               ) : null}
             </div>
@@ -608,7 +541,7 @@ function renderEntry({
               {entry.command !== undefined ? (
                 <CommandText
                   text={entry.command}
-                  label={t('commandScrollLabel')}
+                  label={tConv('row.commandArguments')}
                   className="acp-approval-command"
                 />
               ) : null}
@@ -623,8 +556,8 @@ function renderEntry({
                   code={entry.detail}
                   showHeader={false}
                   wrap
-                  copyLabel={t('copy')}
-                  copiedLabel={t('copied')}
+                  copyLabel={tConv('copy')}
+                  copiedLabel={tConv('copied')}
                 />
               ) : null}
             </div>

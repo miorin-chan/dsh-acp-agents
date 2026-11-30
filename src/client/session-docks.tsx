@@ -24,11 +24,8 @@ import {
   StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { DiffBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AcpPermissionEntry, AcpPlanEntry } from '../lib/session-protocol.js'
-import type { SESSION_NS } from './locale.js'
-
-type SessionT = TranslateNS<typeof SESSION_NS>
+import type { ConversationT, SessionT } from './locale.js'
 
 function planItemDotState(status: string): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
   switch (status) {
@@ -42,22 +39,20 @@ function planItemDotState(status: string): 'done' | 'warning' | 'ongoing' | 'err
 interface ApprovalDockProps {
   readonly pending: readonly AcpPermissionEntry[]
   readonly answeringPermissions: readonly string[]
-  readonly labels: {
-    readonly diff: DiffBlockLabels
-    readonly copy: string
-    readonly copied: string
-  }
+  readonly diffLabels: DiffBlockLabels
   readonly onAnswer: (requestId: string, optionId: string | undefined) => void
   readonly t: SessionT
+  readonly tConv: ConversationT
 }
 
 /** Docked native approval card for the frontmost pending permission request. */
 export function AcpApprovalDock({
   pending,
   answeringPermissions,
-  labels,
+  diffLabels,
   onAnswer,
   t,
+  tConv,
 }: ApprovalDockProps) {
   const entry = pending[0]
   if (entry === undefined) return null
@@ -83,22 +78,22 @@ export function AcpApprovalDock({
           {entry.command !== undefined ? (
             <CommandText
               text={entry.command}
-              label={t('commandScrollLabel')}
+              label={tConv('row.commandArguments')}
               className="acp-approval-command"
             />
           ) : null}
           {hasDiffs ? (
             <DiffBlock
               diffs={entry.diffs!.map(d => ({ path: d.path, oldText: d.oldText, newText: d.newText }))}
-              labels={labels.diff}
+              labels={diffLabels}
             />
           ) : null}
           {hasDetail ? (
             <CodeBlock
               code={entry.detail!}
               showHeader={false}
-              copyLabel={labels.copy}
-              copiedLabel={labels.copied}
+              copyLabel={tConv('copy')}
+              copiedLabel={tConv('copied')}
             />
           ) : null}
         </div>
@@ -110,7 +105,7 @@ export function AcpApprovalDock({
               disabled={answering}
               onClick={() => onAnswer(entry.requestId, undefined)}
             >
-              {t('cancel')}
+              {tConv('cancel')}
             </Button>
           ) : entry.options.map(option => {
             const allow = option.kind.startsWith('allow')
@@ -137,11 +132,11 @@ export function AcpApprovalDock({
 interface PlanDockProps {
   readonly conversationId: string
   readonly plan: AcpPlanEntry
-  readonly t: SessionT
+  readonly tConv: ConversationT
 }
 
 /** Docked native collapsible plan progress panel synced with the latest plan snapshot. */
-export function AcpPlanDock({ conversationId, plan, t }: PlanDockProps) {
+export function AcpPlanDock({ conversationId, plan, tConv }: PlanDockProps) {
   const [userOpen, setUserOpen] = useState<boolean | undefined>(undefined)
 
   useEffect(() => {
@@ -156,7 +151,7 @@ export function AcpPlanDock({ conversationId, plan, t }: PlanDockProps) {
   const expanded = userOpen ?? !allDone
   const activeStep = plan.entries.find(item => item.status === 'in_progress')
     ?? plan.entries.find(item => item.status !== 'completed')
-  const progressBase = t('planProgress', { done: doneCount, total })
+  const progressBase = tConv('todo.completed', { done: doneCount, total })
   const progressText = activeStep !== undefined ? `${progressBase} · ${activeStep.content}` : progressBase
 
   return (
@@ -171,7 +166,7 @@ export function AcpPlanDock({ conversationId, plan, t }: PlanDockProps) {
           <span className="acp-todo-lead" aria-hidden="true">
             <IconChecklistOutlineRegular size={16} />
           </span>
-          <span className="acp-todo-title">{t('plan')}</span>
+          <span className="acp-todo-title">{tConv('todo.title')}</span>
           <span className="acp-todo-progress" title={progressText}>{progressText}</span>
           <span className="acp-todo-chevron" aria-hidden="true">
             {expanded

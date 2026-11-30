@@ -12,9 +12,67 @@ const { plugin, primitives } = await loadClientBundle(new URL('../client.js', im
 
 type Labels = Record<string, string>
 
+interface TestWorkspaceItem {
+  readonly workspaceId: string
+  readonly title: string
+  readonly path: string
+}
+
 interface RegisteredSlot {
   readonly meta: Record<string, unknown>
   readonly component: ComponentType<Record<string, unknown>>
+}
+
+const COMMON_EN: Labels = {
+  cancel: 'Cancel',
+  close: 'Close',
+  copy: 'Copy',
+  copied: 'Copied',
+  'codeBlock.title': 'Code',
+  'codeBlock.wrap': 'Wrap',
+  'codeBlock.unwrap': 'Unwrap',
+  'copy.failed': 'Copy failed',
+  'copy.value': 'Copy value',
+  'copy.json': 'Copy JSON',
+  'copy.path': 'Copy path',
+  'copy.prettyJson': 'Copy pretty JSON',
+  'copy.compactJson': 'Copy compact JSON',
+  'copy.optionsHint': 'Copy ({action})',
+  retry: 'Retry',
+  collapse: 'Collapse',
+  expand: 'Expand',
+  more: 'More',
+  'workspace.defaultName': 'Default workspace',
+  'markdown.footnotes': 'Footnotes',
+}
+
+const CONVERSATION_EN: Labels = {
+  'hero.headline': 'Into the Unknown',
+  'hero.preview': 'Preview',
+  'hero.chooseWorkspace': 'Choose workspace',
+  'todo.title': 'To-dos',
+  'todo.completed': '{done}/{total} completed',
+  'row.running': 'Running',
+  'row.failed': 'Failed',
+  'row.commandArguments': 'Command arguments',
+  'diff.collapseAria': 'Collapse diff',
+  'diff.expandAria': 'Show {count} more diff lines',
+  'diff.expandRest': '… {count} more lines',
+  'read.window': 'Showing {shown} of {total} lines',
+  'read.collapseAria': 'Collapse content',
+  'read.expandAria': 'Show {count} more lines',
+  'read.expandRest': '… {count} more lines',
+  'terminal.commandLine': 'Command line {n}',
+  'terminal.signal': 'signal {signal}',
+  'terminal.exitCode': 'exit code {code}',
+  'terminal.noExitCode': 'no exit code',
+  'terminal.running': 'Running',
+  'terminal.failed': 'Failed',
+  'terminal.done': 'Done',
+  'terminal.noOutput': 'No output',
+  'terminal.collapseAria': 'Collapse output',
+  'terminal.expandAria': 'Show {n} more lines of output',
+  'terminal.expandRest': '… {n} more lines',
 }
 
 class MockEventSource extends EventTarget {
@@ -37,9 +95,9 @@ class MockEventSource extends EventTarget {
   }
 }
 
-function createTranslator(labels: Labels) {
+function createTranslator(labels: Labels, fallback: Labels = {}) {
   return (key: string, args: Record<string, unknown> = {}) =>
-    (labels[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(args[name] ?? ''))
+    (labels[key] ?? fallback[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(args[name] ?? ''))
 }
 
 function textContent(node: ReactTestInstance): string {
@@ -61,7 +119,7 @@ function createStorageStub() {
 function harness(t: TestContext, options: {
   readonly initialState?: AcpStateView
   readonly conversations?: Record<string, AcpConversationView>
-  readonly pickDirectory?: () => Promise<string | null>
+  readonly workspaces?: readonly TestWorkspaceItem[]
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
 } = {}) {
   MockEventSource.instances = []
@@ -91,14 +149,10 @@ function harness(t: TestContext, options: {
   const prevDoc = globals.document
   const prevStorage = globals.localStorage
   const prevEventSource = globals.EventSource
-  const prevPicker = globals.__DSH_DIRECTORY_PICKER__
   const storage = createStorageStub()
   globals.document = doc
   globals.localStorage = storage
   globals.EventSource = MockEventSource
-  if (options.pickDirectory !== undefined) {
-    globals.__DSH_DIRECTORY_PICKER__ = { pick: options.pickDirectory }
-  }
 
   const state: AcpStateView = options.initialState ?? {
     revision: 1,
@@ -108,6 +162,7 @@ function harness(t: TestContext, options: {
   }
   const conversations = { ...options.conversations }
   const actionCalls: Record<string, unknown>[] = []
+  const workspaceSnapshot = { phase: 'ready' as const, items: options.workspaces ?? [] }
 
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://host.invalid/harness/')
@@ -129,7 +184,10 @@ function harness(t: TestContext, options: {
     return new Response(null, { status: 404 })
   })
 
-  const translationsByNs: Record<string, Record<string, Labels>> = {}
+  const translationsByNs: Record<string, Record<string, Labels>> = {
+    common: { en: COMMON_EN },
+    conversation: { en: CONVERSATION_EN },
+  }
   const slots: RegisteredSlot[] = []
   const disposers: (() => void)[] = []
   const selectedPanels: string[] = []
@@ -163,7 +221,7 @@ function harness(t: TestContext, options: {
         return () => { delete translationsByNs[ns] }
       },
       bind(ns: string) {
-        return createTranslator(translationsByNs[ns]?.en ?? {})
+        return createTranslator(translationsByNs[ns]?.en ?? {}, translationsByNs.common?.en ?? {})
       },
     },
     slots: slotRegistry,
@@ -183,7 +241,18 @@ function harness(t: TestContext, options: {
 
   plugin.apply(ctx)
   const labels = translationsByNs.acpSessions!.en
-  const tSession = createTranslator(labels)
+  const tSession = createTranslator(labels, COMMON_EN)
+  const useWorkspaces = <S,>(selector: (snap: typeof workspaceSnapshot) => S) => selector(workspaceSnapshot)
+  const renderFactorySlot = (name: string, props: Record<string, unknown>) => {
+    if (name !== 'workspace.picker') return null
+    return createElement('div', {
+      'data-factory': 'workspace.picker',
+      'data-open': Boolean(props.open),
+      'data-selected-id': typeof props.selectedId === 'string' ? props.selectedId : '',
+      onPick: props.onPick,
+      onClose: props.onClose,
+    })
+  }
   const mounted: ReactTestRenderer[] = []
 
   t.after(async () => {
@@ -195,8 +264,6 @@ function harness(t: TestContext, options: {
     globals.document = prevDoc
     globals.localStorage = prevStorage
     globals.EventSource = prevEventSource
-    if (prevPicker === undefined) delete globals.__DSH_DIRECTORY_PICKER__
-    else globals.__DSH_DIRECTORY_PICKER__ = prevPicker
   })
 
   function mount(slotName: string, extraProps: Record<string, unknown> = {}) {
@@ -207,7 +274,12 @@ function harness(t: TestContext, options: {
     return {
       async render(props: Record<string, unknown> = extraProps) {
         await act(async () => {
-          const el = createElement(found.component, { t: tSession, ...props })
+          const el = createElement(found.component, {
+            t: tSession,
+            useWorkspaces,
+            renderFactorySlot,
+            ...props,
+          })
           if (tree === undefined) {
             tree = create(el, {
               createNodeMock(element) {
@@ -381,7 +453,7 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)
 })
 
-test('Hero uses WorkspaceChip menu, path modal, profile switcher, and borderless header without inner drawer', async t => {
+test('Hero keeps native headline/preview copy and reuses workspace.picker path only', async t => {
   const h = harness(t, {
     initialState: {
       revision: 1,
@@ -392,7 +464,10 @@ test('Hero uses WorkspaceChip menu, path modal, profile switcher, and borderless
       ],
       conversations: [],
     },
-    pickDirectory: async () => '/picked/workspace',
+    workspaces: [
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/repo/main-project' },
+      { workspaceId: 'ws-custom', title: 'Custom App', path: '/custom/work' },
+    ],
     onAction(body) {
       if (body.action === 'create') return Response.json({ ok: true, id: 'conv-created' })
       return Response.json({ ok: true })
@@ -402,24 +477,25 @@ test('Hero uses WorkspaceChip menu, path modal, profile switcher, and borderless
   const page = h.mount('main')
   await page.render()
 
-  // Single-column stage: no inner `.acp-drawer` exists.
+  // Single-column stage with native Hero headline + badge and no inner drawer.
   assert.equal(page.tree.root.findAllByProps({ className: 'acp-drawer' }).length, 0)
   assert.ok(page.tree.root.findByProps({ className: 'acp-main-header acp-main-header-blank' }))
+  const headline = page.tree.root.findByProps({ className: 'acp-hero-headline' })
+  assert.match(textContent(headline), /Into the Unknown/)
+  assert.match(textContent(headline), /Preview/)
 
-  // WorkspaceChip shows short basename 'main-project' and allows picking / custom path.
-  const wsButton = page.tree.root.findByProps({ 'aria-label': h.labels.chooseWorkspace })
-  assert.match(textContent(wsButton), /main-project/)
+  // Default workspace renders localized default workspace title and opens workspace.picker.
+  const wsButton = page.tree.root.findByProps({ 'aria-label': CONVERSATION_EN['hero.chooseWorkspace'] })
+  assert.match(textContent(wsButton), /Default workspace/)
   await act(async () => { wsButton.props.onClick() })
 
-  const enterPathItem = page.tree.root.findByProps({ 'data-menu-item': '__enter__' })
-  await act(async () => { enterPathItem.props.onClick() })
+  const picker = page.tree.root.findByProps({ 'data-factory': 'workspace.picker' })
+  assert.equal(picker.props['data-open'], true)
+  assert.equal(picker.props['data-selected-id'], 'ws-default')
 
-  const modalInput = page.tree.root.findByProps({ className: 'acp-modal-input' })
-  await act(async () => { modalInput.props.onChange({ target: { value: '/custom/work' } }) })
-  const saveBtn = page.tree.root.findAllByType(primitives.Button as ComponentType<Record<string, unknown>>)
-    .find(btn => textContent(btn).trim() === h.labels.save)!
-  await act(async () => { saveBtn.props.onClick() })
-  assert.match(textContent(page.tree.root.findByProps({ 'aria-label': h.labels.chooseWorkspace })), /work/)
+  await act(async () => { picker.props.onPick('ws-custom') })
+  assert.equal(page.tree.root.findByProps({ 'data-factory': 'workspace.picker' }).props['data-open'], false)
+  assert.match(textContent(page.tree.root.findByProps({ 'aria-label': CONVERSATION_EN['hero.chooseWorkspace'] })), /Custom App/)
 
   // Pick second profile 'claude' via native Menu chip.
   const profileButton = page.tree.root.findByProps({ 'aria-label': h.labels.profile })
@@ -427,7 +503,7 @@ test('Hero uses WorkspaceChip menu, path modal, profile switcher, and borderless
   const claudeItem = page.tree.root.findByProps({ 'data-menu-item': 'claude' })
   await act(async () => { claudeItem.props.onClick() })
 
-  // Launch session with initial prompt via Enter.
+  // Launch session with initial prompt via Enter; only `workspace.path` is sent.
   const heroTextarea = page.tree.root.findByType('textarea')
   await act(async () => { heroTextarea.props.onChange({ target: { value: 'Audit build scripts' } }) })
   await act(async () => {
@@ -448,7 +524,7 @@ test('Hero uses WorkspaceChip menu, path modal, profile switcher, and borderless
   })
 })
 
-test('AcpMainPage renders docked approvals, docked plan, inline rename, full primitives, and Toast errors', async t => {
+test('AcpMainPage renders docked approvals, docked plan, inline rename, native primitives, and Toast errors', async t => {
   const conv: AcpConversationView = {
     id: 'conv-42',
     title: 'Main Test Session',
@@ -509,27 +585,6 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
         detail: '10→export const version = 1\n11→export const ok = true\n',
       },
       {
-        id: 'e3c',
-        at: 3.2,
-        kind: 'tool',
-        toolCallId: 'tc-search',
-        title: 'Search tokens',
-        toolKind: 'search',
-        status: 'completed',
-        detail: 'src/a.ts:12:tokenA\nsrc/b.ts:8:tokenB\n',
-      },
-      {
-        id: 'e3w',
-        at: 3.25,
-        kind: 'tool',
-        toolCallId: 'tc-web',
-        title: 'Fetch docs',
-        toolKind: 'fetch',
-        status: 'completed',
-        rawInput: { url: 'https://example.com/guide' },
-        detail: 'HTTP/1.1 200 OK\nGuide body',
-      },
-      {
         id: 'e3d',
         at: 3.3,
         kind: 'tool',
@@ -538,6 +593,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
         toolKind: 'other',
         status: 'in_progress',
         locations: [{ path: 'src/cache.json' }],
+        rawInput: { cacheKey: 'build' },
         detail: '{"hits":3}',
       },
       {
@@ -641,7 +697,6 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
     },
   })
 
-  // Keep mock server's /conversation endpoint in sync with SSE updates used below.
   const origFetch = globalThis.fetch
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://host.invalid/harness/')
@@ -651,7 +706,6 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
     return origFetch(input, init)
   })
 
-  // Select the conversation from the left sidebar footer section, then open main panel.
   const sidebar = h.mount('sidebar.footer.action', { wide: true })
   await sidebar.render({ wide: true })
   const sidebarRow = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
@@ -669,7 +723,6 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
   const transcript = page.tree.root.findByProps({ className: 'acp-column' })
   assert.doesNotMatch(textContent(transcript), /Run database migration/)
 
-  // While a pending permission is open, RunningStatus tail is hidden; answer permission and move conversation to idle/running without pending permissions.
   assert.equal(page.tree.root.findAllByProps({ className: 'acp-running' }).length, 0)
   const approveBtn = dock.findAllByType(primitives.Button as ComponentType<Record<string, unknown>>)
     .find(btn => textContent(btn).trim() === 'Approve')!
@@ -681,9 +734,10 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
     optionId: 'allow-1',
   })
 
-  // Docked plan strip expands by default when unfinished and collapses cleanly on click.
+  // Docked plan strip uses native conversation copy ('To-dos', '1/2 completed') and collapses on click.
   const planHeader = page.tree.root.findByProps({ className: 'acp-todo-header' })
   assert.equal(planHeader.props['aria-expanded'], true)
+  assert.match(textContent(planHeader), /To-dos/)
   assert.match(textContent(planHeader), /1\/2 completed/)
   await act(async () => { planHeader.props.onClick() })
   assert.equal(page.tree.root.findByProps({ className: 'acp-todo-header' }).props['aria-expanded'], false)
@@ -691,7 +745,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
   // ReasoningRow preview displays cleanly before expansion.
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-reasoning-summary' })), /Inspecting config files first/)
 
-  // Expand all DisclosureRows inside transcript to verify ReadBlock, SearchBlock, CodeBlock, FileTypeIcon, DiffBlock, TerminalBlock.
+  // Expand DisclosureRows inside transcript to verify ReadBlock, DiffBlock, TerminalBlock, CodeBlock, JsonTree, FileTypeIcon.
   const toggles = page.tree.root.findAll(node => node.props['data-disclosure-toggle'] === 'true')
   for (const toggle of toggles) {
     await act(async () => { toggle.props.onClick() })
@@ -706,11 +760,8 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
   const readBlock = page.tree.root.findByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>)
   assert.equal(readBlock.props.lang, 'typescript')
   assert.equal(readBlock.props.totalLines, 11)
-  const searchBlock = page.tree.root.findByType(primitives.SearchBlock as ComponentType<Record<string, unknown>>)
-  assert.equal(searchBlock.props.kind, 'matches')
-  const webBlock = page.tree.root.findByType(primitives.WebBlock as ComponentType<Record<string, unknown>>)
-  assert.equal(webBlock.props.kind, 'fetch')
-  assert.equal(webBlock.props.statusCode, 200)
+  const jsonTree = page.tree.root.findByType(primitives.JsonTree as ComponentType<Record<string, unknown>>)
+  assert.deepEqual(jsonTree.props.data, { cacheKey: 'build' })
   const codeBlocks = page.tree.root.findAllByType(primitives.CodeBlock as ComponentType<Record<string, unknown>>)
   assert.ok(codeBlocks.some(cb => cb.props.code === '{"hits":3}'))
   assert.ok(page.tree.root.findAllByType(primitives.FileTypeIcon as ComponentType<Record<string, unknown>>).length >= 2)
@@ -765,8 +816,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, full pri
     title: 'Renamed In Header',
   })
 
-  // Composer draft preservation on failed send surfaces Toast (not .acp-error-banner) and survives SSE state tick.
-  assert.equal(page.tree.root.findAllByProps({ className: 'acp-error-banner' }).length, 0)
+  // Composer draft preservation on failed send surfaces Toast and survives SSE state tick.
   const textarea = page.tree.root.findByType('textarea')
   await act(async () => { textarea.props.onChange({ target: { value: 'keep my draft' } }) })
   const sendBtn = page.tree.root.findByProps({ className: 'acp-send' })

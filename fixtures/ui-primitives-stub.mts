@@ -282,53 +282,6 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     )
   }
 
-  const SearchBlock: ComponentType<AnyProps> = props => {
-    if (props.kind === 'matches') {
-      const files = Array.isArray(props.files)
-        ? props.files as { path: string; matches: { lineNumber: number; line: string }[] }[]
-        : []
-      return createElement(
-        'div',
-        { 'data-primitive': 'SearchBlock', 'data-kind': 'matches', 'data-total': String(props.total ?? '') },
-        files.map(file => createElement(
-          'div',
-          { key: file.path, 'data-search-file': file.path },
-          file.path,
-          file.matches.map(m => `${m.lineNumber}:${m.line}`).join('\n'),
-        )),
-      )
-    }
-    const paths = Array.isArray(props.paths) ? props.paths as string[] : []
-    return createElement(
-      'div',
-      { 'data-primitive': 'SearchBlock', 'data-kind': 'paths', 'data-total': String(props.total ?? '') },
-      paths.join('\n'),
-    )
-  }
-
-  const WebBlock: ComponentType<AnyProps> = props => {
-    if (props.kind === 'fetch') {
-      return createElement(
-        'div',
-        {
-          'data-primitive': 'WebBlock',
-          'data-kind': 'fetch',
-          'data-status': String(props.statusCode ?? ''),
-        },
-        typeof props.url === 'string' ? props.url : '',
-      )
-    }
-    const sources = Array.isArray(props.sources)
-      ? props.sources as { url: string; title?: string }[]
-      : []
-    return createElement(
-      'div',
-      { 'data-primitive': 'WebBlock', 'data-kind': 'search' },
-      typeof props.answer === 'string' ? props.answer : null,
-      sources.map(src => createElement('a', { key: src.url, href: src.url }, src.title ?? src.url)),
-    )
-  }
-
   const CodeBlock: ComponentType<AnyProps> = props => createElement(
     'pre',
     {
@@ -391,8 +344,6 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     Toast,
     TextShimmer,
     ReadBlock,
-    SearchBlock,
-    WebBlock,
     CodeBlock,
     CommandText,
     FileTypeIcon,

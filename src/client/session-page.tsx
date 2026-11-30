@@ -2,15 +2,10 @@
  * Main-stage ACP Sessions page registered into DSH's `main` slot.
  *
  * Mirrors DeepSeek Harness's native `ConversationRoot`, `ConversationHeader`,
- * `HeroShell`, `InputBar`, `ApprovalPanel`, and `TodoPanel` structure:
- * - Single-column layout without a duplicate inner sidebar (conversation list
- *   lives in `AcpSidebarSection` plus a lightweight breadcrumb switcher for
- *   collapsed-sidebar use)
- * - Borderless header on the blank Hero phase, breadcrumb + click-to-edit
- *   `InlineEditor` title on active conversations
- * - Native `Toast` banners anchored to the composer card for transient errors
- * - Sticky composer stack holding `AcpApprovalDock`, `AcpPlanDock`, and the
- *   floating rounded `AcpComposer`
+ * `HeroShell`, `InputBar`, `ApprovalPanel`, and `TodoPanel` structure while
+ * directly reusing DSH's built-in `'conversation'`/`'common'` copy and the
+ * `workspace.picker` Component Factory (reading only `workspace.path` without
+ * adopting DSH Workspace/Session semantics).
  *
  * @module @miorin/dsh-acp-agents/client/session-page
  */
@@ -40,6 +35,8 @@ import {
   Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   AcpConversationSummary,
   AcpConversationView,
@@ -48,15 +45,31 @@ import type {
   AcpProfileView,
   AcpUsage,
 } from '../lib/session-protocol.js'
+import type { ConversationT, SessionT } from './locale.js'
 import { AcpComposer } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock } from './session-docks.js'
 import { sessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
-import { AcpTranscript, buildDiffLabels, type SessionT } from './session-transcript.js'
+import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
+
+type WorkspacePickId = NonNullable<EmptyWorkspaceOwnerProps['selectedId']>
+type UseWorkspacesHook = PropsRuntime<'main'>['useWorkspaces']
+
+interface WorkspaceItemView {
+  readonly workspaceId: WorkspacePickId
+  readonly title: string
+  readonly path: string
+}
+
+interface WorkspaceListSnapshot {
+  readonly items: readonly WorkspaceItemView[]
+}
 
 interface PageProps {
   readonly t: SessionT
-  readonly pickDirectory?: () => Promise<string | null>
+  readonly tConv: ConversationT
+  readonly useWorkspaces?: UseWorkspacesHook
+  readonly renderFactorySlot?: RenderFactorySlot
 }
 
 export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
@@ -84,7 +97,7 @@ function formatUsage(usage: AcpUsage | undefined, t: SessionT): string | undefin
 }
 
 /** Main-stage global panel for interactive ACP sessions. */
-export function AcpMainPage({ t, pickDirectory }: PageProps) {
+export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: PageProps) {
   const snapshot = useSyncExternalStore(sessionStore.subscribe, sessionStore.getSnapshot)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
@@ -138,7 +151,7 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
     element.scrollTop = element.scrollHeight
   }, [active?.revision, active?.id])
 
-  const diffLabels = useMemo(() => buildDiffLabels(t), [t])
+  const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
 
   const pendingPermissions = useMemo<readonly AcpPermissionEntry[]>(() => (
     active?.entries.filter((entry): entry is AcpPermissionEntry =>
@@ -174,7 +187,7 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
         { type: 'separator', id: 'sep-1' },
         { id: 'resume', label: t('resume'), disabled: running || snapshot.busy },
         { id: 'fresh', label: t('restartFresh'), disabled: running || snapshot.busy },
-        { id: 'close', label: t('close'), disabled: !active.live },
+        { id: 'close', label: tConv('close'), disabled: !active.live },
         { type: 'separator', id: 'sep-2' },
         { id: 'delete', label: t('deleteConversation'), danger: true },
       ]
@@ -310,8 +323,8 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
                       variant="ghost"
                       size="sm"
                       className="acp-header-menu-btn"
-                      aria-label={t('more')}
-                      title={t('more')}
+                      aria-label={tConv('more')}
+                      title={tConv('more')}
                       aria-haspopup="menu"
                       aria-expanded={actionsOpen}
                       icon={<IconEllipsisOutlineRegular size={15} />}
@@ -362,7 +375,7 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
           anchor={composerCardRef.current ?? bodyRef.current}
           holdMs={5000}
           actions={snapshot.state === undefined ? [{
-            label: t('retry'),
+            label: tConv('retry'),
             onClick: () => {
               sessionStore.clearError()
               void sessionStore.refresh()
@@ -393,14 +406,15 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
             </div>
           ) : phase === 'hero' ? (
             <HeroNewSession
-              conversations={conversations}
               profiles={profiles}
               defaultCwd={defaultCwd}
               draft={snapshot.heroDraft}
               creating={snapshot.busy}
               cardRef={composerCardRef}
-              pickDirectory={pickDirectory}
+              useWorkspaces={useWorkspaces}
+              renderFactorySlot={renderFactorySlot}
               t={t}
+              tConv={tConv}
               onDraftChange={text => sessionStore.setHeroDraft(text)}
               onCreate={(profileId, cwd, initialPrompt) => {
                 void sessionStore.create(profileId, cwd, undefined, initialPrompt)
@@ -412,6 +426,7 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
                 <AcpTranscript
                   conversation={active}
                   t={t}
+                  tConv={tConv}
                   hasPendingPermission={pendingPermissions.length > 0}
                 />
               </div>
@@ -436,16 +451,17 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
                     <AcpApprovalDock
                       pending={pendingPermissions}
                       answeringPermissions={snapshot.answeringPermissions}
-                      labels={{ diff: diffLabels, copy: t('copy'), copied: t('copied') }}
+                      diffLabels={diffLabels}
                       onAnswer={(requestId, optionId) => {
                         void sessionStore.answerPermission(requestId, optionId)
                       }}
                       t={t}
+                      tConv={tConv}
                     />
                   ) : null}
 
                   {latestPlan !== undefined && latestPlan.entries.length > 0 ? (
-                    <AcpPlanDock conversationId={active.id} plan={latestPlan} t={t} />
+                    <AcpPlanDock conversationId={active.id} plan={latestPlan} tConv={tConv} />
                   ) : null}
 
                   {active.status === 'starting' || snapshot.busy ? (
@@ -505,11 +521,11 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
         title={t('deleteConversation')}
-        closeLabel={t('close')}
+        closeLabel={tConv('close')}
         tone="warning"
         footer={(
           <div className="acp-modal-footer">
-            <Button variant="outline" size="sm" onClick={() => setConfirmDelete(false)}>{t('cancel')}</Button>
+            <Button variant="outline" size="sm" onClick={() => setConfirmDelete(false)}>{tConv('cancel')}</Button>
             <Button
               variant="outline"
               size="sm"
@@ -531,49 +547,47 @@ export function AcpMainPage({ t, pickDirectory }: PageProps) {
 }
 
 function HeroNewSession({
-  conversations,
   profiles,
   defaultCwd,
   draft,
   creating,
   cardRef,
-  pickDirectory,
+  useWorkspaces,
+  renderFactorySlot,
   t,
+  tConv,
   onDraftChange,
   onCreate,
 }: {
-  readonly conversations: readonly AcpConversationSummary[]
   readonly profiles: readonly AcpProfileView[]
   readonly defaultCwd: string
   readonly draft: string
   readonly creating: boolean
   readonly cardRef: RefObject<HTMLDivElement>
-  readonly pickDirectory?: () => Promise<string | null>
+  readonly useWorkspaces?: UseWorkspacesHook
+  readonly renderFactorySlot?: RenderFactorySlot
   readonly t: SessionT
+  readonly tConv: ConversationT
   readonly onDraftChange: (text: string) => void
   readonly onCreate: (profileId: string, cwd: string, initialPrompt?: string) => void
 }) {
   const [profileId, setProfileId] = useState(profiles[0]?.id ?? '')
-  const [cwd, setCwd] = useState(defaultCwd)
-  const [picking, setPicking] = useState(false)
-  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
+  const [pickedWorkspaceId, setPickedWorkspaceId] = useState<WorkspacePickId | undefined>(undefined)
+  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
-  const [pathModalOpen, setPathModalOpen] = useState(false)
-  const [pathDraft, setPathDraft] = useState('')
   const areaRef = useRef<HTMLTextAreaElement>(null)
-  const cwdEditedRef = useRef(false)
+  const workspaceAnchorRef = useRef<HTMLButtonElement>(null)
+
+  const workspaceSnapshot = useWorkspaces
+    ? useWorkspaces(state => state) as WorkspaceListSnapshot
+    : undefined
+  const workspaces: readonly WorkspaceItemView[] = workspaceSnapshot?.items ?? []
 
   useEffect(() => {
     if (profileId === '' || !profiles.some(p => p.id === profileId)) {
       setProfileId(profiles[0]?.id ?? '')
     }
   }, [profiles, profileId])
-
-  useEffect(() => {
-    if (!cwdEditedRef.current && defaultCwd !== '' && cwd !== defaultCwd) {
-      setCwd(defaultCwd)
-    }
-  }, [defaultCwd, cwd])
 
   useEffect(() => {
     const element = areaRef.current
@@ -583,41 +597,23 @@ function HeroNewSession({
   }, [draft])
 
   const selectedProfile = profiles.find(p => p.id === profileId) ?? profiles[0]
-  const cleanCwd = cwd.trim()
-  const canSubmit = selectedProfile !== undefined && cleanCwd !== '' && !creating
-
-  const workspaceItems = useMemo<MenuEntry[]>(() => {
-    const recent = [...new Set([defaultCwd, ...conversations.map(c => c.cwd), cwd]
-      .map(value => value.trim())
-      .filter(value => value !== ''))]
-    const items: MenuEntry[] = []
-    if (recent.length > 0) {
-      items.push({ type: 'label', id: 'ws-recent-label', text: t('recentWorkspaces') })
-      for (const path of recent) {
-        items.push({ id: `path:${path}`, label: path })
-      }
-      items.push({ type: 'separator', id: 'ws-sep' })
-    }
-    if (pickDirectory !== undefined) {
-      items.push({ id: '__choose__', label: t('chooseDirectory') })
-    }
-    items.push({ id: '__enter__', label: t('enterPath') })
-    return items
-  }, [conversations, cwd, defaultCwd, pickDirectory, t])
+  const cleanDefaultCwd = defaultCwd.trim()
+  const selectedWorkspace = pickedWorkspaceId !== undefined
+    ? workspaces.find(w => w.workspaceId === pickedWorkspaceId)
+    : (cleanDefaultCwd !== '' ? workspaces.find(w => w.path === cleanDefaultCwd) : undefined)
+  // Adopt only `workspace.path`; ACP sessions own their own lifecycle.
+  const effectiveCwd = selectedWorkspace?.path ?? cleanDefaultCwd
+  const chipLabel = selectedWorkspace !== undefined
+    ? (selectedWorkspace.title === 'default-workspace'
+        ? tConv('workspace.defaultName')
+        : (selectedWorkspace.title.trim() !== '' ? selectedWorkspace.title : workspaceLabel(selectedWorkspace.path)))
+    : (effectiveCwd !== '' ? workspaceLabel(effectiveCwd) : undefined)
+  const canSubmit = selectedProfile !== undefined && effectiveCwd !== '' && !creating
 
   const launch = (withPrompt: boolean): void => {
     if (!canSubmit || selectedProfile === undefined) return
     if (withPrompt && draft.trim() === '') return
-    onCreate(selectedProfile.id, cleanCwd, withPrompt ? draft.trim() : undefined)
-  }
-
-  const applyCustomPath = (): void => {
-    const next = pathDraft.trim()
-    if (next !== '') {
-      cwdEditedRef.current = true
-      setCwd(next)
-    }
-    setPathModalOpen(false)
+    onCreate(selectedProfile.id, effectiveCwd, withPrompt ? draft.trim() : undefined)
   }
 
   return (
@@ -628,8 +624,8 @@ function HeroNewSession({
             <FishLogo size={32} className="acp-fish" />
           </span>
           <span className="acp-hero-title-group">
-            <span>{t('heroTitle')}</span>
-            <span className="acp-hero-badge">ACP</span>
+            <span>{tConv('hero.headline')}</span>
+            <span className="acp-hero-badge">{tConv('hero.preview')}</span>
           </span>
         </div>
 
@@ -638,52 +634,35 @@ function HeroNewSession({
         ) : (
           <div className="acp-hero-body">
             <div className="acp-hero-workspace-row">
-              <Menu
-                open={workspaceMenuOpen}
-                onClose={() => setWorkspaceMenuOpen(false)}
-                portal
-                align="start"
-                selectedId={cleanCwd !== '' ? `path:${cleanCwd}` : undefined}
-                items={workspaceItems}
-                onSelect={id => {
-                  setWorkspaceMenuOpen(false)
-                  if (id.startsWith('path:')) {
-                    cwdEditedRef.current = true
-                    setCwd(id.slice('path:'.length))
-                  } else if (id === '__choose__' && pickDirectory !== undefined) {
-                    setPicking(true)
-                    void pickDirectory().then(next => {
-                      if (next !== null && next.trim() !== '') {
-                        cwdEditedRef.current = true
-                        setCwd(next)
-                      }
-                    }).catch(() => {}).finally(() => setPicking(false))
-                  } else if (id === '__enter__') {
-                    setPathDraft(cwd)
-                    setPathModalOpen(true)
-                  }
-                }}
-                anchor={(
-                  <button
-                    type="button"
-                    className="acp-hero-workspace"
-                    disabled={creating || picking}
-                    aria-label={t('chooseWorkspace')}
-                    aria-haspopup="menu"
-                    aria-expanded={workspaceMenuOpen}
-                    title={cleanCwd !== '' ? cleanCwd : t('chooseWorkspace')}
-                    onClick={() => setWorkspaceMenuOpen(open => !open)}
-                  >
-                    {cleanCwd === ''
-                      ? <IconFolderCloseRegular className="acp-hero-folder" size={16} />
-                      : <IconFolderOpenRegular className="acp-hero-folder" size={16} />}
-                    <span className="acp-hero-workspace-label">
-                      {cleanCwd !== '' ? workspaceLabel(cleanCwd) : t('chooseWorkspace')}
-                    </span>
-                    <IconChevronDownOutlineRegular className="acp-hero-chevron" size={12} />
-                  </button>
-                )}
-              />
+              <button
+                ref={workspaceAnchorRef}
+                type="button"
+                className="acp-hero-workspace"
+                disabled={creating || renderFactorySlot === undefined}
+                aria-label={tConv('hero.chooseWorkspace')}
+                aria-haspopup="menu"
+                aria-expanded={workspacePickerOpen}
+                title={effectiveCwd !== '' ? effectiveCwd : tConv('hero.chooseWorkspace')}
+                onClick={() => setWorkspacePickerOpen(open => !open)}
+              >
+                {chipLabel === undefined
+                  ? <IconFolderCloseRegular className="acp-hero-folder" size={16} />
+                  : <IconFolderOpenRegular className="acp-hero-folder" size={16} />}
+                <span className="acp-hero-workspace-label">
+                  {chipLabel ?? tConv('hero.chooseWorkspace')}
+                </span>
+                <IconChevronDownOutlineRegular className="acp-hero-chevron" size={12} />
+              </button>
+              {renderFactorySlot?.('workspace.picker', {
+                open: workspacePickerOpen,
+                anchorRef: workspaceAnchorRef,
+                selectedId: selectedWorkspace?.workspaceId,
+                onPick: workspaceId => {
+                  setPickedWorkspaceId(workspaceId)
+                  setWorkspacePickerOpen(false)
+                },
+                onClose: () => setWorkspacePickerOpen(false),
+              }, { fallback: null })}
 
               <div className="acp-hero-options">
                 {profiles.length === 1 ? (
@@ -771,47 +750,6 @@ function HeroNewSession({
           </div>
         )}
       </div>
-
-      <Modal
-        open={pathModalOpen}
-        onClose={() => setPathModalOpen(false)}
-        title={t('workingDirectory')}
-        closeLabel={t('close')}
-        footer={(
-          <div className="acp-modal-footer">
-            <Button variant="outline" size="sm" onClick={() => setPathModalOpen(false)}>{t('cancel')}</Button>
-            <Button
-              variant="primary"
-              size="sm"
-              className="acp-modal-action"
-              disabled={pathDraft.trim() === ''}
-              onClick={applyCustomPath}
-            >
-              {t('save')}
-            </Button>
-          </div>
-        )}
-      >
-        <input
-          type="text"
-          className="acp-modal-input"
-          value={pathDraft}
-          placeholder={t('workingDirectory')}
-          aria-label={t('workingDirectory')}
-          spellCheck={false}
-          data-modal-autofocus
-          onChange={event => setPathDraft(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && pathDraft.trim() !== '') {
-              event.preventDefault()
-              applyCustomPath()
-            } else if (event.key === 'Escape') {
-              event.preventDefault()
-              setPathModalOpen(false)
-            }
-          }}
-        />
-      </Modal>
     </div>
   )
 }

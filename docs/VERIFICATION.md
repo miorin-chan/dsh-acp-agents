@@ -1,5 +1,29 @@
 # 实现与验证
 
+## 2026-11-30 精简 UI 复写，直接复用原生 `workspace.picker` 与 `'conversation'` 词条
+
+按精简原则收敛上一轮原生化改动：不再重写「探索未至之境」/「预览版」等原生文案、删除手写工作区选单与自定义路径弹窗、
+删除 `SearchBlock`/`WebBlock` 正则猜测代码，让组件库与词条各归其位：
+
+- `src/client/locale.ts` 与 `src/client/index.tsx`：
+  通过 `ctx.locale.bind('conversation')` 复用 DSH 内置的 `'conversation'` / `'common'` 词条；
+  声明并透传 `workspace.picker` Factory 所需的 `useWorkspaces` 与 `renderFactorySlot`，删除 `resolveDirectoryPicker`。
+- `src/client/session-page.tsx` 与 `src/client/session-styles.ts`：Hero 恢复显示原生 `hero.headline` 与 `hero.preview`，
+  点击工作区芯片直接唤起 `renderFactorySlot('workspace.picker', ...)` 并只消费选中项的 `workspace.path`
+  （不绑定 DSH 工作区/会话生命周期）；删除 `.acp-modal-input`/`.acp-modal-action` 样式。
+- `src/client/session-transcript.tsx`、`src/client/session-docks.tsx` 与 `src/client/session-tool-view.ts`：
+  `DiffBlock`、`TerminalBlock`、`ReadBlock`、`CodeBlock`、`JsonTree`、`CommandText`、
+  `MarkdownText` 与 `AcpPlanDock` 全部改读 `'conversation'` / `'common'` 原生键；
+  移除 `parseSearchResult`/`parseWebTool` 正则猜测与 `SearchBlock`/`WebBlock` 渲染。
+- `locale/{de,en,es,fr,ja,pt,ru,zh}.json`：移除全部与原生重名或被删除的键，
+  从 122 项精简回 48 项 ACP 专用会话键（`client.js` 产物体积从 225.3 KiB 降至 185.4 KiB）。
+- `fixtures/ui-primitives-stub.mts`、`test/client-tool-view.test.mts` 与 `test/client-session.test.mts`：
+  清理废弃测试桩并更新用例断言（注入模拟 `conversation`/`common` 词典、`useWorkspaces` 与 `workspace.picker` Factory）。
+- 本轮全量检查已通过：`npm run build`（`client.js` 185.4 KiB）、`npm test`（197/197）、`npm run typecheck`（0 错误）、
+  `node scripts/build.mjs --check`、`node scripts/sync-types.mjs --check`（匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `docs/scripts/reflow md --check`；
+  仍未启动真实 DSH Desktop Electron 界面执行实机渲染冒烟。
+
 ## 2026-11-30 主舞台 ACP 会话界面全面对齐 DSH 原生对话原语（方案一）
 
 在不修改 DSH 核心代码的前提下，将 `acp-sessions` 主面板重构为与 DSH `0.2.2-rc.5` 原生 `ConversationRoot`、

@@ -1076,30 +1076,6 @@ export const SESSION_STYLES = `
   margin-left: auto;
 }
 
-.acp-modal-input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 44px;
-  padding: 7px 14px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-lg, 12px);
-  outline: none;
-  background: transparent;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 22px;
-  color: var(--dsw-alias-label-primary);
-}
-
-.acp-modal-input::placeholder {
-  color: var(--dsw-alias-label-caption);
-}
-
-.acp-modal-action {
-  min-width: 72px;
-}
-
 .acp-loading-stage {
   display: flex;
   align-items: center;

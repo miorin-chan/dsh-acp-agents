@@ -51,12 +51,15 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
   会话切换由左侧栏 `AcpSidebarSection` 与顶栏面包屑快捷菜单承接）；
   顶栏在空白 Hero 期隐藏底线，活跃会话支持点击标题触发 `InlineEditor` 原地重命名，
   并保留 `--dsh-frame-leading-clearance` 与 Darwin `-webkit-app-region: drag`；
-  Hero 仅展示轻量 `WorkspaceChip` 目录菜单与 profile 选择器，发送首条消息自动立题并创建对话；
-  对话流按内容类型原生复用 `UserMessageBubble`、`MarkdownText`、`DisclosureRow`（含 `ReasoningRow` 流式摘要预览）、
-  `ReadBlock`、`SearchBlock`、`WebBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、`CodeBlock`、
-  `FileTypeIcon`、`JsonTree`、`PathLabel`、`StateDot`、`TextShimmer` 尾行运行态与 `Button` 等 DSH 原语；
-  待审批权限与最近计划分别停靠在输入区上方（`AcpApprovalDock`、`AcpPlanDock`），已结算权限以折叠回执保留在对话流中；
-  瞬时错误通过原生 `Toast` 气泡提示；按会话保留输入草稿，仅在发送被 Host 受理后清空。
+  Hero 保留 `'conversation'` 原生标语与预览角标，
+  工作区选择器复用 `workspace.picker` Factory 与 `useWorkspaces`（仅读取选中工作区的 `path` 作为 ACP `cwd`，
+  不接入 DSH 工作区/会话生命周期），旁置 profile 选择器，发送首条消息自动立题并创建对话；
+  对话流复用 `'conversation'`/`'common'` 共享词条与 `UserMessageBubble`、`MarkdownText`、
+  `DisclosureRow`（含 `ReasoningRow` 流式摘要预览）、`ReadBlock`、`DiffBlock`、`TerminalBlock`、
+  `CommandText`、`CodeBlock`、`FileTypeIcon`、`JsonTree`、`PathLabel`、`StateDot`、
+  `TextShimmer` 尾行运行态与 `Button` 等 DSH 原语；待审批权限与最近计划分别停靠在输入区上方（`AcpApprovalDock`、
+  `AcpPlanDock`），已结算权限以折叠回执保留在对话流中；瞬时错误通过原生 `Toast` 气泡提示；按会话保留输入草稿，
+  仅在发送被 Host 受理后清空。
 - **上下文恢复（`session/load`）**：重启已关闭或崩溃的会话时，
   若 agent 广告 `agentCapabilities.loadSession: true` 且未指定新开（`fresh`），
   发送 `session/load` 恢复既有上下文并抑制加载阶段回放的历史通知，避免界面出现重复条目；

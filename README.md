@@ -240,15 +240,16 @@ Slash command rules and limits:
 When DSH provides `connection` and `layout`, the plugin adds an **ACP** entry in the left sidebar (`sidebar.panellist`),
 a compact session list above Settings (`sidebar.footer.action`), and a full-stage workspace panel (`main`):
 
-- **Launch with prompt or blank**: Start from the single-column Hero view using the lightweight workspace menu chip
-  and agent profile switcher, and send your first prompt immediately (or start blank);
+- **Launch with prompt or blank**: Starts from the single-column Hero view keeping DSH's native headline
+  and preview badge, reusing the native `workspace.picker` Factory (reading only the chosen `workspace.path`)
+  alongside the agent profile switcher to send your first prompt immediately (or start blank);
   click any active conversation title to rename it inline via `InlineEditor`.
-- **Native transcript primitives & docks**: Renders user bubbles, streaming Markdown, collapsible thought summaries,
-  `ReadBlock`, `SearchBlock`, `WebBlock`, `DiffBlock`, `TerminalBlock`, `CommandText`,
-  `CodeBlock`, `FileTypeIcon`, and `JsonTree` cards, along with a `TextShimmer` tail running indicator,
-  native `Toast` error notifications, docked permission approval and plan panels above the composer,
-  per-session drafts preserved across failed sends, and runtime config selectors (`model`, `effort`,
-  `mode`, boolean/select options).
+- **Native transcript primitives & docks**: Renders user bubbles, streaming Markdown,
+  collapsible thought summaries, `ReadBlock`, `DiffBlock`, `TerminalBlock`, `CommandText`, `CodeBlock`,
+  `FileTypeIcon`, and `JsonTree` cards using DSH's shared `'conversation'`/`'common'` labels,
+  along with a `TextShimmer` tail running indicator, native `Toast` error notifications,
+  docked permission approval and plan panels above the composer, per-session drafts preserved across failed sends,
+  and runtime config selectors (`model`, `effort`, `mode`, boolean/select options).
 - **Resume & restart**: Closing or restarting a conversation resumes prior ACP context
   via `session/load` when the agent advertises `loadSession`, suppresses duplicate replay notifications,
   and falls back to `session/new` when rejected; use **Start fresh** when you want a clean slate.

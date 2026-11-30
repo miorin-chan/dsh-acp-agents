@@ -396,15 +396,16 @@ export class AcpSessionManager {
   private async create(
     profileId: string,
     cwd: string,
-    title?: string,
-    initialPrompt?: string,
+    title: string | undefined,
+    initialPrompt: string,
   ): Promise<string> {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
+    const firstPrompt = initialPrompt.trim()
+    if (firstPrompt === '') throw new AcpError('prompt', 'the prompt is empty')
     const now = Date.now()
-    const firstPrompt = initialPrompt?.trim() || undefined
     const trimmedTitle = title?.trim().slice(0, TITLE_LIMIT) ?? ''
-    const initialTitle = trimmedTitle !== '' ? trimmedTitle : (firstPrompt !== undefined ? firstLine(firstPrompt) : '')
+    const initialTitle = trimmedTitle !== '' ? trimmedTitle : firstLine(firstPrompt)
     const record: ConversationRecord = {
       id: newId(),
       profileId: profile.id,
@@ -415,7 +416,7 @@ export class AcpSessionManager {
       updatedAt: now,
       revision: 1,
       status: 'starting',
-      entries: firstPrompt !== undefined ? [{ id: newId(), at: now, kind: 'user', text: firstPrompt }] : [],
+      entries: [{ id: newId(), at: now, kind: 'user', text: firstPrompt }],
       configOptions: [],
       ...trimmedTitle === '' ? {} : { titlePinned: true },
     }
@@ -430,7 +431,7 @@ export class AcpSessionManager {
   private async launchInitialRuntime(
     record: ConversationRecord,
     profile: ProfileConfig,
-    firstPrompt: string | undefined,
+    firstPrompt: string,
   ): Promise<void> {
     const id = record.id
     this.waking.add(id)
@@ -439,14 +440,7 @@ export class AcpSessionManager {
       if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
         return
       }
-      if (firstPrompt !== undefined) {
-        await this.beginPromptTurn(record, process, firstPrompt)
-      } else {
-        record.status = 'idle'
-        this.bump(record, { touchTime: true, immediate: true })
-        this.scheduleIdleTimer(record)
-        await this.persist(id)
-      }
+      await this.beginPromptTurn(record, process, firstPrompt)
     } catch (error) {
       const userCancelled = this.startCancelled.delete(id)
       this.cancelling.delete(id)
@@ -454,13 +448,12 @@ export class AcpSessionManager {
         if (userCancelled) {
           record.stopReason = 'cancelled'
           record.status = 'idle'
-          if (firstPrompt !== undefined) this.finishTurn(record)
         } else {
           record.status = 'error'
           record.lastError = error instanceof Error ? error.message : String(error)
           record.entries.push(this.errorEntry(record.lastError))
-          if (firstPrompt !== undefined) this.finishTurn(record)
         }
+        this.finishTurn(record)
         this.bump(record, { touchTime: true, immediate: true })
         await this.persist(id)
       }

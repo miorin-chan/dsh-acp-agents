@@ -1,5 +1,27 @@
 # 实现与验证
 
+## 2026-11-30 新会话界面导航语义与 ACP Client 创建时机对齐
+
+修复「新建对话」操作与底层 ACP Client 进程启动时机的错配，消除无消息空会话通路：
+
+- `src/lib/session-protocol.ts`、`src/lib/session-schema.ts` 与 `src/lib/session-manager.ts`：
+  将 `create` 动作的 `initialPrompt` 收紧为必填非空字符串，缺失或全空白首条消息直接拒绝且不创建记录、
+  不启动子进程，移除空白会话启动分支。
+- `src/client/session-page.tsx`、`src/client/session-store.ts` 与 8 份 `locale/*.json`：
+  移除 Hero 界面的 `startBlank`（`__blank__`、`blankLaunchRef`、
+  `launch(false)`）及八语词条；所有「新建对话」入口仅切回 Hero 准备页而不触发 Host 创建，
+  Hero 顶栏右上角切换菜单仅在存在历史会话时渲染且仅列出已有历史会话。
+- `test/acp-session.test.mts` 与 `test/client-session.test.mts`：
+  补充缺失/空白 `initialPrompt` 拒绝的正反对照测试（断言 `400` 错误码及零记录、零子进程不变量），
+  并新增客户端回归测试覆盖空列表 Hero 零顶栏按钮、各「新建对话」入口零 Host 调用、
+  Hero 切换菜单仅列历史会话及首条消息发送触发创建。
+- 已执行检查：`npm test`（225/225 通过；`client.js` 358.7 KiB）、
+  `npm run typecheck`（0 错误）、`node scripts/build.mjs --check`（产物一致）、
+  Electron Node 模式 `scripts/sync-types.mjs --check`（匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `npm pack --dry-run --json`、`node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`
+  （`ok manifest, syntax, patch, 8 locales, icon`）与 `docs/scripts/reflow md --check`；
+  未在桌面实机图形窗口做人工点击冒烟。
+
 ## 2026-11-30 ACP 工作区选择记忆
 
 - ACP 新建会话只把原生选择器 `onPick` 返回的工作区 ID 存入客户端本地存储。

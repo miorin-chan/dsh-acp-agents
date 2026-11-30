@@ -176,7 +176,7 @@ export const actionSchema = z.discriminatedUnion('action', [
     profileId: z.string().min(1),
     cwd: z.string().min(1),
     title: z.string().max(200).optional(),
-    initialPrompt: z.string().max(200_000).optional(),
+    initialPrompt: z.string().min(1).max(200_000),
   }),
   z.object({ action: z.literal('prompt'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
   z.object({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),

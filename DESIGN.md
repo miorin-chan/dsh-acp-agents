@@ -52,12 +52,13 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
   主舞台对齐 DSH 原生单栏对话骨架（移除内嵌左侧抽屉，
   会话切换由左侧栏 `AcpSidebarSection` 与带图标和下拉箭头的顶栏 profile 面包屑菜单承接），
   并同步读取原生 `localStorage['dsh.conversation.contentWidth']` 偏好以匹配内容列宽；
-  顶栏在空白 Hero 期隐藏底线（保留右上角切换与空白启动入口），
+  顶栏在空白 Hero 期隐藏底线且不展示新建会话操作（仅在已有历史会话时保留右上角切换列表），
+  所有「新建对话」入口仅切回 Hero 准备页而不启动底层进程，
   活跃会话以纯文本标题保留 `--dsh-frame-leading-clearance` 与 Darwin `-webkit-app-region: drag` 拖拽区，
   双击标题或经「更多」菜单触发 `InlineEditor` 原地重命名，`cwd` 收敛到提示与更多菜单头，
   顶栏切换菜单与更多菜单操作项均配齐原生状态圆点或语义图标；Hero 保留 `FishLogo` 与 `'conversation'` 原生标语/预览角标，
   工作区选择器复用 `workspace.picker` Factory 与 `useWorkspaces`（仅读取选中工作区的 `path` 作为 ACP `cwd`，
-  不接入 DSH 工作区/会话生命周期），旁置带图标的 profile 选择器，发送首条消息自动立题并创建对话；
+  不接入 DSH 工作区/会话生命周期），旁置带图标的 profile 选择器，仅在真正发出首条消息时才建立对话记录并启动 ACP 子进程；
   输入区对齐原生 `InputBar`、`PermissionSelect`、`ModelSelect`、`VoiceInput` 与 `ContextMeter`：模式选择器
   触发器与菜单项按模式语义匹配 `PermissionIcon*Regular` / `IconPlanOutlineRegular` / `IconShieldOutlineRegular`，
   `model` 与 `effort` 合并为单个原生风格按钮（`IconDataOutlineRegular` + 模型名 + caption 色推理档位，
@@ -95,8 +96,8 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
     用户发送消息或修改配置时自动 `session/load` 唤醒；闲置超过 `sessionIdleTimeoutMs`（默认 15 分钟，
     `0` 关闭）后 Host 自动优雅回收子进程，不污染对话记录也不刷新 `updatedAt`；
     不支持 `session/load` 的会话不会自动休眠销毁上下文，仅在进程结束后诚实呈现只读提示与「以此配置新建对话」。
-  - **创建即进页、两段式停止与跨会话隔离**：`create` 校验后立即建立记录（写入首条用户消息与自动标题）并返回 `id`，
-    后台拉起进程，前端立刻切入对话页且启动期间可随时取消；
+  - **创建即进页、两段式停止与跨会话隔离**：`create` 要求非空首条消息，
+    校验后立即建立记录（写入首条用户消息与自动标题）并返回 `id`，后台拉起进程，前端立刻切入对话页且启动期间可随时取消；
     运行中首次点击停止发 `session/cancel`（不往聊天流写永久 `cancelling` notice），
     若 agent 挂死未收敛可二次点击「强制停止进程」直接终止子进程；菜单以「断开进程」（`disconnect`，不污染记录、
     不改变侧栏排序）替代易混淆的「关闭」；`busy`/`sending` 按会话隔离，Hero 所选工作区与 Agent 随 Store 保持，
@@ -160,7 +161,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 斜杠命令收到空输入、附件、超深度调用或启动失败 | 返回对应语言的错误提示并保留失败原因，不吞错；切换界面语言后命令描述与回执同步更新且不泄漏旧注册 |
 | `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
 | 历史 ACP 会话休眠、按需唤醒与严格 `session/load` | 支持 `session/load` 的会话空闲超时后静默休眠（不刷新 `updatedAt`、不写 notice），界面保持可输入并标注休眠态，发送消息或改配置时自动 `session/load` 唤醒并抑制回放重复；若 `session/load` 被拒或 agent 不支持 `loadSession`，严格报错不静默回退 `session/new`，保留草稿并提供「以此配置新建对话」；不支持 `loadSession` 的会话不被自动休眠，离线后诚实展示只读说明 |
-| 创建首轮对话、两段式停止与跨会话隔离 | Hero 发送首条消息后立即返回并切入对话页（含首条消息、标题与可取消启动）；运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程；A 会话发送/启动不锁死 B 会话；Hero 所选工作区与 Agent 切走再返回不重置；追问队列在切换会话或面板后仍随 `state` 结束事件自动发出；侧栏空闲会话圆点保持 `idle` |
+| 创建首轮对话、两段式停止与跨会话隔离 | 所有「新建对话」操作仅切回 Hero 而不启动 ACP 进程，Hero 内不展示新建或空会话入口（右上角切换列表仅在有历史会话时展示已有会话），缺失或空白 `initialPrompt` 的 `create` 请求被拒绝且不留记录；Hero 发送首条消息后立即返回并切入对话页（含首条消息、标题与可取消启动）；运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程；A 会话发送/启动不锁死 B 会话；Hero 所选工作区与 Agent 切走再返回不重置；追问队列在切换会话或面板后仍随 `state` 结束事件自动发出；侧栏空闲会话圆点保持 `idle` |
 | 在 ACP 工作区选择器明确选中一项，再刷新并打开新建会话 | 从当前原生工作区列表按记住的 ID 恢复选中项和路径。列表尚未确定时不启动，选中项已移除时回到 ACP 默认目录。「以此配置新建对话」只在当前页面预填，不覆盖记忆，也不改变原生会话的选择。 |
 | 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 在输入区上方停靠原生警告色审批卡（含 `StateDot`、命令/diff/队列计数与选项按钮），支持非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝快捷键且仅接受首次答复，完成后在对话流记一条可展开回执；`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`；取消或关闭时挂起请求结算为 `cancelled` |
 | 多轮复杂过程、用量与列宽偏好 | 已完成且含最终回复的轮次默认在 `TurnProcessBar` 后折叠过程，展开可见 `StepProcessGroup` 与带内联 diff 统计/非零 `ExitCodeBadge` 的工具行；轮末显示复制、时间与可点开详情的 `TurnUsagePanel`；同步遵循原生 `dsh.conversation.contentWidth` 列宽设置 |

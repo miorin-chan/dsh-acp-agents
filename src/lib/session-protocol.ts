@@ -238,7 +238,7 @@ export type AcpActionRequest =
       readonly profileId: string
       readonly cwd: string
       readonly title?: string
-      readonly initialPrompt?: string
+      readonly initialPrompt: string
     }
   | { readonly action: 'prompt'; readonly id: string; readonly text: string }
   | { readonly action: 'cancel'; readonly id: string; readonly force?: boolean }

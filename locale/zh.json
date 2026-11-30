@@ -44,7 +44,6 @@
     "sessionsDisabled": "交互式 ACP 会话已在插件设置中关闭。",
     "loading": "正在加载 ACP 对话…",
     "profile": "Agent",
-    "startBlank": "创建空对话",
     "creating": "正在启动 agent…",
     "resuming": "正在恢复 ACP 会话…",
     "send": "发送",

@@ -214,9 +214,10 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 当 DSH 提供 `connection` 与 `layout` 服务时，插件会在左侧栏注册 **ACP** 全局面板入口（`sidebar.panellist`）、
 设置按钮上方的会话快捷列表（`sidebar.footer.action`）以及全屏主舞台页面（`main`）：
 
-- **单栏 Hero 发起与原地改名**：在原生单栏 Hero 视图保留 DSH 原生标语与预览角标，复用原生
-  `workspace.picker` 组件（仅读取选中工作区的 `path`）与 profile 选择器即可直接发送首条消息立题（或创建空白对话）；
-  对话中点击顶栏标题可使用 `InlineEditor` 原地重命名，左侧栏与面包屑菜单随时切换会话。
+- **单栏 Hero 首条消息发起与原地改名**：在原生单栏 Hero 视图保留 DSH 原生标语与预览角标，
+  复用原生 `workspace.picker` 组件（仅读取选中工作区的 `path`）与 profile 选择器；
+  「新建对话」操作仅切回 Hero 准备页而不启动子进程，真正发出首条消息时才建立对话记录并启动 ACP agent；
+  对话中双击顶栏标题或经菜单可使用 `InlineEditor` 原地重命名，左侧栏与切换菜单随时切换已有会话。
 - **原生对话原语、图标与输入栏**：直接复用 `'conversation'`/`'chat'`/`'common'` 共享词条并渲染 `UserMessageBubble`、
   `MarkdownText`、`DisclosureRow`、`ReadBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、
   `CodeBlock`、`FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方停靠权限审批卡、

@@ -44,7 +44,6 @@
     "sessionsDisabled": "Interactive ACP sessions are disabled in the plugin settings.",
     "loading": "Loading ACP sessions…",
     "profile": "Agent",
-    "startBlank": "Start blank session",
     "creating": "Starting agent…",
     "resuming": "Resuming ACP session…",
     "send": "Send",

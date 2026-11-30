@@ -466,7 +466,7 @@ test('preserves grouped configOptions, distinguishes boolean vs string true/fals
   })
   await ready
 
-  const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd() }))!
+  const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'open session' }))!
   await waitUntil(() => manager.conversation(id)?.status === 'idle')
   const conv = manager.conversation(id)!
   assert.equal(conv.configOptions[0]?.groups?.length, 2)
@@ -808,7 +808,7 @@ test('attaches late-mounted storageDomain and reads dynamic workingDirectory', a
   assert.equal(manager.defaultDirectory, '/dynamic/workspace')
   assert.equal(manager.state().defaultCwd, '/dynamic/workspace')
 
-  const inMemoryId = (await manager.act({ action: 'create', profileId: 'codex', cwd: '/dynamic/workspace' }))!
+  const inMemoryId = (await manager.act({ action: 'create', profileId: 'codex', cwd: '/dynamic/workspace', initialPrompt: 'hello dynamic' }))!
 
   // Now mount storageDomain containing a previously persisted conversation
   const store = createMemoryStorage(ctx)
@@ -844,8 +844,10 @@ test('attaches late-mounted storageDomain and reads dynamic workingDirectory', a
 
 test('HTTP and SSE routes serve initial events, coalesce streams, return 204 for current revisions, and handle aborts', async t => {
   let resumePrompt: (() => void) | undefined
-  const { manager, routes, ready } = makeHarness(t, {
-    async onPrompt(_p, api) {
+  const { manager, routes, acps, ready } = makeHarness(t, {
+    async onPrompt(params, api) {
+      const userText = (params.prompt as { text?: string }[] | undefined)?.[0]?.text ?? ''
+      if (userText !== 'stream test') return 'end_turn'
       api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'chunk-1 ' } })
       api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'chunk-2' } })
       await new Promise<void>(resolve => { resumePrompt = resolve })
@@ -863,9 +865,31 @@ test('HTTP and SSE routes serve initial events, coalesce streams, return 204 for
   const badJson = await post.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/action`, { method: 'POST', body: '{bad' }))
   assert.equal(badJson.status, 400)
 
-  const createdRes = await post.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/action`, {
+  // Blank or missing initialPrompt on create -> 400 without creating a record or spawning an ACP client
+  const missingPromptRes = await post.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/action`, {
     method: 'POST',
     body: JSON.stringify({ action: 'create', profileId: 'codex', cwd: process.cwd() }),
+  }))
+  assert.equal(missingPromptRes.status, 400)
+  assert.equal(((await missingPromptRes.json()) as { error: { code: string } }).error.code, 'invalid-action')
+
+  const blankPromptRes = await post.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: '   \n\t  ' }),
+  }))
+  assert.equal(blankPromptRes.status, 400)
+  assert.equal(((await blankPromptRes.json()) as { error: { code: string } }).error.code, 'prompt')
+
+  await assert.rejects(
+    () => manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: '   ' }),
+    (err: unknown) => err instanceof AcpError && err.stage === 'prompt' && /empty/.test(err.message),
+  )
+  assert.equal(manager.state().conversations.length, 0)
+  assert.equal(acps.length, 0)
+
+  const createdRes = await post.fetch(new Request(`http://localhost${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'init' }),
   }))
   assert.equal(createdRes.status, 200)
   const { id } = await createdRes.json() as { id: string }
@@ -923,7 +947,9 @@ test('SSE separates catalogRevision from streaming deltas and emits incremental 
   const gate = () => new Promise<void>(resolve => { step = resolve })
 
   const { manager, routes, ready } = makeHarness(t, {
-    async onPrompt(_p, api) {
+    async onPrompt(params, api) {
+      const userText = (params.prompt as { text?: string }[] | undefined)?.[0]?.text ?? ''
+      if (userText !== 'start streaming') return 'end_turn'
       await gate()
       api.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } })
       await gate()
@@ -937,7 +963,7 @@ test('SSE separates catalogRevision from streaming deltas and emits incremental 
   await ready
 
   const getEvents = routes.get(`${SESSION_API_PREFIX}/events`)!
-  const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd() }))!
+  const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'open session' }))!
   await waitUntil(() => manager.conversation(id)?.status === 'idle')
 
   const watchAbort = new AbortController()
@@ -1046,7 +1072,7 @@ test('hibernates idle loadSession conversations silently while keeping non-resum
   }, {}, { sessionIdleTimeoutMs: 30 })
   await memoryOnly.ready
 
-  const memId = (await memoryOnly.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd() }))!
+  const memId = (await memoryOnly.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'stay in memory' }))!
   await waitUntil(() => memoryOnly.manager.conversation(memId)?.status === 'idle')
   assert.equal(memoryOnly.manager.conversation(memId)?.canLoadSession, false)
   await new Promise(resolve => setTimeout(resolve, 90))

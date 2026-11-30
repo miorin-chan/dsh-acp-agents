@@ -359,23 +359,22 @@ export class AcpSessionStore {
     }
   }
 
-  /** Create a conversation (optionally sending the first prompt immediately). */
-  async create(profileId: string, cwd: string, title?: string, initialPrompt?: string): Promise<string | undefined> {
+  /** Create a conversation when sending the opening user prompt. */
+  async create(profileId: string, cwd: string, initialPrompt: string, title?: string): Promise<string | undefined> {
+    const cleanPrompt = initialPrompt.trim()
+    if (cleanPrompt === '') return undefined
     this.update({ heroBusy: true, error: undefined })
     try {
       const cleanTitle = title?.trim()
-      const cleanPrompt = initialPrompt?.trim()
       const id = await runAction({
         action: 'create',
         profileId,
         cwd,
+        initialPrompt: cleanPrompt,
         ...cleanTitle === undefined || cleanTitle === '' ? {} : { title: cleanTitle },
-        ...cleanPrompt === undefined || cleanPrompt === '' ? {} : { initialPrompt: cleanPrompt },
       }, new AbortController().signal)
       if (id !== undefined) {
-        if (cleanPrompt !== undefined && cleanPrompt !== '') {
-          this.setHeroDraft('')
-        }
+        this.setHeroDraft('')
         storeActiveId(id)
         this.update({ activeId: id, active: undefined })
         this.syncStream()

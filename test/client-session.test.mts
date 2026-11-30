@@ -2685,3 +2685,113 @@ test('supports two-stage force stop while cancelling and auto-flushes background
     'expected background queued prompt on conv-b to auto-flush via state SSE',
   )
 })
+
+test('New conversation actions only navigate to Hero without starting an ACP client, and Hero switcher lists only existing conversations', async t => {
+  const existing: AcpConversationView = {
+    id: 'conv-existing',
+    title: 'Existing Task',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    status: 'idle',
+    live: false,
+    hasSession: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 100,
+    updatedAt: 200,
+    revision: 1,
+    entries: [{ id: 'u-1', at: 100, kind: 'user', text: 'Existing Task', endedAt: 150 }],
+    configOptions: [],
+  }
+
+  // 1. Empty catalog on Hero: no switcher button and no new-conversation button in Hero.
+  const emptyHarness = harness(t, {
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [],
+    },
+  })
+  const emptyPage = emptyHarness.mount('main')
+  await emptyPage.render()
+  assert.equal(emptyPage.tree.root.findAllByProps({ 'aria-label': emptyHarness.labels.switchSession }).length, 0)
+  assert.equal(emptyPage.tree.root.findAllByProps({ 'aria-label': emptyHarness.labels.newConversation }).length, 0)
+
+  const emptyArea = emptyPage.tree.root.findByType('textarea')
+  await act(async () => { emptyArea.props.onChange({ target: { value: '   ' } }) })
+  await act(async () => {
+    emptyArea.props.onKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+  })
+  assert.deepEqual(emptyHarness.actionCalls, [])
+
+  // 2. Active conversation -> clicking New Conversation only opens Hero (zero Host action calls).
+  const h = harness(t, {
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: existing.id,
+        title: existing.title,
+        profileId: existing.profileId,
+        profileLabel: existing.profileLabel,
+        cwd: existing.cwd,
+        status: existing.status,
+        live: existing.live,
+        hasSession: existing.hasSession,
+        canLoadSession: existing.canLoadSession,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: existing.updatedAt,
+        revision: existing.revision,
+      }],
+    },
+    conversations: { [existing.id]: existing },
+    initialStorage: { 'dsh-acp-agents.session.active': existing.id },
+    onAction(body) {
+      if (body.action === 'create') return Response.json({ ok: true, id: 'conv-new' })
+      return Response.json({ ok: true })
+    },
+  })
+  const page = h.mount('main')
+  await page.render()
+
+  const headerNewBtn = page.tree.root.findByProps({ 'aria-label': h.labels.newConversation })
+  await act(async () => { headerNewBtn.props.onClick() })
+  assert.ok(page.tree.root.findByProps({ className: 'acp-hero' }))
+  assert.deepEqual(h.actionCalls, [])
+  assert.equal(page.tree.root.findAllByProps({ 'aria-label': h.labels.newConversation }).length, 0)
+
+  // Hero top-right switcher lists only existing conversations (no __new__, no __blank__).
+  const heroSwitchBtn = page.tree.root.findByProps({ 'aria-label': h.labels.switchSession })
+  await act(async () => { heroSwitchBtn.props.onClick() })
+  const menuItems = page.tree.root.findAll(node => typeof node.props['data-menu-item'] === 'string')
+  assert.deepEqual(menuItems.map(node => node.props['data-menu-item']), ['conv-existing'])
+
+  // Switch back to existing conversation, then navigate via breadcrumb `__new__` -> still zero Host calls.
+  await act(async () => { menuItems[0]!.props.onClick() })
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'conv-existing')
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-btn' }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-menu-item': '__new__' }).props.onClick() })
+  assert.ok(page.tree.root.findByProps({ className: 'acp-hero' }))
+  assert.deepEqual(h.actionCalls, [])
+
+  // Only actually sending a message in Hero dispatches `create` to start the ACP client.
+  const heroArea = page.tree.root.findByType('textarea')
+  await act(async () => { heroArea.props.onChange({ target: { value: 'Start real task' } }) })
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-send' }).props.onClick() })
+  assert.deepEqual(h.actionCalls, [{
+    action: 'create',
+    profileId: 'codex',
+    cwd: '/repo',
+    initialPrompt: 'Start real task',
+  }])
+})

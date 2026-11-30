@@ -26,7 +26,6 @@ import {
   IconInfoOutlineRegular,
   IconLoadingOutlineRegular,
   IconNewChatOutlineRegular,
-  IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
   IconSendOutlineRegular,
   IconTrashOutlineRegular,
@@ -138,7 +137,6 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
   const composerCardRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const titleEditDoneRef = useRef(false)
-  const heroBlankRef = useRef<(() => void) | undefined>(undefined)
 
   useEffect(() => store.start(true), [store])
 
@@ -244,16 +242,9 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
         label: t('newConversation'),
         icon: <IconNewChatOutlineRegular size={14} />,
       })
-    } else if (phase === 'hero' && profiles.length > 0) {
-      if (items.length > 0) items.push({ type: 'separator', id: 'sep-hero-blank' })
-      items.push({
-        id: '__blank__',
-        label: t('startBlank'),
-        icon: <IconPlusOutlineRegular size={14} />,
-      })
     }
     return items
-  }, [conversations, phase, profiles.length, t])
+  }, [conversations, phase, t])
 
   const actionItems: MenuEntry[] = active === undefined
     ? []
@@ -437,7 +428,7 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
             </>
           ) : (
             <div className="acp-header-utilities acp-header-corner-only">
-              {switcherItems.length > 0 ? (
+              {phase === 'hero' && switcherItems.length > 0 ? (
                 <Menu
                   open={switcherOpen}
                   onClose={() => setSwitcherOpen(false)}
@@ -446,11 +437,7 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
                   items={switcherItems}
                   onSelect={next => {
                     setSwitcherOpen(false)
-                    if (next === '__blank__') {
-                      heroBlankRef.current?.()
-                    } else {
-                      void store.select(next === '__new__' ? undefined : next)
-                    }
+                    void store.select(next)
                   }}
                   anchor={(
                     <Button
@@ -523,7 +510,6 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               draft={snapshot.heroDraft}
               creating={snapshot.heroBusy}
               cardRef={composerCardRef}
-              blankLaunchRef={heroBlankRef}
               voiceRuntime={voiceRuntime}
               useWorkspaces={useWorkspaces}
               renderFactorySlot={renderFactorySlot}
@@ -533,7 +519,7 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               onWorkspacePick={id => store.pickHeroWorkspace(id)}
               onDraftChange={text => store.setHeroDraft(text)}
               onCreate={(profileId, cwd, initialPrompt) => {
-                void store.create(profileId, cwd, undefined, initialPrompt)
+                void store.create(profileId, cwd, initialPrompt)
               }}
             />
           ) : active !== undefined ? (
@@ -702,7 +688,6 @@ function HeroNewSession({
   draft,
   creating,
   cardRef,
-  blankLaunchRef,
   voiceRuntime,
   useWorkspaces,
   renderFactorySlot,
@@ -721,7 +706,6 @@ function HeroNewSession({
   readonly draft: string
   readonly creating: boolean
   readonly cardRef: RefObject<HTMLDivElement>
-  readonly blankLaunchRef: { current: (() => void) | undefined }
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly useWorkspaces?: UseWorkspacesHook
   readonly renderFactorySlot?: RenderFactorySlot
@@ -730,7 +714,7 @@ function HeroNewSession({
   readonly onProfileChange: (profileId: string) => void
   readonly onWorkspacePick: (id: WorkspacePickId) => void
   readonly onDraftChange: (text: string) => void
-  readonly onCreate: (profileId: string, cwd: string, initialPrompt?: string) => void
+  readonly onCreate: (profileId: string, cwd: string, initialPrompt: string) => void
 }) {
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
@@ -777,14 +761,11 @@ function HeroNewSession({
     t,
   })
 
-  const launch = (withPrompt: boolean): void => {
-    if (!canSubmit || selectedProfile === undefined || voice.busy) return
-    if (withPrompt && draft.trim() === '') return
-    onCreate(selectedProfile.id, effectiveCwd, withPrompt ? draft.trim() : undefined)
+  const launch = (): void => {
+    const prompt = draft.trim()
+    if (!canSubmit || selectedProfile === undefined || voice.busy || prompt === '') return
+    onCreate(selectedProfile.id, effectiveCwd, prompt)
   }
-
-  blankLaunchRef.current = () => launch(false)
-  useEffect(() => () => { blankLaunchRef.current = undefined }, [blankLaunchRef])
 
   return (
     <div className="acp-hero">
@@ -892,7 +873,7 @@ function HeroNewSession({
                     if (event.key !== 'Enter' || event.shiftKey) return
                     if (event.nativeEvent.isComposing || voice.busy) return
                     event.preventDefault()
-                    launch(true)
+                    launch()
                   }}
                 />
               </div>
@@ -912,7 +893,7 @@ function HeroNewSession({
                     data-sending={creating ? '' : undefined}
                     aria-label={creating ? t('creating') : tConv('input.send')}
                     disabled={!canSubmit || draft.trim() === '' || voice.busy}
-                    onClick={() => launch(true)}
+                    onClick={launch}
                   >
                     {creating
                       ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />

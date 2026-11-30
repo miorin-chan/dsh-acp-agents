@@ -423,6 +423,7 @@ export interface AcpTurn {
   readonly elapsedMs: number | undefined
   readonly processSegments: readonly TurnSegment[]
   readonly hasProcessContent: boolean
+  readonly hasNonReplyProcess: boolean
   readonly closingAssistants: readonly AcpAssistantEntry[]
   readonly tailEntries: readonly (AcpErrorEntry | AcpNoticeEntry)[]
   readonly closingText: string
@@ -581,6 +582,10 @@ function isLifecycleTail(entry: AcpEntry): entry is AcpErrorEntry | AcpNoticeEnt
   return entry.kind === 'error' || entry.kind === 'notice'
 }
 
+function isNonReplySegment(segment: TurnSegment): boolean {
+  return segment.kind === 'process-group' || segment.entry.kind !== 'assistant'
+}
+
 /** Partition a flat ACP conversation transcript into native DSH Turns & Process Groups. */
 export function groupConversationTurns(conversation: AcpConversationView): GroupedTranscript {
   const visible = conversation.entries.filter(
@@ -619,6 +624,7 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
         elapsedMs: undefined,
         processSegments,
         hasProcessContent: processSegments.length > 0,
+        hasNonReplyProcess: processSegments.some(isNonReplySegment),
         closingAssistants: [],
         tailEntries: [],
         closingText: '',
@@ -677,6 +683,7 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
       elapsedMs,
       processSegments,
       hasProcessContent: processSegments.length > 0,
+      hasNonReplyProcess: processSegments.some(isNonReplySegment),
       closingAssistants,
       tailEntries,
       closingText,

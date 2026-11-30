@@ -52,6 +52,7 @@ import type {
   AcpStagedSessionView,
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT, SessionT } from './locale.js'
+import { createPresentationRuntime, type PresentationRuntime } from './presentation-policy.js'
 import { AcpComposer, AcpModeExtraControls, AcpModelEffortControls } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import type { AcpSessionStore } from './session-store.js'
@@ -97,6 +98,7 @@ function readWidthPreference(): number | null {
 
 interface PageProps {
   readonly store: AcpSessionStore
+  readonly presentationRuntime?: PresentationRuntime | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -125,8 +127,20 @@ function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined,
 }
 
 /** Main-stage global panel for interactive ACP sessions. */
-export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspaces, renderFactorySlot }: PageProps) {
+export function AcpMainPage({
+  store,
+  presentationRuntime,
+  voiceRuntime,
+  t,
+  tConv,
+  tChat,
+  useWorkspaces,
+  renderFactorySlot,
+}: PageProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const fallbackPresentation = useMemo(() => createPresentationRuntime(), [])
+  const activePresentation = presentationRuntime ?? fallbackPresentation
+  const presentationPolicy = useSyncExternalStore(activePresentation.subscribe, activePresentation.getSnapshot)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -536,6 +550,8 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               <div className="acp-view-area">
                 <AcpTranscript
                   conversation={active}
+                  policy={presentationPolicy}
+                  sending={sending}
                   t={t}
                   tConv={tConv}
                   tChat={tChat}

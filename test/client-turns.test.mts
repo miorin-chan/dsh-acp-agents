@@ -2,6 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { ChatT, ConversationT } from '../src/client/locale.ts'
 import {
+  createPresentationRuntime,
+  defaultTranscriptViewMode,
+  normalizeCollapseTiming,
+  normalizeFoldedReplies,
+  normalizeTranscriptViewMode,
+  resolveChatPresentationPolicy,
+} from '../src/client/presentation-policy.ts'
+import {
   formatCompactTokens,
   formatExactTokens,
   formatMessageClock,
@@ -108,6 +116,8 @@ test('groupConversationTurns separates preface, settled turns with folded proces
   assert.equal(turn1.closingAssistants.length, 1)
   assert.equal(turn1.closingText, 'Patched successfully.')
   assert.equal(turn1.processSegments.length, 3) // [group(th1,t1), entry(a1-mid), group(t2)]
+  assert.equal(turn1.hasProcessContent, true)
+  assert.equal(turn1.hasNonReplyProcess, true)
   assert.equal(turn1.processSegments[0]?.kind, 'process-group')
   assert.equal(turn1.processSegments[1]?.kind, 'entry')
   assert.equal(turn1.processSegments[2]?.kind, 'process-group')
@@ -194,4 +204,107 @@ test('formatRunDuration, formatMessageClock, and token formatters match native r
   assert.equal(formatCompactTokens(517_200, convEn), '517K')
   assert.equal(formatCompactTokens(1_240_000, convEn), '1.2M')
   assert.equal(formatExactTokens(12_450), '12,450')
+})
+
+test('resolveChatPresentationPolicy and createPresentationRuntime match native ui-chat normalization and reactivity', () => {
+  assert.equal(defaultTranscriptViewMode(false), 'detailed')
+  assert.equal(defaultTranscriptViewMode(true), 'standard')
+
+  // Valid modes, legacy saved values, and rejected/missing values.
+  assert.equal(normalizeTranscriptViewMode('compact', 'standard'), 'compact')
+  assert.equal(normalizeTranscriptViewMode('standard', 'detailed'), 'standard')
+  assert.equal(normalizeTranscriptViewMode('detailed', 'standard'), 'detailed')
+  assert.equal(normalizeTranscriptViewMode('verbose', 'standard'), 'verbose')
+  assert.equal(normalizeTranscriptViewMode('normal', 'standard'), 'detailed')
+  assert.equal(normalizeTranscriptViewMode('expanded', 'standard'), 'detailed')
+  assert.equal(normalizeTranscriptViewMode(null, 'standard'), 'standard')
+  assert.equal(normalizeTranscriptViewMode(undefined, 'detailed'), 'detailed')
+  assert.equal(normalizeTranscriptViewMode('unknown-mode', 'standard'), 'standard')
+
+  assert.equal(normalizeCollapseTiming('next-input'), 'next-input')
+  assert.equal(normalizeCollapseTiming('completion'), 'completion')
+  assert.equal(normalizeCollapseTiming('invalid'), 'completion')
+
+  assert.equal(normalizeFoldedReplies('final'), 'final')
+  assert.equal(normalizeFoldedReplies('all'), 'all')
+  assert.equal(normalizeFoldedReplies('invalid'), 'all')
+
+  assert.deepEqual(resolveChatPresentationPolicy({ transcriptView: 'compact' }, 'detailed'), {
+    mode: 'compact',
+    collapseTiming: 'completion',
+    foldedReplies: 'all',
+    foldCompletedTurns: true,
+    stepGrouping: 'collapsed',
+    liveProcessDetail: false,
+    settledReasoningPreview: false,
+  })
+  assert.deepEqual(resolveChatPresentationPolicy({
+    transcriptView: 'verbose',
+    collapseTiming: 'next-input',
+    foldedReplies: 'final',
+  }, 'standard'), {
+    mode: 'verbose',
+    collapseTiming: 'next-input',
+    foldedReplies: 'final',
+    foldCompletedTurns: false,
+    stepGrouping: 'none',
+    liveProcessDetail: false,
+    settledReasoningPreview: true,
+  })
+
+  // Referential stability for identical settings.
+  const p1 = resolveChatPresentationPolicy({ transcriptView: 'normal' }, 'standard')
+  const p2 = resolveChatPresentationPolicy({ transcriptView: 'detailed' }, 'standard')
+  assert.equal(p1, p2)
+
+  // Reactive runtime ignores unrelated field updates and resets on detach.
+  let snapshotValue: Record<string, unknown> | undefined = { transcriptView: 'compact', linkOpening: 'sidebar' }
+  const formListeners = new Set<() => void>()
+  const form = {
+    getSnapshot: () => ({ value: snapshotValue }),
+    subscribe: (fn: () => void) => {
+      formListeners.add(fn)
+      return () => { formListeners.delete(fn) }
+    },
+  }
+  const runtime = createPresentationRuntime(() => 'standard')
+  let notifications = 0
+  const unsub = runtime.subscribe(() => { notifications += 1 })
+
+  assert.equal(runtime.getSnapshot().mode, 'standard')
+  runtime.attach(form)
+  assert.equal(runtime.getSnapshot().mode, 'compact')
+  assert.equal(notifications, 1)
+
+  // Unrelated field change does not notify subscribers.
+  snapshotValue = { transcriptView: 'compact', linkOpening: 'new-tab', performanceUsage: 'compact' }
+  for (const fn of formListeners) fn()
+  assert.equal(notifications, 1)
+
+  // Changing collapseTiming or foldedReplies notifies and updates policy.
+  snapshotValue = { transcriptView: 'compact', collapseTiming: 'next-input', foldedReplies: 'final' }
+  for (const fn of formListeners) fn()
+  assert.equal(notifications, 2)
+  assert.equal(runtime.getSnapshot().collapseTiming, 'next-input')
+  assert.equal(runtime.getSnapshot().foldedReplies, 'final')
+
+  runtime.detach(form)
+  assert.equal(formListeners.size, 0)
+  assert.equal(runtime.getSnapshot().mode, 'standard')
+  assert.equal(runtime.getSnapshot().collapseTiming, 'completion')
+  assert.equal(runtime.getSnapshot().foldedReplies, 'all')
+  assert.equal(notifications, 3)
+  unsub()
+})
+
+test('groupConversationTurns marks reply-only turns as hasNonReplyProcess=false', () => {
+  const replyOnly = groupConversationTurns(baseConversation({
+    status: 'idle',
+    entries: [
+      { id: 'u1', at: 1000, kind: 'user', text: 'Hi' },
+      { id: 'a1', at: 2000, kind: 'assistant', text: 'Hello!', streaming: false },
+    ],
+  }))
+  assert.equal(replyOnly.turns[0]?.hasProcessContent, false)
+  assert.equal(replyOnly.turns[0]?.hasNonReplyProcess, false)
 })

@@ -351,6 +351,10 @@ export const SESSION_STYLES = `
   min-width: 0;
 }
 
+.acp-turn-process-body > [data-flow-part='response'] {
+  margin-block: 8px;
+}
+
 /* --- Step Process Group (mirrors ChatGroupSeat.module.css) --- */
 .acp-step-group {
   display: flex;
@@ -409,6 +413,14 @@ export const SESSION_STYLES = `
   transition: opacity 100ms ease;
 }
 
+.acp-step-header[aria-expanded='true'] .acp-step-icon {
+  opacity: 0;
+}
+
+.acp-step-header[aria-expanded='true'] .acp-step-chevron {
+  opacity: 1;
+}
+
 @media (hover: hover) {
   .acp-step-header:hover .acp-step-icon,
   .acp-step-header:focus-visible .acp-step-icon {
@@ -432,6 +444,10 @@ export const SESSION_STYLES = `
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  max-height: min(400px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior-y: auto;
+  scrollbar-gutter: stable;
   padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
 }
 

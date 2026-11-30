@@ -27,6 +27,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-subagent/client'
 import { createActivityFeed } from './activity-feed.js'
 import { ActivityView } from './activity-view.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
+import {
+  CHAT_SETTINGS_NAMESPACE,
+  createPresentationRuntime,
+  isChatSettingsForm,
+  type ChatSettingsFormLike,
+} from './presentation-policy.js'
 import { AcpMainPage } from './session-page.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
 import { AcpSessionStore } from './session-store.js'
@@ -70,6 +76,15 @@ function readPluginNavigation(scope: OptionalServiceScope): { openBundle(package
     : undefined
 }
 
+function readChatSettingsForm(scope: OptionalServiceScope): ChatSettingsFormLike | undefined {
+  const configForms = scope.get?.('configForms') as
+    | { get?: (namespace: string) => unknown }
+    | undefined
+  if (typeof configForms?.get !== 'function') return undefined
+  const candidate = configForms.get(CHAT_SETTINGS_NAMESPACE)
+  return isChatSettingsForm(candidate) ? candidate : undefined
+}
+
 export const inject = ['locale', 'slots']
 
 export function apply(ctx: Context): void {
@@ -105,12 +120,21 @@ export function apply(ctx: Context): void {
 
   ctx.inject(['layout'], scope => {
     const store = new AcpSessionStore()
+    const presentationRuntime = createPresentationRuntime()
     const voiceRuntime = createVoiceRuntime(() => new Recording())
     scope.effect(() => () => store.dispose(), 'acp-agents: session store')
 
     const injectOptional = typeof scope.inject === 'function'
       ? scope.inject.bind(scope)
       : ctx.inject.bind(ctx)
+
+    injectOptional(['configForms'], settingsScope => {
+      const typed = settingsScope as unknown as OptionalServiceScope
+      const form = readChatSettingsForm(typed)
+      if (form === undefined) return
+      presentationRuntime.attach(form)
+      typed.effect(() => () => presentationRuntime.detach(form), 'acp-agents: chat presentation settings')
+    })
 
     injectOptional(['remote.speech'], speechScope => {
       const typed = speechScope as unknown as OptionalServiceScope
@@ -144,6 +168,7 @@ export function apply(ctx: Context): void {
     }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
       <AcpMainPage
         store={store}
+        presentationRuntime={presentationRuntime}
         voiceRuntime={voiceRuntime}
         t={props.t}
         tConv={tConv}

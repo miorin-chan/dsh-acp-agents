@@ -74,9 +74,15 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
   `conversation.chat.reasoning.content` Factory 与 `UserMessageBubble`、`MarkdownText`、
   `DisclosureRow`（含 `ReasoningRow` 流式摘要预览）、`ReadBlock`、`DiffBlock`、`diffTotals`、
   `TerminalBlock`、`CommandText`、`CodeBlock`、`FileTypeIcon`、`JsonTree`、`PathLabel`、
-  `StateDot`、`Tag`、`TextShimmer`、`Tooltip`、`MenuSurface` 与 `Button` 等 DSH 原语：
-  每轮已结算过程默认折叠在 `TurnProcessBar`（耗时或中断状态）与 `StepProcessGroup` 两层之下，工具行以图标、
-  动词标题、截断摘要、内联 `+N -M` 与非零 `ExitCodeBadge` 呈现，`notice` 与 `error` 条目及只读横幅均配前置状态图标，
+  `StateDot`、`Tag`、`TextShimmer`、`Tooltip`、`MenuSurface` 与 `Button` 等 DSH 原语，
+  并经 `configForms.get('ui-chat')` 实时遵循 DSH 通用设置中的工作步骤展示偏好（`transcriptView` 简洁/标
+  准/详细/完全展开及旧值 `normal`/`expanded` 兼容、Desktop `standard` 与非 Desktop Web `detailed` 默认、
+  `collapseTiming` 回答结束后立即收起或下次发送时收起、`foldedReplies` 保留全部回复或仅最终回答）：
+  整轮过程由 `TurnProcessBar`（耗时或中断状态；`verbose` 与停止/失败轮次保持展开不折叠）控制，
+  二级分组按模式切换 `StepProcessGroup` 组头（`compact` 类别摘要、`standard` 附实时详情、
+  `detailed` 运行中及延后收起轮次平铺而历史轮次分组、`verbose` 全程平铺无组头），已结算思考首行预览在 `compact` 下隐藏、
+  其余模式保留，切换模式保留手动开合状态且仅在整轮实际收起时重置内部组与条目展开；工具行以图标、动词标题、
+  截断摘要、内联 `+N -M` 与非零 `ExitCodeBadge` 呈现，`notice` 与 `error` 条目及只读横幅均配前置状态图标，
   每轮尾部提供悬停/末轮常显的 `MessageIconActions`（复制与时间戳）和点开展示精确 token、
   模型与费用的 `TurnUsagePanel`，运行中以每秒刷新的 `AcpRunningStatus` 显示耗时；待审批权限、最近计划（默认收起，
   对齐原生 `TodoPanel`）与运行期追问队列分别停靠在输入区上方（`AcpApprovalDock`、`AcpPlanDock`、`AcpQueueDock`），
@@ -169,7 +175,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 在 Hero 显式预加载 ACP 客户端并配置模型与权限 | 点击 ACP 配置旁边的「加载 ACP 客户端」按钮后拉起暂存进程（不产生空白对话记录），按钮切换为刷新图标（「关闭当前客户端」），Hero 输入栏出现该 agent 广告的权限/模式、合并模型+推理档位及附加配置选择器并可通过 `stage_config` 实时切换；点击刷新图标、切换 profile 或切换工作区自动关闭暂存客户端并隐藏选择器；在已加载态发送首条消息通过 `stagedId` 直接复用该进程且保留所选配置，不再重复启动子进程；过期的 `stagedId` 被严格拒绝不静默回退默认配置 |
 | 在 ACP 工作区选择器明确选中一项，再刷新并打开新建会话 | 从当前原生工作区列表按记住的 ID 恢复选中项和路径。列表尚未确定时不启动，选中项已移除时回到 ACP 默认目录。「以此配置新建对话」只在当前页面预填，不覆盖记忆，也不改变原生会话的选择。 |
 | 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 在输入区上方停靠原生警告色审批卡（含 `StateDot`、命令/diff/队列计数与选项按钮），支持非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝快捷键且仅接受首次答复，完成后在对话流记一条可展开回执；`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`；取消或关闭时挂起请求结算为 `cancelled` |
-| 多轮复杂过程、用量与列宽偏好 | 已完成且含最终回复的轮次默认在 `TurnProcessBar` 后折叠过程，展开可见 `StepProcessGroup` 与带内联 diff 统计/非零 `ExitCodeBadge` 的工具行；轮末显示复制、时间与可点开详情的 `TurnUsagePanel`；同步遵循原生 `dsh.conversation.contentWidth` 列宽设置 |
+| 多轮复杂过程、会话细节偏好、用量与列宽设置 | 实时遵循 DSH `ui-chat` 会话细节设置（`transcriptView`: `compact`/`standard`/`detailed`/`verbose` 及旧值 `normal`/`expanded`，Desktop 默认 `standard`、Web 默认 `detailed`；`collapseTiming`: `completion`/`next-input`；`foldedReplies`: `all`/`final`）：`compact`/`standard`/`detailed` 在 `TurnProcessBar` 下支持整轮收起（`next-input` 保持最新已完成轮次展开至下次输入），`verbose` 始终平铺展开且不可收起；`StepProcessGroup` 组头显隐、实时详情与已结算推理首行预览随模式切换并保留手动展开状态；工具行展示内联 diff 统计与非零 `ExitCodeBadge`，轮末显示复制、时间与 `TurnUsagePanel`；同步遵循原生 `dsh.conversation.contentWidth` 列宽设置 |
 | 运行中继续输入追问与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast` |
 | 交互式输入草稿遇到发送失败 | 保留当前对话输入框文本并弹出原生 `Toast` 错误提示（不因后台列表刷新而提前消失）；切走再切回同一对话仍保留原草稿 |
 | 合并模型与推理档位选择及上下文占用环 | 输入栏以单个带 `IconDataOutlineRegular` 的按钮呈现当前模型与 caption 推理档位，点开支持两级钻取与超 4 项模型搜索；`usage.used` 与 `usage.size` 有效时在卡片下方展示环形百分比 `AcpContextMeter` 并可点开精确用量与费用详情 |

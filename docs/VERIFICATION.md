@@ -1,5 +1,41 @@
 # 实现与验证
 
+## 2026-11-30 交互式会话遵循 DSH 会话细节展示与折叠设置（`ui-chat`）
+
+在不修改 DSH 本体与 Host 协议的前提下，让交互式 ACP 会话界面完整读取并实时响应 DSH 通用设置中的会话细节展示偏好：
+
+- `package.json`、`src/client/index.tsx` 与 `src/client/presentation-policy.ts`：
+  - 在 `dsh.client.inject` 声明 `@deepseek-ai/dsh-client-ui-settings`，
+    客户端通过可选子作用域 `injectOptional(['configForms'], ...)` 与 `scope.get('configForms')` 安全订阅
+    `ui-chat` 共享 `ConfigForm`（避免未在顶层注入时直接读取属性触发 Cordis Proxy 异常，
+    且在未挂载 `configForms` 的宿主或卸载时干净回退释放）。
+  - 实现 `resolveChatPresentationPolicy` 与 `createPresentationRuntime`，
+    严格对齐 `@deepseek-ai/dsh-client-ui-chat` 的归一化与能力表：
+    `transcriptView` 四档（`compact`/`standard`/`detailed`/`verbose`）、
+    旧值 `normal`/`expanded` 映射 `detailed`、缺省按 `dshDesktop` 回退 `standard`（Desktop）或 `detailed`（Web）、
+    `collapseTiming`（`completion`/`next-input`）与 `foldedReplies`（`all`/`final`），相同有效配置保持引用稳定。
+- `src/client/session-tool-view.ts`、`src/client/session-transcript.tsx`、
+  `src/client/session-page.tsx` 与 `src/client/session-styles.ts`：
+  - `groupConversationTurns` 为每轮补充 `hasNonReplyProcess`，区分含工具/思考/通知的过程与仅含助手文本的轮次。
+  - `AcpTranscript` 与 `TurnBlock` 按 `ChatPresentationPolicy` 驱动整轮折叠（`verbose` 与停止/报错轮次保持展开不可收起；
+    `next-input` 保持最新已完成轮次展开并在 `detailed` 下维持平铺，直至新消息进入 `sending` 发送态或出现下一轮；
+    `foldedReplies: 'all'` 在整轮收起时保留阶段助手回复，`'final'` 一并收起）、
+    `StepProcessGroup` 显隐与实时详情（`compact` 隐藏实时详情与已结算推理首行预览，
+    `standard` 显示实时详情与预览，`detailed` 运行中平铺、历史轮次分组，`verbose` 全程平铺无组头），
+    切换模式保留手动开合状态且仅在整轮实际隐藏时重置该轮内部展开项。
+- `test/client-turns.test.mts` 与 `test/client-session.test.mts`：
+  - 新增归一化、引用稳定性、无关字段抗抖动与卸载重置单测，以及覆盖四档模式动态切换、
+    手动展开跨模式保留与收起重置、`dshDesktop` 默认值、`normal`/`expanded` 旧值、
+    `foldedReplies`（`all`/`final`）、`collapseTiming: 'next-input'` 发送即收起、
+    以及真实 `@deepseek-ai/cordis` `Context` + `Service('configForms')` 代理抛错不变量与挂载/卸载的回归测试。
+- 已执行检查：`npm test`（234/234 通过；`client.js` 377.9 KiB）、
+  `npm run typecheck`（0 错误）、`node scripts/build.mjs --check`（全部 17 项产物一致）、
+  Electron Node 模式 `scripts/sync-types.mjs --check`（匹配 `DSH 0.2.2-rc.5 / cordis 4.1.0`）、
+  `npm pack ./plugins/dsh-acp-agents --dry-run --json`（41 项产物正常）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）、
+  一次性 `DSH_HOME` 下 `dsh plugin --profile web add link:...` 与 `list` 安装冒烟通过、
+  `docs/scripts/reflow md --check` 通过；未在桌面实机图形窗口做人工点击冒烟。
+
 ## 2026-11-30 Hero 界面显式加载 ACP 客户端（预选模型与权限）
 
 在保持「进入 Hero 不自动后台启动进程、不制造空白对话记录」边界的前提下，

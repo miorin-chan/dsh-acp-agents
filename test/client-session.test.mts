@@ -193,6 +193,8 @@ function harness(t: TestContext, options: {
   readonly conversations?: Record<string, AcpConversationView>
   readonly workspaces?: readonly TestWorkspaceItem[]
   readonly initialStorage?: Readonly<Record<string, string>>
+  readonly chatSettings?: Readonly<Record<string, unknown>>
+  readonly withConfigForms?: boolean
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
   readonly speechRemote?: unknown
   readonly onOpenBundle?: (packageName: string) => void
@@ -243,6 +245,17 @@ function harness(t: TestContext, options: {
   const conversations = { ...options.conversations }
   const actionCalls: Record<string, unknown>[] = []
   const workspaceSnapshot = { phase: 'ready' as const, items: options.workspaces ?? [] }
+  let chatSettingsValue: Readonly<Record<string, unknown>> | undefined = options.chatSettings
+  const chatSettingsListeners = new Set<() => void>()
+  const chatSettingsForm = {
+    getSnapshot() {
+      return { value: chatSettingsValue }
+    },
+    subscribe(listener: () => void) {
+      chatSettingsListeners.add(listener)
+      return () => { chatSettingsListeners.delete(listener) }
+    },
+  }
 
   let stateFetchCount = 0
   let convFetchCount = 0
@@ -337,6 +350,18 @@ function harness(t: TestContext, options: {
                 throw new Error(`cannot get property "${prop}" without inject`)
               },
             })
+            if (childDeps.length === 1 && childDeps[0] === 'configForms') {
+              if (options.withConfigForms ?? options.chatSettings !== undefined) {
+                childCb(makeGuardedChildScope({
+                  configForms: {
+                    get(namespace: string) {
+                      return namespace === 'ui-chat' ? chatSettingsForm : undefined
+                    },
+                  },
+                }))
+              }
+              return
+            }
             if (childDeps.length === 1 && childDeps[0] === 'remote.speech') {
               if (options.speechRemote !== undefined) {
                 childCb(makeGuardedChildScope({
@@ -471,6 +496,13 @@ function harness(t: TestContext, options: {
     doc,
     emitSse(event: string, data: unknown) {
       MockEventSource.instances.at(-1)?.emit(event, data)
+    },
+    setChatSettings(next: Readonly<Record<string, unknown>> | undefined) {
+      chatSettingsValue = next
+      for (const listener of chatSettingsListeners) listener()
+    },
+    get chatSettingsListenerCount() {
+      return chatSettingsListeners.size
     },
   }
 }
@@ -881,6 +913,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
       }],
     },
     conversations: { [conv.id]: conv },
+    chatSettings: { transcriptView: 'standard' },
     onAction(body) {
       if (body.action === 'prompt' && failNextPrompt) {
         return Response.json({ ok: false, error: { code: 'prompt', message: 'Agent rejected prompt' } }, { status: 400 })
@@ -3037,4 +3070,500 @@ test('Hero stage button surfaces errors via Toast and unstages when switching wo
   await act(async () => { page.tree.root.findByProps({ 'data-factory': 'workspace.picker' }).props.onPick('ws-b') })
   assert.deepEqual(h.actionCalls.at(-1), { action: 'unstage', id: 'staged-ws' })
   assert.ok(page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }))
+})
+
+test('respects DSH ui-chat transcriptView modes (compact, standard, detailed, verbose) and preserves manual disclosures across mode switches', async t => {
+  const conv: AcpConversationView = {
+    id: 'conv-modes',
+    title: 'Presentation Modes',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1_000,
+    updatedAt: 30_000,
+    revision: 2,
+    status: 'running',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [],
+    entries: [
+      // Settled Turn 1: thought + tool -> intermediate assistant -> tool -> closing assistant
+      { id: 'u-1', at: 1_000, endedAt: 11_000, kind: 'user', text: 'First turn' },
+      { id: 'th-1', at: 2_000, kind: 'thought', text: 'Settled first thought line\ndetails', streaming: false },
+      {
+        id: 'tc-1',
+        at: 3_000,
+        kind: 'tool',
+        toolCallId: 'call-1',
+        title: 'Read a.ts',
+        toolKind: 'read',
+        locations: [{ path: 'src/a.ts', line: 1 }],
+        detail: '1→const a = 1\n',
+        status: 'completed',
+      },
+      { id: 'a-1-mid', at: 5_000, kind: 'assistant', text: 'Intermediate progress update', streaming: false },
+      {
+        id: 'tc-1b',
+        at: 6_000,
+        kind: 'tool',
+        toolCallId: 'call-1b',
+        title: 'Edit a.ts',
+        toolKind: 'edit',
+        diffs: [{ path: 'src/a.ts', oldText: 'const a = 1', newText: 'const a = 2' }],
+        status: 'completed',
+      },
+      { id: 'a-1-final', at: 10_000, kind: 'assistant', text: 'Final answer for turn one.', streaming: false },
+      // Active Running Turn 2: streaming thought + in-progress read tool
+      { id: 'u-2', at: 20_000, kind: 'user', text: 'Second turn' },
+      { id: 'th-2', at: 21_000, kind: 'thought', text: 'Streaming live thought\nmore text', streaming: true },
+      {
+        id: 'tc-2',
+        at: 22_000,
+        kind: 'tool',
+        toolCallId: 'call-2',
+        title: 'Read live.ts',
+        toolKind: 'read',
+        locations: [{ path: 'src/live.ts' }],
+        status: 'in_progress',
+      },
+    ],
+  }
+
+  const h = harness(t, {
+    withConfigForms: true,
+    initialState: {
+      revision: 2,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: conv.id,
+        title: conv.title,
+        profileId: conv.profileId,
+        profileLabel: conv.profileLabel,
+        cwd: conv.cwd,
+        status: conv.status,
+        live: conv.live,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: conv.updatedAt,
+        revision: conv.revision,
+      }],
+    },
+    conversations: { [conv.id]: conv },
+    initialStorage: { 'dsh-acp-agents.session.active': conv.id },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // 1. Default non-Desktop Web mode is `detailed`:
+  //    - Settled Turn 1 folds its process groups while keeping intermediate + final assistant replies (`foldedReplies: 'all'`).
+  //    - Active Turn 2 renders flat (no StepProcessGroup header).
+  assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
+  const turn1Bar = page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' })
+  assert.equal(turn1Bar.props['aria-expanded'], false)
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-turn-body': 'u-1' }).length, 0)
+  assert.match(textContent(page.tree.root), /Intermediate progress update/)
+  assert.match(textContent(page.tree.root), /Final answer for turn one\./)
+  const turn2Node = page.tree.root.findByProps({ 'data-acp-turn': 2 })
+  assert.equal(turn2Node.findAll(n => n.props['data-step-process-toggle'] === 'true').length, 0)
+  assert.ok(turn2Node.findByProps({ 'data-acp-entry': 'tc-2' }))
+
+  // 2. Switch live to `compact`:
+  //    - Running Turn 2 collapses into a StepProcessGroup WITHOUT live detail (`Reading files`, no `src/live.ts`).
+  //    - Expanding Turn 1 and its first group shows `th-1` WITHOUT settled reasoning preview (`data-preview` absent).
+  await act(async () => { h.setChatSettings({ transcriptView: 'compact' }) })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'compact')
+  const turn2CompactToggle = page.tree.root
+    .findByProps({ 'data-acp-turn': 2 })
+    .find(n => n.props['data-step-process-toggle'] === 'true')
+  assert.equal(textContent(turn2CompactToggle).trim(), 'Reading files')
+
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props.onClick() })
+  const turn1GroupToggles = page.tree.root
+    .findByProps({ 'data-acp-turn': 1 })
+    .findAll(n => n.props['data-step-process-toggle'] === 'true')
+  assert.equal(turn1GroupToggles.length, 2)
+  await act(async () => { turn1GroupToggles[0]!.props.onClick() })
+  const settledThoughtCompact = page.tree.root.findByProps({ 'data-acp-entry': 'th-1' })
+  assert.equal(settledThoughtCompact.props['data-preview'], undefined)
+  assert.equal(settledThoughtCompact.findAllByProps({ className: 'acp-reasoning-summary' }).length, 0)
+
+  // Streaming thought in Turn 2 STILL shows its preview even in `compact` mode once its group is opened.
+  await act(async () => { turn2CompactToggle.props.onClick() })
+  const streamingThoughtCompact = page.tree.root.findByProps({ 'data-acp-entry': 'th-2' })
+  assert.equal(streamingThoughtCompact.props['data-preview'], '')
+  assert.match(textContent(streamingThoughtCompact), /Streaming live thought/)
+
+  // Manually open tool `tc-1` inside Turn 1 (`ReadBlock` visible).
+  const tc1Toggle = page.tree.root
+    .findByProps({ 'data-acp-entry': 'tc-1' })
+    .find(n => n.props['data-disclosure-toggle'] === 'true')
+  await act(async () => { tc1Toggle.props.onClick() })
+  assert.equal(page.tree.root.findAllByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>).length, 1)
+
+  // 3. Switch live to `standard`:
+  //    - Preserves Turn 1's manual open state, group open state, and `tc-1`'s expanded `ReadBlock`.
+  //    - Settled thought `th-1` now displays its first-line preview (`Settled first thought line`).
+  //    - Running Turn 2's StepProcessGroup header appends live detail (`Reading files · src/live.ts`).
+  await act(async () => { h.setChatSettings({ transcriptView: 'standard' }) })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'standard')
+  assert.equal(page.tree.root.findAllByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>).length, 1)
+  const settledThoughtStandard = page.tree.root.findByProps({ 'data-acp-entry': 'th-1' })
+  assert.equal(settledThoughtStandard.props['data-preview'], '')
+  assert.match(textContent(settledThoughtStandard), /Settled first thought line/)
+  const turn2StandardToggle = page.tree.root
+    .findByProps({ 'data-acp-turn': 2 })
+    .find(n => n.props['data-step-process-toggle'] === 'true')
+  assert.equal(textContent(turn2StandardToggle).trim(), 'Reading files · src/live.ts')
+
+  // 4. Switch live to `verbose`:
+  //    - Removes all StepProcessGroup headers on both historical and running turns.
+  //    - Completed Turn 1's TurnProcessBar becomes non-collapsible (`disabled: true`, no chevron) and keeps `tc-1` open.
+  await act(async () => { h.setChatSettings({ transcriptView: 'verbose' }) })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'verbose')
+  assert.equal(page.tree.root.findAll(n => n.props['data-step-process-toggle'] === 'true').length, 0)
+  const turn1VerboseBar = page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' })
+  assert.equal(turn1VerboseBar.props.disabled, true)
+  assert.equal(turn1VerboseBar.props['aria-expanded'], true)
+  assert.equal(turn1VerboseBar.findAllByProps({ className: 'acp-turn-process-chevron' }).length, 0)
+  assert.ok(page.tree.root.findByProps({ 'data-acp-entry': 'tc-1b' }))
+  assert.equal(page.tree.root.findAllByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>).length, 1)
+
+  // 5. Switch back to `detailed`: Turn 1 was manually opened so it stays open with its group + `ReadBlock` preserved;
+  //    collapsing Turn 1 and re-opening it resets inner group and tool disclosures.
+  await act(async () => { h.setChatSettings({ transcriptView: 'detailed' }) })
+  assert.equal(page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], true)
+  assert.equal(page.tree.root.findAllByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>).length, 1)
+
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props.onClick() })
+  assert.equal(page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], false)
+  assert.equal(page.tree.root.findAllByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>).length, 0)
+
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props.onClick() })
+  assert.equal(page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], true)
+  const reopenedTurn1Groups = page.tree.root
+    .findByProps({ 'data-acp-turn': 1 })
+    .findAll(n => n.props['data-step-process-toggle'] === 'true')
+  assert.equal(reopenedTurn1Groups[0]?.props['aria-expanded'], false)
+  assert.equal(page.tree.root.findAllByType(primitives.ReadBlock as ComponentType<Record<string, unknown>>).length, 0)
+})
+
+test('respects collapseTiming (next-input), foldedReplies (all vs final), legacy normal/expanded values, and Desktop dshDesktop default', async t => {
+  const prevDesktop = globals.dshDesktop
+  globals.dshDesktop = {}
+  t.after(() => {
+    if (prevDesktop === undefined) delete globals.dshDesktop
+    else globals.dshDesktop = prevDesktop
+  })
+
+  let releasePrompt: (() => void) | undefined
+  const settledConv: AcpConversationView = {
+    id: 'conv-timing',
+    title: 'Timing & Folded Replies',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1_000,
+    updatedAt: 25_000,
+    revision: 3,
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [],
+    entries: [
+      // Historical Turn 1 with intermediate reply
+      { id: 'u-1', at: 1_000, endedAt: 8_000, kind: 'user', text: 'Turn 1' },
+      { id: 'tc-1', at: 2_000, kind: 'tool', toolCallId: 'c1', title: 'Read x.ts', toolKind: 'read', status: 'completed' },
+      { id: 'a-1-mid', at: 4_000, kind: 'assistant', text: 'Turn 1 intermediate note', streaming: false },
+      { id: 'tc-1b', at: 5_000, kind: 'tool', toolCallId: 'c1b', title: 'Edit x.ts', toolKind: 'edit', status: 'completed' },
+      { id: 'a-1-final', at: 7_500, kind: 'assistant', text: 'Turn 1 final answer', streaming: false },
+      // Latest Completed Turn 2
+      { id: 'u-2', at: 12_000, endedAt: 20_000, kind: 'user', text: 'Turn 2' },
+      { id: 'tc-2', at: 14_000, kind: 'tool', toolCallId: 'c2', title: 'Run check', toolKind: 'execute', command: 'npm test', status: 'completed' },
+      { id: 'a-2-final', at: 19_500, kind: 'assistant', text: 'Turn 2 final answer', streaming: false },
+    ],
+  }
+
+  const h = harness(t, {
+    withConfigForms: true,
+    initialState: {
+      revision: 3,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: settledConv.id,
+        title: settledConv.title,
+        profileId: settledConv.profileId,
+        profileLabel: settledConv.profileLabel,
+        cwd: settledConv.cwd,
+        status: settledConv.status,
+        live: settledConv.live,
+        pendingPermission: false,
+        cancelling: false,
+        updatedAt: settledConv.updatedAt,
+        revision: settledConv.revision,
+      }],
+    },
+    conversations: { [settledConv.id]: settledConv },
+    initialStorage: { 'dsh-acp-agents.session.active': settledConv.id },
+    onAction(body) {
+      if (body.action === 'prompt') {
+        return new Promise<Response>(resolve => {
+          releasePrompt = () => resolve(Response.json({ ok: true }))
+        })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+
+  // 1. With `dshDesktop` present and unset `transcriptView`, client default is `standard`.
+  assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'standard')
+
+  // 2. Legacy `'normal'` and `'expanded'` values resolve to `'detailed'`.
+  await act(async () => { h.setChatSettings({ transcriptView: 'normal' }) })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
+  await act(async () => { h.setChatSettings({ transcriptView: 'expanded' }) })
+  assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
+
+  // 3. `foldedReplies: 'final'` hides Turn 1's intermediate reply while folded; `'all'` keeps it visible.
+  assert.match(textContent(page.tree.root), /Turn 1 intermediate note/)
+  await act(async () => {
+    h.setChatSettings({ transcriptView: 'detailed', foldedReplies: 'final' })
+  })
+  assert.doesNotMatch(textContent(page.tree.root), /Turn 1 intermediate note/)
+  assert.match(textContent(page.tree.root), /Turn 1 final answer/)
+
+  await act(async () => {
+    h.setChatSettings({ transcriptView: 'detailed', foldedReplies: 'all' })
+  })
+  assert.match(textContent(page.tree.root), /Turn 1 intermediate note/)
+
+  // 4. `collapseTiming: 'next-input'` keeps ONLY the latest settled Turn 2 open (and flat in `detailed` mode),
+  //    while historical Turn 1 stays folded.
+  await act(async () => {
+    h.setChatSettings({ transcriptView: 'detailed', collapseTiming: 'next-input', foldedReplies: 'all' })
+  })
+  assert.equal(page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], false)
+  const turn2Bar = page.tree.root.findByProps({ 'data-acp-turn-process': 'u-2' })
+  assert.equal(turn2Bar.props['aria-expanded'], true)
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-turn-body': 'u-2' }).length, 1)
+  // In `detailed` + `next-input`, latest completed Turn 2 stays flat (no StepProcessGroup header).
+  const turn2Block = page.tree.root.findByProps({ 'data-acp-turn': 2 })
+  assert.equal(turn2Block.findAll(n => n.props['data-step-process-toggle'] === 'true').length, 0)
+  assert.ok(turn2Block.findByProps({ 'data-acp-entry': 'tc-2' }))
+
+  // Submitting the next prompt immediately cancels the `next-input` deferral (`sending === true`) and folds Turn 2.
+  const textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Turn 3 question' } }) })
+  await act(async () => {
+    void page.tree.root.findByProps({ 'aria-label': 'Send message' }).props.onClick()
+    await Promise.resolve()
+  })
+  assert.equal(page.tree.root.findByProps({ 'data-acp-turn-process': 'u-2' }).props['aria-expanded'], false)
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-turn-body': 'u-2' }).length, 0)
+
+  releasePrompt?.()
+  await act(async () => { await Promise.resolve() })
+})
+
+test('attaches to real Cordis configForms Service via scope.get without uninjected property throws and detaches on dispose', async t => {
+  MockEventSource.instances = []
+  const prevDoc = globals.document
+  const prevStorage = globals.localStorage
+  const prevEventSource = globals.EventSource
+  const storage = createStorageStub()
+  storage.setItem('dsh-acp-agents.session.active', 'conv-cordis')
+
+  globals.document = Object.assign(new EventTarget(), {
+    hidden: false,
+    baseURI: 'https://host.invalid/harness/',
+    head: { appendChild() {} },
+    createElement() { return { dataset: {}, textContent: '', remove() {} } },
+  })
+  globals.localStorage = storage
+  globals.EventSource = MockEventSource
+
+  const conv: AcpConversationView = {
+    id: 'conv-cordis',
+    title: 'Cordis ConfigForms',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    revision: 1,
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [],
+    entries: [
+      { id: 'u-1', at: 1_000, endedAt: 4_000, kind: 'user', text: 'Check Cordis' },
+      { id: 'tc-1', at: 2_000, kind: 'tool', toolCallId: 'c1', title: 'Read', toolKind: 'read', status: 'completed' },
+      { id: 'a-1', at: 3_500, kind: 'assistant', text: 'Done.', streaming: false },
+    ],
+  }
+  const state: AcpStateView = {
+    revision: 1,
+    defaultCwd: '/repo',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{
+      id: conv.id,
+      title: conv.title,
+      profileId: conv.profileId,
+      profileLabel: conv.profileLabel,
+      cwd: conv.cwd,
+      status: conv.status,
+      live: conv.live,
+      pendingPermission: false,
+      cancelling: false,
+      updatedAt: conv.updatedAt,
+      revision: conv.revision,
+    }],
+  }
+
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(String(input), 'https://host.invalid/harness/')
+    if (url.pathname.endsWith('/api/acp-agents/sessions/state')) return Response.json(state)
+    if (url.pathname.endsWith('/api/acp-agents/sessions/conversation')) {
+      return Response.json({ revision: conv.revision, conversation: conv })
+    }
+    return new Response(null, { status: 404 })
+  })
+
+  const translationsByNs: Record<string, Record<string, Labels>> = {
+    common: { en: COMMON_EN },
+    conversation: { en: CONVERSATION_EN },
+    chat: { en: CHAT_EN },
+  }
+  const slots: RegisteredSlot[] = []
+  const slotRegistry = {
+    inject(_name: string, install: () => () => void) {
+      return install()
+    },
+    register(meta: Record<string, unknown>, component: ComponentType<Record<string, unknown>>) {
+      const entry = { meta, component }
+      slots.push(entry)
+      return () => {
+        const index = slots.indexOf(entry)
+        if (index >= 0) slots.splice(index, 1)
+      }
+    },
+  }
+
+  const root = new Context()
+  root.provide('locale', {
+    register(ns: string, bundle: Record<string, Labels>) {
+      translationsByNs[ns] = bundle
+      return () => { delete translationsByNs[ns] }
+    },
+    bind(ns: string) {
+      return createTranslator(translationsByNs[ns]?.en ?? {}, translationsByNs.common?.en ?? {})
+    },
+  })
+  root.provide('slots', slotRegistry)
+  root.provide('layout', { selectPanel() {} })
+
+  // Verify Cordis proxy failure invariant for uninjected properties on `layout` scope.
+  let verifiedProxyThrow = false
+  root.plugin({
+    name: 'cordis-configforms-proxy-check',
+    inject: ['locale', 'slots'],
+    apply(ctx) {
+      ctx.inject(['layout'], scope => {
+        assert.throws(
+          () => (scope as unknown as { configForms?: unknown }).configForms,
+          /cannot get property "configForms" without inject/,
+        )
+        verifiedProxyThrow = true
+      })
+    },
+  })
+
+  const pluginFiber = root.plugin(plugin as Parameters<Context['plugin']>[0])
+  await pluginFiber
+  assert.equal(verifiedProxyThrow, true)
+
+  const mainSlot = slots.find(entry => entry.meta.name === 'main')
+  assert.ok(mainSlot)
+  const tSession = createTranslator(translationsByNs.acpSessions!.en, COMMON_EN)
+  const useWorkspaces = <S,>(selector: (snap: { phase: 'ready'; items: readonly TestWorkspaceItem[] }) => S) =>
+    selector({ phase: 'ready', items: [] })
+
+  let tree!: ReactTestRenderer
+  t.after(async () => {
+    await act(async () => { tree?.unmount() })
+    await pluginFiber.dispose()
+    storage.clear()
+    globals.document = prevDoc
+    globals.localStorage = prevStorage
+    globals.EventSource = prevEventSource
+  })
+
+  await act(async () => {
+    tree = create(createElement(mainSlot.component, { t: tSession, useWorkspaces }))
+  })
+  await act(async () => { await Promise.resolve() })
+
+  // Without configForms mounted, completed turn folds (`detailed` default).
+  assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
+  assert.equal(tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], false)
+
+  // Mount a real Cordis `Service('configForms')` serving `ui-chat: { transcriptView: 'verbose' }`.
+  let uiChatValue: Record<string, unknown> | undefined = { transcriptView: 'verbose' }
+  const listeners = new Set<() => void>()
+  const uiChatForm = {
+    getSnapshot: () => ({ value: uiChatValue }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+  class FakeConfigFormsService extends Service {
+    constructor(ctx: Context) {
+      super(ctx, 'configForms')
+    }
+    get(namespace: string) {
+      return namespace === 'ui-chat' ? uiChatForm : undefined
+    }
+  }
+
+  let settingsFiber!: ReturnType<Context['plugin']>
+  await act(async () => {
+    settingsFiber = root.plugin(FakeConfigFormsService)
+    await settingsFiber
+  })
+
+  // `verbose` adopts immediately and unfolds completed Turn 1 without group headers.
+  assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'verbose')
+  assert.equal(tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], true)
+  assert.ok(tree.root.findByProps({ 'data-acp-entry': 'tc-1' }))
+  assert.equal(listeners.size, 1)
+
+  // Live update to `compact` folds completed Turn 1 again.
+  await act(async () => {
+    uiChatValue = { transcriptView: 'compact' }
+    for (const listener of listeners) listener()
+  })
+  assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'compact')
+  assert.equal(tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], false)
+
+  // Disposing `configForms` releases the subscription and reverts to client default (`detailed`).
+  await act(async () => {
+    await settingsFiber.dispose()
+  })
+  assert.equal(listeners.size, 0)
+  assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
 })

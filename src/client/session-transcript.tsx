@@ -16,7 +16,7 @@
  * @module @miorin/dsh-acp-agents/client/session-transcript
  */
 
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   CodeBlock,
   CommandText,
@@ -66,6 +66,7 @@ import type {
   AcpToolEntry,
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT, SessionLocaleKey, SessionT } from './locale.js'
+import { resolveChatPresentationPolicy, type ChatPresentationPolicy } from './presentation-policy.js'
 import { AcpRunningStatus, MessageIconActions, TurnUsagePanel } from './session-actions.js'
 import {
   classifyToolView,
@@ -84,6 +85,8 @@ export type { SessionT }
 
 interface TranscriptProps {
   readonly conversation: AcpConversationView
+  readonly policy?: ChatPresentationPolicy | undefined
+  readonly sending?: boolean | undefined
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly tChat: ChatT
@@ -189,18 +192,52 @@ interface LabelBundle {
   readonly json: JsonTreeLabels
 }
 
+interface TurnFoldedIds {
+  readonly groupIds: readonly string[]
+  readonly entryIds: readonly string[]
+}
+
+function collectTurnFoldedIds(turn: AcpTurn): TurnFoldedIds {
+  const groupIds: string[] = []
+  const entryIds: string[] = []
+  for (const segment of turn.processSegments) {
+    if (segment.kind === 'process-group') {
+      groupIds.push(segment.id)
+      for (const entry of segment.entries) {
+        entryIds.push(entry.id)
+      }
+    }
+  }
+  return { groupIds, entryIds }
+}
+
+function removeIds(source: ReadonlySet<string>, toRemove: readonly string[]): ReadonlySet<string> {
+  if (toRemove.length === 0 || source.size === 0) return source
+  let next: Set<string> | undefined
+  for (const id of toRemove) {
+    if (source.has(id)) {
+      next ??= new Set(source)
+      next.delete(id)
+    }
+  }
+  return next ?? source
+}
+
 /** Render one conversation transcript column (scroll container lives in `AcpMainPage`). */
 export function AcpTranscript({
   conversation,
+  policy,
+  sending = false,
   t,
   tConv,
   tChat,
   renderFactorySlot,
   hasPendingPermission,
 }: TranscriptProps) {
+  const effectivePolicy = policy ?? resolveChatPresentationPolicy()
   const [openEntries, setOpenEntries] = useState<ReadonlySet<string>>(new Set())
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set())
-  const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(new Set())
+  const [turnOverrides, setTurnOverrides] = useState<ReadonlyMap<string, boolean>>(new Map())
 
   const labels = useMemo<LabelBundle>(() => ({
     markdown: {
@@ -255,7 +292,7 @@ export function AcpTranscript({
   useEffect(() => {
     setOpenEntries(new Set())
     setOpenGroups(new Set())
-    setOpenTurns(new Set())
+    setTurnOverrides(new Map())
   }, [conversation.id])
 
   const toggleEntry = useCallback((id: string): void => {
@@ -276,13 +313,18 @@ export function AcpTranscript({
     })
   }, [])
 
-  const toggleTurn = useCallback((id: string): void => {
-    setOpenTurns(previous => {
-      const next = new Set(previous)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+  const toggleTurn = useCallback((turn: AcpTurn, currentlyOpen: boolean): void => {
+    const nextOpen = !currentlyOpen
+    setTurnOverrides(previous => {
+      const next = new Map(previous)
+      next.set(turn.id, nextOpen)
       return next
     })
+    if (!nextOpen) {
+      const { groupIds, entryIds } = collectTurnFoldedIds(turn)
+      setOpenGroups(previous => removeIds(previous, groupIds))
+      setOpenEntries(previous => removeIds(previous, entryIds))
+    }
   }, [])
 
   const grouped = useMemo(() => groupConversationTurns(conversation), [conversation])
@@ -300,8 +342,64 @@ export function AcpTranscript({
   })()
   const showRunningDivider = activeTurn !== undefined && activeTurn.hasProcessContent
 
+  const turnStates = useMemo(() => grouped.turns.map((turn, index) => {
+    const isLastUserTurn = index === grouped.turns.length - 1
+    const deferTurnCollapse = !running
+      && !sending
+      && effectivePolicy.collapseTiming === 'next-input'
+      && isLastUserTurn
+      && !turn.isActive
+    const hasFoldableContent = effectivePolicy.foldedReplies === 'all'
+      ? turn.hasNonReplyProcess
+      : turn.hasProcessContent
+    const canCollapseTurn = !turn.isActive
+      && turn.outcome === 'completed'
+      && effectivePolicy.foldCompletedTurns
+      && hasFoldableContent
+    const manualOpen = turnOverrides.get(turn.id)
+    const turnOpen = manualOpen !== undefined ? manualOpen : deferTurnCollapse
+    const showProcessBody = turn.isActive || !canCollapseTurn || turnOpen
+    const stepGrouped = effectivePolicy.stepGrouping === 'collapsed'
+      || (effectivePolicy.stepGrouping === 'history' && !turn.isActive && !deferTurnCollapse)
+    return {
+      turn,
+      isLastUserTurn,
+      canCollapseTurn,
+      showProcessBody,
+      stepGrouped,
+    }
+  }), [effectivePolicy, grouped.turns, running, sending, turnOverrides])
+
+  const prevVisibleStateRef = useRef<{ convId: string; openTurnIds: ReadonlySet<string> }>({
+    convId: conversation.id,
+    openTurnIds: new Set(),
+  })
+
+  useEffect(() => {
+    const nextOpenTurnIds = new Set(
+      turnStates.filter(item => item.showProcessBody).map(item => item.turn.id),
+    )
+    const prev = prevVisibleStateRef.current
+    if (prev.convId === conversation.id) {
+      const groupIdsToClose: string[] = []
+      const entryIdsToClose: string[] = []
+      for (const { turn, showProcessBody } of turnStates) {
+        if (!showProcessBody && prev.openTurnIds.has(turn.id)) {
+          const folded = collectTurnFoldedIds(turn)
+          groupIdsToClose.push(...folded.groupIds)
+          entryIdsToClose.push(...folded.entryIds)
+        }
+      }
+      if (groupIdsToClose.length > 0 || entryIdsToClose.length > 0) {
+        setOpenGroups(previous => removeIds(previous, groupIdsToClose))
+        setOpenEntries(previous => removeIds(previous, entryIdsToClose))
+      }
+    }
+    prevVisibleStateRef.current = { convId: conversation.id, openTurnIds: nextOpenTurnIds }
+  }, [conversation.id, turnStates])
+
   return (
-    <div className="acp-column">
+    <div className="acp-column" data-transcript-view={effectivePolicy.mode}>
       {isEmpty && !showRunning ? (
         <div className="acp-loading-row">
           <IconInfoOutlineRegular size={16} />
@@ -315,6 +413,7 @@ export function AcpTranscript({
               entry={entry}
               cwd={conversation.cwd}
               isOpen={openEntries.has(entry.id)}
+              settledReasoningPreview={effectivePolicy.settledReasoningPreview}
               toggle={toggleEntry}
               t={t}
               tConv={tConv}
@@ -324,14 +423,17 @@ export function AcpTranscript({
             />
           ))}
 
-          {grouped.turns.map((turn, index) => (
+          {turnStates.map(({ turn, isLastUserTurn, canCollapseTurn, showProcessBody, stepGrouped }) => (
             <TurnBlock
               key={turn.id}
               turn={turn}
-              isLastUserTurn={index === grouped.turns.length - 1}
+              isLastUserTurn={isLastUserTurn}
               isLastSettledTurn={turn.id === lastSettledTurnId}
               conversation={conversation}
-              turnOpen={openTurns.has(turn.id)}
+              policy={effectivePolicy}
+              canCollapseTurn={canCollapseTurn}
+              showProcessBody={showProcessBody}
+              stepGrouped={stepGrouped}
               openGroups={openGroups}
               openEntries={openEntries}
               onToggleTurn={toggleTurn}
@@ -366,10 +468,13 @@ interface TurnBlockProps {
   readonly isLastUserTurn: boolean
   readonly isLastSettledTurn: boolean
   readonly conversation: AcpConversationView
-  readonly turnOpen: boolean
+  readonly policy: ChatPresentationPolicy
+  readonly canCollapseTurn: boolean
+  readonly showProcessBody: boolean
+  readonly stepGrouped: boolean
   readonly openGroups: ReadonlySet<string>
   readonly openEntries: ReadonlySet<string>
-  readonly onToggleTurn: (id: string) => void
+  readonly onToggleTurn: (turn: AcpTurn, currentlyOpen: boolean) => void
   readonly onToggleGroup: (id: string) => void
   readonly onToggleEntry: (id: string) => void
   readonly t: SessionT
@@ -384,7 +489,10 @@ function TurnBlock({
   isLastUserTurn,
   isLastSettledTurn,
   conversation,
-  turnOpen,
+  policy,
+  canCollapseTurn,
+  showProcessBody,
+  stepGrouped,
   openGroups,
   openEntries,
   onToggleTurn,
@@ -399,11 +507,11 @@ function TurnBlock({
   const showTurnBar = !turn.isActive && (
     turn.hasProcessContent || turn.outcome !== 'completed' || turn.elapsedMs !== undefined
   )
-  const canCollapseTurn = !turn.isActive
-    && turn.hasProcessContent
-    && turn.closingAssistants.length > 0
-    && turn.outcome === 'completed'
-  const showProcessBody = turn.isActive || !canCollapseTurn || turnOpen
+  const keptFoldedReplies = !showProcessBody && policy.foldedReplies === 'all'
+    ? turn.processSegments.flatMap(segment =>
+        segment.kind === 'entry' && segment.entry.kind === 'assistant' ? [segment.entry] : [],
+      )
+    : []
 
   const durationParts = turn.outcome === 'completed' && turn.elapsedMs !== undefined
     ? formatRunDuration(turn.elapsedMs, tChat)
@@ -446,7 +554,7 @@ function TurnBlock({
           disabled={!canCollapseTurn}
           aria-expanded={turn.hasProcessContent ? showProcessBody : undefined}
           onClick={() => {
-            if (canCollapseTurn) onToggleTurn(turn.id)
+            if (canCollapseTurn) onToggleTurn(turn, showProcessBody)
           }}
         >
           <span className="acp-turn-process-label">
@@ -467,24 +575,43 @@ function TurnBlock({
         <div className="acp-turn-process-body" data-acp-turn-body={turn.id}>
           {turn.processSegments.map(segment => {
             if (segment.kind === 'process-group') {
-              return (
-                <StepProcessGroup
-                  key={segment.id}
-                  id={segment.id}
-                  entries={segment.entries}
-                  summary={segment.summary}
+              if (stepGrouped) {
+                return (
+                  <StepProcessGroup
+                    key={segment.id}
+                    id={segment.id}
+                    entries={segment.entries}
+                    summary={segment.summary}
+                    liveProcessDetail={policy.liveProcessDetail}
+                    settledReasoningPreview={policy.settledReasoningPreview}
+                    cwd={conversation.cwd}
+                    open={openGroups.has(segment.id)}
+                    openEntries={openEntries}
+                    onToggle={() => onToggleGroup(segment.id)}
+                    onToggleEntry={onToggleEntry}
+                    t={t}
+                    tConv={tConv}
+                    tChat={tChat}
+                    renderFactorySlot={renderFactorySlot}
+                    labels={labels}
+                  />
+                )
+              }
+              return segment.entries.map(entry => (
+                <TranscriptEntryRow
+                  key={entry.id}
+                  entry={entry}
                   cwd={conversation.cwd}
-                  open={openGroups.has(segment.id)}
-                  openEntries={openEntries}
-                  onToggle={() => onToggleGroup(segment.id)}
-                  onToggleEntry={onToggleEntry}
+                  isOpen={openEntries.has(entry.id)}
+                  settledReasoningPreview={policy.settledReasoningPreview}
+                  toggle={onToggleEntry}
                   t={t}
                   tConv={tConv}
                   tChat={tChat}
                   renderFactorySlot={renderFactorySlot}
                   labels={labels}
                 />
-              )
+              ))
             }
             return (
               <TranscriptEntryRow
@@ -492,6 +619,7 @@ function TurnBlock({
                 entry={segment.entry}
                 cwd={conversation.cwd}
                 isOpen={openEntries.has(segment.entry.id)}
+                settledReasoningPreview={policy.settledReasoningPreview}
                 toggle={onToggleEntry}
                 t={t}
                 tConv={tConv}
@@ -502,7 +630,21 @@ function TurnBlock({
             )
           })}
         </div>
-      ) : null}
+      ) : keptFoldedReplies.map(entry => (
+        <TranscriptEntryRow
+          key={entry.id}
+          entry={entry}
+          cwd={conversation.cwd}
+          isOpen={openEntries.has(entry.id)}
+          settledReasoningPreview={policy.settledReasoningPreview}
+          toggle={onToggleEntry}
+          t={t}
+          tConv={tConv}
+          tChat={tChat}
+          renderFactorySlot={renderFactorySlot}
+          labels={labels}
+        />
+      ))}
 
       {turn.closingAssistants.map(entry => (
         <TranscriptEntryRow
@@ -510,6 +652,7 @@ function TurnBlock({
           entry={entry}
           cwd={conversation.cwd}
           isOpen={openEntries.has(entry.id)}
+          settledReasoningPreview={policy.settledReasoningPreview}
           toggle={onToggleEntry}
           t={t}
           tConv={tConv}
@@ -525,6 +668,7 @@ function TurnBlock({
           entry={entry}
           cwd={conversation.cwd}
           isOpen={openEntries.has(entry.id)}
+          settledReasoningPreview={policy.settledReasoningPreview}
           toggle={onToggleEntry}
           t={t}
           tConv={tConv}
@@ -567,6 +711,8 @@ interface StepProcessGroupProps {
   readonly id: string
   readonly entries: readonly AcpProcessEntry[]
   readonly summary: ProcessGroupSummary
+  readonly liveProcessDetail: boolean
+  readonly settledReasoningPreview: boolean
   readonly cwd: string
   readonly open: boolean
   readonly openEntries: ReadonlySet<string>
@@ -584,6 +730,8 @@ const StepProcessGroup = memo(function StepProcessGroup({
   id,
   entries,
   summary,
+  liveProcessDetail,
+  settledReasoningPreview,
   cwd,
   open,
   openEntries,
@@ -595,7 +743,7 @@ const StepProcessGroup = memo(function StepProcessGroup({
   renderFactorySlot,
   labels,
 }: StepProcessGroupProps) {
-  const title = formatProcessGroupTitle(summary, tChat, true)
+  const title = formatProcessGroupTitle(summary, tChat, liveProcessDetail)
   const activity = summary.active ? summary.runningActivity : (summary.counts[0]?.kind ?? 'thinking')
 
   return (
@@ -633,6 +781,7 @@ const StepProcessGroup = memo(function StepProcessGroup({
               entry={entry}
               cwd={cwd}
               isOpen={openEntries.has(entry.id)}
+              settledReasoningPreview={settledReasoningPreview}
               toggle={onToggleEntry}
               t={t}
               tConv={tConv}
@@ -651,6 +800,7 @@ interface TranscriptEntryProps {
   readonly entry: AcpEntry
   readonly cwd: string
   readonly isOpen: boolean
+  readonly settledReasoningPreview: boolean
   readonly toggle: (id: string) => void
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -663,6 +813,7 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
   entry,
   cwd,
   isOpen,
+  settledReasoningPreview,
   toggle,
   t,
   tConv,
@@ -693,6 +844,7 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
       )
     case 'thought': {
       const preview = thoughtPreview(entry.text, entry.streaming)
+      const showPreview = !isOpen && preview !== undefined && (entry.streaming || settledReasoningPreview)
       const fallbackBody = (
         <MarkdownText text={entry.text} streaming={entry.streaming} labels={labels.markdown} variant="compact" />
       )
@@ -702,7 +854,7 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
           data-flow-part="process"
           data-acp-entry={entry.id}
           data-expanded={isOpen ? '' : undefined}
-          data-preview={preview !== undefined ? '' : undefined}
+          data-preview={showPreview ? '' : undefined}
         >
           <DisclosureRow
             icon={<IconThinkOutlineRegular size={14} />}
@@ -713,7 +865,7 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
             previewChevron
             onToggle={() => toggle(entry.id)}
             running={entry.streaming}
-            collapsedContent={preview !== undefined ? (
+            collapsedContent={showPreview ? (
               <>
                 <span className="acp-reasoning-sep" aria-hidden="true" />
                 <span className="acp-reasoning-summary" data-streaming={entry.streaming ? '' : undefined}>

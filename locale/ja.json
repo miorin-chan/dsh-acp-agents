@@ -40,6 +40,7 @@
     "sidebarHeading": "ACP セッション",
     "newConversation": "新しい ACP 会話",
     "noProfiles": "ACP プロファイルが設定されていません。プラグイン設定で追加してください。",
+    "sessionsDisabled": "対話型 ACP セッションはプラグイン設定で無効になっています。",
     "loading": "ACP 会話を読み込み中…",
     "profile": "エージェント",
     "startBlank": "空のセッションを開始",

@@ -78,6 +78,7 @@ export interface AcpSessionLaunch {
   readonly cwd: string
   readonly disposeEofGraceMs: number
   readonly disposeGraceMs: number
+  readonly startupTimeoutMs?: number
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly resumeSessionId?: string
   readonly model?: string
@@ -236,6 +237,10 @@ function readPermissionOptions(params: Record<string, unknown>): AcpPermissionOp
   return read
 }
 
+function formatTimeoutDuration(ms: number): string {
+  return ms >= 1_000 ? `${String(Math.round(ms / 1000))}s` : `${String(ms)}ms`
+}
+
 function startupBudgetSignal(
   outer: AbortSignal,
   stage: AcpFailureStage,
@@ -251,13 +256,13 @@ function startupBudgetSignal(
 
   const timer = setTimeout(() => {
     timedOut = true
-    controller.abort(new AcpError(stage, `ACP ${stage} timed out after ${Math.round(timeoutMs / 1000)}s`))
+    controller.abort(new AcpError(stage, `ACP ${stage} timed out after ${formatTimeoutDuration(timeoutMs)}`))
   }, timeoutMs)
 
   return {
     signal: controller.signal,
     reasonOf() {
-      if (timedOut) return new AcpError(stage, `ACP ${stage} timed out after ${Math.round(timeoutMs / 1000)}s`)
+      if (timedOut) return new AcpError(stage, `ACP ${stage} timed out after ${formatTimeoutDuration(timeoutMs)}`)
       return new AcpError(stage, 'ACP session startup was cancelled')
     },
     cleanup() {
@@ -289,6 +294,7 @@ export class AcpSessionProcess {
     options: readonly AcpConfigOption[],
     private readonly disposeEofGraceMs: number,
     private readonly disposeGraceMs: number,
+    private readonly rpcTimeoutMs: number,
     private readonly onDiagnostic?: (message: string) => void,
   ) {
     this.options = [...options]
@@ -414,10 +420,12 @@ export class AcpSessionProcess {
     }
     signal.addEventListener('abort', onAbort, { once: true })
 
+    const rpcTimeoutMs = launch.startupTimeoutMs ?? INITIALIZE_TIMEOUT_MS
+
     async function runStartupRpc<T>(stage: AcpFailureStage, promise: Promise<T>): Promise<T> {
-      const budget = startupBudgetSignal(signal, stage)
+      const budget = startupBudgetSignal(signal, stage, rpcTimeoutMs)
       try {
-        return await awaitStartup(promise, budget.signal, stage, budget.reasonOf().message)
+        return await awaitStartup(promise, budget.signal, stage, () => budget.reasonOf().message)
       } finally {
         budget.cleanup()
       }
@@ -596,6 +604,7 @@ export class AcpSessionProcess {
         options,
         launch.disposeEofGraceMs,
         launch.disposeGraceMs,
+        rpcTimeoutMs,
         launch.onDiagnostic,
       )
       return instance
@@ -652,6 +661,11 @@ export class AcpSessionProcess {
     return this.running
   }
 
+  /** Whether this child process has failed or begun disposal and can no longer serve turns. */
+  get isClosed(): boolean {
+    return this.disposal !== undefined || this.failed
+  }
+
   /**
    * Send one text prompt and wait for the turn to settle.
    * On timeout, sends `session/cancel` and waits briefly for turn settlement;
@@ -675,7 +689,7 @@ export class AcpSessionProcess {
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true
-        reject(new AcpError('prompt', `ACP prompt timed out after ${Math.round(timeoutMs / 1000)}s`))
+        reject(new AcpError('prompt', `ACP prompt timed out after ${formatTimeoutDuration(timeoutMs)}`))
       }, timeoutMs)
     })
 
@@ -744,7 +758,7 @@ export class AcpSessionProcess {
       }
     }
 
-    const budget = startupBudgetSignal(new AbortController().signal, 'configuration')
+    const budget = startupBudgetSignal(new AbortController().signal, 'configuration', this.rpcTimeoutMs)
     try {
       const result = await awaitStartup(
         this.connection.request('session/set_config_option', {
@@ -754,7 +768,7 @@ export class AcpSessionProcess {
         }),
         budget.signal,
         'configuration',
-        budget.reasonOf().message,
+        () => budget.reasonOf().message,
       )
       const next = isRecord(result) ? parseConfigOptions(result.configOptions) : []
       if (next.length > 0) this.options = next

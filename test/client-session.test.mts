@@ -118,6 +118,7 @@ function createStorageStub() {
 
 function harness(t: TestContext, options: {
   readonly initialState?: AcpStateView
+  readonly stateStatus?: number
   readonly conversations?: Record<string, AcpConversationView>
   readonly workspaces?: readonly TestWorkspaceItem[]
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
@@ -164,9 +165,14 @@ function harness(t: TestContext, options: {
   const actionCalls: Record<string, unknown>[] = []
   const workspaceSnapshot = { phase: 'ready' as const, items: options.workspaces ?? [] }
 
+  let stateFetchCount = 0
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://host.invalid/harness/')
     if (url.pathname.endsWith('/api/acp-agents/sessions/state')) {
+      stateFetchCount += 1
+      if (options.stateStatus !== undefined && options.stateStatus !== 200) {
+        return new Response(null, { status: options.stateStatus })
+      }
       return Response.json(state)
     }
     if (url.pathname.endsWith('/api/acp-agents/sessions/conversation')) {
@@ -324,6 +330,13 @@ function harness(t: TestContext, options: {
     labels,
     tSession,
     mount,
+    get stateFetchCount() {
+      return stateFetchCount
+    },
+    get eventSources() {
+      return MockEventSource.instances
+    },
+    doc,
     emitSse(event: string, data: unknown) {
       MockEventSource.instances.at(-1)?.emit(event, data)
     },
@@ -889,4 +902,45 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   })
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)
   assert.ok(page.tree.root.findByProps({ className: 'acp-hero' }))
+})
+
+test('handles Host sessions:false (404) without SSE reconnect loop or error Toast, and isolates per-mount stores', async t => {
+  const disabled = harness(t, { stateStatus: 404 })
+  const sidebar = disabled.mount('sidebar.footer.action', { wide: true })
+  await sidebar.render({ wide: true })
+  assert.equal(sidebar.tree.toJSON(), null)
+  assert.equal(disabled.eventSources.length, 0)
+
+  const page = disabled.mount('main')
+  await page.render()
+  assert.equal(page.tree.root.findByProps({ className: 'acp-main' }).props['data-phase'], 'unavailable')
+  assert.match(textContent(page.tree.root), new RegExp(disabled.labels.sessionsDisabled))
+  assert.equal(page.tree.root.findAllByType(primitives.Toast as ComponentType<Record<string, unknown>>).length, 0)
+  assert.equal(disabled.eventSources.length, 0)
+
+  const fetchesBeforeVisibility = disabled.stateFetchCount
+  disabled.doc.hidden = true
+  await act(async () => { disabled.doc.dispatchEvent(new Event('visibilitychange')) })
+  disabled.doc.hidden = false
+  await act(async () => { disabled.doc.dispatchEvent(new Event('visibilitychange')) })
+  assert.equal(disabled.stateFetchCount, fetchesBeforeVisibility)
+  assert.equal(disabled.eventSources.length, 0)
+
+  // A fresh plugin mount gets an isolated AcpSessionStore with no leaked drafts or state.
+  const first = harness(t)
+  const firstPage = first.mount('main', { useWorkspaces: undefined })
+  await firstPage.render({ useWorkspaces: undefined })
+  assert.equal(first.eventSources.length, 1)
+  const firstTextarea = firstPage.tree.root.findByType('textarea')
+  await act(async () => { firstTextarea.props.onChange({ target: { value: 'leaked draft' } }) })
+  assert.equal(firstPage.tree.root.findByType('textarea').props.value, 'leaked draft')
+
+  const firstStream = first.eventSources[0]!
+  for (const dispose of first.disposers) dispose()
+  assert.equal(firstStream.closed, true)
+
+  const second = harness(t)
+  const secondPage = second.mount('main', { useWorkspaces: undefined })
+  await secondPage.render({ useWorkspaces: undefined })
+  assert.equal(secondPage.tree.root.findByType('textarea').props.value, '')
 })

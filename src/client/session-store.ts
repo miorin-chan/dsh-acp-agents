@@ -30,6 +30,7 @@ const MAX_RECONNECT_MS = 15_000
 /** Observable UI snapshot for all interactive session surfaces. */
 export interface SessionStoreSnapshot {
   readonly loaded: boolean
+  readonly unavailable: boolean
   readonly state: AcpStateView | undefined
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
@@ -45,6 +46,7 @@ export interface SessionStoreSnapshot {
 
 const EMPTY: SessionStoreSnapshot = {
   loaded: false,
+  unavailable: false,
   state: undefined,
   active: undefined,
   activeId: undefined,
@@ -93,6 +95,7 @@ export class AcpSessionStore {
   private stateRequest: AbortController | undefined
   private conversationRequest: AbortController | undefined
   private visibilityBound = false
+  private disposed = false
 
   constructor() {
     const stored = activeIdFromStorage()
@@ -113,6 +116,7 @@ export class AcpSessionStore {
    * @param watchActive - true when the main page is displaying the active transcript.
    */
   start(watchActive = false): () => void {
+    if (this.disposed) return () => {}
     this.totalRefs += 1
     if (watchActive) this.mainRefs += 1
     const first = this.totalRefs === 1
@@ -122,7 +126,7 @@ export class AcpSessionStore {
       this.bindVisibility()
       void this.refreshState()
     }
-    if ((first || becameMain) && this.snapshot.activeId !== undefined && this.mainRefs > 0) {
+    if ((first || becameMain) && !this.snapshot.unavailable && this.snapshot.activeId !== undefined && this.mainRefs > 0) {
       void this.refreshConversation()
     }
     this.syncStream()
@@ -138,12 +142,24 @@ export class AcpSessionStore {
     }
   }
 
+  /** Tear down all streams, timers, and listeners when the client bundle unloads. */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.totalRefs = 0
+    this.mainRefs = 0
+    this.stop()
+    this.listeners.clear()
+  }
+
   /** Re-read catalog state and active conversation manually. */
   async refresh(): Promise<void> {
-    await Promise.all([
-      this.refreshState(true),
-      this.snapshot.activeId !== undefined && this.mainRefs > 0 ? this.refreshConversation(true) : Promise.resolve(),
-    ])
+    if (this.disposed) return
+    if (this.snapshot.unavailable) this.update({ unavailable: false })
+    await this.refreshState(true)
+    if (!this.snapshot.unavailable && this.snapshot.activeId !== undefined && this.mainRefs > 0) {
+      await this.refreshConversation(true)
+    }
   }
 
   /** Select a conversation (`undefined` opens the Hero / New Session view). */
@@ -323,14 +339,14 @@ export class AcpSessionStore {
   }
 
   private readonly onVisibility = (): void => {
-    if (typeof document === 'undefined') return
+    if (typeof document === 'undefined' || this.disposed) return
     if (document.hidden) {
       this.closeStream()
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = undefined
       return
     }
-    if (this.totalRefs > 0) {
+    if (this.totalRefs > 0 && !this.snapshot.unavailable) {
       this.syncStream()
       void this.refresh()
     }
@@ -349,7 +365,13 @@ export class AcpSessionStore {
   }
 
   private syncStream(): void {
-    if (this.totalRefs === 0 || (typeof document !== 'undefined' && document.hidden)) {
+    if (
+      this.disposed
+      || this.totalRefs === 0
+      || !this.snapshot.loaded
+      || this.snapshot.unavailable
+      || (typeof document !== 'undefined' && document.hidden)
+    ) {
       this.closeStream()
       return
     }
@@ -411,6 +433,7 @@ export class AcpSessionStore {
     source.onerror = () => {
       if (this.eventSource !== source) return
       this.closeStream()
+      if (this.disposed || this.snapshot.unavailable || this.totalRefs === 0) return
       const delay = this.reconnectDelay
       this.reconnectDelay = Math.min(MAX_RECONNECT_MS, this.reconnectDelay * 2)
       this.reconnectTimer = setTimeout(() => {
@@ -450,9 +473,10 @@ export class AcpSessionStore {
     )
     const clearingInitialError = !this.snapshot.loaded && this.snapshot.error !== undefined
 
-    if (shouldUpdateState || staleActive || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
+    if (shouldUpdateState || this.snapshot.unavailable || staleActive || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
       this.update({
         loaded: true,
+        unavailable: false,
         state,
         ...clearingInitialError ? { error: undefined } : {},
         cancellingIds,
@@ -475,17 +499,37 @@ export class AcpSessionStore {
   }
 
   private async refreshState(force = false): Promise<void> {
-    if (this.stateRequest !== undefined) return
+    if (this.disposed || this.stateRequest !== undefined) return
     const controller = new AbortController()
     this.stateRequest = controller
     try {
       const since = force ? undefined : this.snapshot.state?.revision
       const state = await loadState(controller.signal, since)
+      if (this.disposed || controller.signal.aborted) return
       if (state !== undefined) this.applyState(state)
-      else if (!this.snapshot.loaded) this.update({ loaded: true, error: undefined })
+      else if (!this.snapshot.loaded || this.snapshot.unavailable) {
+        this.update({ loaded: true, unavailable: false, error: undefined })
+      }
+      this.syncStream()
     } catch (error) {
-      if (controller.signal.aborted) return
-      this.update({ loaded: true, error: messageOf(error) })
+      if (this.disposed || controller.signal.aborted) return
+      if (error instanceof AcpApiError && error.status === 404) {
+        clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = undefined
+        this.closeStream()
+        this.conversationRequest?.abort()
+        this.conversationRequest = undefined
+        this.update({
+          loaded: true,
+          unavailable: true,
+          error: undefined,
+          state: undefined,
+          active: undefined,
+        })
+        return
+      }
+      this.update({ loaded: true, unavailable: false, error: messageOf(error) })
+      this.syncStream()
     } finally {
       if (this.stateRequest === controller) this.stateRequest = undefined
     }
@@ -523,6 +567,7 @@ export class AcpSessionStore {
   }
 
   private update(patch: Partial<SessionStoreSnapshot>): void {
+    if (this.disposed) return
     const bumpErrorSeq = patch.error !== undefined && patch.error !== ''
     this.snapshot = {
       ...this.snapshot,
@@ -532,6 +577,3 @@ export class AcpSessionStore {
     for (const listener of this.listeners) listener()
   }
 }
-
-/** Singleton store shared across the ACP main page and left sidebar footer. */
-export const sessionStore = new AcpSessionStore()

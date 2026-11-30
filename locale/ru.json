@@ -40,6 +40,7 @@
     "sidebarHeading": "Сеансы ACP",
     "newConversation": "Новый диалог ACP",
     "noProfiles": "Профили ACP не настроены. Добавьте профиль в настройках плагина.",
+    "sessionsDisabled": "Интерактивные сеансы ACP отключены в настройках плагина.",
     "loading": "Загрузка сеансов ACP…",
     "profile": "Агент",
     "startBlank": "Начать пустой сеанс",

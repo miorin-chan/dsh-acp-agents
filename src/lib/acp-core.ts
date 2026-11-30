@@ -379,15 +379,16 @@ export async function awaitStartup<T>(
   pending: Promise<T>,
   signal: AbortSignal,
   stage: AcpFailureStage,
-  message: string,
+  message: string | (() => string),
 ): Promise<T> {
+  const resolveMessage = (): string => (typeof message === 'function' ? message() : message)
   void pending.catch(() => {
     // The race below reports the cancellation, or the request failure.
   })
-  if (signal.aborted) throw new AcpError(stage, message)
+  if (signal.aborted) throw new AcpError(stage, resolveMessage())
   let release: (() => void) | undefined
   const aborted = new Promise<never>((_resolve, reject) => {
-    release = () => { reject(new AcpError(stage, message)) }
+    release = () => { reject(new AcpError(stage, resolveMessage())) }
     signal.addEventListener('abort', release, { once: true })
   })
   try {

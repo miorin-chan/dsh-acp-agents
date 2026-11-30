@@ -41,6 +41,7 @@
     "sidebarHeading": "ACP 会话",
     "newConversation": "新建 ACP 对话",
     "noProfiles": "还没有配置 ACP profile，请先在插件设置中添加。",
+    "sessionsDisabled": "交互式 ACP 会话已在插件设置中关闭。",
     "loading": "正在加载 ACP 对话…",
     "profile": "Agent",
     "startBlank": "创建空对话",

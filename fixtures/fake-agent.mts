@@ -39,6 +39,8 @@ export interface FakeAgentOptions {
   readonly silentInitialize?: boolean
   /** Never answer `session/new`, simulating a child stuck during session setup. */
   readonly silentSessionNew?: boolean
+  /** Never answer `session/set_config_option`, simulating a hung config RPC. */
+  readonly silentSetConfig?: boolean
   /** Callback invoked when `initialize` is about to reply (can abort signals to test races). */
   readonly onInitialize?: () => void
   /** Scripted JSON-RPC error returned for `session/new`. */
@@ -299,6 +301,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               return
             }
             case 'session/set_config_option': {
+              if (options.silentSetConfig === true) return
               if (options.setConfigError !== undefined) {
                 write({ id: requestId, error: options.setConfigError })
                 return

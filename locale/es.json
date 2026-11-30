@@ -40,6 +40,7 @@
     "sidebarHeading": "Sesiones ACP",
     "newConversation": "Nueva conversación ACP",
     "noProfiles": "No hay perfiles ACP configurados. Añade uno en los ajustes del complemento.",
+    "sessionsDisabled": "Las sesiones ACP interactivas están desactivadas en los ajustes del complemento.",
     "loading": "Cargando sesiones ACP…",
     "profile": "Agente",
     "startBlank": "Iniciar sesión vacía",

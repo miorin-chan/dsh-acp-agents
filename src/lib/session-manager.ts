@@ -99,6 +99,10 @@ function cloneConfigOptions(options: readonly AcpConfigOption[]): ConversationRe
   }))
 }
 
+function readWorkingDirectory(ctx: Context): string | undefined {
+  return ((ctx as { get?: (name: string) => unknown }).get?.('workingDirectory') as { readonly defaultDirectory?: string } | undefined)?.defaultDirectory
+}
+
 /** Owns persistent transcripts and the live ACP processes behind them. */
 export class AcpSessionManager {
   private readonly records = new Map<string, ConversationRecord>()
@@ -110,9 +114,9 @@ export class AcpSessionManager {
   private readonly writes = new Map<string, Promise<void>>()
   private readonly subscribers = new Set<(change: SessionChange) => void>()
   private readonly profiles: ReadonlyMap<string, ProfileConfig>
-  private readonly defaultCwd: string
   private domain: Domain<typeof conversationDomain> | undefined
   private table: KvTable<string, ConversationRecord> | undefined
+  private storageFork: { dispose(): Promise<void> } | undefined
   private revision = 0
   private disposal: Promise<void> | undefined
 
@@ -122,14 +126,11 @@ export class AcpSessionManager {
     private readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle,
   ) {
     this.profiles = new Map(config.profiles.map(profile => [profile.id, profile]))
-    this.defaultCwd = config.defaultCwd
-      ?? ((ctx as { get?: (name: string) => unknown }).get?.('workingDirectory') as { readonly defaultDirectory?: string } | undefined)?.defaultDirectory
-      ?? process.cwd()
   }
 
   /** The directory new conversations start in. */
   get defaultDirectory(): string {
-    return this.defaultCwd
+    return this.config.defaultCwd ?? readWorkingDirectory(this.ctx) ?? process.cwd()
   }
 
   /** Subscribe to state/transcript mutations for SSE push. */
@@ -143,22 +144,45 @@ export class AcpSessionManager {
   /** Load persisted conversations and mark interrupted turns as errors. */
   async open(): Promise<void> {
     const facility = (this.ctx as { get?: (name: string) => unknown }).get?.('storageDomain') as DomainFacility | undefined
-    if (facility === undefined) {
-      ;(this.ctx.logger as { debug?: (message: string) => void }).debug?.(
-        'acp-agents: storageDomain is unavailable; interactive transcripts live only in memory',
-      )
+    if (facility !== undefined) {
+      await this.attachStorage(facility)
       return
     }
+    ;(this.ctx.logger as { debug?: (message: string) => void }).debug?.(
+      'acp-agents: storageDomain is unavailable; interactive transcripts live in memory until it attaches',
+    )
+    if (typeof this.ctx.inject === 'function') {
+      this.storageFork = this.ctx.inject(['storageDomain'], scope => {
+        scope.effect(() => {
+          void this.attachStorage(scope.storageDomain)
+          return async () => {
+            await Promise.allSettled([...this.writes.values()])
+            const current = this.domain
+            this.domain = undefined
+            this.table = undefined
+            await current?.close().catch(() => {})
+          }
+        }, 'acp-agents: interactive transcript storage')
+      })
+    }
+  }
+
+  private async attachStorage(facility: DomainFacility): Promise<void> {
+    if (this.disposal !== undefined || this.domain !== undefined) return
     try {
       const domain = await facility.open(conversationDomain)
-      if (this.disposal !== undefined) {
+      if (this.disposal !== undefined || this.domain !== undefined) {
         await domain.close()
         return
       }
       this.domain = domain
       this.table = domain.table('conversations')
       const interrupted: string[] = []
+      const preExisting = [...this.records.keys()]
+      let loadedAny = false
       for (const [id, record] of this.table.entries()) {
+        if (this.records.has(id)) continue
+        loadedAny = true
         if (record.status === 'running' || record.status === 'starting') {
           record.status = 'error'
           record.lastError = 'DSH closed while this turn was running'
@@ -170,10 +194,13 @@ export class AcpSessionManager {
         this.records.set(id, record)
         this.revision = Math.max(this.revision, record.revision)
       }
-      if (interrupted.length > 0) {
+      if (loadedAny || interrupted.length > 0) {
         this.revision += 1
         this.emit({ kind: 'state', immediate: true })
-        await Promise.all(interrupted.map(id => this.persist(id)))
+      }
+      const toPersist = new Set([...interrupted, ...preExisting])
+      if (toPersist.size > 0) {
+        await Promise.all([...toPersist].map(id => this.persist(id)))
       }
     } catch (error) {
       this.ctx.logger.warn(`acp-agents: could not open interactive transcript storage: ${error instanceof Error ? error.message : String(error)}`)
@@ -189,7 +216,7 @@ export class AcpSessionManager {
       .map(record => this.summaryOf(record))
     return {
       revision: this.revision,
-      defaultCwd: this.defaultCwd,
+      defaultCwd: this.defaultDirectory,
       profiles: this.config.profiles.map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
     }
@@ -234,7 +261,12 @@ export class AcpSessionManager {
       const owned = new Set([...this.starts.keys(), ...this.runtimes.keys(), ...this.stops.keys()])
       await Promise.allSettled([...owned].map(id => this.stopRuntime(id)))
       await Promise.allSettled([...this.writes.values()])
-      await this.domain?.close().catch(() => {})
+      await this.storageFork?.dispose().catch(() => {})
+      this.storageFork = undefined
+      const current = this.domain
+      this.domain = undefined
+      this.table = undefined
+      await current?.close().catch(() => {})
     })
     return this.disposal
   }
@@ -484,6 +516,7 @@ export class AcpSessionManager {
       if (this.runtimes.get(id) !== process) return
       process.cancelPermissions()
       this.cancelPendingPermissions(record)
+      if (process.isClosed) void this.stopRuntime(id)
       record.status = 'error'
       record.lastError = error instanceof Error ? error.message : String(error)
       record.entries.push(this.errorEntry(record.lastError))
@@ -549,6 +582,7 @@ export class AcpSessionManager {
       const optionId = entry.options.find(option => option.kind === kind)?.optionId
       if (!this.settlePermission(process, entry, optionId)) entry.status = 'cancelled'
     }
+    this.finishStreaming(record)
     record.entries.push(entry)
     this.bump(record, { touchTime: true, immediate: true })
     void this.persist(record.id)
@@ -684,6 +718,7 @@ export class AcpSessionManager {
         if (last?.kind === 'assistant' && last.streaming && (messageId === undefined || last.messageId === undefined || last.messageId === messageId)) {
           appendBoundedText(last, text)
         } else {
+          this.finishStreaming(record)
           record.entries.push({
             id: newId(),
             at: Date.now(),
@@ -703,6 +738,7 @@ export class AcpSessionManager {
         if (last?.kind === 'thought' && last.streaming) {
           appendBoundedText(last, text)
         } else {
+          this.finishStreaming(record)
           record.entries.push({
             id: newId(),
             at: Date.now(),
@@ -733,6 +769,7 @@ export class AcpSessionManager {
           if (fields.rawInput !== undefined) existing.rawInput = fields.rawInput
           if (fields.detail !== undefined) existing.detail = fields.detail
         } else {
+          this.finishStreaming(record)
           record.entries.push({
             id: newId(),
             at: Date.now(),

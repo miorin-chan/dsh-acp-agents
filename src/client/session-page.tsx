@@ -48,7 +48,7 @@ import type {
 import type { ConversationT, SessionT } from './locale.js'
 import { AcpComposer } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock } from './session-docks.js'
-import { sessionStore } from './session-store.js'
+import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
 
@@ -65,7 +65,14 @@ interface WorkspaceListSnapshot {
   readonly items: readonly WorkspaceItemView[]
 }
 
+const EMPTY_WORKSPACES: readonly WorkspaceItemView[] = []
+const EMPTY_WORKSPACES_SNAPSHOT = {
+  items: EMPTY_WORKSPACES,
+} as unknown as Parameters<Parameters<UseWorkspacesHook>[0]>[0]
+const fallbackWorkspaces: UseWorkspacesHook = selector => selector(EMPTY_WORKSPACES_SNAPSHOT)
+
 interface PageProps {
+  readonly store: AcpSessionStore
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly useWorkspaces?: UseWorkspacesHook
@@ -97,8 +104,8 @@ function formatUsage(usage: AcpUsage | undefined, t: SessionT): string | undefin
 }
 
 /** Main-stage global panel for interactive ACP sessions. */
-export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: PageProps) {
-  const snapshot = useSyncExternalStore(sessionStore.subscribe, sessionStore.getSnapshot)
+export function AcpMainPage({ store, t, tConv, useWorkspaces, renderFactorySlot }: PageProps) {
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -112,19 +119,21 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
   const stickRef = useRef(true)
   const titleEditDoneRef = useRef(false)
 
-  useEffect(() => sessionStore.start(true), [])
+  useEffect(() => store.start(true), [store])
 
   const active = snapshot.active
   const conversations = snapshot.state?.conversations ?? []
   const profiles = snapshot.state?.profiles ?? []
   const defaultCwd = snapshot.state?.defaultCwd ?? ''
-  const phase: 'loading' | 'hero' | 'active' = !snapshot.loaded
+  const phase: 'loading' | 'unavailable' | 'hero' | 'active' = !snapshot.loaded
     ? 'loading'
-    : snapshot.activeId === undefined
-      ? 'hero'
-      : active === undefined
-        ? 'loading'
-        : 'active'
+    : snapshot.unavailable
+      ? 'unavailable'
+      : snapshot.activeId === undefined
+        ? 'hero'
+        : active === undefined
+          ? 'loading'
+          : 'active'
 
   const running = active?.status === 'running' || active?.status === 'starting'
   const cancelling = active !== undefined && (active.cancelling || snapshot.cancellingIds.includes(active.id))
@@ -210,7 +219,7 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
     setEditingTitle(false)
     const trimmed = titleDraft.trim()
     if (trimmed !== '' && trimmed !== active.title.trim()) {
-      void sessionStore.rename(trimmed, active.id)
+      void store.rename(trimmed, active.id)
     }
   }
 
@@ -227,7 +236,7 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
   return (
     <div className="acp-main" data-phase={phase}>
       <header
-        className={phase === 'hero' ? 'acp-main-header acp-main-header-blank' : 'acp-main-header'}
+        className={phase === 'hero' || phase === 'unavailable' ? 'acp-main-header acp-main-header-blank' : 'acp-main-header'}
         data-window-drag=""
       >
         <div className="acp-title-row">
@@ -244,7 +253,7 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                     items={switcherItems}
                     onSelect={next => {
                       setSwitcherOpen(false)
-                      void sessionStore.select(next === '__new__' ? undefined : next)
+                      void store.select(next === '__new__' ? undefined : next)
                     }}
                     anchor={(
                       <button
@@ -296,7 +305,7 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                   aria-label={t('newConversation')}
                   title={t('newConversation')}
                   icon={<IconNewChatOutlineRegular size={15} />}
-                  onClick={() => { void sessionStore.select(undefined) }}
+                  onClick={() => { void store.select(undefined) }}
                 />
                 <Menu
                   open={actionsOpen}
@@ -309,11 +318,11 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                     if (id === 'rename') {
                       beginRename()
                     } else if (id === 'resume') {
-                      void sessionStore.restart(false)
+                      void store.restart(false)
                     } else if (id === 'fresh') {
-                      void sessionStore.restart(true)
+                      void store.restart(true)
                     } else if (id === 'close') {
-                      void sessionStore.close()
+                      void store.close()
                     } else if (id === 'delete') {
                       setConfirmDelete(true)
                     }
@@ -345,7 +354,7 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                   items={switcherItems}
                   onSelect={next => {
                     setSwitcherOpen(false)
-                    void sessionStore.select(next === '__new__' ? undefined : next)
+                    void store.select(next === '__new__' ? undefined : next)
                   }}
                   anchor={(
                     <Button
@@ -377,11 +386,11 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
           actions={snapshot.state === undefined ? [{
             label: tConv('retry'),
             onClick: () => {
-              sessionStore.clearError()
-              void sessionStore.refresh()
+              store.clearError()
+              void store.refresh()
             },
           }] : undefined}
-          onDone={() => sessionStore.clearError()}
+          onDone={() => store.clearError()}
         />
       ) : null}
 
@@ -404,6 +413,10 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                 <TextShimmer active>{t('loading')}</TextShimmer>
               </div>
             </div>
+          ) : phase === 'unavailable' ? (
+            <div className="acp-loading-stage" role="status">
+              <div className="acp-loading-row">{t('sessionsDisabled')}</div>
+            </div>
           ) : phase === 'hero' ? (
             <HeroNewSession
               profiles={profiles}
@@ -415,9 +428,9 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
               renderFactorySlot={renderFactorySlot}
               t={t}
               tConv={tConv}
-              onDraftChange={text => sessionStore.setHeroDraft(text)}
+              onDraftChange={text => store.setHeroDraft(text)}
               onCreate={(profileId, cwd, initialPrompt) => {
-                void sessionStore.create(profileId, cwd, undefined, initialPrompt)
+                void store.create(profileId, cwd, undefined, initialPrompt)
               }}
             />
           ) : active !== undefined ? (
@@ -453,7 +466,7 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                       answeringPermissions={snapshot.answeringPermissions}
                       diffLabels={diffLabels}
                       onAnswer={(requestId, optionId) => {
-                        void sessionStore.answerPermission(requestId, optionId)
+                        void store.answerPermission(requestId, optionId)
                       }}
                       t={t}
                       tConv={tConv}
@@ -482,14 +495,14 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                             variant="primary"
                             size="sm"
                             icon={<IconRefreshOutlineRegular size={13} />}
-                            onClick={() => { void sessionStore.restart(false) }}
+                            onClick={() => { void store.restart(false) }}
                           >
                             {t('resume')}
                           </Button>
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => { void sessionStore.restart(true) }}
+                            onClick={() => { void store.restart(true) }}
                           >
                             {t('restartFresh')}
                           </Button>
@@ -500,12 +513,12 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
                     <AcpComposer
                       conversation={active}
                       draft={snapshot.drafts[active.id] ?? ''}
-                      onDraftChange={text => sessionStore.setDraft(active.id, text)}
+                      onDraftChange={text => store.setDraft(active.id, text)}
                       sending={snapshot.sending}
                       cancelling={cancelling}
-                      onSend={text => { void sessionStore.send(text) }}
-                      onStop={() => { void sessionStore.cancel() }}
-                      onConfig={(optionId, value) => { void sessionStore.setConfig(optionId, value) }}
+                      onSend={text => { void store.send(text) }}
+                      onStop={() => { void store.cancel() }}
+                      onConfig={(optionId, value) => { void store.setConfig(optionId, value) }}
                       cardRef={composerCardRef}
                       t={t}
                     />
@@ -532,7 +545,7 @@ export function AcpMainPage({ t, tConv, useWorkspaces, renderFactorySlot }: Page
               className="acp-danger"
               onClick={() => {
                 setConfirmDelete(false)
-                void sessionStore.remove()
+                void store.remove()
               }}
             >
               {t('deleteConversation')}
@@ -578,10 +591,9 @@ function HeroNewSession({
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const workspaceAnchorRef = useRef<HTMLButtonElement>(null)
 
-  const workspaceSnapshot = useWorkspaces
-    ? useWorkspaces(state => state) as WorkspaceListSnapshot
-    : undefined
-  const workspaces: readonly WorkspaceItemView[] = workspaceSnapshot?.items ?? []
+  const workspaces = (useWorkspaces ?? fallbackWorkspaces)(
+    state => (state as unknown as WorkspaceListSnapshot).items,
+  )
 
   useEffect(() => {
     if (profileId === '' || !profiles.some(p => p.id === profileId)) {

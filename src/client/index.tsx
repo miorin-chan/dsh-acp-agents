@@ -27,6 +27,7 @@ import { ActivityView } from './activity-view.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
 import { AcpMainPage } from './session-page.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
+import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 
 const FOOTER = 'conversation.session.header.actions.subagent.footer'
@@ -64,6 +65,9 @@ export function apply(ctx: Context): void {
     : ((key: string) => key) as ConversationT
 
   ctx.inject(['layout'], scope => {
+    const store = new AcpSessionStore()
+    scope.effect(() => () => store.dispose(), 'acp-agents: session store')
+
     const openMainPanel = (): void => {
       try {
         scope.layout.selectPanel(ACP_MAIN_KEY)
@@ -78,6 +82,7 @@ export function apply(ctx: Context): void {
       locale: SESSION_NS,
     }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
       <AcpMainPage
+        store={store}
         t={props.t}
         tConv={tConv}
         useWorkspaces={props.useWorkspaces}
@@ -100,7 +105,7 @@ export function apply(ctx: Context): void {
       locale: SESSION_NS,
     }, (props: PropsRuntime<'sidebar.footer.action'> & PropsLocale<typeof SESSION_NS>) => (
       props.wide
-        ? <AcpSidebarSection t={props.t} usePanelInfo={props.usePanelInfo} onOpenPanel={openMainPanel} />
+        ? <AcpSidebarSection store={store} t={props.t} usePanelInfo={props.usePanelInfo} onOpenPanel={openMainPanel} />
         : null
     ))), 'acp-agents: sidebar session list')
   })

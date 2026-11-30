@@ -40,6 +40,7 @@
     "sidebarHeading": "Sessões ACP",
     "newConversation": "Nova conversa ACP",
     "noProfiles": "Nenhum perfil ACP configurado. Adicione um nas configurações do plugin.",
+    "sessionsDisabled": "As sessões ACP interativas estão desativadas nas configurações do plugin.",
     "loading": "Carregando sessões ACP…",
     "profile": "Agente",
     "startBlank": "Iniciar sessão em branco",

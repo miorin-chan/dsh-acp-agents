@@ -514,17 +514,265 @@ test('enforces TEXT_LIMIT across chunks, protocolVersion v1, auth hint, prompt t
   await proc.dispose()
   assert.deepEqual(coop.events, ['eof'])
 
-  // 5. Prompt timeout triggers cancel and clean failure without hanging
-  const timeoutHarness = makeHarness(t, {
-    async onPrompt() {
-      await new Promise(() => {})
-      return 'end_turn'
-    },
-  }, {}, { sessionTimeoutMs: 40 })
+  // 5. Prompt timeout triggers cancel, disposes hung child, and clears live state (no zombie live:true)
+  const timeoutHarness = makeHarness(t, spawnIndex => (
+    spawnIndex === 0
+      ? {
+          async onPrompt() {
+            await new Promise(() => {})
+            return 'end_turn'
+          },
+        }
+      : {
+          async onPrompt(_p, api) {
+            api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'restarted ok' } })
+            return 'end_turn'
+          },
+        }
+  ), {}, { sessionTimeoutMs: 40 })
   await timeoutHarness.ready
   const timedId = (await timeoutHarness.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'hang' }))!
   await waitUntil(() => timeoutHarness.manager.conversation(timedId)?.status === 'error')
   assert.match(timeoutHarness.manager.conversation(timedId)?.lastError ?? '', /timed out/i)
+  assert.equal(timeoutHarness.manager.conversation(timedId)?.live, false)
+  await assert.rejects(
+    () => timeoutHarness.manager.act({ action: 'prompt', id: timedId, text: 'after hang' }),
+    /not running; restart it first/i,
+  )
+  await timeoutHarness.manager.act({ action: 'restart', id: timedId, fresh: true })
+  assert.equal(timeoutHarness.manager.conversation(timedId)?.live, true)
+  await timeoutHarness.manager.act({ action: 'prompt', id: timedId, text: 'recovered' })
+  await waitUntil(() => timeoutHarness.manager.conversation(timedId)?.status === 'idle')
+  assert.equal(
+    timeoutHarness.manager.conversation(timedId)?.entries.filter(e => e.kind === 'assistant').at(-1)?.text,
+    'restarted ok',
+  )
+
+  // 6. Cooperative agent that settles on cancel after timeout stays live for subsequent prompts
+  let cooperativeTurn = 0
+  const coopTimeoutHarness = makeHarness(t, {
+    async onPrompt(_p, api) {
+      cooperativeTurn += 1
+      if (cooperativeTurn === 1) {
+        await api.cancelled
+        return 'cancelled'
+      }
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'still alive' } })
+      return 'end_turn'
+    },
+  }, {}, { sessionTimeoutMs: 40 })
+  await coopTimeoutHarness.ready
+  const coopId = (await coopTimeoutHarness.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'slow' }))!
+  await waitUntil(() => coopTimeoutHarness.manager.conversation(coopId)?.status === 'error')
+  assert.match(coopTimeoutHarness.manager.conversation(coopId)?.lastError ?? '', /timed out/i)
+  assert.equal(coopTimeoutHarness.manager.conversation(coopId)?.live, true)
+  await coopTimeoutHarness.manager.act({ action: 'prompt', id: coopId, text: 'next turn' })
+  await waitUntil(() => coopTimeoutHarness.manager.conversation(coopId)?.status === 'idle')
+  assert.equal(
+    coopTimeoutHarness.manager.conversation(coopId)?.entries.filter(e => e.kind === 'assistant').at(-1)?.text,
+    'still alive',
+  )
+})
+
+test('startup and setConfigOption timeouts report timeout stage instead of cancellation', async () => {
+  // Startup timeout vs caller cancellation
+  const silentInit = createFakeAcp({ silentInitialize: true })
+  await assert.rejects(
+    () => AcpSessionProcess.start({
+      command: 'fake',
+      args: [],
+      env: {},
+      cwd: process.cwd(),
+      disposeEofGraceMs: 40,
+      disposeGraceMs: 25,
+      startupTimeoutMs: 30,
+      spawn: silentInit.spawn,
+    }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal),
+    (err: unknown) => err instanceof AcpError
+      && err.stage === 'initialize'
+      && /ACP initialize timed out after 30ms/.test(err.message)
+      && !/cancelled/i.test(err.message),
+  )
+
+  const silentInitCancel = createFakeAcp({ silentInitialize: true })
+  const cancelCtrl = new AbortController()
+  setTimeout(() => cancelCtrl.abort(), 15)
+  await assert.rejects(
+    () => AcpSessionProcess.start({
+      command: 'fake',
+      args: [],
+      env: {},
+      cwd: process.cwd(),
+      disposeEofGraceMs: 40,
+      disposeGraceMs: 25,
+      startupTimeoutMs: 2_000,
+      spawn: silentInitCancel.spawn,
+    }, { onUpdate() {}, onPermission: () => false, onExit() {} }, cancelCtrl.signal),
+    (err: unknown) => err instanceof AcpError && /cancelled/i.test(err.message),
+  )
+
+  // Runtime setConfigOption timeout reports configuration timeout (not startup cancellation)
+  const silentConfig = createFakeAcp({
+    silentSetConfig: true,
+    configOptions: [
+      {
+        id: 'model',
+        name: 'Model',
+        type: 'select',
+        currentValue: 'm1',
+        options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }],
+      },
+    ],
+  })
+  const proc = await AcpSessionProcess.start({
+    command: 'fake',
+    args: [],
+    env: {},
+    cwd: process.cwd(),
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    startupTimeoutMs: 30,
+    spawn: silentConfig.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  try {
+    await assert.rejects(
+      () => proc.setConfigOption('model', 'm2'),
+      (err: unknown) => err instanceof AcpError
+        && err.stage === 'configuration'
+        && /ACP configuration timed out after 30ms/.test(err.message)
+        && !/cancelled/i.test(err.message),
+    )
+  } finally {
+    await proc.dispose()
+  }
+})
+
+test('closes streaming entries when switching entry kinds while keeping interleaved tool updates intact', async t => {
+  let step: ((name: string) => void) | undefined
+  let nextGate: Promise<string> | undefined
+  const waitForGate = () => {
+    nextGate = new Promise<string>(resolve => { step = resolve })
+    return nextGate
+  }
+
+  const { manager, ready } = makeHarness(t, {
+    async onPrompt(_p, api) {
+      api.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'plan step' } })
+      await waitForGate()
+
+      api.update({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Read file', status: 'in_progress' })
+      await waitForGate()
+
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'part 1 ' } })
+      await waitForGate()
+
+      // Interleaved update for existing tool must NOT seal the streaming assistant reply.
+      api.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'part 2' } })
+      await waitForGate()
+
+      await api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { title: 'Confirm write' },
+        options: [{ optionId: 'a1', name: 'Allow', kind: 'allow_once' }],
+      })
+      return 'end_turn'
+    },
+  }, { sessionPermission: 'ask' })
+  await ready
+
+  const id = (await manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'stream' }))!
+
+  await waitUntil(() => manager.conversation(id)?.entries.some(e => e.kind === 'thought') === true)
+  const thought1 = manager.conversation(id)!.entries.find(e => e.kind === 'thought')
+  assert.equal(thought1?.kind === 'thought' ? thought1.streaming : undefined, true)
+  step?.('tool')
+
+  await waitUntil(() => manager.conversation(id)?.entries.some(e => e.kind === 'tool') === true)
+  const thoughtAfterTool = manager.conversation(id)!.entries.find(e => e.kind === 'thought')
+  assert.equal(thoughtAfterTool?.kind === 'thought' ? thoughtAfterTool.streaming : undefined, false)
+  step?.('msg1')
+
+  await waitUntil(() => manager.conversation(id)?.entries.some(e => e.kind === 'assistant') === true)
+  const assistant1 = manager.conversation(id)!.entries.find(e => e.kind === 'assistant')
+  assert.equal(assistant1?.kind === 'assistant' ? assistant1.streaming : undefined, true)
+  step?.('toolUpdateAndMsg2')
+
+  await waitUntil(() => {
+    const a = manager.conversation(id)?.entries.find(e => e.kind === 'assistant')
+    return a?.kind === 'assistant' && a.text === 'part 1 part 2'
+  })
+  const assistants = manager.conversation(id)!.entries.filter(e => e.kind === 'assistant')
+  assert.equal(assistants.length, 1)
+  assert.equal(assistants[0]?.streaming, true)
+  step?.('perm')
+
+  await waitUntil(() => manager.conversation(id)?.pendingPermission === true)
+  const assistantOnPerm = manager.conversation(id)!.entries.find(e => e.kind === 'assistant')
+  assert.equal(assistantOnPerm?.kind === 'assistant' ? assistantOnPerm.streaming : undefined, false)
+
+  const perm = manager.conversation(id)!.entries.find(e => e.kind === 'permission')!
+  assert.equal(perm.kind, 'permission')
+  if (perm.kind === 'permission') {
+    await manager.act({ action: 'permission', id, requestId: perm.requestId, optionId: 'a1' })
+  }
+  await waitUntil(() => manager.conversation(id)?.status === 'idle')
+})
+
+test('attaches late-mounted storageDomain and reads dynamic workingDirectory', async t => {
+  const ctx = new Context()
+  const fake = createFakeAcp()
+  const config = normalizeConfig({
+    profiles: [{ id: 'codex', label: 'Codex', command: 'fake-codex', args: ['acp'] }],
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+  })
+  const manager = new AcpSessionManager(ctx, config, fake.spawn)
+  t.after(async () => {
+    await manager.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  // Open before storageDomain or workingDirectory exist
+  await manager.open()
+  assert.equal(manager.defaultDirectory, process.cwd())
+
+  ctx.provide('workingDirectory', { defaultDirectory: '/dynamic/workspace' })
+  assert.equal(manager.defaultDirectory, '/dynamic/workspace')
+  assert.equal(manager.state().defaultCwd, '/dynamic/workspace')
+
+  const inMemoryId = (await manager.act({ action: 'create', profileId: 'codex', cwd: '/dynamic/workspace' }))!
+
+  // Now mount storageDomain containing a previously persisted conversation
+  const store = createMemoryStorage(ctx)
+  store.domains.set('acp_session', {
+    global: null,
+    tables: {
+      conversations: {
+        'persisted-1': {
+          id: 'persisted-1',
+          profileId: 'codex',
+          profileLabel: 'Codex',
+          title: 'Restored Late',
+          cwd: '/dynamic/workspace',
+          createdAt: 100,
+          updatedAt: 200,
+          revision: 1,
+          status: 'closed',
+          entries: [],
+          configOptions: [],
+        },
+      },
+    },
+  })
+
+  await waitUntil(() => manager.conversation('persisted-1') !== undefined)
+  assert.equal(manager.conversation('persisted-1')?.title, 'Restored Late')
+  // Wait for pre-existing in-memory conversation to flush to the late-attached storage
+  await waitUntil(() => {
+    const convs = store.domains.get('acp_session')?.tables.conversations as Record<string, unknown> | undefined
+    return convs?.[inMemoryId] !== undefined
+  })
 })
 
 test('HTTP and SSE routes serve initial events, coalesce streams, return 204 for current revisions, and handle aborts', async t => {

@@ -1,5 +1,33 @@
 # 实现与验证
 
+## 2026-11-30 修复交互式会话超时、流式状态与客户端生命周期正确性问题
+
+修复 5 项交互式多轮会话的状态机与客户端生命周期缺陷，并补齐正反对照回归测试：
+
+- `src/lib/acp-core.ts` 与 `src/lib/acp-session.ts`：`awaitStartup` 支持惰性文案函数，
+  修复 `runStartupRpc` 与 `setConfigOption` 提前求值 `budget.reasonOf().message` 导致启动/配置超时误报为取消的问题；
+  新增 `AcpSessionProcess.isClosed` 与可测 `startupTimeoutMs`，并按 `< 1s` / `>= 1s` 清晰格式化超时时长。
+- `src/lib/session-manager.ts`：
+  prompt 超时导致子进程自毁（`process.isClosed === true`）时立即调用 `stopRuntime(id)` 清理 `runtimes`，
+  消除残留的 `live: true` 僵尸态（能正常按取消收敛的协作 agent 则保持 `live: true`）；
+  在 `agent_message_chunk`、`agent_thought_chunk`、新建 `tool_call` 与 `addPermission` 切换条目类型
+  时封口前序 `streaming` 标记（已有工具的穿插 `tool_call_update` 不打断当前流式回答）；
+  支持 `storageDomain` 晚于 `connection` 挂载时的响应式补接（合并历史并刷盘内存记录），并动态读取 `workingDirectory`。
+- `src/client/session-store.ts`、`src/client/index.tsx`、`src/client/session-page.tsx`、
+  `src/client/session-sidebar.tsx`、`src/client/session-styles.ts` 与 8 份 `locale/*.json`：
+  将模块级单例 `sessionStore` 改为绑定 `apply(ctx)` 挂载周期的实例（卸载即调用 `store.dispose()` 关闭 SSE 与计时器）；
+  `/api/acp-agents/sessions/state` 返回 `404`（即宿主配置 `sessions: false`）时标记 `unavailable`、
+  停止打开或重连 SSE、隐藏左侧栏快捷区并在主面板展示 8 语言 `sessionsDisabled` 提示；
+  `HeroNewSession` 改用无条件 fallback `useWorkspaces` Hook 并只订阅 `items`。
+- `fixtures/fake-agent.mts`、`test/acp-session.test.mts` 与 `test/client-session.test.mts`：
+  新增 4 组回归用例（201/201 全部通过），覆盖超时自毁清 `live` vs 协作取消保活、启动/配置超时文案 vs 主动取消、
+  条目切换封口 `streaming` vs 穿插工具更新、延迟挂载 `storageDomain` 与动态 `workingDirectory`，
+  以及 `sessions: false` `404` 零 SSE 与多次挂载 `AcpSessionStore` 隔离。
+- 已执行检查：`npm test`（201/201 通过）、`npm run typecheck`（0 错误）、`node scripts/build.mjs --check`（产物一致）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）
+  与 `docs/scripts/reflow md --check`；本环境未设 `DSH_INSTALL_DIR`，`sync-types --check` 跳过，
+  且未启动 DSH Desktop Electron 界面做实机冒烟。
+
 ## 2026-11-30 精简 UI 复写，直接复用原生 `workspace.picker` 与 `'conversation'` 词条
 
 按精简原则收敛上一轮原生化改动：不再重写「探索未至之境」/「预览版」等原生文案、删除手写工作区选单与自定义路径弹窗、

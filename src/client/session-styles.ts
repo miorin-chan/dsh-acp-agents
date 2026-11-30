@@ -213,7 +213,8 @@ export const SESSION_STYLES = `
 }
 
 .acp-main[data-phase='hero'] .acp-scroll-body,
-.acp-main[data-phase='loading'] .acp-scroll-body {
+.acp-main[data-phase='loading'] .acp-scroll-body,
+.acp-main[data-phase='unavailable'] .acp-scroll-body {
   justify-content: center;
 }
 

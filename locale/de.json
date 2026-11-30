@@ -40,6 +40,7 @@
     "sidebarHeading": "ACP-Sitzungen",
     "newConversation": "Neue ACP-Unterhaltung",
     "noProfiles": "Keine ACP-Profile konfiguriert. Fügen Sie eines in den Plugin-Einstellungen hinzu.",
+    "sessionsDisabled": "Interaktive ACP-Sitzungen sind in den Plugin-Einstellungen deaktiviert.",
     "loading": "ACP-Sitzungen werden geladen…",
     "profile": "Agent",
     "startBlank": "Leere Sitzung starten",

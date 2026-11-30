@@ -21,7 +21,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { summaryDotState } from './session-page.js'
-import { sessionStore } from './session-store.js'
+import type { AcpSessionStore } from './session-store.js'
 import type { SessionT } from './session-transcript.js'
 import { observeSidebarSpace } from './sidebar-space.js'
 
@@ -38,28 +38,32 @@ export function AcpPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
 }
 
 interface SidebarSectionProps {
+  readonly store: AcpSessionStore
   readonly t: SessionT
   readonly usePanelInfo?: UsePanelInfo
   readonly onOpenPanel: () => void
 }
 
 /** Compact ACP sessions section rendered above Settings in the expanded left sidebar. */
-export function AcpSidebarSection({ t, usePanelInfo, onOpenPanel }: SidebarSectionProps) {
+export function AcpSidebarSection({ store, t, usePanelInfo, onOpenPanel }: SidebarSectionProps) {
   const id = useId()
   const paneId = useId()
   const section = useRef<HTMLElement>(null)
   const [listClipped, setListClipped] = useState(false)
   const [expanded, setExpanded] = useState(true)
-  const snapshot = useSyncExternalStore(sessionStore.subscribe, sessionStore.getSnapshot)
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const panelActive = (usePanelInfo ?? fallbackPanelInfo)(info => info.activePanelId === PANEL_ID)
   const listExpanded = expanded && !listClipped
 
   useLayoutEffect(() => {
+    if (snapshot.unavailable) return undefined
     if (section.current !== null) return observeSidebarSpace(section.current, setListClipped)
     return undefined
-  }, [])
+  }, [snapshot.unavailable])
 
-  useEffect(() => sessionStore.start(false), [])
+  useEffect(() => store.start(false), [store])
+
+  if (snapshot.unavailable) return null
 
   const conversations = snapshot.state?.conversations ?? []
   const count = conversations.length
@@ -110,7 +114,7 @@ export function AcpSidebarSection({ t, usePanelInfo, onOpenPanel }: SidebarSecti
             className="acp-sidebar-action"
             aria-label={t('newConversation')}
             onClick={() => {
-              void sessionStore.select(undefined)
+              void store.select(undefined)
               onOpenPanel()
             }}
           >
@@ -138,7 +142,7 @@ export function AcpSidebarSection({ t, usePanelInfo, onOpenPanel }: SidebarSecti
                       aria-current={selected ? 'page' : undefined}
                       title={rowTitle}
                       onClick={() => {
-                        void sessionStore.select(conv.id)
+                        void store.select(conv.id)
                         onOpenPanel()
                       }}
                     >

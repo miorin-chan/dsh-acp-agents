@@ -1161,3 +1161,183 @@ test('persists canLoadSession: false when a legacy record discovers the agent la
   assert.equal(restored.acps[0]?.recorded.some(r => r.method === 'session/new'), false)
   void manager
 })
+
+test('stages a Hero ACP client on demand, applies model and mode options, promotes into first prompt, and unstages cleanly', async t => {
+  const { manager, ready, acps } = makeHarness(t, {
+    loadSession: true,
+    sessionId: 'acp-staged-1',
+    configOptions: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: 'agent',
+        options: [
+          { value: 'agent', name: 'Agent' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gpt-5',
+        options: [
+          { value: 'gpt-5', name: 'GPT-5' },
+          { value: 'gpt-5-mini', name: 'GPT-5 mini' },
+        ],
+      },
+    ],
+    async onPrompt(params, api) {
+      const prompt = Array.isArray(params.prompt) ? params.prompt : []
+      const text = typeof (prompt[0] as { text?: unknown } | undefined)?.text === 'string'
+        ? (prompt[0] as { text: string }).text
+        : ''
+      api.update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `echo:${text}` },
+      })
+      return 'end_turn'
+    },
+  })
+  await ready
+
+  // Initially no staged client and no conversations.
+  assert.equal(manager.state().staged, undefined)
+  assert.equal(manager.state().conversations.length, 0)
+
+  // Rejects invalid cwd or unknown profile when staging.
+  await assert.rejects(
+    () => manager.act({ action: 'stage', profileId: 'missing', cwd: process.cwd() }),
+    /unknown ACP profile/i,
+  )
+  await assert.rejects(
+    () => manager.act({ action: 'stage', profileId: 'codex', cwd: 'relative/path' }),
+    /must be absolute/i,
+  )
+  assert.equal(manager.state().staged, undefined)
+
+  // Stage a Hero client: spawns one child, does NOT create any conversation record.
+  const stagedId = (await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() }))!
+  assert.equal(acps.length, 1)
+  assert.equal(manager.state().conversations.length, 0)
+  assert.equal(manager.state().staged?.id, stagedId)
+  assert.equal(manager.state().staged?.status, 'ready')
+  assert.equal(manager.state().staged?.configOptions.length, 2)
+
+  // Configure model and mode directly on the staged client.
+  await manager.act({ action: 'stage_config', id: stagedId, optionId: 'model', value: 'gpt-5-mini' })
+  await manager.act({ action: 'stage_config', id: stagedId, optionId: 'mode', value: 'auto' })
+  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'model')?.currentValue, 'gpt-5-mini')
+  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'mode')?.currentValue, 'auto')
+
+  // Rejects invalid option id and stale stagedId.
+  await assert.rejects(
+    () => manager.act({ action: 'stage_config', id: stagedId, optionId: 'unknown', value: 'x' }),
+    /unknown configuration option/i,
+  )
+  await assert.rejects(
+    () => manager.act({ action: 'stage_config', id: 'wrong-id', optionId: 'mode', value: 'agent' }),
+    /not ready/i,
+  )
+
+  // Unstage closes the staged client and clears state.staged.
+  await manager.act({ action: 'unstage', id: stagedId })
+  assert.equal(manager.state().staged, undefined)
+  assert.equal(manager.state().conversations.length, 0)
+
+  // Rejects create referencing an unstaged/stale stagedId without silently spawning a fresh session.
+  await assert.rejects(
+    () => manager.act({
+      action: 'create',
+      profileId: 'codex',
+      cwd: process.cwd(),
+      initialPrompt: 'should fail stale staged',
+      stagedId,
+    }),
+    /no longer available/i,
+  )
+  assert.equal(manager.state().conversations.length, 0)
+  assert.equal(acps.length, 1)
+
+  // Stage again, change model, then send first prompt with stagedId -> promotes exact same process (no 3rd spawn!).
+  const stagedId2 = (await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() }))!
+  assert.equal(acps.length, 2)
+  await manager.act({ action: 'stage_config', id: stagedId2, optionId: 'model', value: 'gpt-5-mini' })
+
+  const convId = (await manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'hello promoted',
+    stagedId: stagedId2,
+  }))!
+  assert.equal(manager.state().staged, undefined)
+  assert.equal(acps.length, 2)
+  await waitUntil(() => manager.conversation(convId)?.status === 'idle')
+  const conv = manager.conversation(convId)!
+  assert.equal(conv.live, true)
+  assert.equal(conv.acpSessionId, 'acp-staged-1')
+  assert.equal(conv.configOptions.find(o => o.id === 'model')?.currentValue, 'gpt-5-mini')
+  assert.ok(conv.entries.some(e => e.kind === 'assistant' && e.text === 'echo:hello promoted'))
+})
+
+test('cancels in-flight Hero staging via unstage and auto-closes idle staged clients', async t => {
+  // 1. Cancel hung stage startup via unstage -> resolves cleanly and leaves staged undefined.
+  const hang = makeHarness(t, { silentInitialize: true })
+  await hang.ready
+
+  const pendingStage = hang.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  await waitUntil(() => hang.manager.state().staged?.status === 'starting')
+  const startingId = hang.manager.state().staged!.id
+  await hang.manager.act({ action: 'unstage', id: startingId })
+  await pendingStage
+  assert.equal(hang.manager.state().staged, undefined)
+
+  // 2. Idle timeout disposes an unused staged Hero client automatically.
+  const idleStaged = makeHarness(t, { loadSession: true }, {}, { sessionIdleTimeoutMs: 30 })
+  await idleStaged.ready
+
+  const stagedId = (await idleStaged.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() }))!
+  assert.equal(idleStaged.manager.state().staged?.id, stagedId)
+  await waitUntil(() => idleStaged.manager.state().staged === undefined, 1_500)
+
+  // 3. Sending the first prompt while staging is still `starting` promotes the in-flight startup without spawning twice.
+  let releaseInit: (() => void) | undefined
+  const delayed = makeHarness(t, {
+    loadSession: true,
+    sessionId: 'acp-promoted-starting',
+    async onInitialize() {
+      await new Promise<void>(resolve => { releaseInit = resolve })
+    },
+    async onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'promoted-reply' } })
+      return 'end_turn'
+    },
+  })
+  await delayed.ready
+
+  const pending = delayed.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  await waitUntil(() => delayed.manager.state().staged?.status === 'starting' && releaseInit !== undefined)
+  const inFlightStagedId = delayed.manager.state().staged!.id
+
+  const convId = (await delayed.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'send during stage',
+    stagedId: inFlightStagedId,
+  }))!
+  assert.equal(delayed.manager.state().staged, undefined)
+  assert.equal(delayed.acps.length, 1)
+  assert.equal(delayed.manager.conversation(convId)?.status, 'starting')
+
+  releaseInit!()
+  await pending
+  await waitUntil(() => delayed.manager.conversation(convId)?.status === 'idle')
+  assert.equal(delayed.acps.length, 1)
+  assert.equal(delayed.manager.conversation(convId)?.acpSessionId, 'acp-promoted-starting')
+  assert.ok(delayed.manager.conversation(convId)?.entries.some(e => e.kind === 'assistant' && e.text === 'promoted-reply'))
+})

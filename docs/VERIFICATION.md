@@ -1,5 +1,35 @@
 # 实现与验证
 
+## 2026-11-30 Hero 界面显式加载 ACP 客户端（预选模型与权限）
+
+在保持「进入 Hero 不自动后台启动进程、不制造空白对话记录」边界的前提下，
+于 Hero 界面 ACP 配置旁新增显式加载/关闭暂存 ACP 客户端能力：
+
+- `src/lib/session-protocol.ts`、`src/lib/session-schema.ts` 与 `src/lib/session-manager.ts`：
+  - 在 `AcpStateView` 透传 `staged?: AcpStagedSessionView`，新增 `stage`、`unstage`、`stage_config` 三个动作，
+    并为 `create` 新增可选 `stagedId`。
+  - `AcpSessionManager` 在内存维护暂存 ACP 进程（不建 `ConversationRecord`、不写存储、不入侧栏），支持启动期取消、
+    实时 `stage_config`（`session/set_config_option`）、空闲超时自动回收（沿用 `sessionIdleTimeoutMs`）与插件销毁清理；
+    发送首条消息带 `stagedId` 时直接把已就绪或启动中的暂存进程无缝晋升为正式对话，保留用户已选的模型、
+    推理档位与权限/模式；过期或不匹配的 `stagedId` 严格拒绝而不静默回退默认配置。
+- `src/client/session-composer.tsx`、`src/client/session-page.tsx`、`src/client/session-store.ts`、
+  `src/client/session-styles.ts` 与 8 份 `locale/*.json`：
+  - 抽取 `AcpModeExtraControls` 与 `AcpModelEffortControls` 供对话输入栏与 Hero 复用。
+  - 在 Hero 右上 ACP 配置旁新增加载按钮（未加载 `IconPlayOutlineRegular`「加载 ACP 客户端」→ 加载中旋转可点取消
+    → 已加载切换为刷新图标 `IconRefreshOutlineRegular`「关闭当前客户端」）；加载就绪后 Hero 输入栏展示权限/模式、
+    模型+推理档位及附加配置选择器；点击刷新图标、切换 profile 或切换工作区自动关闭暂存客户端并隐藏选择器。
+  - 八语词典同步补齐 `loadClient`、`cancelLoadingClient` 与 `closeLoadedClient`。
+- `fixtures/fake-agent.mts`、`test/acp-session.test.mts` 与 `test/client-session.test.mts`：
+  - 扩展 `fake-agent` `onInitialize` 支持异步暂停以覆盖启动期晋升竞态；
+  - 新增 Host 与 Client 正反对照测试，覆盖按需 `stage`、无空白会话不变量、模型/权限切换、
+    非法选项与过期 `stagedId` 拒绝、`unstage` 取消与空闲回收、启动中发消息单进程晋升、
+    Hero 按钮图标与选择器显隐流转、失败 `Toast` 以及切换 profile/工作区自动关闭。
+- 已执行检查：`npm test`（229/229 通过；`client.js` 367.4 KiB）、
+  `npm run typecheck`（0 错误）、`node scripts/build.mjs --check`（全部 17 项产物一致）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`ok manifest, syntax, patch, 8 locales, icon`）
+  与 `docs/scripts/reflow md --check`；本环境未设 `DSH_INSTALL_DIR` 故 `sync-types --check` 未运行，
+  未在桌面实机窗口做人工点击冒烟。
+
 ## 2026-11-30 新会话界面导航语义与 ACP Client 创建时机对齐
 
 修复「新建对话」操作与底层 ACP Client 进程启动时机的错配，消除无消息空会话通路：

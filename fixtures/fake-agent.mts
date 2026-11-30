@@ -41,8 +41,8 @@ export interface FakeAgentOptions {
   readonly silentSessionNew?: boolean
   /** Never answer `session/set_config_option`, simulating a hung config RPC. */
   readonly silentSetConfig?: boolean
-  /** Callback invoked when `initialize` is about to reply (can abort signals to test races). */
-  readonly onInitialize?: () => void
+  /** Callback invoked when `initialize` is about to reply (can abort signals or delay to test races). */
+  readonly onInitialize?: () => Promise<void> | void
   /** Scripted JSON-RPC error returned for `session/new`. */
   readonly sessionNewError?: { readonly code: number, readonly message: string }
   /** Override the entire configuration response to model an incomplete receipt. */
@@ -247,7 +247,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
           switch (method) {
             case 'initialize': {
               if (options.silentInitialize === true) return
-              options.onInitialize?.()
+              await options.onInitialize?.()
               write({
                 id: requestId,
                 result: {

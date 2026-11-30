@@ -51,6 +51,8 @@ export interface SessionStoreSnapshot {
   readonly heroCwd: string | undefined
   readonly lastWorkspaceId: string | undefined
   readonly heroBusy: boolean
+  readonly heroStageBusy: boolean
+  readonly heroConfigBusy: boolean
   readonly error: string | undefined
   readonly errorSeq: number
   readonly busyIds: readonly string[]
@@ -72,6 +74,8 @@ const EMPTY: SessionStoreSnapshot = {
   heroCwd: undefined,
   lastWorkspaceId: undefined,
   heroBusy: false,
+  heroStageBusy: false,
+  heroConfigBusy: false,
   error: undefined,
   errorSeq: 0,
   busyIds: [],
@@ -222,24 +226,76 @@ export class AcpSessionStore {
   }
 
   setHeroProfile(profileId: string | undefined): void {
+    const staged = this.snapshot.state?.staged
+    if (staged !== undefined && profileId !== undefined && staged.profileId !== profileId) {
+      void this.unstageHero(staged.id)
+    }
     if (this.snapshot.heroProfileId === profileId) return
     this.update({ heroProfileId: profileId })
   }
 
   /** Only a pick in the ACP workspace menu updates the persisted preference. */
-  pickHeroWorkspace(workspaceId: string): void {
+  pickHeroWorkspace(workspaceId: string, nextCwd?: string): void {
     try {
       localStorage.setItem(WORKSPACE_KEY, workspaceId)
     } catch {
       // The selection still works for this page if storage is unavailable.
+    }
+    const staged = this.snapshot.state?.staged
+    if (staged !== undefined && (nextCwd === undefined || staged.cwd !== nextCwd)) {
+      void this.unstageHero(staged.id)
     }
     this.update({ lastWorkspaceId: workspaceId, heroCwd: undefined })
   }
 
   /** Switch to the Hero view pre-selected with a specific profile and working directory. */
   async openHeroWith(profileId: string | undefined, cwd: string | undefined): Promise<void> {
+    const staged = this.snapshot.state?.staged
+    if (staged !== undefined && (staged.profileId !== profileId || staged.cwd !== cwd)) {
+      void this.unstageHero(staged.id)
+    }
     this.update({ heroProfileId: profileId, heroCwd: cwd })
     await this.select(undefined)
+  }
+
+  /** Explicitly pre-load an ACP client on the Hero page to inspect and configure options before sending. */
+  async stageHero(profileId: string, cwd: string): Promise<boolean> {
+    if (profileId === '' || cwd === '') return false
+    this.update({ heroStageBusy: true, error: undefined })
+    try {
+      await runAction({ action: 'stage', profileId, cwd }, new AbortController().signal)
+      if (!this.hasLiveStream) await this.refreshState(true)
+      return true
+    } catch (error) {
+      this.update({ error: messageOf(error) })
+      return false
+    } finally {
+      this.update({ heroStageBusy: false })
+    }
+  }
+
+  /** Close any pre-loaded ACP client staged on the Hero page. */
+  async unstageHero(id?: string): Promise<void> {
+    try {
+      this.update({ error: undefined })
+      await runAction({ action: 'unstage', ...id === undefined ? {} : { id } }, new AbortController().signal)
+      if (!this.hasLiveStream) await this.refreshState(true)
+    } catch (error) {
+      this.update({ error: messageOf(error) })
+    }
+  }
+
+  /** Apply one ACP config option to the pre-loaded Hero client. */
+  async setHeroConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
+    this.update({ heroConfigBusy: true, error: undefined })
+    try {
+      await runAction({ action: 'stage_config', id, optionId, value }, new AbortController().signal)
+      if (!this.hasLiveStream) await this.refreshState(true)
+    } catch (error) {
+      this.update({ error: messageOf(error) })
+    } finally {
+      this.update({ heroConfigBusy: false })
+    }
   }
 
   /** Send a message in the active conversation; clears its draft only on success. */
@@ -360,7 +416,13 @@ export class AcpSessionStore {
   }
 
   /** Create a conversation when sending the opening user prompt. */
-  async create(profileId: string, cwd: string, initialPrompt: string, title?: string): Promise<string | undefined> {
+  async create(
+    profileId: string,
+    cwd: string,
+    initialPrompt: string,
+    title?: string,
+    stagedId?: string,
+  ): Promise<string | undefined> {
     const cleanPrompt = initialPrompt.trim()
     if (cleanPrompt === '') return undefined
     this.update({ heroBusy: true, error: undefined })
@@ -372,6 +434,7 @@ export class AcpSessionStore {
         cwd,
         initialPrompt: cleanPrompt,
         ...cleanTitle === undefined || cleanTitle === '' ? {} : { title: cleanTitle },
+        ...stagedId === undefined || stagedId === '' ? {} : { stagedId },
       }, new AbortController().signal)
       if (id !== undefined) {
         this.setHeroDraft('')

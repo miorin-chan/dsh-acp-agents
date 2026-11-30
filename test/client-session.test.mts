@@ -2795,3 +2795,246 @@ test('New conversation actions only navigate to Hero without starting an ACP cli
     initialPrompt: 'Start real task',
   }])
 })
+
+test('Hero load button stages the ACP client, switches to refresh/close icon, exposes model and permission selectors, and promotes on send', async t => {
+  const stagedOptions = [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select' as const,
+      currentValue: 'agent',
+      options: [
+        { value: 'agent', name: 'Agent' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    },
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select' as const,
+      currentValue: 'gpt-5',
+      options: [
+        { value: 'gpt-5', name: 'GPT-5' },
+        { value: 'gpt-5-mini', name: 'GPT-5 mini' },
+      ],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      category: 'thought_level',
+      type: 'select' as const,
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ]
+
+  let currentState: AcpStateView = {
+    revision: 1,
+    defaultCwd: '/repo',
+    profiles: [
+      { id: 'codex', label: 'Codex' },
+      { id: 'claude', label: 'Claude' },
+    ],
+    conversations: [],
+  }
+
+  const h = harness(t, {
+    initialState: currentState,
+    onAction(body) {
+      if (body.action === 'stage') {
+        currentState = {
+          ...currentState,
+          revision: currentState.revision + 1,
+          staged: {
+            id: 'staged-1',
+            profileId: String(body.profileId),
+            profileLabel: body.profileId === 'claude' ? 'Claude' : 'Codex',
+            cwd: String(body.cwd),
+            status: 'ready',
+            configOptions: stagedOptions,
+          },
+        }
+        MockEventSource.instances.at(-1)?.emit('state', currentState)
+        return Response.json({ ok: true, id: 'staged-1' })
+      }
+      if (body.action === 'stage_config') {
+        const nextOptions = (currentState.staged?.configOptions ?? []).map(opt =>
+          opt.id === body.optionId ? { ...opt, currentValue: body.value as string } : opt,
+        )
+        currentState = {
+          ...currentState,
+          revision: currentState.revision + 1,
+          staged: currentState.staged === undefined
+            ? undefined
+            : { ...currentState.staged, configOptions: nextOptions },
+        }
+        MockEventSource.instances.at(-1)?.emit('state', currentState)
+        return Response.json({ ok: true })
+      }
+      if (body.action === 'unstage') {
+        const { staged: _removed, ...rest } = currentState
+        currentState = { ...rest, revision: currentState.revision + 1 }
+        MockEventSource.instances.at(-1)?.emit('state', currentState)
+        return Response.json({ ok: true })
+      }
+      if (body.action === 'create') {
+        return Response.json({ ok: true, id: 'conv-promoted' })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+  await act(async () => {
+    MockEventSource.instances.at(-1)?.dispatchEvent(new Event('open'))
+  })
+
+  // Before loading: button is idle with play icon, and no model/permission selectors are shown in Hero.
+  const idleBtn = page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' })
+  assert.equal(idleBtn.props['aria-label'], h.labels.loadClient)
+  assert.equal(idleBtn.findAllByProps({ 'data-primitive': 'IconPlayOutlineRegular' }).length, 1)
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-model-trigger': '' }).length, 0)
+
+  // Click Load ACP client -> dispatches stage, button switches to refresh icon (closeLoadedClient), selectors appear.
+  await act(async () => { idleBtn.props.onClick() })
+  assert.deepEqual(h.actionCalls[0], { action: 'stage', profileId: 'codex', cwd: '/repo' })
+
+  const loadedBtn = page.tree.root.findByProps({ 'data-acp-hero-stage': 'loaded' })
+  assert.equal(loadedBtn.props['aria-label'], h.labels.closeLoadedClient)
+  assert.equal(loadedBtn.findAllByProps({ 'data-primitive': 'IconRefreshOutlineRegular' }).length, 1)
+
+  // Both mode/permission selector and combined model+effort selector are now rendered in Hero.
+  const modeBtn = page.tree.root.findByProps({ title: `${h.labels.mode}: Agent` })
+  assert.ok(modeBtn)
+  const modelTrigger = page.tree.root.findByProps({ 'data-acp-model-trigger': '' })
+  assert.match(textContent(modelTrigger), /GPT-5/)
+  assert.match(textContent(modelTrigger), /Medium/)
+
+  // Pick permission mode `auto` -> dispatches stage_config and updates Hero chip.
+  await act(async () => { modeBtn.props.onClick() })
+  await act(async () => {
+    page.tree.root.findByProps({ 'data-menu-item': 'mode\u0000auto' }).props.onClick()
+  })
+  assert.deepEqual(h.actionCalls[1], {
+    action: 'stage_config',
+    id: 'staged-1',
+    optionId: 'mode',
+    value: 'auto',
+  })
+  assert.ok(page.tree.root.findByProps({ title: `${h.labels.mode}: Auto` }))
+
+  // Drill into model selector and choose `gpt-5-mini` -> dispatches stage_config.
+  await act(async () => { modelTrigger.props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-model-drill': 'model' }).props.onClick() })
+  await act(async () => {
+    page.tree.root.findByProps({ 'data-menu-item': 'model\u0000gpt-5-mini' }).props.onClick()
+  })
+  assert.deepEqual(h.actionCalls[2], {
+    action: 'stage_config',
+    id: 'staged-1',
+    optionId: 'model',
+    value: 'gpt-5-mini',
+  })
+
+  // Clicking the refresh/close button closes the current client and hides the selectors.
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-hero-stage': 'loaded' }).props.onClick() })
+  assert.deepEqual(h.actionCalls[3], { action: 'unstage', id: 'staged-1' })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }))
+  assert.equal(page.tree.root.findAllByProps({ 'data-acp-model-trigger': '' }).length, 0)
+
+  // Load again, then switch profile -> automatically unstages previous client.
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }).props.onClick() })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-hero-stage': 'loaded' }))
+  await act(async () => { page.tree.root.findByProps({ 'aria-label': h.labels.profile }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-menu-item': 'claude' }).props.onClick() })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'unstage', id: 'staged-1' })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }))
+
+  // Load for Claude, then send opening prompt -> passes stagedId to promote the loaded client.
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }).props.onClick() })
+  const heroArea = page.tree.root.findByType('textarea')
+  await act(async () => { heroArea.props.onChange({ target: { value: 'Run with loaded client' } }) })
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-send' }).props.onClick() })
+  assert.deepEqual(h.actionCalls.at(-1), {
+    action: 'create',
+    profileId: 'claude',
+    cwd: '/repo',
+    initialPrompt: 'Run with loaded client',
+    stagedId: 'staged-1',
+  })
+})
+
+test('Hero stage button surfaces errors via Toast and unstages when switching workspaces', async t => {
+  let failNextStage = true
+  let currentState: AcpStateView = {
+    revision: 1,
+    defaultCwd: '/repo-a',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [],
+  }
+
+  const h = harness(t, {
+    initialState: currentState,
+    workspaces: [
+      { workspaceId: 'ws-a', title: 'Repo A', path: '/repo-a' },
+      { workspaceId: 'ws-b', title: 'Repo B', path: '/repo-b' },
+    ],
+    onAction(body) {
+      if (body.action === 'stage') {
+        if (failNextStage) {
+          failNextStage = false
+          return Response.json({ ok: false, error: { code: 'spawn', message: 'command not found' } }, { status: 400 })
+        }
+        currentState = {
+          ...currentState,
+          revision: currentState.revision + 1,
+          staged: {
+            id: 'staged-ws',
+            profileId: String(body.profileId),
+            profileLabel: 'Codex',
+            cwd: String(body.cwd),
+            status: 'ready',
+            configOptions: [],
+          },
+        }
+        MockEventSource.instances.at(-1)?.emit('state', currentState)
+        return Response.json({ ok: true, id: 'staged-ws' })
+      }
+      if (body.action === 'unstage') {
+        const { staged: _removed, ...rest } = currentState
+        currentState = { ...rest, revision: currentState.revision + 1 }
+        MockEventSource.instances.at(-1)?.emit('state', currentState)
+        return Response.json({ ok: true })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+  await act(async () => {
+    MockEventSource.instances.at(-1)?.dispatchEvent(new Event('open'))
+  })
+
+  // Failed stage shows Toast and keeps button in idle state.
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }).props.onClick() })
+  const toast = page.tree.root.findByProps({ 'data-primitive': 'Toast' })
+  assert.match(textContent(toast), /command not found/)
+  assert.ok(page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }))
+
+  // Succeeding stage switches to loaded, then picking a different workspace automatically unstages.
+  await act(async () => { page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }).props.onClick() })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-hero-stage': 'loaded' }))
+
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-hero-workspace' }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ 'data-factory': 'workspace.picker' }).props.onPick('ws-b') })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'unstage', id: 'staged-ws' })
+  assert.ok(page.tree.root.findByProps({ 'data-acp-hero-stage': 'idle' }))
+})

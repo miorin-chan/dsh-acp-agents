@@ -696,72 +696,33 @@ function AcpRuntimeBadge({
   )
 }
 
-/** Render the floating native-style composer card for one interactive conversation. */
-export function AcpComposer({
-  conversation,
-  draft,
-  onDraftChange,
-  sending,
-  cancelling,
-  onSend,
-  onQueue,
-  onStop,
-  onConfig,
-  voiceRuntime,
-  cardRef,
+/** Render the leading mode/permission selector and extra ACP config menu. */
+export function AcpModeExtraControls({
+  scopeKey,
+  configOptions,
+  disabled,
+  onSelectValue,
   t,
-  tConv,
-}: ComposerProps) {
+}: {
+  readonly scopeKey: string
+  readonly configOptions: readonly AcpConfigOption[]
+  readonly disabled: boolean
+  readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
+  readonly t: SessionT
+}) {
   const [extraOpen, setExtraOpen] = useState(false)
-  const areaRef = useRef<HTMLTextAreaElement>(null)
-  const starting = conversation.status === 'starting'
-  const running = conversation.status === 'running' || starting
-  const disabled = !conversation.live && !starting && conversation.hasSession && conversation.canLoadSession === false
-  const hasDraft = draft.trim() !== ''
-
-  const voice = useVoiceInput({
-    runtime: voiceRuntime,
-    draft,
-    onDraftChange,
-    textareaRef: areaRef,
-    locked: disabled || sending,
-    sessionKey: conversation.id,
-    t,
-  })
 
   useEffect(() => {
     setExtraOpen(false)
-  }, [conversation.id])
+  }, [scopeKey])
 
-  useEffect(() => {
-    const element = areaRef.current
-    if (element === null) return
-    element.style.height = 'auto'
-    element.style.height = `${Math.min(element.scrollHeight, 336)}px`
-  }, [draft])
-
-  const submit = (): void => {
-    if (disabled || !hasDraft || voice.busy) return
-    if (running) {
-      onQueue(draft)
-      return
-    }
-    if (sending) return
-    onSend(draft)
-  }
-
-  const rawModelOpt = conversation.configOptions.find(isModelOption)
-  const rawEffortOpt = conversation.configOptions.find(isEffortOption)
-  const modeOpt = conversation.configOptions.find(isModeOption)
-  const modelSelectOpt = rawModelOpt?.type === 'select' ? rawModelOpt : undefined
-  const effortSelectOpt = rawEffortOpt?.type === 'select' ? rawEffortOpt : undefined
-  const modelBoolOpt = rawModelOpt?.type === 'boolean' ? rawModelOpt : undefined
-  const effortBoolOpt = rawEffortOpt?.type === 'boolean' ? rawEffortOpt : undefined
-
+  const rawModelOpt = configOptions.find(isModelOption)
+  const rawEffortOpt = configOptions.find(isEffortOption)
+  const modeOpt = configOptions.find(isModeOption)
   const primaryIds = new Set(
     [rawModelOpt?.id, rawEffortOpt?.id, modeOpt?.id].filter((id): id is string => id !== undefined),
   )
-  const extraOptions = conversation.configOptions.filter(option => !primaryIds.has(option.id))
+  const extraOptions = configOptions.filter(option => !primaryIds.has(option.id))
 
   const extraItems: MenuEntry[] = extraOptions.map(option => {
     const label = optionLabel(option, t)
@@ -780,6 +741,139 @@ export function AcpComposer({
       submenu: menuEntriesForOption(option),
     }
   })
+
+  return (
+    <>
+      {modeOpt !== undefined ? (
+        <ToolbarSelector option={modeOpt} disabled={disabled} onSelectValue={onSelectValue} t={t} />
+      ) : null}
+      {extraItems.length > 0 ? (
+        <Menu
+          open={extraOpen}
+          onClose={() => setExtraOpen(false)}
+          portal
+          align="start"
+          side="top"
+          items={extraItems}
+          onSelect={id => {
+            setExtraOpen(false)
+            const split = id.indexOf(SEP)
+            if (split < 0) return
+            const optionId = id.slice(0, split)
+            const rawValue = id.slice(split + 1)
+            const option = configOptions.find(candidate => candidate.id === optionId)
+            if (option === undefined) return
+            if (option.type === 'boolean') {
+              onSelectValue(option.id, option.currentValue !== true)
+            } else {
+              onSelectValue(option.id, rawValue)
+            }
+          }}
+          anchor={(
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              aria-label={t('configuration')}
+              title={t('configuration')}
+              aria-haspopup="menu"
+              aria-expanded={extraOpen}
+              icon={<IconSettingsOutlineRegular size={14} />}
+              onClick={() => setExtraOpen(prev => !prev)}
+            />
+          )}
+        />
+      ) : null}
+    </>
+  )
+}
+
+/** Render the trailing combined Model + Reasoning effort selector (and any boolean fallbacks). */
+export function AcpModelEffortControls({
+  configOptions,
+  disabled,
+  onSelectValue,
+  t,
+}: {
+  readonly configOptions: readonly AcpConfigOption[]
+  readonly disabled: boolean
+  readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
+  readonly t: SessionT
+}) {
+  const rawModelOpt = configOptions.find(isModelOption)
+  const rawEffortOpt = configOptions.find(isEffortOption)
+  const modelSelectOpt = rawModelOpt?.type === 'select' ? rawModelOpt : undefined
+  const effortSelectOpt = rawEffortOpt?.type === 'select' ? rawEffortOpt : undefined
+  const modelBoolOpt = rawModelOpt?.type === 'boolean' ? rawModelOpt : undefined
+  const effortBoolOpt = rawEffortOpt?.type === 'boolean' ? rawEffortOpt : undefined
+
+  return (
+    <>
+      {effortBoolOpt !== undefined ? (
+        <ToolbarSelector option={effortBoolOpt} disabled={disabled} onSelectValue={onSelectValue} t={t} />
+      ) : null}
+      {modelBoolOpt !== undefined ? (
+        <ToolbarSelector option={modelBoolOpt} disabled={disabled} onSelectValue={onSelectValue} t={t} />
+      ) : null}
+      <AcpModelEffortSelector
+        modelOption={modelSelectOpt}
+        effortOption={effortSelectOpt}
+        disabled={disabled}
+        onSelectValue={onSelectValue}
+        t={t}
+      />
+    </>
+  )
+}
+
+/** Render the floating native-style composer card for one interactive conversation. */
+export function AcpComposer({
+  conversation,
+  draft,
+  onDraftChange,
+  sending,
+  cancelling,
+  onSend,
+  onQueue,
+  onStop,
+  onConfig,
+  voiceRuntime,
+  cardRef,
+  t,
+  tConv,
+}: ComposerProps) {
+  const areaRef = useRef<HTMLTextAreaElement>(null)
+  const starting = conversation.status === 'starting'
+  const running = conversation.status === 'running' || starting
+  const disabled = !conversation.live && !starting && conversation.hasSession && conversation.canLoadSession === false
+  const hasDraft = draft.trim() !== ''
+
+  const voice = useVoiceInput({
+    runtime: voiceRuntime,
+    draft,
+    onDraftChange,
+    textareaRef: areaRef,
+    locked: disabled || sending,
+    sessionKey: conversation.id,
+    t,
+  })
+
+  useEffect(() => {
+    const element = areaRef.current
+    if (element === null) return
+    element.style.height = 'auto'
+    element.style.height = `${Math.min(element.scrollHeight, 336)}px`
+  }, [draft])
+
+  const submit = (): void => {
+    if (disabled || !hasDraft || voice.busy) return
+    if (running) {
+      onQueue(draft)
+      return
+    }
+    if (sending) return
+    onSend(draft)
+  }
 
   const placeholder = t('placeholder', { agent: conversation.profileLabel })
   const sendLabel = sending ? tConv('input.sending') : tConv('input.send')
@@ -814,56 +908,16 @@ export function AcpComposer({
         <div className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
           {!voice.expanded ? (
             <>
-              {modeOpt !== undefined ? (
-                <ToolbarSelector option={modeOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
-              ) : null}
-              {extraItems.length > 0 ? (
-                <Menu
-                  open={extraOpen}
-                  onClose={() => setExtraOpen(false)}
-                  portal
-                  align="start"
-                  side="top"
-                  items={extraItems}
-                  onSelect={id => {
-                    setExtraOpen(false)
-                    const split = id.indexOf(SEP)
-                    if (split < 0) return
-                    const optionId = id.slice(0, split)
-                    const rawValue = id.slice(split + 1)
-                    const option = conversation.configOptions.find(candidate => candidate.id === optionId)
-                    if (option === undefined) return
-                    if (option.type === 'boolean') {
-                      onConfig(option.id, option.currentValue !== true)
-                    } else {
-                      onConfig(option.id, rawValue)
-                    }
-                  }}
-                  anchor={(
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={disabled || running}
-                      aria-label={t('configuration')}
-                      title={t('configuration')}
-                      aria-haspopup="menu"
-                      aria-expanded={extraOpen}
-                      icon={<IconSettingsOutlineRegular size={14} />}
-                      onClick={() => setExtraOpen(prev => !prev)}
-                    />
-                  )}
-                />
-              ) : null}
+              <AcpModeExtraControls
+                scopeKey={conversation.id}
+                configOptions={conversation.configOptions}
+                disabled={disabled || running}
+                onSelectValue={onConfig}
+                t={t}
+              />
               <span className="acp-grow" />
-              {effortBoolOpt !== undefined ? (
-                <ToolbarSelector option={effortBoolOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
-              ) : null}
-              {modelBoolOpt !== undefined ? (
-                <ToolbarSelector option={modelBoolOpt} disabled={disabled || running} onSelectValue={onConfig} t={t} />
-              ) : null}
-              <AcpModelEffortSelector
-                modelOption={modelSelectOpt}
-                effortOption={effortSelectOpt}
+              <AcpModelEffortControls
+                configOptions={conversation.configOptions}
                 disabled={disabled || running}
                 onSelectValue={onConfig}
                 t={t}

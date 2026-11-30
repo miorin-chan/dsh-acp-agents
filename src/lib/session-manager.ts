@@ -31,6 +31,7 @@ import type {
   AcpConversationSummary,
   AcpConversationView,
   AcpErrorEntry,
+  AcpStagedSessionView,
   AcpStateView,
 } from './session-protocol.js'
 import { conversationDomain, type ActionRequest, type ConversationRecord } from './session-schema.js'
@@ -45,6 +46,27 @@ type PermissionEntry = Extract<ConversationRecord['entries'][number], { kind: 'p
 interface RuntimeStart {
   readonly controller: AbortController
   readonly ready: Promise<AcpSessionProcess>
+}
+
+interface StagedSink {
+  record: ConversationRecord | undefined
+  readonly policy: SessionPermissionPolicy
+}
+
+interface StagedRuntime {
+  readonly id: string
+  readonly profileId: string
+  readonly profileLabel: string
+  readonly cwd: string
+  status: 'starting' | 'ready'
+  configOptions: ConversationRecord['configOptions']
+  readonly controller: AbortController
+  readonly sink: StagedSink
+  ready: Promise<AcpSessionProcess>
+  process: AcpSessionProcess | undefined
+  idleTimer: ReturnType<typeof setTimeout> | undefined
+  cancelled: boolean
+  promoted: boolean
 }
 
 export type SessionChange =
@@ -123,6 +145,7 @@ export class AcpSessionManager {
   private readonly writes = new Map<string, Promise<void>>()
   private readonly subscribers = new Set<(change: SessionChange) => void>()
   private readonly profiles: ReadonlyMap<string, ProfileConfig>
+  private staged: StagedRuntime | undefined
   private domain: Domain<typeof conversationDomain> | undefined
   private table: KvTable<string, ConversationRecord> | undefined
   private storageFork: { dispose(): Promise<void> } | undefined
@@ -232,11 +255,26 @@ export class AcpSessionManager {
     const conversations: AcpConversationSummary[] = [...this.records.values()]
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .map(record => this.summaryOf(record))
+    const staged = this.stagedView()
     return {
       revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
       profiles: this.config.profiles.map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
+      ...staged === undefined ? {} : { staged },
+    }
+  }
+
+  private stagedView(): AcpStagedSessionView | undefined {
+    const staged = this.staged
+    if (staged === undefined) return undefined
+    return {
+      id: staged.id,
+      profileId: staged.profileId,
+      profileLabel: staged.profileLabel,
+      cwd: staged.cwd,
+      status: staged.status,
+      configOptions: staged.configOptions,
     }
   }
 
@@ -260,7 +298,10 @@ export class AcpSessionManager {
   async act(request: ActionRequest): Promise<string | undefined> {
     this.assertOpen()
     switch (request.action) {
-      case 'create': return this.create(request.profileId, request.cwd, request.title, request.initialPrompt)
+      case 'create': return this.create(request.profileId, request.cwd, request.title, request.initialPrompt, request.stagedId)
+      case 'stage': return this.stage(request.profileId, request.cwd)
+      case 'unstage': await this.unstage(request.id); return undefined
+      case 'stage_config': await this.setStagedConfig(request.id, request.optionId, request.value); return undefined
       case 'prompt': await this.prompt(request.id, request.text); return undefined
       case 'cancel': this.cancel(request.id, request.force === true); return undefined
       case 'config': await this.setConfig(request.id, request.optionId, request.value); return undefined
@@ -277,8 +318,12 @@ export class AcpSessionManager {
     this.disposal ??= Promise.resolve().then(async () => {
       for (const timer of this.idleTimers.values()) clearTimeout(timer)
       this.idleTimers.clear()
+      const staged = this.staged
       const owned = new Set([...this.starts.keys(), ...this.runtimes.keys(), ...this.stops.keys()])
-      await Promise.allSettled([...owned].map(id => this.stopRuntime(id)))
+      await Promise.allSettled([
+        ...staged === undefined ? [] : [this.disposeStaged(staged)],
+        ...[...owned].map(id => this.stopRuntime(id)),
+      ])
       await Promise.allSettled([...this.writes.values()])
       await this.storageFork?.dispose().catch(() => {})
       this.storageFork = undefined
@@ -393,16 +438,265 @@ export class AcpSessionManager {
     return record
   }
 
+  private clearStagedIdleTimer(target: StagedRuntime): void {
+    if (target.idleTimer !== undefined) {
+      clearTimeout(target.idleTimer)
+      target.idleTimer = undefined
+    }
+  }
+
+  private scheduleStagedIdleTimer(target: StagedRuntime): void {
+    this.clearStagedIdleTimer(target)
+    const timeoutMs = this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    if (
+      this.disposal !== undefined
+      || timeoutMs <= 0
+      || this.staged !== target
+      || target.status !== 'ready'
+      || target.promoted
+      || target.cancelled
+    ) {
+      return
+    }
+    const timer = setTimeout(() => {
+      target.idleTimer = undefined
+      if (this.disposal !== undefined || this.staged !== target || target.promoted || target.cancelled) return
+      void this.disposeStaged(target)
+    }, timeoutMs)
+    timer.unref?.()
+    target.idleTimer = timer
+  }
+
+  private async disposeStaged(target: StagedRuntime): Promise<void> {
+    this.clearStagedIdleTimer(target)
+    target.cancelled = true
+    if (this.staged === target) {
+      this.staged = undefined
+      this.catalogRevision += 1
+      this.emit({ kind: 'state', immediate: true })
+    }
+    const process = target.process
+    target.process = undefined
+    target.controller.abort(new AcpError('session', 'ACP client loading was cancelled'))
+    const [settled] = await Promise.allSettled([target.ready, this.disposeProcess(process)])
+    if (settled.status === 'fulfilled' && settled.value !== process && !target.promoted) {
+      await this.disposeProcess(settled.value)
+    }
+  }
+
+  private async stage(profileId: string, cwd: string): Promise<string> {
+    const profile = this.profileOf(profileId)
+    if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
+    while (this.staged !== undefined) {
+      await this.disposeStaged(this.staged)
+    }
+    this.assertOpen()
+
+    const controller = new AbortController()
+    const { signal } = controller
+    const sink: StagedSink = { record: undefined, policy: profile.sessionPermission ?? 'ask' }
+    const staged: StagedRuntime = {
+      id: newId(),
+      profileId: profile.id,
+      profileLabel: profile.label,
+      cwd,
+      status: 'starting',
+      configOptions: [],
+      controller,
+      sink,
+      ready: undefined as unknown as Promise<AcpSessionProcess>,
+      process: undefined,
+      idleTimer: undefined,
+      cancelled: false,
+      promoted: false,
+    }
+
+    const ready = Promise.resolve().then(async () => {
+      let process: AcpSessionProcess | undefined
+      let startupFailure: AcpError | undefined
+      const abort = (): void => { void process?.dispose().catch(() => {}) }
+      try {
+        process = await AcpSessionProcess.start({
+          command: profile.command,
+          args: profile.args,
+          env: profile.env,
+          cwd,
+          disposeEofGraceMs: this.config.disposeEofGraceMs,
+          disposeGraceMs: this.config.disposeGraceMs,
+          spawn: this.spawn,
+          ...profile.model === undefined ? {} : { model: profile.model },
+          ...profile.effort === undefined ? {} : { effort: profile.effort },
+          ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
+          ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
+          sessionOptions: profile.sessionOptions,
+          onDiagnostic: (message) => {
+            this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+          },
+        }, {
+          onUpdate: update => {
+            const record = sink.record
+            if (record !== undefined) {
+              if (process !== undefined && this.runtimes.get(record.id) === process) {
+                this.applyUpdate(record, update)
+              }
+              return
+            }
+            if (this.staged !== staged || process === undefined || staged.process !== process) return
+            const kind = update.sessionUpdate
+            if (kind === 'config_option_update' || kind === 'current_mode_update') {
+              staged.configOptions = cloneConfigOptions(process.configOptions)
+              this.catalogRevision += 1
+              this.emit({ kind: 'state', immediate: true })
+            }
+          },
+          onPermission: request => {
+            const record = sink.record
+            if (record === undefined) return false
+            if (process === undefined || this.runtimes.get(record.id) !== process || !process.isRunning) return false
+            this.addPermission(record, process, request, sink.policy)
+            return true
+          },
+          onExit: error => {
+            startupFailure = error
+            const record = sink.record
+            if (record !== undefined) {
+              if (process !== undefined) this.handleExit(record, process, error)
+              return
+            }
+            if (this.staged === staged) {
+              this.clearStagedIdleTimer(staged)
+              this.staged = undefined
+              staged.process = undefined
+              this.catalogRevision += 1
+              this.emit({ kind: 'state', immediate: true })
+              this.ctx.logger.warn(`acp-agents[${profile.id}]: pre-loaded ACP client exited: ${error.message}`)
+              void this.disposeProcess(process)
+            }
+          },
+        }, signal)
+        signal.addEventListener('abort', abort, { once: true })
+        signal.throwIfAborted()
+        if (startupFailure !== undefined) throw startupFailure
+        if (staged.promoted) {
+          return process
+        }
+        if (this.disposal !== undefined || this.staged !== staged || staged.cancelled) {
+          throw new AcpError('session', 'ACP client loading was cancelled')
+        }
+        staged.process = process
+        staged.status = 'ready'
+        staged.configOptions = cloneConfigOptions(process.configOptions)
+        this.scheduleStagedIdleTimer(staged)
+        this.catalogRevision += 1
+        this.emit({ kind: 'state', immediate: true })
+        return process
+      } catch (error) {
+        await this.disposeProcess(process)
+        if (!staged.promoted && this.staged === staged) {
+          this.clearStagedIdleTimer(staged)
+          this.staged = undefined
+          staged.process = undefined
+          this.catalogRevision += 1
+          this.emit({ kind: 'state', immediate: true })
+        }
+        throw error
+      } finally {
+        signal.removeEventListener('abort', abort)
+      }
+    })
+    staged.ready = ready
+    void ready.catch(() => {})
+
+    this.staged = staged
+    this.catalogRevision += 1
+    this.emit({ kind: 'state', immediate: true })
+
+    try {
+      await ready
+      return staged.id
+    } catch (error) {
+      if (staged.cancelled || staged.promoted) return staged.id
+      throw error
+    }
+  }
+
+  private async unstage(id?: string): Promise<void> {
+    const current = this.staged
+    if (current === undefined) return
+    if (id !== undefined && current.id !== id) return
+    await this.disposeStaged(current)
+  }
+
+  private async setStagedConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
+    const staged = this.staged
+    if (
+      staged === undefined
+      || staged.id !== id
+      || staged.status !== 'ready'
+      || staged.process === undefined
+      || staged.process.isClosed
+    ) {
+      throw new AcpError('session', 'the pre-loaded ACP client is not ready')
+    }
+    const process = staged.process
+    const option = process.configOptions.find(candidate => candidate.id === optionId)
+    if (option === undefined) {
+      throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
+    }
+    this.clearStagedIdleTimer(staged)
+    try {
+      await process.setConfigOption(optionId, value)
+      if (this.staged !== staged || staged.process !== process) {
+        if (staged.promoted && staged.sink.record !== undefined && this.runtimes.get(staged.sink.record.id) === process) {
+          staged.sink.record.configOptions = cloneConfigOptions(process.configOptions)
+          this.bump(staged.sink.record, { touchTime: false, immediate: true, catalog: false })
+          return
+        }
+        throw new AcpError('session', 'the pre-loaded ACP client disconnected while applying configuration')
+      }
+      staged.configOptions = cloneConfigOptions(process.configOptions)
+      this.scheduleStagedIdleTimer(staged)
+      this.catalogRevision += 1
+      this.emit({ kind: 'state', immediate: true })
+    } catch (error) {
+      if (this.staged === staged && staged.process === process) {
+        this.scheduleStagedIdleTimer(staged)
+      }
+      throw error
+    }
+  }
+
   private async create(
     profileId: string,
     cwd: string,
     title: string | undefined,
     initialPrompt: string,
+    stagedId?: string,
   ): Promise<string> {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
     const firstPrompt = initialPrompt.trim()
     if (firstPrompt === '') throw new AcpError('prompt', 'the prompt is empty')
+
+    let claimedStaged: StagedRuntime | undefined
+    if (stagedId !== undefined) {
+      const candidate = this.staged
+      if (
+        candidate === undefined
+        || candidate.id !== stagedId
+        || candidate.profileId !== profile.id
+        || candidate.cwd !== cwd
+        || candidate.cancelled
+        || (candidate.status === 'ready' && (candidate.process === undefined || candidate.process.isClosed))
+      ) {
+        throw new AcpError(
+          'session',
+          'the pre-loaded ACP client is no longer available; load it again or send to start a new session',
+        )
+      }
+      claimedStaged = candidate
+    }
+
     const now = Date.now()
     const trimmedTitle = title?.trim().slice(0, TITLE_LIMIT) ?? ''
     const initialTitle = trimmedTitle !== '' ? trimmedTitle : firstLine(firstPrompt)
@@ -420,12 +714,105 @@ export class AcpSessionManager {
       configOptions: [],
       ...trimmedTitle === '' ? {} : { titlePinned: true },
     }
+
+    if (claimedStaged !== undefined) {
+      this.clearStagedIdleTimer(claimedStaged)
+      claimedStaged.promoted = true
+      this.staged = undefined
+      claimedStaged.sink.record = record
+      this.records.set(record.id, record)
+      if (claimedStaged.status === 'ready' && claimedStaged.process !== undefined) {
+        const process = claimedStaged.process
+        claimedStaged.process = undefined
+        this.runtimes.set(record.id, process)
+        record.acpSessionId = process.sessionId
+        record.canLoadSession = process.canLoadSession
+        record.configOptions = cloneConfigOptions(process.configOptions)
+        this.catalogRevision += 1
+        this.emit({ kind: 'state', immediate: true })
+        void this.persist(record.id)
+        void this.launchPromotedReady(record, process, firstPrompt)
+      } else {
+        this.starts.set(record.id, { controller: claimedStaged.controller, ready: claimedStaged.ready })
+        this.catalogRevision += 1
+        this.emit({ kind: 'state', immediate: true })
+        void this.persist(record.id)
+        void this.launchPromotedStarting(record, claimedStaged.ready, firstPrompt)
+      }
+      return record.id
+    }
+
     this.records.set(record.id, record)
     this.catalogRevision += 1
     this.emit({ kind: 'state', immediate: true })
     void this.persist(record.id)
     void this.launchInitialRuntime(record, profile, firstPrompt)
     return record.id
+  }
+
+  private async launchPromotedReady(
+    record: ConversationRecord,
+    process: AcpSessionProcess,
+    firstPrompt: string,
+  ): Promise<void> {
+    const id = record.id
+    try {
+      if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+        return
+      }
+      await this.beginPromptTurn(record, process, firstPrompt)
+    } catch (error) {
+      if (this.disposal === undefined && this.records.get(id) === record && record.status === 'starting') {
+        record.status = 'error'
+        record.lastError = error instanceof Error ? error.message : String(error)
+        record.entries.push(this.errorEntry(record.lastError))
+        this.finishTurn(record)
+        this.bump(record, { touchTime: true, immediate: true })
+        await this.persist(id)
+      }
+    }
+  }
+
+  private async launchPromotedStarting(
+    record: ConversationRecord,
+    ready: Promise<AcpSessionProcess>,
+    firstPrompt: string,
+  ): Promise<void> {
+    const id = record.id
+    this.waking.add(id)
+    try {
+      const process = await ready
+      if (this.disposal !== undefined || this.records.get(id) !== record || record.status !== 'starting') {
+        await this.disposeProcess(process)
+        return
+      }
+      this.runtimes.set(id, process)
+      record.acpSessionId = process.sessionId
+      record.canLoadSession = process.canLoadSession
+      record.configOptions = cloneConfigOptions(process.configOptions)
+      await this.beginPromptTurn(record, process, firstPrompt)
+    } catch (error) {
+      const userCancelled = this.startCancelled.delete(id)
+      this.cancelling.delete(id)
+      if (this.disposal === undefined && this.records.get(id) === record && record.status === 'starting') {
+        if (userCancelled) {
+          record.stopReason = 'cancelled'
+          record.status = 'idle'
+        } else {
+          record.status = 'error'
+          record.lastError = error instanceof Error ? error.message : String(error)
+          record.entries.push(this.errorEntry(record.lastError))
+        }
+        this.finishTurn(record)
+        this.bump(record, { touchTime: true, immediate: true })
+        await this.persist(id)
+      }
+    } finally {
+      this.starts.delete(id)
+      this.startCancelled.delete(id)
+      this.cancelling.delete(id)
+      this.waking.delete(id)
+    }
   }
 
   private async launchInitialRuntime(

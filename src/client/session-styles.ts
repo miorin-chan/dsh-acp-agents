@@ -2189,6 +2189,38 @@ export const SESSION_STYLES = `
   margin-left: auto;
 }
 
+.acp-hero-stage-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.acp-hero-stage-btn-loaded {
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) {
+  .acp-hero-stage-btn:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.acp-hero-stage-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 .acp-loading-stage {
   display: flex;
   align-items: center;

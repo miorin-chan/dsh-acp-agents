@@ -26,6 +26,7 @@ import {
   IconInfoOutlineRegular,
   IconLoadingOutlineRegular,
   IconNewChatOutlineRegular,
+  IconPlayOutlineRegular,
   IconRefreshOutlineRegular,
   IconSendOutlineRegular,
   IconTrashOutlineRegular,
@@ -42,14 +43,16 @@ import {
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
+  AcpConfigValue,
   AcpConversationSummary,
   AcpConversationView,
   AcpPermissionEntry,
   AcpPlanEntry,
   AcpProfileView,
+  AcpStagedSessionView,
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT, SessionT } from './locale.js'
-import { AcpComposer } from './session-composer.js'
+import { AcpComposer, AcpModeExtraControls, AcpModelEffortControls } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
@@ -507,6 +510,9 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               selectedProfileId={snapshot.heroProfileId}
               prefilledCwd={snapshot.heroCwd}
               lastWorkspaceId={snapshot.lastWorkspaceId}
+              staged={snapshot.state?.staged}
+              staging={snapshot.heroStageBusy}
+              configuringStaged={snapshot.heroConfigBusy}
               draft={snapshot.heroDraft}
               creating={snapshot.heroBusy}
               cardRef={composerCardRef}
@@ -516,10 +522,13 @@ export function AcpMainPage({ store, voiceRuntime, t, tConv, tChat, useWorkspace
               t={t}
               tConv={tConv}
               onProfileChange={profileId => store.setHeroProfile(profileId)}
-              onWorkspacePick={id => store.pickHeroWorkspace(id)}
+              onWorkspacePick={(id, nextCwd) => store.pickHeroWorkspace(id, nextCwd)}
+              onStage={(profileId, cwd) => { void store.stageHero(profileId, cwd) }}
+              onUnstage={id => { void store.unstageHero(id) }}
+              onStageConfig={(id, optionId, value) => { void store.setHeroConfig(id, optionId, value) }}
               onDraftChange={text => store.setHeroDraft(text)}
-              onCreate={(profileId, cwd, initialPrompt) => {
-                void store.create(profileId, cwd, initialPrompt)
+              onCreate={(profileId, cwd, initialPrompt, stagedId) => {
+                void store.create(profileId, cwd, initialPrompt, undefined, stagedId)
               }}
             />
           ) : active !== undefined ? (
@@ -685,6 +694,9 @@ function HeroNewSession({
   selectedProfileId,
   prefilledCwd,
   lastWorkspaceId,
+  staged,
+  staging,
+  configuringStaged,
   draft,
   creating,
   cardRef,
@@ -695,6 +707,9 @@ function HeroNewSession({
   tConv,
   onProfileChange,
   onWorkspacePick,
+  onStage,
+  onUnstage,
+  onStageConfig,
   onDraftChange,
   onCreate,
 }: {
@@ -703,6 +718,9 @@ function HeroNewSession({
   readonly selectedProfileId: string | undefined
   readonly prefilledCwd: string | undefined
   readonly lastWorkspaceId: string | undefined
+  readonly staged: AcpStagedSessionView | undefined
+  readonly staging: boolean
+  readonly configuringStaged: boolean
   readonly draft: string
   readonly creating: boolean
   readonly cardRef: RefObject<HTMLDivElement>
@@ -712,9 +730,12 @@ function HeroNewSession({
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly onProfileChange: (profileId: string) => void
-  readonly onWorkspacePick: (id: WorkspacePickId) => void
+  readonly onWorkspacePick: (id: WorkspacePickId, nextCwd: string | undefined) => void
+  readonly onStage: (profileId: string, cwd: string) => void
+  readonly onUnstage: (id: string | undefined) => void
+  readonly onStageConfig: (id: string, optionId: string, value: AcpConfigValue) => void
   readonly onDraftChange: (text: string) => void
-  readonly onCreate: (profileId: string, cwd: string, initialPrompt: string) => void
+  readonly onCreate: (profileId: string, cwd: string, initialPrompt: string, stagedId?: string) => void
 }) {
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
@@ -732,9 +753,6 @@ function HeroNewSession({
     element.style.height = `${Math.min(element.scrollHeight, 336)}px`
   }, [draft])
 
-  const selectedProfile = (selectedProfileId !== undefined
-    ? profiles.find(p => p.id === selectedProfileId)
-    : undefined) ?? profiles[0]
   const rememberedWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
     ? workspaces.find(w => w.workspaceId === lastWorkspaceId)
     : undefined
@@ -744,6 +762,25 @@ function HeroNewSession({
   // Adopt only the current workspace path; ACP sessions own their own lifecycle.
   const effectiveCwd = awaitingWorkspace ? '' : (prefilledCwd ?? rememberedWorkspace?.path ?? defaultCwd.trim())
   const selectedWorkspace = rememberedWorkspace ?? workspaces.find(w => w.path === effectiveCwd)
+  const stagedMatchingCwdProfile = selectedProfileId === undefined && staged !== undefined && staged.cwd === effectiveCwd
+    ? profiles.find(p => p.id === staged.profileId)
+    : undefined
+  const selectedProfile = (selectedProfileId !== undefined
+    ? profiles.find(p => p.id === selectedProfileId)
+    : undefined) ?? stagedMatchingCwdProfile ?? profiles[0]
+  const activeStaged = staged !== undefined
+    && selectedProfile !== undefined
+    && staged.profileId === selectedProfile.id
+    && staged.cwd === effectiveCwd
+    ? staged
+    : undefined
+  const stagedReady = activeStaged?.status === 'ready'
+  const stagedLoading = activeStaged?.status === 'starting' || (staging && !stagedReady)
+  const stageButtonLabel = stagedReady
+    ? t('closeLoadedClient')
+    : stagedLoading
+      ? t('cancelLoadingClient')
+      : t('loadClient')
   const chipLabel = selectedWorkspace !== undefined
     ? (selectedWorkspace.title === 'default-workspace'
         ? tConv('workspace.defaultName')
@@ -764,7 +801,7 @@ function HeroNewSession({
   const launch = (): void => {
     const prompt = draft.trim()
     if (!canSubmit || selectedProfile === undefined || voice.busy || prompt === '') return
-    onCreate(selectedProfile.id, effectiveCwd, prompt)
+    onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id)
   }
 
   return (
@@ -809,7 +846,8 @@ function HeroNewSession({
                 anchorRef: workspaceAnchorRef,
                 selectedId: selectedWorkspace?.workspaceId,
                 onPick: workspaceId => {
-                  onWorkspacePick(workspaceId)
+                  const picked = workspaces.find(w => w.workspaceId === workspaceId)
+                  onWorkspacePick(workspaceId, picked?.path)
                   setWorkspacePickerOpen(false)
                 },
                 onClose: () => setWorkspacePickerOpen(false),
@@ -856,6 +894,31 @@ function HeroNewSession({
                     )}
                   />
                 )}
+                <Tooltip label={stageButtonLabel} side="top" portal>
+                  <button
+                    type="button"
+                    className={stagedReady ? 'acp-hero-stage-btn acp-hero-stage-btn-loaded' : 'acp-hero-stage-btn'}
+                    data-acp-hero-stage={stagedReady ? 'loaded' : stagedLoading ? 'loading' : 'idle'}
+                    disabled={creating || selectedProfile === undefined || effectiveCwd === ''}
+                    aria-label={stageButtonLabel}
+                    title={stageButtonLabel}
+                    onClick={() => {
+                      if (stagedReady || stagedLoading) {
+                        onUnstage(activeStaged?.id)
+                      } else if (selectedProfile !== undefined && effectiveCwd !== '') {
+                        onStage(selectedProfile.id, effectiveCwd)
+                      }
+                    }}
+                  >
+                    {stagedLoading ? (
+                      <IconLoadingOutlineRegular size={14} className="acp-spin-icon" />
+                    ) : stagedReady ? (
+                      <IconRefreshOutlineRegular size={14} />
+                    ) : (
+                      <IconPlayOutlineRegular size={14} />
+                    )}
+                  </button>
+                </Tooltip>
               </div>
             </div>
 
@@ -880,7 +943,24 @@ function HeroNewSession({
               <div className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
                 {!voice.expanded ? (
                   <>
+                    {stagedReady && activeStaged !== undefined ? (
+                      <AcpModeExtraControls
+                        scopeKey={`staged:${activeStaged.id}`}
+                        configOptions={activeStaged.configOptions}
+                        disabled={creating || configuringStaged}
+                        onSelectValue={(optionId, value) => onStageConfig(activeStaged.id, optionId, value)}
+                        t={t}
+                      />
+                    ) : null}
                     <span className="acp-grow" />
+                    {stagedReady && activeStaged !== undefined ? (
+                      <AcpModelEffortControls
+                        configOptions={activeStaged.configOptions}
+                        disabled={creating || configuringStaged}
+                        onSelectValue={(optionId, value) => onStageConfig(activeStaged.id, optionId, value)}
+                        t={t}
+                      />
+                    ) : null}
                     <AcpVoiceTrigger voice={voice} disabled={creating || selectedProfile === undefined} t={t} />
                   </>
                 ) : (

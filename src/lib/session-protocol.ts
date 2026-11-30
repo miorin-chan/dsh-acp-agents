@@ -210,12 +210,26 @@ export interface AcpProfileView {
   readonly label: string
 }
 
+/** Lifecycle status of an explicitly pre-loaded ACP client staged on the Hero page. */
+export type AcpStagedStatus = 'starting' | 'ready'
+
+/** Pre-loaded ACP client staged on the Hero page before the first prompt is sent. */
+export interface AcpStagedSessionView {
+  readonly id: string
+  readonly profileId: string
+  readonly profileLabel: string
+  readonly cwd: string
+  readonly status: AcpStagedStatus
+  readonly configOptions: readonly AcpConfigOption[]
+}
+
 /** The whole interactive session catalog state. */
 export interface AcpStateView {
   readonly revision: number
   readonly defaultCwd: string
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
+  readonly staged?: AcpStagedSessionView
 }
 
 /** One conversation plus the revision it was read at. */
@@ -239,7 +253,11 @@ export type AcpActionRequest =
       readonly cwd: string
       readonly title?: string
       readonly initialPrompt: string
+      readonly stagedId?: string
     }
+  | { readonly action: 'stage'; readonly profileId: string; readonly cwd: string }
+  | { readonly action: 'unstage'; readonly id?: string }
+  | { readonly action: 'stage_config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
   | { readonly action: 'prompt'; readonly id: string; readonly text: string }
   | { readonly action: 'cancel'; readonly id: string; readonly force?: boolean }
   | { readonly action: 'config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }

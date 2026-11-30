@@ -12,7 +12,7 @@ const OFFLINE_HANDOFF_MS = 30_000
 const terminalStates = ['completed', 'cancelled', 'timeout', 'error', 'refusal', 'max-tokens'] as const
 const rowSchema = z.object({
   id: z.string().min(1), title: z.string(), profile: z.string(), agentName: z.string().optional(),
-  model: z.string().optional(),
+  prompt: z.string().optional(), model: z.string().optional(),
   startedAt: z.number().int().nonnegative(), endedAt: z.number().int().nonnegative().optional(),
   state: z.enum(['starting', 'running', ...terminalStates]), currentTool: z.string().optional(),
   toolCalls: z.number().int().nonnegative(),

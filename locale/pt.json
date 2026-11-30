@@ -5,6 +5,7 @@
   },
   "activity": {
     "heading": "Detalhes da execução ACP",
+    "prompt": "Tarefa original",
     "profile": "Perfil",
     "model": "Modelo",
     "currentTool": "Ferramenta atual",

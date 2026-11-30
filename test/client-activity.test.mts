@@ -104,7 +104,10 @@ test('the client registers only the subagent footer and all eight locale contrac
 test('the footer stays empty for an idle session without valid activity', async t => {
   const p = page(t)
   await p.show('past')
-  await p.respond(0, [{ ...row('broken', 'completed'), title: {} }])
+  await p.respond(0, [
+    { ...row('broken', 'completed'), title: {} },
+    { ...row('broken prompt', 'completed'), prompt: {} },
+  ])
   assert.equal(p.tree.toJSON(), null)
   await p.tick(60000)
   assert.equal(p.requests.length, 1, 'empty idle sessions do not poll')
@@ -115,7 +118,8 @@ test('the menu keeps concurrent same-title runs separate through parent idle and
   const sessionId = 'α & /?𠮷'
   await p.show(sessionId, true)
   assert.deepEqual(p.requests[0].url.searchParams.getAll('sessionId'), [sessionId])
-  const first = { ...row('A', 'running'), agentName: 'agent-1', currentTool: 'read file' }
+  const prompt = '核对分帧 🐳\n\n  保留原有缩进和 <原始文本>'
+  const first = { ...row('A', 'running'), agentName: 'agent-1', currentTool: 'read file', prompt }
   const second = { ...row('B', 'running'), title: first.title, agentName: 'agent-2', model: 'model B' }
   await p.respond(0, [first, second])
   const heads = () => p.tree.root.findAllByProps({ className: 'acp-card-head' })
@@ -124,10 +128,15 @@ test('the menu keeps concurrent same-title runs separate through parent idle and
   assert.deepEqual(heads().map(node => node.props['aria-expanded']), [false, false])
   assert.match(text(heads()[0]), /agent-1/)
   assert.match(text(heads()[1]), /agent-2/)
+  const promptNodes = () => p.tree.root.findAllByProps({ className: 'acp-prompt' })
   assert.equal(p.tree.root.findAllByType('dl').length, 0)
+  assert.equal(promptNodes().length, 0)
   await click(heads()[1])
   assert.match(text(panel()), /model B/)
+  assert.doesNotMatch(text(panel()), /原始任务/)
   await click(heads()[0])
+  assert.match(text(panel()), /原始任务/)
+  assert.deepEqual(promptNodes()[0].children, [prompt])
   assert.deepEqual(heads().map(node => node.props['aria-expanded']), [true, false])
   const openId = heads()[0].props['aria-controls']
   assert.equal(p.tree.root.findByProps({ id: openId }).props['aria-labelledby'], heads()[0].props.id)
@@ -142,6 +151,7 @@ test('the menu keeps concurrent same-title runs separate through parent idle and
   assert.equal(heads()[1].props['aria-expanded'], true)
   assert.match(text(heads()[1]), /已完成/)
   assert.doesNotMatch(text(panel()), /read file|model B/)
+  assert.deepEqual(promptNodes()[0].children, [prompt])
   await p.tick(1000)
   assert.match(text(panel()), /1:03/, 'terminal elapsed time is frozen')
   await click(heads()[1])

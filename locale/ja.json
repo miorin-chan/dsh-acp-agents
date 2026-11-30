@@ -5,6 +5,7 @@
   },
   "activity": {
     "heading": "ACP の実行詳細",
+    "prompt": "元のタスク",
     "profile": "プロファイル",
     "model": "モデル",
     "currentTool": "使用中のツール",

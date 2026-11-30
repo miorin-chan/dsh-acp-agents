@@ -13,6 +13,8 @@ export interface ActivityRow {
   readonly id: string
   readonly title: string
   readonly profile: string
+  /** Original task text, before delegation constraints. Older history may omit it. */
+  readonly prompt?: string
   /** DSH assigns the catalog name when startup succeeds. Older records can omit it. */
   readonly agentName?: string
   readonly model?: string
@@ -26,7 +28,7 @@ export interface ActivityRow {
 export type PublishActivity = (sessionId: string, row: ActivityRow) => void
 
 /** Each tool invocation owns its clock and only publishes allowlisted display fields. */
-export function startActivity(initial: Pick<ActivityRow, 'id' | 'title' | 'profile'>, publish: (row: ActivityRow) => void) {
+export function startActivity(initial: Pick<ActivityRow, 'id' | 'title' | 'profile'> & { prompt: string }, publish: (row: ActivityRow) => void) {
   let row: ActivityRow = { ...initial, startedAt: Date.now(), state: 'starting', toolCalls: 0 }
   publish(row)
   return {

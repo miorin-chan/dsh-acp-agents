@@ -141,7 +141,8 @@ for (const mode of ['online', 'slow write', 'offline'] as const) {
       await h.finish()
     }
     const terminal = await h.rows()
-    assert.deepEqual(terminal.map(row => [row.id, row.state, row.agentName]), [['call', 'completed', 'agent-1']])
+    assert.deepEqual(terminal.map(row => [row.id, row.state, row.agentName, row.prompt]),
+      [['call', 'completed', 'agent-1', 'private input']])
     assert.deepEqual(await h.rows('other'), [])
     const medium = h.medium ?? h.mountStorage()
     await nextTurn()

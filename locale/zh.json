@@ -6,6 +6,7 @@
   },
   "activity": {
     "heading": "ACP 运行详情",
+    "prompt": "原始任务",
     "profile": "配置",
     "model": "模型",
     "currentTool": "当前工具",

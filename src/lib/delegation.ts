@@ -161,7 +161,7 @@ export async function runAcpDelegation(
   let cancelCause: 'timeout' | 'caller' | undefined
   let activation: SubagentActivation | undefined
   const activity = startActivity(
-    { id: request.activityId, title: request.title, profile: request.profile.id },
+    { id: request.activityId, title: request.title, profile: request.profile.id, prompt: request.prompt },
     row => deps?.publish?.(request.parent.session.id, row),
   )
   const terminalState = (reason: SubagentStopReason): TerminalState => {

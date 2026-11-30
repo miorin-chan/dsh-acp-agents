@@ -436,6 +436,7 @@ test('starts a delivery:parent activation with profile defaults, delegation cons
   const rows = await host.activityRows()
   assert.equal(rows[0]?.id, 'command:exec-42')
   assert.equal(rows[0]?.title, 'Audit parser frames')
+  assert.equal(rows[0]?.prompt, 'Audit parser frames\nSecond line details')
   assert.equal(rows[0]?.agentName, 'agent-7')
   assert.equal(rows[0]?.state, 'completed')
 })

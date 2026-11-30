@@ -22,6 +22,7 @@ function isRow(value: unknown): value is ActivityRow {
   const row = value as Partial<ActivityRow>
   return typeof row.id === 'string' && row.id.length > 0
     && typeof row.title === 'string' && typeof row.profile === 'string'
+    && (row.prompt === undefined || typeof row.prompt === 'string')
     && (row.agentName === undefined || typeof row.agentName === 'string')
     && (row.model === undefined || typeof row.model === 'string')
     && row.state !== undefined && states.has(row.state)

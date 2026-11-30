@@ -25,6 +25,8 @@ const CSS = `
 .acp-card dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 4px 12px; margin: 0 8px; padding: 8px 0; border-block-start: 1px solid var(--dsw-alias-border-l1); }
 .acp-card dt, .acp-activity .acp-history { color: var(--dsw-alias-label-secondary); }
 .acp-card dd { margin: 0; font-variant-numeric: tabular-nums; }
+.acp-card .acp-prompt-label, .acp-card .acp-prompt { grid-column: 1 / -1; }
+.acp-card .acp-prompt { margin-block-end: 4px; white-space: pre-wrap; font-variant-numeric: normal; }
 .acp-history { width: 100%; }
 @media (hover: hover) { .acp-activity button:hover { background: var(--dsw-alias-interactive-bg-hover); } }
 .acp-activity button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
@@ -66,6 +68,8 @@ function RunDetails({ row, t }: { row: ActivityRow; t: Translate }) {
   const now = useClock(isActive(row))
   const elapsed = duration(row, now)
   return <dl>
+    {row.prompt && <><dt className="acp-prompt-label">{t('prompt')}</dt>
+      <dd className="acp-prompt" dir="auto">{row.prompt}</dd></>}
     {row.profile && <><dt>{t('profile')}</dt><dd>{row.profile}</dd></>}
     {row.model && <><dt>{t('model')}</dt><dd>{row.model}</dd></>}
     {isActive(row) && row.currentTool && <><dt>{t('currentTool')}</dt><dd>{row.currentTool}</dd></>}

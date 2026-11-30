@@ -6,6 +6,7 @@
   },
   "activity": {
     "heading": "ACP run details",
+    "prompt": "Original task",
     "profile": "Profile",
     "model": "Model",
     "currentTool": "Current tool",

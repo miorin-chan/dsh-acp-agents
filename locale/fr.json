@@ -5,6 +5,7 @@
   },
   "activity": {
     "heading": "Détails des tâches ACP",
+    "prompt": "Tâche d’origine",
     "profile": "Profil",
     "model": "Modèle",
     "currentTool": "Outil en cours",

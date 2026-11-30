@@ -505,7 +505,7 @@ test('declares concurrency safety and uses configured toolName in argument error
   assert.equal(calls[0]?.agentOptions, undefined)
 })
 
-test('uses a single-line task title, keeps the prompt private, and rejects invalid titles before startup', async () => {
+test('uses a single-line task title and rejects invalid titles before startup', async () => {
   const { ctx, calls } = fakeContext()
   const current = tool(ctx)
   for (const title of ['', '\u001b[0m', '\u202e', '💡'.repeat(81), 42]) {
@@ -533,7 +533,8 @@ function observedTool(ctx: unknown) {
 test('tracks one background call from negotiation through its final result', async () => {
   const fake = fakeContext({ manualResult: true })
   const { rows, overrides, controller, ask } = observedTool(fake.ctx)
-  const pending = ask({ model: 'requested' })
+  const prompt = 'Check the parser.\n\n  Keep the original indentation.'
+  const pending = ask({ model: 'requested', prompt })
   const request = fake.calls[0] as RecordedCall & { prompt: unknown[] }
   const notify = overrides.take(request.prompt).onActivity
   notify({ model: 'negotiated', currentTool: 'Read file', toolCalls: 1 })
@@ -548,6 +549,7 @@ test('tracks one background call from negotiation through its final result', asy
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(rows.at(-1)?.state, 'completed')
   assert.equal(rows.at(-1)?.title, '任务')
+  assert.deepEqual(rows.map(row => row.prompt), [prompt, prompt, prompt, prompt])
   assert.equal(rows.at(-1)?.currentTool, undefined)
   assert.equal(rows.at(-1)?.toolCalls, 1)
   assert.ok(rows.at(-1)!.endedAt! >= rows[0].startedAt)

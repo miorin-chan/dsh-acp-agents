@@ -71,7 +71,12 @@ async function started(t: TestContext, mode: 'online' | 'slow write' | 'offline'
   ctx.provide('subprocess', { spawn: fake.spawn })
   type Ask = (args: unknown, exec: unknown) => Promise<{ state: string }>
   let ask: Ask | undefined
-  ctx.provide('tools', { register(tool: { execute: Ask }) { ask = tool.execute } })
+  ctx.provide('tools', {
+    include(registry: { getAll(): readonly { execute: Ask }[] }) {
+      ask = registry.getAll()[0]?.execute
+      return () => {}
+    },
+  })
   const routes = new Map<string, ConnectionFetchRoute>()
   ctx.provide('connection', { fetch: { register(value: ConnectionFetchRoute) {
     assert.equal(routes.has(value.path), false, `duplicate route ${value.path}`)

@@ -9,7 +9,7 @@ import { createFakeAcp } from '../fixtures/fake-agent.mts'
 
 function fakeContext(spawn?: (spec: unknown) => unknown) {
   const providers = new Map<string, { name: string, capabilities: Record<string, boolean>, start: (req: unknown) => Promise<{ id: string, result: Promise<unknown>, dispose: () => Promise<void> }> }>()
-  const tools: { definition: unknown, options: unknown }[] = []
+  const tools: { get(name: string, scope?: unknown): unknown; getAll(scope?: unknown): readonly unknown[] }[] = []
   const warnings: string[] = []
   const activationRequests: Record<string, unknown>[] = []
   const ctx = {
@@ -40,8 +40,8 @@ function fakeContext(spawn?: (spec: unknown) => unknown) {
       },
     },
     tools: {
-      register(definition: unknown, options: unknown) {
-        tools.push({ definition, options })
+      include(registry: { get(name: string, scope?: unknown): unknown; getAll(scope?: unknown): readonly unknown[] }) {
+        tools.push(registry)
         return () => {}
       },
     },
@@ -72,8 +72,11 @@ test('registers one provider per profile with agentOptions:false and the ask_acp
     depthLimit: false,
   })
   assert.equal(tools.length, 1)
-  assert.equal((tools[0]?.definition as { name: string }).name, 'ask_acp')
-  assert.equal(typeof (tools[0]?.options as { when?: unknown }).when, 'function')
+  const [registry] = tools
+  assert.equal((registry?.get('ask_acp') as { name: string } | undefined)?.name, 'ask_acp')
+  assert.equal((registry?.get('ask_acp', { session: { header: {} } }) as { name: string } | undefined)?.name, 'ask_acp')
+  assert.equal(registry?.get('ask_acp', { session: { header: { delegationDepth: 1 } } }), undefined)
+  assert.deepEqual(registry?.getAll({ presetId: 'default' }), [])
 })
 
 test('stays inert with no profiles and logs the configured toolName', () => {
@@ -103,7 +106,9 @@ test('registers the depth-gated tool when subagents may delegate', () => {
     profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
   })
   assert.equal(tools.length, 1)
-  assert.equal(typeof (tools[0]?.options as { when?: unknown }).when, 'function')
+  const [registry] = tools
+  assert.equal((registry?.get('ask_acp', { session: { header: { delegationDepth: 1 } } }) as { name: string } | undefined)?.name, 'ask_acp')
+  assert.equal(registry?.get('ask_acp', { session: { header: { delegationDepth: 2 } } }), undefined)
 })
 
 test('passes concurrent per-call model and effort overrides privately without host agentOptions', async () => {
@@ -127,7 +132,7 @@ test('passes concurrent per-call model and effort overrides privately without ho
   apply(ctx as never, {
     profiles: [{ id: 'codex', command: 'fake-codex', model: 'm1', effort: 'low', sessionOptions: { model: 'm1', effort: 'low' } }],
   })
-  const definition = tools[0]?.definition as { execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }
+  const definition = tools[0]?.get('ask_acp') as { execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }
   const exec = { agent: { session: { header: {} } }, signal: new AbortController().signal }
   const [first, second] = await Promise.all([
     definition.execute({ profile: 'codex', prompt: 'one', model: 'm2', effort: 'high', wait: true }, exec),

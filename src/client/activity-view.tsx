@@ -6,8 +6,7 @@ import type { NS } from './locale.js'
 
 type Translate = TranslateNS<typeof NS>
 const CSS = `
-.acp-activity { min-width: 0; margin-block-start: 6px; padding: 6px 2px 2px; border-block-start: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.45; }
-.acp-activity h3 { margin: 4px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; }
+.acp-activity { min-width: 0; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.45; }
 .acp-activity ol { margin: 0; padding: 0; list-style: none; }
 .acp-card { border: 1px solid transparent; border-radius: var(--dsw-radius-md); margin-block: 2px; }
 .acp-card[data-open=true] { border-color: var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); }
@@ -136,9 +135,8 @@ export function ActivityView({ feed, sessionId, running, t }: {
     cards.splice(cutoff, 0, <li key="history"><button type="button" className="acp-history" aria-expanded={showEarlier}
       onClick={toggleHistory}>{showEarlier ? t('less') : t('more', { count: earlier.length })}</button></li>)
   }
-  return <section className="acp-activity" aria-label={t('heading')}>
+  return <div className="acp-activity">
     <style>{CSS}</style>
-    <h3>{t('heading')}</h3>
     <ol>{cards}</ol>
-  </section>
+  </div>
 }

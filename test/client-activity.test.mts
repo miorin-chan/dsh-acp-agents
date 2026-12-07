@@ -7,7 +7,8 @@ import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import type { ActivityRow } from '../src/lib/activity.ts'
 
 const appRequire = createRequire(import.meta.url)
-const FOOTER = 'conversation.session.header.actions.subagent.footer'
+const SECTION = 'conversation.session.panel.section'
+const ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const globals = globalThis as Record<string, unknown>
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
 
@@ -30,19 +31,59 @@ function page(testCase: TestContext) {
     assert.equal(url.pathname, '/harness/api/acp-agents/activity')
     return new Promise<Response>(resolve => requests.push({ url, signal: options.signal!, resolve }))
   })
-  const slots: { name: string; component: ComponentType<SlotProps> }[] = []
+  const slots: { name: string; options: Record<string, unknown>; component: ComponentType<SlotProps> }[] = []
   const translationsByNs: Record<string, Record<string, Labels>> = {}
-  plugin.apply({
-    effect: (install: () => unknown) => install(),
-    locale: { register(ns: string, labels: Record<string, Labels>) { translationsByNs[ns] = labels } },
-    slots: {
-      inject: (name: string, install: () => unknown) => {
-        assert.equal(name, FOOTER)
-        return install()
+  const activitySources: { id: string; title: () => string; observe: (sessionId: string) => { getSnapshot(): readonly { id: string; status: string }[]; subscribe(listener: () => void): () => void } }[] = []
+  let sessionRunning = false
+  const sessionListeners = new Set<() => void>()
+  const sessionsService = {
+    list: {
+      getSnapshot: () => ({ byId: { collapsed: { running: sessionRunning } } }),
+      subscribe: (listener: () => void) => {
+        sessionListeners.add(listener)
+        return () => { sessionListeners.delete(listener) }
       },
-      register: ({ name }: { name: string }, component: ComponentType<SlotProps>) => { slots.push({ name, component }) },
     },
-  })
+  }
+  const applyCtx = (withSessionActivities = false) => {
+    plugin.apply({
+      effect: (install: () => unknown) => install(),
+      locale: {
+        register(ns: string, labels: Record<string, Labels>) { translationsByNs[ns] = labels },
+        bind(ns: string) {
+          return (key: string, args: Record<string, unknown> = {}) =>
+            (translationsByNs[ns]?.zh?.[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(args[name]))
+        },
+      },
+      slots: {
+        inject: (name: string, install: () => unknown) => {
+          assert.ok(name === SECTION || name === ACTIVITY_ICON, `unexpected slot ${name}`)
+          return install()
+        },
+        register: (options: Record<string, unknown>, component: ComponentType<SlotProps>) => {
+          slots.push({ name: String(options.name), options, component })
+        },
+      },
+      ...(withSessionActivities
+        ? {
+            inject(deps: readonly string[], callback: (scope: Record<string, unknown>) => void) {
+              if (!deps.includes('sessionActivities')) return
+              callback({
+                effect: (install: () => unknown) => install(),
+                get: (name: string) => (name === 'sessions' ? sessionsService : undefined),
+                sessionActivities: {
+                  registerSource(source: (typeof activitySources)[number]) {
+                    activitySources.push(source)
+                    return () => {}
+                  },
+                },
+              })
+            },
+          }
+        : {}),
+    })
+  }
+  applyCtx(false)
   const translations = translationsByNs.acpAgents!
   const labels = translations.zh
   let tree: ReactTestRenderer | undefined
@@ -55,15 +96,20 @@ function page(testCase: TestContext) {
     delete globals.document
   })
   return {
-    requests, slots, translations, translationsByNs, unmount,
+    requests, slots, translations, translationsByNs, activitySources, applyCtx, unmount,
+    setCollapsedRunning(next: boolean) {
+      sessionRunning = next
+      for (const listener of sessionListeners) listener()
+    },
     get tree() { return tree! },
     async show(sessionId: string, running = false) {
       const props: SlotProps = {
         sessionId, useSession: selector => selector({ running }),
         t: (key, args = {}) => labels[key].replace(/\{(\w+)\}/g, (_, name: string) => String(args[name])),
       }
+      const sectionSlot = slots.find(slot => slot.name === SECTION)!
       await act(async () => {
-        const element = createElement(slots[0].component, props)
+        const element = createElement(sectionSlot.component, props)
         if (tree) tree.update(element)
         else tree = create(element)
       })
@@ -87,9 +133,15 @@ function row(id: string, state: ActivityRow['state']): ActivityRow {
   return { id, state, title: `检查 ${id} 🐳`, profile: 'codex', model: 'astra', startedAt: Date.now() - 62000, toolCalls: 9 }
 }
 
-test('the client registers the subagent footer when layout is absent and all eight locale contracts match', t => {
+test('the client registers the session panel section and icon when layout is absent and all eight locale contracts match', t => {
   const p = page(t)
-  assert.deepEqual(p.slots.map(slot => slot.name), [FOOTER])
+  assert.deepEqual(p.slots.map(slot => slot.name), [SECTION, ACTIVITY_ICON])
+  const section = p.slots.find(slot => slot.name === SECTION)!
+  assert.equal(section.options.id, 'acp-activity')
+  assert.equal(section.options.order, 210)
+  assert.equal((section.options.label as () => string)(), 'ACP 运行详情')
+  const icon = p.slots.find(slot => slot.name === ACTIVITY_ICON)!
+  assert.equal(icon.options.key, 'acp-activity')
   assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions'])
   for (const bundle of Object.values(p.translationsByNs)) {
     const { en, ...others } = bundle
@@ -100,6 +152,42 @@ test('the client registers the subagent footer when layout is absent and all eig
         assert.deepEqual((labels[key].match(/\{\w+\}/g) ?? []).sort(), (en[key].match(/\{\w+\}/g) ?? []).sort())
       }
     }
+  }
+})
+
+test('sessionActivities source reports live delegation statuses and tracks parent running state while panel is collapsed', async t => {
+  const p = page(t)
+  p.applyCtx(true)
+  assert.equal(p.activitySources.length, 1)
+  const [source] = p.activitySources
+  assert.equal(source.id, 'acp-activity')
+  assert.equal(source.title(), 'ACP 运行详情')
+  const obs = source.observe('collapsed')
+  let notifications = 0
+  const release = obs.subscribe(() => { notifications += 1 })
+  try {
+    assert.deepEqual(obs.getSnapshot(), [])
+    assert.equal(p.requests.length, 1)
+    await p.respond(0, [])
+    p.setCollapsedRunning(true)
+    assert.equal(p.requests.length, 2, 'starting the parent turn triggers discovery polling even when the panel is collapsed')
+    await p.respond(1, [
+      row('a', 'starting'),
+      row('b', 'running'),
+      { ...row('c', 'completed'), endedAt: Date.now() },
+      { ...row('d', 'timeout'), endedAt: Date.now() },
+    ])
+    assert.equal(notifications, 1)
+    const snap = obs.getSnapshot()
+    assert.equal(obs.getSnapshot(), snap, 'snapshot identity is memoized while rows are unchanged')
+    assert.deepEqual(snap, [
+      { id: 'a', status: 'running' },
+      { id: 'b', status: 'running' },
+      { id: 'c', status: 'done' },
+      { id: 'd', status: 'failed' },
+    ])
+  } finally {
+    release()
   }
 })
 

@@ -155,8 +155,8 @@ function fakeHostContext(options: FakeContextOptions = {}) {
       },
     },
     tools: {
-      register(definition: unknown, opts: unknown) {
-        tools.push({ definition, options: opts })
+      include(registry: { getAll(): readonly unknown[] }) {
+        tools.push({ definition: registry.getAll()[0], options: {} })
         return () => {}
       },
     },
@@ -549,8 +549,8 @@ test('mounts on real Cordis without commands, activates when commands arrives, a
   })
   ctx.provide('subprocess', { spawn: () => { throw new Error('unused') } })
   ctx.provide('tools', {
-    register(definition: { name: string }) {
-      registeredTools.push(definition.name)
+    include(registry: { getAll(): readonly { name: string }[] }) {
+      for (const definition of registry.getAll()) registeredTools.push(definition.name)
       return () => {}
     },
   })

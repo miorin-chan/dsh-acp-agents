@@ -391,6 +391,7 @@ function harness(t: TestContext, options: {
         })
         return
       }
+      if (deps.length === 1 && deps[0] === 'sessionActivities') return
       assert.fail(`unexpected inject deps: ${deps.join(',')}`)
     },
   }
@@ -528,7 +529,9 @@ function harness(t: TestContext, options: {
 test('registers Scheme B slots without sidebar.right.pane.tab and disposes cleanly', t => {
   const h = harness(t)
   const names = h.slots.map(s => String(s.meta.name))
-  assert.equal(names.includes('conversation.session.header.actions.subagent.footer'), true)
+  assert.equal(names.includes('conversation.session.panel.section'), true)
+  assert.equal(names.includes('conversation.session.panel.activity.icon'), true)
+  assert.equal(names.includes('conversation.session.header.actions.subagent.footer'), false)
   assert.equal(names.includes('main'), true)
   assert.equal(names.includes('sidebar.panellist'), true)
   assert.equal(names.includes('sidebar.footer.action'), true)

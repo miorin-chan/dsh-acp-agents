@@ -56,7 +56,12 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
       return child
     },
   })
-  ctx.provide('tools', { register: (tool: { execute: Ask }) => { execute = tool.execute } })
+  ctx.provide('tools', {
+    include: (registry: { getAll(): readonly { execute: Ask }[] }) => {
+      execute = registry.getAll()[0]?.execute
+      return () => {}
+    },
+  })
   // An old implementation may never settle. Reject independently, abort startup,
   // and stop the fake transport even if the manager has detached the caller's signal.
   async function bounded<T>(operation: PromiseLike<T>): Promise<T> {

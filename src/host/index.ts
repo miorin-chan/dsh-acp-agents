@@ -11,6 +11,8 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { openActivityStore } from '../lib/activity-store.js'
 import { registerProfileCommands } from '../lib/command.js'
 import { normalizeConfig } from '../lib/config.js'
@@ -53,8 +55,16 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     return
   }
   const store = openActivityStore(ctx, config.toolName)
-  ctx.tools.register(createTool(ctx, config, overrides, store.publish), {
-    when: ({ agent }) => canDelegate(agent, config.maxDepth),
-  })
+  const tool = createTool(ctx, config, overrides, store.publish)
+  const isDelegableAgent = (scope: unknown): boolean =>
+    typeof scope === 'object'
+    && scope !== null
+    && 'session' in scope
+    && canDelegate(scope as Agent, config.maxDepth)
+  const registry: Pick<ToolRegistry, 'get' | 'getAll'> = {
+    get: (name, scope) => (name === tool.name && (scope === undefined || isDelegableAgent(scope)) ? tool : undefined),
+    getAll: (scope) => (scope === undefined || isDelegableAgent(scope) ? [tool] : []),
+  }
+  ctx.tools.include(registry)
   registerProfileCommands(ctx, config, overrides, store.publish)
 }

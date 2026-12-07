@@ -225,7 +225,12 @@ test('the registered ask_acp tool can start and finish before storage becomes av
       registerProvider() {},
       async startActivation() { return { childId: 'child', name: 'helper', result: done.promise, dispose: async () => {} } },
     },
-    tools: { register(tool: { execute: Ask }) { ask = tool.execute } },
+    tools: {
+      include(registry: { getAll(): readonly { execute: Ask }[] }) {
+        ask = registry.getAll()[0]?.execute
+        return () => {}
+      },
+    },
   } as never, { profiles: [{ id: 'probe', command: 'fake-acp' }] })
   assert.ok(ask)
   const call = ask({ profile: 'probe', title: 'Cold run', prompt: 'private text', wait: true }, {

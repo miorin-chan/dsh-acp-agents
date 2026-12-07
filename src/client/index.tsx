@@ -2,8 +2,9 @@
  * Client half of `dsh-acp-agents`.
  *
  * Contributes:
- * 1. ACP delegation run-details cards in the root session's subagent footer
- *    (`conversation.session.header.actions.subagent.footer`).
+ * 1. ACP delegation run-details cards in the Session panel
+ *    (`conversation.session.panel.section`), plus `sessionActivities` and
+ *    `conversation.session.panel.activity.icon` for the Session island.
  * 2. Scheme B interactive ACP sessions inside DSH's native shell:
  *    - left-sidebar global navigation entry (`sidebar.panellist`)
  *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale,
@@ -17,15 +18,18 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionActivity, SessionActivityStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type {} from '@deepseek-ai/dsh-client-ui-subagent/client'
-import { createActivityFeed } from './activity-feed.js'
+import type { ActivityRow } from '../lib/activity.js'
+import { createActivityFeed, type ActivityFeed } from './activity-feed.js'
 import { ActivityView } from './activity-view.js'
 import { AcpCollapsedNewButton } from './collapsed-new-session.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
@@ -43,10 +47,70 @@ import { Recording } from './voice/capture.js'
 import { createVoiceRuntime } from './voice/runtime.js'
 import type { SpeechRemote } from './voice/types.js'
 
-const FOOTER = 'conversation.session.header.actions.subagent.footer'
+const SESSION_PANEL_SECTION = 'conversation.session.panel.section'
+const SESSION_ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
+const ACP_ACTIVITY_ID = 'acp-activity'
 const VOICE_BUNDLE_ID = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 export const ACP_PANEL_ID = 'acp-sessions'
 const ACP_MAIN_KEY = ACP_PANEL_ID as MainPanelId
+
+interface SessionsListLike {
+  readonly list: ObservableSnapshot<{ readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>> }>
+}
+
+function readSessionsService(scope: OptionalServiceScope): SessionsListLike | undefined {
+  const candidate = scope.get?.('sessions') as { readonly list?: { getSnapshot?: unknown; subscribe?: unknown } } | undefined
+  if (typeof candidate?.list?.getSnapshot === 'function' && typeof candidate.list.subscribe === 'function') {
+    return candidate as unknown as SessionsListLike
+  }
+  return undefined
+}
+
+function toSessionActivityStatus(state: ActivityRow['state']): SessionActivityStatus {
+  if (state === 'starting' || state === 'running') return 'running'
+  if (state === 'completed' || state === 'cancelled') return 'done'
+  return 'failed'
+}
+
+const EMPTY_ACTIVITIES: readonly SessionActivity[] = []
+
+function observeSessionActivities(
+  feed: ActivityFeed,
+  sessionId: string,
+  sessions: SessionsListLike | undefined,
+): ObservableSnapshot<readonly SessionActivity[]> {
+  let cachedRows: readonly ActivityRow[] | undefined
+  let cachedActivities: readonly SessionActivity[] = EMPTY_ACTIVITIES
+  return {
+    getSnapshot() {
+      const rows = feed.get(sessionId)
+      if (rows === cachedRows) return cachedActivities
+      cachedRows = rows
+      cachedActivities = rows.length === 0
+        ? EMPTY_ACTIVITIES
+        : rows.map(row => ({ id: row.id, status: toSessionActivityStatus(row.state) }))
+      return cachedActivities
+    },
+    subscribe(listener) {
+      const offFeed = feed.subscribe(sessionId, listener)
+      const syncRunning = (): void => {
+        if (sessions === undefined) return
+        const running = Boolean(sessions.list.getSnapshot().byId[sessionId]?.running)
+        feed.setRunning(sessionId, running)
+      }
+      syncRunning()
+      const offSessions = sessions?.list.subscribe(syncRunning)
+      return () => {
+        offSessions?.()
+        offFeed()
+      }
+    },
+  }
+}
+
+function AcpActivityIcon() {
+  return <IconAgentPresetOutlineRegular size={16} />
+}
 
 interface OptionalServiceScope {
   get?(name: string): unknown
@@ -99,12 +163,19 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, labels), 'acp-agents: activity translations')
   ctx.effect(() => ctx.locale.register(SESSION_NS, sessionLabels), 'acp-agents: session translations')
 
-  ctx.effect(() => ctx.slots.inject(FOOTER, () => ctx.slots.register({
-    name: FOOTER, id: 'acp-activity', order: -10, locale: NS,
+  const tActivity = ctx.locale.bind?.(NS)
+  const activityHeading = (): string => (tActivity ? tActivity('heading') : 'ACP run details')
+
+  ctx.effect(() => ctx.slots.inject(SESSION_PANEL_SECTION, () => ctx.slots.register({
+    name: SESSION_PANEL_SECTION, id: ACP_ACTIVITY_ID, order: 210, locale: NS, label: activityHeading,
   }, ({ sessionId, useSession, t }) => {
     const running = useSession(s => s.running)
     return <ActivityView key={sessionId} feed={feed} sessionId={sessionId} running={running} t={t} />
-  })), 'acp-agents: subagent catalog activity')
+  })), 'acp-agents: session panel activity section')
+
+  ctx.effect(() => ctx.slots.inject(SESSION_ACTIVITY_ICON, () => ctx.slots.register({
+    name: SESSION_ACTIVITY_ICON, key: ACP_ACTIVITY_ID,
+  }, AcpActivityIcon)), 'acp-agents: session panel activity icon')
 
   ctx.effect(() => {
     if (typeof document === 'undefined' || !document.head) return () => {}
@@ -116,6 +187,16 @@ export function apply(ctx: Context): void {
   }, 'acp-agents: session styles')
 
   if (typeof ctx.inject !== 'function') return
+
+  ctx.inject(['sessionActivities'], activityScope => {
+    const typed = activityScope as unknown as OptionalServiceScope
+    const sessions = readSessionsService(typed)
+    activityScope.effect(() => activityScope.sessionActivities.registerSource({
+      id: ACP_ACTIVITY_ID,
+      title: activityHeading,
+      observe: sessionId => observeSessionActivities(feed, sessionId, sessions),
+    }), 'acp-agents: session activities source')
+  })
 
   const tSession = ctx.locale.bind?.(SESSION_NS)
   const tConv: ConversationT = ctx.locale.bind

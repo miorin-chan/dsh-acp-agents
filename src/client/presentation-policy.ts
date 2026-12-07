@@ -20,7 +20,12 @@ export const CHAT_SETTINGS_NAMESPACE = 'ui-chat'
 export type CollapseTiming = ChatPresentationPolicy['collapseTiming']
 export type FoldedReplies = ChatPresentationPolicy['foldedReplies']
 
-type ModeCapabilities = Omit<ChatPresentationPolicy, 'collapseTiming' | 'foldedReplies'>
+type ForwardChatPresentationPolicy = ChatPresentationPolicy & {
+  /** Open program call rows and sub-calls in verbose mode (added in DSH 0.2.3-alpha.4). */
+  readonly programCallsOpen: boolean
+}
+
+type ModeCapabilities = Omit<ForwardChatPresentationPolicy, 'collapseTiming' | 'foldedReplies'>
 
 const MODE_POLICIES: Readonly<Record<TranscriptViewMode, ModeCapabilities>> = {
   compact: {
@@ -29,6 +34,7 @@ const MODE_POLICIES: Readonly<Record<TranscriptViewMode, ModeCapabilities>> = {
     stepGrouping: 'collapsed',
     liveProcessDetail: false,
     settledReasoningPreview: false,
+    programCallsOpen: false,
   },
   standard: {
     mode: 'standard',
@@ -36,6 +42,7 @@ const MODE_POLICIES: Readonly<Record<TranscriptViewMode, ModeCapabilities>> = {
     stepGrouping: 'collapsed',
     liveProcessDetail: true,
     settledReasoningPreview: true,
+    programCallsOpen: false,
   },
   detailed: {
     mode: 'detailed',
@@ -43,6 +50,7 @@ const MODE_POLICIES: Readonly<Record<TranscriptViewMode, ModeCapabilities>> = {
     stepGrouping: 'history',
     liveProcessDetail: true,
     settledReasoningPreview: true,
+    programCallsOpen: false,
   },
   verbose: {
     mode: 'verbose',
@@ -50,13 +58,14 @@ const MODE_POLICIES: Readonly<Record<TranscriptViewMode, ModeCapabilities>> = {
     stepGrouping: 'none',
     liveProcessDetail: false,
     settledReasoningPreview: true,
+    programCallsOpen: true,
   },
 }
 
 function buildModeRecord(
   collapseTiming: CollapseTiming,
   foldedReplies: FoldedReplies,
-): Readonly<Record<TranscriptViewMode, ChatPresentationPolicy>> {
+): Readonly<Record<TranscriptViewMode, ForwardChatPresentationPolicy>> {
   return {
     compact: { ...MODE_POLICIES.compact, collapseTiming, foldedReplies },
     standard: { ...MODE_POLICIES.standard, collapseTiming, foldedReplies },

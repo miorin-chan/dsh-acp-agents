@@ -143,7 +143,7 @@ export function useVoiceInput({
   readonly runtime?: VoiceRuntime | undefined
   readonly draft: string
   readonly onDraftChange: (text: string) => void
-  readonly textareaRef: RefObject<HTMLTextAreaElement>
+  readonly textareaRef: RefObject<HTMLTextAreaElement | null>
   readonly locked: boolean
   readonly sessionKey: string
   readonly t: SessionT

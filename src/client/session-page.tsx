@@ -11,7 +11,7 @@
  * @module @miorin/dsh-acp-agents/client/session-page
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type Ref } from 'react'
 import {
   Button,
   FishLogo,
@@ -773,7 +773,7 @@ function HeroNewSession({
   readonly configuringStaged: boolean
   readonly draft: string
   readonly creating: boolean
-  readonly cardRef: RefObject<HTMLDivElement>
+  readonly cardRef: Ref<HTMLDivElement>
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly useWorkspaces?: UseWorkspacesHook
   readonly renderFactorySlot?: RenderFactorySlot

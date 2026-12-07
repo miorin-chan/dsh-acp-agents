@@ -237,6 +237,7 @@ test('resolveChatPresentationPolicy and createPresentationRuntime match native u
     stepGrouping: 'collapsed',
     liveProcessDetail: false,
     settledReasoningPreview: false,
+    programCallsOpen: false,
   })
   assert.deepEqual(resolveChatPresentationPolicy({
     transcriptView: 'verbose',
@@ -250,6 +251,7 @@ test('resolveChatPresentationPolicy and createPresentationRuntime match native u
     stepGrouping: 'none',
     liveProcessDetail: false,
     settledReasoningPreview: true,
+    programCallsOpen: true,
   })
 
   // Referential stability for identical settings.

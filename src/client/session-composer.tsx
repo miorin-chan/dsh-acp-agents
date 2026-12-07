@@ -15,7 +15,7 @@
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import {
   Button,
   IconCheckOutlineRegular,
@@ -63,7 +63,7 @@ interface ComposerProps {
   readonly onStop: (force: boolean) => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
   readonly voiceRuntime?: VoiceRuntime | undefined
-  readonly cardRef?: RefObject<HTMLDivElement>
+  readonly cardRef?: Ref<HTMLDivElement>
   readonly t: SessionT
   readonly tConv: ConversationT
 }

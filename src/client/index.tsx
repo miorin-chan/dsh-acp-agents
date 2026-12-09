@@ -10,6 +10,7 @@
  *      `workspace.picker` Component Factory (reading only `workspace.path`),
  *      and optional `remote.speech` / `pluginNavigation` voice dictation
  *    - left-sidebar footer quick session list (`sidebar.footer.action`)
+ *    - collapsed-sidebar top-left quick "New ACP session" action (`shell.overlay`)
  *
  * @module @miorin/dsh-acp-agents/client
  */
@@ -26,6 +27,7 @@ import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-
 import type {} from '@deepseek-ai/dsh-client-ui-subagent/client'
 import { createActivityFeed } from './activity-feed.js'
 import { ActivityView } from './activity-view.js'
+import { AcpCollapsedNewButton } from './collapsed-new-session.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
 import {
   CHAT_SETTINGS_NAMESPACE,
@@ -221,5 +223,17 @@ export function apply(ctx: Context): void {
           )
         : null
     ))), 'acp-agents: sidebar session list')
+
+    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
+      name: 'shell.overlay',
+      id: `${ACP_PANEL_ID}-collapsed-new`,
+      locale: SESSION_NS,
+    }, (props: PropsRuntime<'shell.overlay'> & PropsLocale<typeof SESSION_NS>) => (
+      <AcpCollapsedNewButton
+        store={store}
+        t={props.t}
+        onOpenPanel={openMainPanel}
+      />
+    ))), 'acp-agents: collapsed sidebar new session button')
   })
 }

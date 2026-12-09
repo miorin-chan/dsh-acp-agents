@@ -239,8 +239,11 @@ Slash command rules and limits:
 
 ### Interactive ACP sessions (native shell panel)
 
-When DSH provides `connection` and `layout`, the plugin adds an **ACP** entry in the left sidebar (`sidebar.panellist`),
-a compact session list above Settings (`sidebar.footer.action`), and a full-stage workspace panel (`main`):
+When DSH provides `connection` and `layout`, the plugin adds an **ACP** entry
+in the left sidebar (`sidebar.panellist`), a compact session list above Settings (`sidebar.footer.action`),
+a global top-left **New ACP session** button beside DSH's native collapsed-sidebar controls (`shell.overlay`,
+adapting across macOS Desktop / narrow drawers, Windows custom titlebar, and the 56 px Web rail),
+and a full-stage workspace panel (`main`):
 
 - **Launch on first message**: Starts from the single-column Hero view keeping DSH's native headline
   and preview badge, reusing the native `workspace.picker` Factory (reading only the chosen `workspace.path`)

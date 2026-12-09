@@ -1,5 +1,36 @@
 # 实现与验证
 
+## 2026-12-09 左侧栏收起态左上方「新建 ACP 对话」按钮
+
+为交互式 ACP 会话补齐与 DSH 原生收起态一致的左上方全局新建入口：
+
+- `src/client/react-dom.d.ts`、`src/client/collapsed-anchor.ts`、`src/client/collapsed-new-session.tsx`、
+  `src/client/session-styles.ts` 与 `src/client/index.tsx`：
+  - 在 `layout` 作用域下注册 `shell.overlay`（`id: 'acp-sessions-collapsed-new'`），
+    挂载 `AcpCollapsedNewButton` 并通过 `store.start(false)` 保持对 `snapshot.unavailable` 与后台队列状态的感知；
+    `sessions: false`（HTTP 404）时自动隐藏并清理锚点。
+  - `useCollapsedNewSessionAnchor` 适配三类收起态布局：macOS Desktop / 窄屏抽屉（`header-seat`，
+    插入 `[data-shell-leading]` 且位于 `dsh-collapsed-sidebar-status` 状态胶囊之前，
+    动态更新 `--dsh-frame-leading-clearance`）、Windows 自定义标题栏（`windows-caption`，
+    紧随原生按钮与状态条定位并更新 `--dsh-windows-menu-start`）以及 Web 56px 窄栏（`rail`，
+    等待 `data-sidebar-scrollport` 移除后再插入原生新建按钮下方）。
+    `isRelevantFrameMutation` 过滤对话流与 `.acp-body` 变更，避免流式输出触发布局读取。
+  - `AcpNewConversationIcon` 直接复用 `@deepseek-ai/dsh-client-ui-primitives` 的 `IconNewChatOutlineRegular`（`16px`
+    / `18px`）与右下角 `IconAgentPresetOutlineRegular`（`10px` / `11px`），经同心径向透明 `mask-image` 镂空隔离，
+    不复制上游私有 SVG 源码；点击执行 `store.select(undefined)` 与 `layout.selectPanel('acp-sessions')`，
+    直接回到 ACP Hero 准备页且不创建记录或启动子进程。
+- `fixtures/ui-primitives-stub.mts` 与 `test/client-session.test.mts`：
+  - 为测试加载桩补齐 `react-dom` `createPortal` 透传，并在单测中覆盖 `shell.overlay` 注册与卸载、
+    `header-seat`（含全屏切换、`inert` 抽屉、流式噪声过滤、与 `dsh-collapsed-sidebar-status` 共存顺序及 CSS 变量恢复）、
+    `windows-caption`、`rail`（150ms 淡出等待与 18/11 图标尺寸）以及 `sessions: false` 禁用隐藏。
+- 视觉核验：通过 `tools/render-html.sh` 在亮暗两套主题、
+  1x/2.5x 缩放下渲染 `header-seat` 顶栏（含悬停底色）与 56px 窄栏预览图并目视确认右下角 Agent 角标居中清晰、
+  未裁切 `+` 与气泡尾角（预览临时文件已随 `scratch/` 清理）。
+- 已执行检查：`npm test`（245/245 通过）、`CI=true npm run check`（单测、
+  `tsc` 与 17 项产物一致性全部通过）、`npm pack --dry-run --json`、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与 `docs/scripts/reflow md --check` 通过；
+  并在 `dsh-0.2.3` 分支同步验证 `0.2.3-alpha.4` 依赖、构建、单测与 `scripts/sync-types.mjs --check`。
+
 ## 2026-11-30 左侧栏会话卡片右键上下文菜单与休眠唤醒会话权限保持
 
 补齐左侧栏 ACP 会话卡片的右键上下文菜单，并修复交互式 ACP 会话在休眠、断开、

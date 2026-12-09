@@ -423,8 +423,13 @@ export async function loadClientBundle(
   readonly plugin: { apply(ctx: unknown): void }
   readonly primitives: Record<string, unknown>
 }> {
+  const reactDomStub = {
+    createPortal: (children: ReactNode, _container: unknown, key?: string | null) =>
+      createElement('span', { key: key ?? undefined, 'data-test-portal': 'true' }, children),
+  }
   const stubRequire = ((id: string) => {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    if (id === 'react-dom') return reactDomStub
     return appRequire(id)
   }) as NodeRequire
   const globals = globalThis as Record<string, unknown>

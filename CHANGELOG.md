@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add a global top-left **New ACP session** button (`shell.overlay`, `id: 'acp-sessions-collapsed-new'`)
+  when the left sidebar is collapsed, pairing DSH's native New Chat glyph with a bottom-right Agent Preset badge
+  across macOS Desktop / narrow drawers, Windows custom titlebars, and the 56 px Web rail.
 - Extract shared ACP v1 transport, option parsing, usage parsing, and EOF-first process teardown
   into `src/lib/acp-core.ts` shared across delegation (`ask_acp`, `/acp-<profile>`) and interactive sessions.
 - Add long-lived interactive multi-turn ACP sessions (`src/lib/acp-session.ts`, `session-manager.ts`,

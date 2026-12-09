@@ -215,7 +215,9 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 ### 交互式 ACP 会话（原生界面面板）
 
 当 DSH 提供 `connection` 与 `layout` 服务时，插件会在左侧栏注册 **ACP** 全局面板入口（`sidebar.panellist`）、
-设置按钮上方的会话快捷列表（`sidebar.footer.action`）以及全屏主舞台页面（`main`）：
+设置按钮上方的会话快捷列表（`sidebar.footer.action`）、
+左侧栏收起时紧邻原生收起态控件的左上方全局**新建 ACP 对话**按钮（`shell.overlay`，
+自动适配 macOS 桌面顶栏 / 窄屏抽屉、Windows 自定义标题栏与 Web 56px 窄栏），以及全屏主舞台页面（`main`）：
 
 - **单栏 Hero 首条消息发起与原地改名**：在原生单栏 Hero 视图保留 DSH 原生标语与预览角标，
   复用原生 `workspace.picker` 组件（仅读取选中工作区的 `path`）与 profile 选择器；

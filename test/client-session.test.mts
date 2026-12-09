@@ -434,7 +434,11 @@ function harness(t: TestContext, options: {
     globals.EventSource = prevEventSource
   })
 
-  function mount(slotName: string, extraProps: Record<string, unknown> = {}) {
+  function mount(
+    slotName: string,
+    extraProps: Record<string, unknown> = {},
+    mountOptions: { readonly createNodeMock?: (element: { readonly type: unknown; readonly props: Record<string, unknown> }) => unknown } = {},
+  ) {
     const found = slots.find(s => s.meta.name === slotName)
     assert.ok(found, `expected slot ${slotName} to be registered`)
     let tree!: ReactTestRenderer
@@ -451,6 +455,12 @@ function harness(t: TestContext, options: {
           if (tree === undefined) {
             tree = create(el, {
               createNodeMock(element) {
+                if (mountOptions.createNodeMock !== undefined) {
+                  const custom = mountOptions.createNodeMock(
+                    element as unknown as { readonly type: unknown; readonly props: Record<string, unknown> },
+                  )
+                  if (custom !== undefined) return custom
+                }
                 const className = typeof (element.props as { className?: unknown })?.className === 'string'
                   ? (element.props as { className: string }).className
                   : ''
@@ -522,15 +532,18 @@ test('registers Scheme B slots without sidebar.right.pane.tab and disposes clean
   assert.equal(names.includes('main'), true)
   assert.equal(names.includes('sidebar.panellist'), true)
   assert.equal(names.includes('sidebar.footer.action'), true)
+  assert.equal(names.includes('shell.overlay'), true)
   assert.equal(names.includes('sidebar.right.pane.tab'), false)
   assert.equal(names.includes('sidebar.right.pane.tab.title'), false)
 
   const mainSlot = h.slots.find(s => s.meta.name === 'main')!
   const navSlot = h.slots.find(s => s.meta.name === 'sidebar.panellist')!
   const footerSlot = h.slots.find(s => s.meta.name === 'sidebar.footer.action')!
+  const overlaySlot = h.slots.find(s => s.meta.name === 'shell.overlay')!
   assert.equal(mainSlot.meta.key, 'acp-sessions')
   assert.equal(navSlot.meta.id, 'acp-sessions')
   assert.equal(footerSlot.meta.id, 'acp-sessions-sidebar')
+  assert.equal(overlaySlot.meta.id, 'acp-sessions-collapsed-new')
 
   assert.equal(h.styles.length, 1)
   assert.equal(h.styles[0]?.removed, false)
@@ -3895,4 +3908,532 @@ test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and e
     sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props.onClick()
   })
   assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
+})
+
+interface FakeRect {
+  left: number
+  right: number
+  top: number
+  bottom: number
+  width: number
+  height: number
+}
+
+interface FakeDomNode {
+  readonly tagName: string
+  readonly attrs: Map<string, string>
+  readonly children: FakeDomNode[]
+  readonly styleProps: Map<string, string>
+  readonly style: {
+    left: string
+    getPropertyValue(name: string): string
+    setProperty(name: string, value: string): void
+    removeProperty(name: string): void
+  }
+  parentElement: FakeDomNode | null
+  ownerDocument: FakeDomDocument
+  rect: FakeRect
+  rectCalls: number
+  readonly isConnected: boolean
+  readonly nextElementSibling: FakeDomNode | null
+  hasAttribute(name: string): boolean
+  setAttribute(name: string, value: string): void
+  removeAttribute(name: string): void
+  appendChild(child: FakeDomNode): FakeDomNode
+  insertBefore(child: FakeDomNode, ref: FakeDomNode | null): FakeDomNode
+  remove(): void
+  contains(node: unknown): boolean
+  closest(selector: string): FakeDomNode | null
+  querySelector(selector: string): FakeDomNode | null
+  querySelectorAll(selector: string): FakeDomNode[]
+  getBoundingClientRect(): FakeRect
+}
+
+interface FakeDomDocument {
+  readonly documentElement: FakeDomNode
+  readonly defaultView: {
+    addEventListener(type: string, fn: () => void): void
+    removeEventListener(type: string, fn: () => void): void
+    requestAnimationFrame(fn: () => void): number
+    cancelAnimationFrame(id: number): void
+    readonly resizeListeners: Set<() => void>
+  }
+  createElement(tag: string): FakeDomNode
+}
+
+function createFakeCollapsedDom() {
+  const resizeListeners = new Set<() => void>()
+  let doc!: FakeDomDocument
+
+  const matchesSingleSelector = (el: FakeDomNode, raw: string): boolean => {
+    const sel = raw.trim()
+    if (sel === '') return false
+    if (sel.startsWith(':scope > ')) return matchesSingleSelector(el, sel.slice(':scope > '.length))
+    if (sel.startsWith('.')) {
+      const classes = (el.attrs.get('class') ?? '').split(/\s+/)
+      return classes.includes(sel.slice(1))
+    }
+    const attrPrefix = /^\[([a-zA-Z0-9_-]+)\^="([^"]+)"\]$/.exec(sel)
+    if (attrPrefix !== null) {
+      const val = el.attrs.get(attrPrefix[1]!)
+      return val !== undefined && val.startsWith(attrPrefix[2]!)
+    }
+    const tagAttr = /^([a-zA-Z0-9_-]+)\[([a-zA-Z0-9_-]+)\]$/.exec(sel)
+    if (tagAttr !== null) {
+      return el.tagName.toLowerCase() === tagAttr[1]!.toLowerCase() && el.attrs.has(tagAttr[2]!)
+    }
+    const attrOnly = /^\[([a-zA-Z0-9_-]+)\]$/.exec(sel)
+    if (attrOnly !== null) {
+      return el.attrs.has(attrOnly[1]!)
+    }
+    return el.tagName.toLowerCase() === sel.toLowerCase()
+  }
+
+  const matchesSelector = (el: FakeDomNode, selector: string): boolean =>
+    selector.split(',').some(part => matchesSingleSelector(el, part))
+
+  const makeNode = (tagName: string, attrs: Record<string, string> = {}, rect?: Partial<FakeRect>): FakeDomNode => {
+    const attrMap = new Map<string, string>(Object.entries(attrs))
+    const styleProps = new Map<string, string>()
+    const children: FakeDomNode[] = []
+    const nodeRect: FakeRect = {
+      left: rect?.left ?? 0,
+      right: rect?.right ?? (rect?.left ?? 0) + (rect?.width ?? 0),
+      top: rect?.top ?? 0,
+      bottom: rect?.bottom ?? (rect?.top ?? 0) + (rect?.height ?? 0),
+      width: rect?.width ?? 0,
+      height: rect?.height ?? 0,
+    }
+    const node: FakeDomNode = {
+      tagName,
+      attrs: attrMap,
+      children,
+      styleProps,
+      style: {
+        left: '',
+        getPropertyValue: (name: string) => styleProps.get(name) ?? '',
+        setProperty: (name: string, value: string) => { styleProps.set(name, value) },
+        removeProperty: (name: string) => { styleProps.delete(name) },
+      },
+      parentElement: null,
+      get ownerDocument() { return doc },
+      set ownerDocument(_v: FakeDomDocument) {},
+      rect: nodeRect,
+      rectCalls: 0,
+      get isConnected() {
+        let cur: FakeDomNode | null = node
+        while (cur !== null) {
+          if (cur === doc.documentElement) return true
+          cur = cur.parentElement
+        }
+        return false
+      },
+      get nextElementSibling() {
+        const parent = node.parentElement
+        if (parent === null) return null
+        const idx = parent.children.indexOf(node)
+        return idx >= 0 && idx + 1 < parent.children.length ? parent.children[idx + 1]! : null
+      },
+      hasAttribute: (name: string) => attrMap.has(name),
+      setAttribute: (name: string, value: string) => { attrMap.set(name, value) },
+      removeAttribute: (name: string) => { attrMap.delete(name) },
+      appendChild(child: FakeDomNode) {
+        if (child.parentElement !== null) child.remove()
+        child.parentElement = node
+        children.push(child)
+        return child
+      },
+      insertBefore(child: FakeDomNode, ref: FakeDomNode | null) {
+        if (ref === child) return child
+        if (child.parentElement !== null) child.remove()
+        child.parentElement = node
+        if (ref === null) {
+          children.push(child)
+          return child
+        }
+        const idx = children.indexOf(ref)
+        if (idx < 0) children.push(child)
+        else children.splice(idx, 0, child)
+        return child
+      },
+      remove() {
+        const parent = node.parentElement
+        if (parent === null) return
+        const idx = parent.children.indexOf(node)
+        if (idx >= 0) parent.children.splice(idx, 1)
+        node.parentElement = null
+      },
+      contains(target: unknown) {
+        if (target === node) return true
+        for (const child of children) {
+          if (child.contains(target)) return true
+        }
+        return false
+      },
+      closest(selector: string) {
+        let cur: FakeDomNode | null = node
+        while (cur !== null) {
+          if (matchesSelector(cur, selector)) return cur
+          cur = cur.parentElement
+        }
+        return null
+      },
+      querySelector(selector: string) {
+        const parts = selector.split(',').map(p => p.trim())
+        if (parts.every(p => p.startsWith(':scope > '))) {
+          for (const child of children) {
+            if (matchesSelector(child, selector)) return child
+          }
+          return null
+        }
+        const stack = [...children]
+        while (stack.length > 0) {
+          const cur = stack.shift()!
+          if (matchesSelector(cur, selector)) return cur
+          stack.unshift(...cur.children)
+        }
+        return null
+      },
+      querySelectorAll(selector: string) {
+        const found: FakeDomNode[] = []
+        const walk = (parent: FakeDomNode) => {
+          for (const child of parent.children) {
+            if (matchesSelector(child, selector)) found.push(child)
+            walk(child)
+          }
+        }
+        walk(node)
+        return found
+      },
+      getBoundingClientRect() {
+        node.rectCalls += 1
+        return { ...node.rect }
+      },
+    }
+    return node
+  }
+
+  const rootEl = makeNode('html', {}, { left: 0, top: 0, width: 1200, height: 800 })
+  doc = {
+    documentElement: rootEl,
+    defaultView: {
+      resizeListeners,
+      addEventListener(type: string, fn: () => void) {
+        if (type === 'resize') resizeListeners.add(fn)
+      },
+      removeEventListener(type: string, fn: () => void) {
+        if (type === 'resize') resizeListeners.delete(fn)
+      },
+      requestAnimationFrame(fn: () => void) {
+        fn()
+        return 1
+      },
+      cancelAnimationFrame() {},
+    },
+    createElement(tag: string) {
+      return makeNode(tag)
+    },
+  }
+
+  const frame = makeNode('div', { 'data-sidebar-collapsed': 'true' }, { left: 0, top: 0, width: 1200, height: 800 })
+  const overlayLayer = makeNode('div', { 'data-shell-overlay': '' })
+  const marker = makeNode('span', { 'data-dsh-acp-collapsed-new-host': '' })
+  overlayLayer.appendChild(marker)
+  frame.appendChild(overlayLayer)
+  rootEl.appendChild(frame)
+
+  return { doc, rootEl, frame, overlayLayer, marker, makeNode }
+}
+
+function installFakeObservers(t: TestContext) {
+  const prevMut = globals.MutationObserver
+  const prevResize = globals.ResizeObserver
+  const mutationObservers: Array<{
+    target: unknown
+    callback: (records: unknown[]) => void
+    disconnected: boolean
+  }> = []
+  const resizeObservers: Array<{
+    targets: Set<unknown>
+    callback: () => void
+    disconnected: boolean
+  }> = []
+
+  globals.MutationObserver = class {
+    readonly callback: (records: unknown[]) => void
+    entry: { target: unknown; callback: (records: unknown[]) => void; disconnected: boolean }
+    constructor(callback: (records: unknown[]) => void) {
+      this.callback = callback
+      this.entry = { target: null, callback, disconnected: false }
+      mutationObservers.push(this.entry)
+    }
+    observe(target: unknown) {
+      this.entry.target = target
+    }
+    disconnect() {
+      this.entry.disconnected = true
+    }
+  }
+  globals.ResizeObserver = class {
+    readonly entry: { targets: Set<unknown>; callback: () => void; disconnected: boolean }
+    constructor(callback: () => void) {
+      this.entry = { targets: new Set(), callback, disconnected: false }
+      resizeObservers.push(this.entry)
+    }
+    observe(target: unknown) {
+      this.entry.targets.add(target)
+    }
+    unobserve(target: unknown) {
+      this.entry.targets.delete(target)
+    }
+    disconnect() {
+      this.entry.disconnected = true
+    }
+  }
+
+  t.after(() => {
+    globals.MutationObserver = prevMut
+    globals.ResizeObserver = prevResize
+  })
+
+  return {
+    mutationObservers,
+    resizeObservers,
+    notifyMutation(target: unknown, records: unknown[]) {
+      for (const obs of mutationObservers) {
+        if (!obs.disconnected && obs.target === target) obs.callback(records)
+      }
+    },
+    notifyResize() {
+      for (const obs of resizeObservers) {
+        if (!obs.disconnected) obs.callback()
+      }
+    },
+  }
+}
+
+test('AcpCollapsedNewButton mounts in header-seat before status pill, updates clearance, opens Hero, and cleans up', async t => {
+  const obs = installFakeObservers(t)
+  const dom = createFakeCollapsedDom()
+  const leadingSeat = dom.makeNode('div', { 'data-shell-leading': '' }, { left: 88, top: 11, width: 100, height: 28 })
+  const nativeSlot = dom.makeNode('div', { 'data-slot': 'shell.leading' })
+  const statusMount = dom.makeNode('span', { 'data-dsh-collapsed-sidebar-status-mount': '' })
+  leadingSeat.appendChild(nativeSlot)
+  leadingSeat.appendChild(statusMount)
+  dom.frame.appendChild(leadingSeat)
+
+  const convSummary = {
+    id: 'conv-1',
+    title: 'Active ACP task',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    status: 'idle' as const,
+    live: true,
+    pendingPermission: false,
+    cancelling: false,
+    updatedAt: Date.now(),
+    revision: 2,
+  }
+  const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': 'conv-1' },
+    initialState: {
+      revision: 2,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [convSummary],
+    },
+    conversations: {
+      'conv-1': {
+        ...convSummary,
+        createdAt: convSummary.updatedAt,
+        entries: [],
+        configOptions: [],
+      },
+    },
+  })
+
+  const overlay = h.mount('shell.overlay', {}, {
+    createNodeMock: element =>
+      element.props['data-dsh-acp-collapsed-new-host'] !== undefined ? dom.marker : undefined,
+  })
+  await overlay.render()
+
+  // Mounted before sibling collapsed-sidebar-status pill and reserves leading clearance (88 + 100 + 8 = 196px).
+  assert.equal(leadingSeat.children.length, 3)
+  assert.equal(leadingSeat.children[1]?.hasAttribute('data-dsh-acp-collapsed-new-mount'), true)
+  assert.equal(leadingSeat.children[2], statusMount)
+  assert.equal(dom.frame.style.getPropertyValue('--dsh-frame-leading-clearance'), '196px')
+
+  // Button renders native NewChat icon (16px) + bottom-right AgentPreset icon (10px) and bottom tooltip.
+  const btn = overlay.tree.root.findByProps({ 'data-acp-collapsed-new': '' })
+  assert.equal(btn.props['data-layout'], 'header-seat')
+  assert.equal(btn.props['aria-label'], 'New ACP session')
+  const newChatIcon = btn.findByType(primitives.IconNewChatOutlineRegular as ComponentType)
+  const agentBadgeIcon = btn.findByType(primitives.IconAgentPresetOutlineRegular as ComponentType)
+  assert.equal(newChatIcon.props.size, 16)
+  assert.equal(agentBadgeIcon.props.size, 10)
+  const tooltip = overlay.tree.root.findByProps({ 'data-primitive': 'Tooltip' })
+  assert.equal(tooltip.props['data-tooltip-label'], 'New ACP session')
+
+  // Clicking clears the active ACP session back to Hero (without posting create) and opens the ACP main panel.
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'conv-1')
+  const actionsBeforeClick = h.actionCalls.length
+  await act(async () => {
+    btn.props.onClick()
+  })
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)
+  assert.equal(h.selectedPanels.at(-1), 'acp-sessions')
+  assert.equal(h.actionCalls.length, actionsBeforeClick)
+
+  // Fullscreen change on documentElement recomputes clearance (12 + 100 + 8 = 120px).
+  leadingSeat.rect = { left: 12, right: 112, top: 11, bottom: 39, width: 100, height: 28 }
+  dom.rootEl.setAttribute('data-fullscreen', '')
+  await act(async () => {
+    obs.notifyMutation(dom.rootEl, [{ type: 'attributes', target: dom.rootEl }])
+  })
+  assert.equal(dom.frame.style.getPropertyValue('--dsh-frame-leading-clearance'), '120px')
+
+  // Streaming chat mutations inside conversation/ACP body are ignored without redundant layout reads.
+  const rectReadsBeforeNoise = leadingSeat.rectCalls
+  const chatNode = dom.makeNode('div', { 'data-conversation-session': '' })
+  const acpBody = dom.makeNode('div', { class: 'acp-body' })
+  const chunk = dom.makeNode('span')
+  acpBody.appendChild(chunk)
+  await act(async () => {
+    obs.notifyMutation(dom.frame, [
+      { type: 'childList', target: chatNode, addedNodes: [dom.makeNode('p')] },
+      { type: 'childList', target: acpBody, addedNodes: [chunk] },
+    ])
+  })
+  assert.equal(leadingSeat.rectCalls, rectReadsBeforeNoise)
+
+  // Making leadingSeat inert (open narrow drawer) unmounts the button and recomputes remaining clearance for status pill.
+  leadingSeat.setAttribute('inert', 'inert')
+  leadingSeat.rect = { left: 12, right: 80, top: 11, bottom: 39, width: 68, height: 28 }
+  await act(async () => {
+    obs.notifyMutation(dom.frame, [{ type: 'attributes', target: leadingSeat }])
+  })
+  assert.equal(overlay.tree.root.findAllByProps({ 'data-acp-collapsed-new': '' }).length, 0)
+  assert.equal(leadingSeat.querySelector('[data-dsh-acp-collapsed-new-mount]'), null)
+  assert.equal(dom.frame.style.getPropertyValue('--dsh-frame-leading-clearance'), '88px')
+
+  // Removing inert re-mounts; then expanding sidebar (with no sibling status pill) removes the inline CSS var completely.
+  leadingSeat.removeAttribute('inert')
+  statusMount.remove()
+  leadingSeat.rect = { left: 88, right: 188, top: 11, bottom: 39, width: 100, height: 28 }
+  await act(async () => {
+    obs.notifyMutation(dom.frame, [{ type: 'attributes', target: leadingSeat }])
+  })
+  assert.equal(overlay.tree.root.findAllByProps({ 'data-acp-collapsed-new': '' }).length, 1)
+
+  dom.frame.removeAttribute('data-sidebar-collapsed')
+  await act(async () => {
+    obs.notifyMutation(dom.frame, [{ type: 'attributes', target: dom.frame }])
+  })
+  assert.equal(overlay.tree.root.findAllByProps({ 'data-acp-collapsed-new': '' }).length, 0)
+  assert.equal(dom.frame.style.getPropertyValue('--dsh-frame-leading-clearance'), '')
+})
+
+test('AcpCollapsedNewButton adapts to Windows caption and Web 56px rail and hides when sessions are disabled', async t => {
+  const obs = installFakeObservers(t)
+
+  // 1. Windows custom titlebar mode with sibling status widget coexistence and cleanup.
+  const winDom = createFakeCollapsedDom()
+  winDom.rootEl.setAttribute('data-windows-titlebar', '')
+  const nativeToggle = winDom.makeNode('button', { 'data-sidebar-toggle': '' }, { left: 12, top: 5, width: 28, height: 28 })
+  const nativeNew = winDom.makeNode('button', { 'aria-keyshortcuts': 'Control+N' }, { left: 48, top: 5, width: 28, height: 28 })
+  const winStatus = winDom.makeNode('span', { 'data-dsh-collapsed-sidebar-status-windows': '' }, { left: 84, top: 5, width: 44, height: 28 })
+  winDom.frame.appendChild(nativeToggle)
+  winDom.frame.appendChild(nativeNew)
+  winDom.frame.appendChild(winStatus)
+  const origCreateEl = winDom.doc.createElement.bind(winDom.doc)
+  winDom.doc.createElement = (tag: string) => {
+    const el = origCreateEl(tag)
+    el.rect = { left: 136, right: 164, top: 5, bottom: 33, width: 28, height: 28 }
+    return el
+  }
+
+  const hWin = harness(t)
+  const winOverlay = hWin.mount('shell.overlay', {}, {
+    createNodeMock: element =>
+      element.props['data-dsh-acp-collapsed-new-host'] !== undefined ? winDom.marker : undefined,
+  })
+  await winOverlay.render()
+
+  const winMount = winDom.frame.querySelector('[data-dsh-acp-collapsed-new-windows]')
+  assert.ok(winMount)
+  // Positioned right after winStatus (right=128 -> left=136) and sets --dsh-windows-menu-start (164 + 8 = 172px).
+  assert.equal(winMount.style.left, '136px')
+  assert.equal(winDom.rootEl.style.getPropertyValue('--dsh-windows-menu-start'), '172px')
+  assert.equal(winOverlay.tree.root.findByProps({ 'data-acp-collapsed-new': '' }).props['data-layout'], 'windows-caption')
+
+  // Expanding sidebar cleans up mount and recomputes --dsh-windows-menu-start for remaining winStatus (128 + 8 = 136px).
+  winDom.frame.removeAttribute('data-sidebar-collapsed')
+  await act(async () => {
+    obs.notifyMutation(winDom.frame, [{ type: 'attributes', target: winDom.frame }])
+  })
+  assert.equal(winDom.frame.querySelector('[data-dsh-acp-collapsed-new-windows]'), null)
+  assert.equal(winDom.rootEl.style.getPropertyValue('--dsh-windows-menu-start'), '136px')
+
+  // 2. Web 56px rail mode: waits for [data-sidebar-scrollport] fade to settle, inserts before status rail, uses 18/11 icon sizes.
+  const railDom = createFakeCollapsedDom()
+  const sidebarRoot = railDom.makeNode('div')
+  const logoRow = railDom.makeNode('div')
+  const railToggle = railDom.makeNode('button', { 'data-sidebar-toggle': '' })
+  logoRow.appendChild(railToggle)
+  const newSessionRow = railDom.makeNode('div')
+  newSessionRow.appendChild(railDom.makeNode('button'))
+  const statusRail = railDom.makeNode('div', { 'data-dsh-collapsed-sidebar-status-rail': '' })
+  const scrollRegion = railDom.makeNode('div')
+  const scrollPort = railDom.makeNode('div', { 'data-sidebar-scrollport': '' })
+  const panelNav = railDom.makeNode('nav')
+  scrollPort.appendChild(panelNav)
+  scrollRegion.appendChild(scrollPort)
+  sidebarRoot.appendChild(logoRow)
+  sidebarRoot.appendChild(newSessionRow)
+  sidebarRoot.appendChild(statusRail)
+  sidebarRoot.appendChild(scrollRegion)
+  railDom.frame.appendChild(sidebarRoot)
+
+  const hRail = harness(t)
+  const railOverlay = hRail.mount('shell.overlay', {}, {
+    createNodeMock: element =>
+      element.props['data-dsh-acp-collapsed-new-host'] !== undefined ? railDom.marker : undefined,
+  })
+  await railOverlay.render()
+  // While [data-sidebar-scrollport] is still mounted during the 150ms fade, rail button does not mount.
+  assert.equal(railOverlay.tree.root.findAllByProps({ 'data-acp-collapsed-new': '' }).length, 0)
+
+  // Once wide scrollport attribute clears after the 150ms fade, rail button mounts before statusRail with 18px base + 11px badge icon.
+  scrollPort.removeAttribute('data-sidebar-scrollport')
+  await act(async () => {
+    obs.notifyMutation(railDom.frame, [{ type: 'attributes', attributeName: 'data-sidebar-scrollport', target: scrollPort }])
+  })
+  const railBtn = railOverlay.tree.root.findByProps({ 'data-acp-collapsed-new': '' })
+  assert.equal(railBtn.props['data-layout'], 'rail')
+  assert.equal(railBtn.findByType(primitives.IconNewChatOutlineRegular as ComponentType).props.size, 18)
+  assert.equal(railBtn.findByType(primitives.IconAgentPresetOutlineRegular as ComponentType).props.size, 11)
+  const railMount = sidebarRoot.querySelector('[data-dsh-acp-collapsed-new-rail]')
+  assert.ok(railMount)
+  assert.equal(railMount.nextElementSibling, statusRail)
+
+  // 3. Disabled sessions (HTTP 404 -> snapshot.unavailable === true) unmounts the button and clears CSS vars.
+  const disabledDom = createFakeCollapsedDom()
+  const disabledSeat = disabledDom.makeNode('div', { 'data-shell-leading': '' }, { left: 88, top: 11, width: 100, height: 28 })
+  disabledSeat.appendChild(disabledDom.makeNode('div', { 'data-slot': 'shell.leading' }))
+  disabledDom.frame.appendChild(disabledSeat)
+
+  const hDisabled = harness(t, { stateStatus: 404 })
+  const disabledOverlay = hDisabled.mount('shell.overlay', {}, {
+    createNodeMock: element =>
+      element.props['data-dsh-acp-collapsed-new-host'] !== undefined ? disabledDom.marker : undefined,
+  })
+  await disabledOverlay.render()
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 20))
+  })
+  assert.equal(disabledOverlay.tree.root.findAllByProps({ 'data-acp-collapsed-new': '' }).length, 0)
+  assert.equal(disabledSeat.querySelector('[data-dsh-acp-collapsed-new-mount]'), null)
+  assert.equal(disabledDom.frame.style.getPropertyValue('--dsh-frame-leading-clearance'), '')
 })

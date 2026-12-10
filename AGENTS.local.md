@@ -87,6 +87,12 @@ Check whether new behavior belongs in its own bundle.
   in all eight locale files before release.
 - Resolve every scaffold placeholder before release.
 
+## Version lines
+
+- `main` is the active development line targeting DSH `0.2.3+` (`engines.dsh`: `>=0.2.3-alpha.4 <0.2.4-0`).
+- `dsh-0.2.2` is frozen in maintenance-only mode: accept only critical bug or security fixes; new features,
+  refactors, and UI enhancements land on `main` only without backporting to `dsh-0.2.2`.
+
 ## Release
 
 - Update `CHANGELOG.md` for each release.

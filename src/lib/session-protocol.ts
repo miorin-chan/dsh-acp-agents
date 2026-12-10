@@ -227,6 +227,7 @@ export interface AcpStagedSessionView {
 export interface AcpStateView {
   readonly revision: number
   readonly defaultCwd: string
+  readonly collapsedNewButton?: boolean
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
   readonly staged?: AcpStagedSessionView
@@ -281,3 +282,59 @@ export interface AcpActionError {
 
 /** Either action result. */
 export type AcpActionResult = AcpActionOk | AcpActionError
+
+/** Authenticated same-origin route for live plugin detail-page settings. */
+export const SETTINGS_API_PATH = '/api/acp-agents/settings'
+
+/** Default idle hibernation timeout for resumable interactive sessions (15 min). */
+export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
+
+/** Upper bound for detail-page idle hibernation timeout (24 h = 1440 min). */
+export const MAX_IDLE_TIMEOUT_MINUTES = 1_440
+
+/** Upper bound for detail-page idle hibernation timeout in milliseconds. */
+export const MAX_IDLE_TIMEOUT_MS = MAX_IDLE_TIMEOUT_MINUTES * 60_000
+
+/** Effective and baseline settings for one configured ACP profile. */
+export interface AcpProfileSettingsView {
+  readonly id: string
+  readonly label: string
+  readonly commandSummary: string
+  readonly permission: 'reject' | 'allow'
+  readonly defaultPermission: 'reject' | 'allow'
+  readonly sessionPermission: 'ask' | 'allow' | 'reject'
+  readonly defaultSessionPermission: 'ask' | 'allow' | 'reject'
+}
+
+/** Effective runtime settings returned by `GET` / `POST /api/acp-agents/settings`. */
+export interface AcpEffectiveSettingsView {
+  readonly sessions: boolean
+  readonly defaultSessions: boolean
+  readonly collapsedNewButton: boolean
+  readonly defaultCollapsedNewButton: boolean
+  readonly sessionIdleTimeoutMs: number
+  readonly defaultSessionIdleTimeoutMs: number
+  readonly hasOverrides: boolean
+  readonly profiles: readonly AcpProfileSettingsView[]
+}
+
+/** Envelope returned by `GET` and `POST /api/acp-agents/settings`. */
+export interface AcpSettingsResponse {
+  readonly ok: true
+  readonly settings: AcpEffectiveSettingsView
+}
+
+/** Partial override patch for one profile (`null` clears an override back to baseline). */
+export interface AcpProfileSettingsPatch {
+  readonly permission?: 'reject' | 'allow' | null
+  readonly sessionPermission?: 'ask' | 'allow' | 'reject' | null
+}
+
+/** Partial runtime settings patch submitted to `POST /api/acp-agents/settings`. */
+export interface AcpSettingsPatch {
+  readonly reset?: boolean
+  readonly sessions?: boolean | null
+  readonly collapsedNewButton?: boolean | null
+  readonly sessionIdleTimeoutMs?: number | null
+  readonly profiles?: Readonly<Record<string, AcpProfileSettingsPatch | null>>
+}

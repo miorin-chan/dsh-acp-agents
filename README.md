@@ -27,7 +27,7 @@ and runtime model selection through `session/set_config_option` with profile def
 
 ## Requirements
 
-- DSH `0.2.3-alpha.4` (`main` branch; use the `dsh-0.2.2` branch for DSH `0.2.2-rc.5`).
+- DSH `0.2.3-alpha.4` (`main` branch; the `dsh-0.2.2` branch for DSH `0.2.2-rc.5` is frozen in maintenance-only mode).
 - At least one ACP agent installed and signed in on the host, for example `npx -y @agentclientprotocol/codex-acp`
   or `npx -y @agentclientprotocol/claude-agent-acp`.
 
@@ -80,6 +80,23 @@ It is not a sandbox and does not constrain autonomous session modes such as `mod
 on Claude Code and Antigravity, or Codex's `mode: agent` (which uses Codex's own workspace sandbox):
 when an agent allows an action inside its own mode policy without sending a permission request,
 `permission: reject` is never invoked.
+
+## Detail-page runtime settings
+
+Open **Plugins → ACP agent profiles** to adjust day-to-day runtime controls graphically (`plugins.bundle.config`)
+without restarting DSH or editing `cordis.patch.yml`:
+
+- Toggle interactive multi-turn ACP sessions (`sessions`) on or off live.
+- Show or hide the collapsed-sidebar top-left **New ACP session** button (`collapsedNewButton`).
+- Set idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation).
+- Adjust per-profile delegation permission (`reject` / `allow`)
+  and interactive session permission (`ask` / `allow` / `reject`).
+- Reset individual overrides or all overrides back to the `cordis.patch.yml` baseline.
+
+Overrides persist in the `acp_settings` storage domain and are served
+over authenticated `GET` / `POST /api/acp-agents/settings`.
+Adding, removing, or editing CLI executables, arguments, environment variables,
+and `sessionOptions` remains in `cordis.patch.yml`.
 
 ## Configure profiles
 

@@ -22,6 +22,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
@@ -43,8 +44,12 @@ import { AcpMainPage } from './session-page.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
+import { AcpSettingsPanel } from './settings.js'
+import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
 import { Recording, createVoiceRuntime, type SpeechRemote } from '@miorin/dsh-voice-dictation'
 
+const PACKAGE_NAME = '@miorin/dsh-acp-agents'
+const CONFIG_SLOT = 'plugins.bundle.config'
 const SESSION_PANEL_SECTION = 'conversation.session.panel.section'
 const SESSION_ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const ACP_ACTIVITY_ID = 'acp-activity'
@@ -158,8 +163,21 @@ export const inject = ['locale', 'slots']
 
 export function apply(ctx: Context): void {
   const feed = createActivityFeed()
+  let activeStore: AcpSessionStore | undefined
   ctx.effect(() => ctx.locale.register(NS, labels), 'acp-agents: activity translations')
   ctx.effect(() => ctx.locale.register(SESSION_NS, sessionLabels), 'acp-agents: session translations')
+  ctx.effect(() => ctx.locale.register(SETTINGS_NS, settingsLabels), 'acp-agents: settings translations')
+
+  ctx.effect(() => ctx.slots.inject(CONFIG_SLOT, () => ctx.slots.register({
+    name: CONFIG_SLOT,
+    key: PACKAGE_NAME,
+    locale: SETTINGS_NS,
+  }, (props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) => (
+    <AcpSettingsPanel
+      {...props}
+      onSettingsSaved={next => { activeStore?.notifySettingsChanged(next.sessions) }}
+    />
+  ))), 'acp-agents: detail-page settings')
 
   const tActivity = ctx.locale.bind?.(NS)
   const activityHeading = (): string => (tActivity ? tActivity('heading') : 'ACP run details')
@@ -206,9 +224,13 @@ export function apply(ctx: Context): void {
 
   ctx.inject(['layout'], scope => {
     const store = new AcpSessionStore()
+    activeStore = store
     const presentationRuntime = createPresentationRuntime()
     const voiceRuntime = createVoiceRuntime(() => new Recording())
-    scope.effect(() => () => store.dispose(), 'acp-agents: session store')
+    scope.effect(() => () => {
+      if (activeStore === store) activeStore = undefined
+      store.dispose()
+    }, 'acp-agents: session store')
 
     const injectOptional = typeof scope.inject === 'function'
       ? scope.inject.bind(scope)

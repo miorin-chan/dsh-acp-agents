@@ -9,6 +9,7 @@ import type { ActivityRow } from '../src/lib/activity.ts'
 const appRequire = createRequire(import.meta.url)
 const SECTION = 'conversation.session.panel.section'
 const ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
+const CONFIG_SLOT = 'plugins.bundle.config'
 const globals = globalThis as Record<string, unknown>
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
 
@@ -57,7 +58,7 @@ function page(testCase: TestContext) {
       },
       slots: {
         inject: (name: string, install: () => unknown) => {
-          assert.ok(name === SECTION || name === ACTIVITY_ICON, `unexpected slot ${name}`)
+          assert.ok(name === SECTION || name === ACTIVITY_ICON || name === CONFIG_SLOT, `unexpected slot ${name}`)
           return install()
         },
         register: (options: Record<string, unknown>, component: ComponentType<SlotProps>) => {
@@ -135,14 +136,14 @@ function row(id: string, state: ActivityRow['state']): ActivityRow {
 
 test('the client registers the session panel section and icon when layout is absent and all eight locale contracts match', t => {
   const p = page(t)
-  assert.deepEqual(p.slots.map(slot => slot.name), [SECTION, ACTIVITY_ICON])
+  assert.deepEqual(p.slots.map(slot => slot.name), [CONFIG_SLOT, SECTION, ACTIVITY_ICON])
   const section = p.slots.find(slot => slot.name === SECTION)!
   assert.equal(section.options.id, 'acp-activity')
   assert.equal(section.options.order, 210)
   assert.equal((section.options.label as () => string)(), 'ACP 运行详情')
   const icon = p.slots.find(slot => slot.name === ACTIVITY_ICON)!
   assert.equal(icon.options.key, 'acp-activity')
-  assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions'])
+  assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions', 'acpSettings'])
   for (const bundle of Object.values(p.translationsByNs)) {
     const { en, ...others } = bundle
     assert.deepEqual(Object.keys(bundle).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])

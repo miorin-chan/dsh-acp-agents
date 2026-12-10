@@ -13,7 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
-import type { AcpAgentsConfig, ProfileConfig } from './config.js'
+import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.js'
 import { AcpError, safeDiagnostic, startAcpRun, type AcpActivity } from './acp.js'
 import { createAcpDeadline, resolveTimeoutMs, type AcpDeadline } from './deadline.js'
 
@@ -70,6 +70,7 @@ async function resultAfterCleanup(run: SubagentRun): Promise<SubagentResult> {
  * @param profile - launch and default model data.
  * @param config - plugin-wide output and timeout defaults.
  * @param overrides - optional private override store shared with this bundle's tool.
+ * @param resolvePermission - optional live permission policy resolver for runtime settings overrides.
  * @returns a one-shot ACP provider.
  */
 export function createProvider(
@@ -77,6 +78,7 @@ export function createProvider(
   profile: ProfileConfig,
   config: AcpAgentsConfig,
   overrides?: AcpRunOverrides,
+  resolvePermission?: (profile: ProfileConfig) => PermissionPolicy,
 ): SubagentProvider {
   return {
     name: `acp:${profile.id}`,
@@ -106,7 +108,7 @@ export function createProvider(
         args: profile.args,
         env: profile.env,
         sessionOptions: profile.sessionOptions,
-        permission: profile.permission,
+        permission: resolvePermission ? resolvePermission(profile) : profile.permission,
         ...model === undefined ? {} : { model },
         ...effort === undefined ? {} : { effort },
         ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },

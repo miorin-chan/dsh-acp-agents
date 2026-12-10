@@ -13,7 +13,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { AcpError } from './acp-core.js'
+import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
 import type { AcpSessionManager, SessionChange } from './session-manager.js'
+import { SETTINGS_API_PATH } from './session-protocol.js'
 import { actionSchema } from './session-schema.js'
 
 export const SESSION_API_PREFIX = '/api/acp-agents/sessions'
@@ -207,11 +209,23 @@ export function registerSessionRoutes(
   scope: Context,
   manager: AcpSessionManager,
   ready: Promise<void>,
+  runtimeSettings?: AcpRuntimeSettingsStore,
 ): void {
   const lifetime = new AbortController()
+  let sessionsAbort = new AbortController()
   const disposers: (() => Promise<void>)[] = []
+  const sessionsEnabled = (): boolean => runtimeSettings === undefined || runtimeSettings.sessionsEnabled()
+  const unsubscribeSettings = runtimeSettings?.subscribe(() => {
+    if (!runtimeSettings.sessionsEnabled()) {
+      sessionsAbort.abort()
+      sessionsAbort = new AbortController()
+    }
+  })
+
   scope.effect(() => async () => {
+    unsubscribeSettings?.()
     lifetime.abort()
+    sessionsAbort.abort()
     await Promise.allSettled(disposers.map(dispose => dispose()))
   }, 'acp-agents: interactive session routes')
 
@@ -221,7 +235,8 @@ export function registerSessionRoutes(
     requestBody: 'buffered',
     async fetch(request) {
       await ready
-      const signal = AbortSignal.any([request.signal, lifetime.signal])
+      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+      const signal = AbortSignal.any([request.signal, lifetime.signal, sessionsAbort.signal])
       const idParam = new URL(request.url).searchParams.get('id')
       const watchId = idParam !== null && idParam.trim() !== '' ? idParam : undefined
       return streamEvents(manager, watchId, signal)
@@ -234,6 +249,7 @@ export function registerSessionRoutes(
     requestBody: 'buffered',
     async fetch(request) {
       await ready
+      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
       const since = parseRevision(new URL(request.url))
       const state = manager.state()
       if (since !== undefined && state.revision === since) {
@@ -249,6 +265,7 @@ export function registerSessionRoutes(
     requestBody: 'buffered',
     async fetch(request) {
       await ready
+      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
       const url = new URL(request.url)
       const id = url.searchParams.get('id')
       if (id === null || id.trim() === '') return failure('invalid-id', 'a conversation id is required', 400)
@@ -268,6 +285,7 @@ export function registerSessionRoutes(
     requestBody: 'buffered',
     async fetch(request) {
       await ready
+      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
       let body: unknown
       try {
         body = await request.json()
@@ -289,4 +307,34 @@ export function registerSessionRoutes(
       }
     },
   }))
+
+  if (runtimeSettings !== undefined) {
+    disposers.push(scope.connection.fetch.register({
+      path: SETTINGS_API_PATH,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      async fetch(request) {
+        await ready
+        if (request.method === 'GET') {
+          return json({ ok: true, settings: runtimeSettings.view() })
+        }
+        let body: unknown
+        try {
+          body = await request.json()
+        } catch {
+          return failure('invalid-body', 'the request body must be JSON', 400)
+        }
+        try {
+          const settings = await runtimeSettings.applyPatch(body)
+          return json({ ok: true, settings })
+        } catch (error) {
+          if (error instanceof AcpSettingsValidationError) {
+            return failure(error.code, error.message, 400)
+          }
+          scope.logger.warn(`acp-agents: runtime settings update failed: ${error instanceof Error ? error.message : String(error)}`)
+          return failure('internal', 'the settings update failed', 500)
+        }
+      },
+    }))
+  }
 }

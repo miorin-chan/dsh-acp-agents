@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { apply } from '../index.js'
+import { acpSettingsDomain } from '../lib/runtime-settings.js'
 import { conversationDomain } from '../lib/session-schema.js'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 
@@ -241,4 +242,12 @@ test('built host and lib artifacts contain no runtime @deepseek-ai/* imports and
     entries: [],
     configOptions: [],
   }).success, true)
+
+  assert.equal(acpSettingsDomain.name, 'acp_settings')
+  assert.equal(acpSettingsDomain.version, 1)
+  assert.equal(acpSettingsDomain.layout, 'single')
+  const settingsSchema = acpSettingsDomain.tables.settings.valueSchema
+  assert.equal(typeof settingsSchema.safeParse, 'function')
+  assert.equal(settingsSchema.safeParse({ sessions: false, collapsedNewButton: false, sessionIdleTimeoutMs: 60_000 }).success, true)
+  assert.equal(settingsSchema.safeParse({ sessionIdleTimeoutMs: -1 }).success, false)
 })

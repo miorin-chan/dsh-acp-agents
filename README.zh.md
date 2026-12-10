@@ -23,7 +23,7 @@ DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`
 
 ## 依赖
 
-- DSH `0.2.3-alpha.4`（`main` 分支；DSH `0.2.2-rc.5` 请使用 `dsh-0.2.2` 分支）。
+- DSH `0.2.3-alpha.4`（`main` 分支；面向 DSH `0.2.2-rc.5` 的 `dsh-0.2.2` 分支已冻结为仅维护模式）。
 - 至少一个已安装并登录的 ACP agent，
   例如 `npx -y @agentclientprotocol/codex-acp` 或 `npx -y @agentclientprotocol/claude-agent-acp`。
 
@@ -72,6 +72,20 @@ profiles:
 也不能约束自治会话模式（例如 Claude Code 与 Antigravity 的 `mode: auto`，或 Codex 在自身沙箱内运行的 `mode: agent`）：
 当子 agent 在自身模式策略内直接执行操作而不发送权限请求时，`permission: reject` 不会生效。
 若改为 `permission: allow`，则所有收到的权限请求都会自动放行，且子进程始终以当前用户身份运行。
+
+## 插件详情页图形化运行时设置
+
+打开 **插件 → ACP 外部 agent** 详情页即可图形化调整高频运行时选项（`plugins.bundle.config`），修改后无需重启 DSH，
+也不会中断正在运行的 ACP 轮次：
+
+- 实时开关交互式多轮会话（`sessions`）。
+- 控制左侧栏收起态左上方「新建 ACP 对话」快捷按钮显隐（`collapsedNewButton`）。
+- 以分钟为单位设置可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠）。
+- 按 profile 调整单次委派权限策略（`reject` / `allow`）与交互式会话权限策略（`ask` / `allow` / `reject`）。
+- 支持重置单项或一键恢复全部默认，回退到 `cordis.patch.yml` 基线配置。
+
+覆写项持久化在独立 `acp_settings` storage domain 中，通过同源鉴权路由 `GET` / `POST /api/acp-agents/settings` 读写。
+增删或修改外部 CLI 命令、参数、环境变量与 `sessionOptions` 仍以 `cordis.patch.yml` 为准。
 
 ## 配置 profile
 

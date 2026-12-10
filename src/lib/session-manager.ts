@@ -26,20 +26,21 @@ import {
 } from './acp-session.js'
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
-import type {
-  AcpConfigOption,
-  AcpConfigValue,
-  AcpConversationSummary,
-  AcpConversationView,
-  AcpErrorEntry,
-  AcpStagedSessionView,
-  AcpStateView,
+import type { AcpRuntimeSettingsStore } from './runtime-settings.js'
+import {
+  DEFAULT_IDLE_TIMEOUT_MS,
+  type AcpConfigOption,
+  type AcpConfigValue,
+  type AcpConversationSummary,
+  type AcpConversationView,
+  type AcpErrorEntry,
+  type AcpStagedSessionView,
+  type AcpStateView,
 } from './session-protocol.js'
 import { conversationDomain, type ActionRequest, type ConversationRecord } from './session-schema.js'
 
 const TITLE_LIMIT = 80
 const TEXT_LIMIT = 400_000
-const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
 
 type PermissionEntry = Extract<ConversationRecord['entries'][number], { kind: 'permission' }>
 
@@ -50,7 +51,6 @@ interface RuntimeStart {
 
 interface StagedSink {
   record: ConversationRecord | undefined
-  readonly policy: SessionPermissionPolicy
 }
 
 interface StagedRuntime {
@@ -149,6 +149,7 @@ export class AcpSessionManager {
   private domain: Domain<typeof conversationDomain> | undefined
   private table: KvTable<string, ConversationRecord> | undefined
   private storageFork: { dispose(): Promise<void> } | undefined
+  private settingsUnsub: (() => void) | undefined
   private catalogRevision = 0
   private disposal: Promise<void> | undefined
 
@@ -156,8 +157,14 @@ export class AcpSessionManager {
     private readonly ctx: Context,
     private readonly config: AcpAgentsConfig,
     private readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle,
+    private readonly runtimeSettings?: AcpRuntimeSettingsStore,
   ) {
     this.profiles = new Map(config.profiles.map(profile => [profile.id, profile]))
+    if (runtimeSettings !== undefined) {
+      this.settingsUnsub = runtimeSettings.subscribe(() => {
+        this.onRuntimeSettingsChanged()
+      })
+    }
   }
 
   /** The directory new conversations start in. */
@@ -259,6 +266,7 @@ export class AcpSessionManager {
     return {
       revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
+      collapsedNewButton: this.runtimeSettings ? this.runtimeSettings.collapsedNewButtonEnabled() : true,
       profiles: this.config.profiles.map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
       ...staged === undefined ? {} : { staged },
@@ -316,6 +324,8 @@ export class AcpSessionManager {
   /** Stop every starting or live child and flush pending transcript writes. */
   dispose(): Promise<void> {
     this.disposal ??= Promise.resolve().then(async () => {
+      this.settingsUnsub?.()
+      this.settingsUnsub = undefined
       for (const timer of this.idleTimers.values()) clearTimeout(timer)
       this.idleTimers.clear()
       const staged = this.staged
@@ -363,9 +373,48 @@ export class AcpSessionManager {
     }
   }
 
+  private idleTimeoutMs(): number {
+    return this.runtimeSettings
+      ? this.runtimeSettings.sessionIdleTimeoutMs()
+      : (this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS)
+  }
+
+  private sessionPermissionOf(profile: ProfileConfig): SessionPermissionPolicy {
+    return this.runtimeSettings
+      ? this.runtimeSettings.sessionPermissionOf(profile)
+      : (profile.sessionPermission ?? 'ask')
+  }
+
+  private onRuntimeSettingsChanged(): void {
+    if (this.disposal !== undefined || this.runtimeSettings === undefined) return
+    if (!this.runtimeSettings.sessionsEnabled()) {
+      if (this.staged !== undefined) {
+        void this.disposeStaged(this.staged)
+      }
+      for (const [id, record] of this.records) {
+        if (
+          this.runtimes.has(id)
+          && record.status === 'idle'
+          && !this.starts.has(id)
+          && !this.waking.has(id)
+          && !record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending')
+        ) {
+          this.clearIdleTimer(id)
+          void this.hibernateRuntime(id, record)
+        }
+      }
+    }
+    for (const record of this.records.values()) {
+      if (this.runtimes.has(record.id)) this.scheduleIdleTimer(record)
+    }
+    if (this.staged !== undefined) this.scheduleStagedIdleTimer(this.staged)
+    this.catalogRevision += 1
+    this.emit({ kind: 'state', immediate: true })
+  }
+
   private scheduleIdleTimer(record: ConversationRecord): void {
     this.clearIdleTimer(record.id)
-    const timeoutMs = this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    const timeoutMs = this.idleTimeoutMs()
     if (
       this.disposal !== undefined
       || timeoutMs <= 0
@@ -447,7 +496,7 @@ export class AcpSessionManager {
 
   private scheduleStagedIdleTimer(target: StagedRuntime): void {
     this.clearStagedIdleTimer(target)
-    const timeoutMs = this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    const timeoutMs = this.idleTimeoutMs()
     if (
       this.disposal !== undefined
       || timeoutMs <= 0
@@ -494,7 +543,7 @@ export class AcpSessionManager {
 
     const controller = new AbortController()
     const { signal } = controller
-    const sink: StagedSink = { record: undefined, policy: profile.sessionPermission ?? 'ask' }
+    const sink: StagedSink = { record: undefined }
     const staged: StagedRuntime = {
       id: newId(),
       profileId: profile.id,
@@ -553,7 +602,7 @@ export class AcpSessionManager {
             const record = sink.record
             if (record === undefined) return false
             if (process === undefined || this.runtimes.get(record.id) !== process || !process.isRunning) return false
-            this.addPermission(record, process, request, sink.policy)
+            this.addPermission(record, process, request, this.sessionPermissionOf(profile))
             return true
           },
           onExit: error => {
@@ -863,7 +912,6 @@ export class AcpSessionManager {
     const id = record.id
     const controller = new AbortController()
     const { signal } = controller
-    const policy: SessionPermissionPolicy = profile.sessionPermission ?? 'ask'
     const { announceFresh, resumeSessionId } = options
     const ready = Promise.resolve().then(async () => {
       let process: AcpSessionProcess | undefined
@@ -894,7 +942,7 @@ export class AcpSessionManager {
           onUpdate: update => { if (live()) this.applyUpdate(record, update) },
           onPermission: request => {
             if (!live() || !process?.isRunning) return false
-            this.addPermission(record, process, request, policy)
+            this.addPermission(record, process, request, this.sessionPermissionOf(profile))
             return true
           },
           onExit: error => {

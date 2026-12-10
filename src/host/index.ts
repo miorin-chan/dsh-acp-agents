@@ -17,6 +17,7 @@ import { openActivityStore } from '../lib/activity-store.js'
 import { registerProfileCommands } from '../lib/command.js'
 import { normalizeConfig } from '../lib/config.js'
 import { createProvider, createRunOverrides } from '../lib/provider.js'
+import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
 import { registerSessionRoutes } from '../lib/session-routes.js'
 import { canDelegate, createTool } from '../lib/tool.js'
@@ -32,23 +33,27 @@ export const inject = ['subagents', 'subprocess', 'tools']
  */
 export function apply(ctx: Context, rawConfig: unknown): void {
   const config = normalizeConfig(rawConfig)
-
-  if (config.sessions !== false) {
-    ctx.inject(['connection'], scope => {
-      const manager = new AcpSessionManager(scope, config, spec => ctx.subprocess.spawn(spec))
-      const ready = manager.open()
-      registerSessionRoutes(scope, manager, ready)
-      scope.effect(() => () => manager.dispose(), 'acp-agents: interactive sessions')
-    })
+  const settingsStore = new AcpRuntimeSettingsStore(ctx, config)
+  const settingsReady = settingsStore.open()
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => settingsStore.dispose(), 'acp-agents: runtime settings')
   }
+
+  ctx.inject(['connection'], scope => {
+    const manager = new AcpSessionManager(scope, config, spec => ctx.subprocess.spawn(spec), settingsStore)
+    const ready = Promise.all([manager.open(), settingsReady]).then(() => undefined)
+    registerSessionRoutes(scope, manager, ready, settingsStore)
+    scope.effect(() => () => manager.dispose(), 'acp-agents: interactive sessions')
+  })
 
   if (config.profiles.length === 0) {
     ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
     return
   }
   const overrides = createRunOverrides()
+  const resolvePermission = (profile: (typeof config.profiles)[number]) => settingsStore.delegationPermissionOf(profile)
   for (const profile of config.profiles) {
-    ctx.subagents.registerProvider(createProvider(ctx, profile, config, overrides))
+    ctx.subagents.registerProvider(createProvider(ctx, profile, config, overrides, resolvePermission))
   }
   if (config.maxDepth === 0) {
     ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)

@@ -194,6 +194,33 @@ export class AcpSessionStore {
     }
   }
 
+  /** Apply live plugin-settings changes without reloading the bundle. */
+  notifySettingsChanged(sessionsEnabled: boolean): void {
+    if (this.disposed) return
+    if (!sessionsEnabled) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = undefined
+      this.closeStream()
+      this.stateRequest?.abort()
+      this.stateRequest = undefined
+      this.conversationRequest?.abort()
+      this.conversationRequest = undefined
+      this.update({
+        loaded: true,
+        unavailable: true,
+        error: undefined,
+        state: undefined,
+        active: undefined,
+      })
+      return
+    }
+    if (this.totalRefs > 0) {
+      void this.refresh()
+    } else if (this.snapshot.unavailable) {
+      this.update({ unavailable: false, error: undefined })
+    }
+  }
+
   /** Select a conversation (`undefined` opens the Hero / New Session view). */
   async select(id: string | undefined): Promise<void> {
     const changed = id !== this.snapshot.activeId

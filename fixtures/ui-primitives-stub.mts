@@ -97,14 +97,32 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
   }
 
   const Input: ComponentType<AnyProps> = props => createElement('input', {
+    id: typeof props.id === 'string' ? props.id : undefined,
     'data-primitive': 'Input',
     value: typeof props.value === 'string' ? props.value : '',
     placeholder: typeof props.placeholder === 'string' ? props.placeholder : undefined,
     disabled: Boolean(props.disabled),
     'aria-label': typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,
     onChange: typeof props.onChange === 'function' ? props.onChange : undefined,
+    onBlur: typeof props.onBlur === 'function' ? props.onBlur : undefined,
     onKeyDown: typeof props.onKeyDown === 'function' ? props.onKeyDown : undefined,
   })
+
+  const Switch: ComponentType<AnyProps> = props => {
+    const onChange = typeof props.onChange === 'function' ? props.onChange as (next: boolean) => void : undefined
+    return createElement('button', {
+      type: 'button',
+      role: 'switch',
+      'data-primitive': 'Switch',
+      'aria-label': typeof props.label === 'string' ? props.label : undefined,
+      'aria-checked': Boolean(props.checked),
+      'aria-describedby': typeof props.describedBy === 'string' ? props.describedBy : undefined,
+      disabled: Boolean(props.disabled),
+      onClick: () => {
+        if (!props.disabled) onChange?.(!props.checked)
+      },
+    })
+  }
 
   const SegmentedControl: ComponentType<AnyProps> = props => {
     const options = Array.isArray(props.options)
@@ -374,6 +392,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     MenuSurface,
     Modal,
     Input,
+    Switch,
     SegmentedControl,
     DisclosureRow,
     DiffBlock,

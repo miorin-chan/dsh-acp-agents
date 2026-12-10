@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Add a graphical detail-page runtime settings panel (`plugins.bundle.config`) built with `@miorin/dsh-plugin-knobs-ui`,
+  backed by the `acp_settings` storage domain and authenticated `GET` / `POST /api/acp-agents/settings` routes
+  for live toggles (`sessions`, `collapsedNewButton`, idle hibernation minutes,
+  and per-profile `permission` / `sessionPermission`) without restarting the Host or killing active ACP runs;
+  freeze `dsh-0.2.2` in maintenance-only mode.
+- Unify one-shot delegation (`src/lib/acp.ts`) onto `AcpSessionProcess` and shared `spawnAcpChild`
+  to remove duplicated ACP handshake, JSON-RPC, permission, and teardown state machines.
+- Adopt shared `@miorin/dsh-voice-dictation` and `@miorin/dsh-sidebar-anchors` build-time packages for voice dictation,
+  collapsed-sidebar anchor coordination, and sidebar footer height measurement.
 - Add a global top-left **New ACP session** button (`shell.overlay`, `id: 'acp-sessions-collapsed-new'`)
   when the left sidebar is collapsed, pairing DSH's native New Chat glyph with a bottom-right Agent Preset badge
   across macOS Desktop / narrow drawers, Windows custom titlebars, and the 56 px Web rail.

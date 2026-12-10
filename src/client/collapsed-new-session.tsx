@@ -55,7 +55,7 @@ export function AcpCollapsedNewButton({
 
   useEffect(() => store.start(false), [store])
 
-  const active = !snapshot.unavailable
+  const active = !snapshot.unavailable && snapshot.state?.collapsedNewButton !== false
   const anchor = useCollapsedAnchor(hostRef, active, {
     order: 10,
     windowsOrder: 30,

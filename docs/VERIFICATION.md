@@ -1,5 +1,39 @@
 # 实现与验证
 
+## 2026-12-10 协议内核收敛、跨仓共享包迁移、详情页运行时设置面板与 `0.2.2` 仅维护冻结
+
+围绕维护成本收敛与插件详情页可配置性完成三步重构并依次验证提交：
+
+1. **单次委派收敛到 `AcpSessionProcess`（`f14add2`）**：
+   - 在 `src/lib/acp-core.ts` 抽取 `spawnAcpChild`，扩展 `src/lib/acp-session.ts` 的启动/权限/收尾钩子，
+     将 `src/lib/acp.ts` 改为薄包装（净减 244 行），消除双份 ACP 进程与 JSON-RPC 状态机。
+2. **迁移至工作区共享客户端包（`c93fd3e`）**：
+   - 接入 `@miorin/dsh-voice-dictation` 与 `@miorin/dsh-sidebar-anchors`，
+     移除本地重复的 `src/client/voice/{types,capture,runtime,insert-draft}.ts`、
+     `src/client/collapsed-anchor.ts` 与 `src/client/sidebar-space.ts`（净减 1,208 行），
+     保留现有 `order: 10` / `windowsOrder: 30` 坐标与全部交互细节。
+3. **插件详情页图形化运行时设置面板与 `dsh-0.2.2` 冻结**：
+   - 新增 `src/lib/runtime-settings.ts`（独立 `acp_settings` storage domain，
+     `layout: 'single'`，零运行时 `@deepseek-ai/*` 导入），在 `src/lib/session-routes.ts` 暴露鉴权
+     `GET`/`POST /api/acp-agents/settings` 并对 `/api/acp-agents/sessions/*` 动态门控；
+     在 `src/lib/provider.ts` 与 `src/lib/session-manager.ts` 动态读取委派权限、交互式会话权限、
+     空闲休眠时长与收起态按钮开关，修改即时热生效，不重启 Host 也不中断运行中轮次。
+   - 新增 `src/client/settings-locales.ts`（8 语完整词条 + `withKnobsLabels`）与 `src/client/settings.tsx`
+     （`plugins.bundle.config` 槽位，`@miorin/dsh-plugin-knobs-ui`），
+     并通过 `AcpSessionStore.notifySettingsChanged` 联动前端实时显隐。
+   - 在 `AGENTS.local.md`、`DESIGN.md`、`README.md`、
+     `README.zh.md` 与 `CHANGELOG.md` 同步记录详情页设置与 `dsh-0.2.2` 仅维护冻结策略。
+   - 新增 `test/settings.test.mts` 并扩展 `test/host.test.mts`，覆盖设置持久化与重开恢复、
+     18 组非法/越界载荷原子 `400` 拒绝、`sessions` 开关实时门控（含 `config.sessions: false` 冷启动开启、
+     SSE 断流与空闲休眠）、委派与运行中交互会话权限即时生效、
+     8 语词条完整性及 React 19 `AcpSettingsPanel` 渲染与交互回归。
+- 已执行检查：`pnpm --dir plugins/dsh-acp-agents run check`（252/252 单元测试通过、`tsc` 零错误、全部产物一致、
+  `scripts/sync-types.mjs --check` 匹配 `DSH 0.2.3-alpha.4 / cordis 4.2.0-alpha.3`）、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`、
+  `node tools/dsh-plugin-ts/sync-template.mts --check plugins/dsh-acp-agents`、
+  `node tools/dsh-plugin-ts/check-inject.mts --strict plugins/dsh-acp-agents` 与
+  `npm --prefix plugins/dsh-acp-agents pack --dry-run` 全部通过；未启动 DSH Desktop 实机窗口执行人工点击冒烟。
+
 ## 2026-12-09 左侧栏收起态左上方「新建 ACP 对话」按钮
 
 为交互式 ACP 会话补齐与 DSH 原生收起态一致的左上方全局新建入口：

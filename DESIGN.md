@@ -128,6 +128,25 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 - **逐条权限策略**：交互式会话默认遵循 `profile.sessionPermission ?? 'ask'`（可在 `ask`、`allow`、
   `reject` 间按 profile 配置）；每次权限请求只允许单一最终答复，取消、断开或退出时未决请求统一以 `cancelled` 结案。
 
+### 三、插件详情页图形化运行时设置（`plugins.bundle.config`）
+
+插件在详情页（`plugins.bundle.config`，
+`view === 'page'`）提供基于 `@miorin/dsh-plugin-knobs-ui` 的图形化运行时设置面板，
+覆写项持久化于独立 storage domain `acp_settings`（`layout: 'single'`，键 `'overrides'`），
+经同源鉴权路由 `GET`/`POST /api/acp-agents/settings` 读写并即时在内存热生效，无需重启宿主或强杀运行中的 ACP 子进程：
+
+- **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
+  即使 `cordis.patch.yml` 初始设为 `sessions: false` 也可在详情页重新开启；
+  关闭后 `/api/acp-agents/sessions/*` 立即返回 `404`、关闭在途 SSE 连接并休眠空闲进程，
+  不中断运行中轮次）、左侧栏收起态快捷新建按钮显隐（`collapsedNewButton`，
+  `sessions` 关闭时联动禁用）、可恢复会话空闲休眠时长（分钟输入 `0`–`1440`，`0` 关闭，
+  支持一键恢复基线）以及每个已配置 profile 的单次委派权限策略（`permission`: `reject`/`allow`，
+  即时作用于下一次委派）与交互式会话权限策略（`sessionPermission`: `ask`/`allow`/`reject`，
+  即时作用于运行中及新建的交互式会话权限请求），并提供一键恢复默认覆写。
+- **配置分工边界**：外部 CLI 启动命令、参数、环境变量、
+  默认模型/档位与 `sessionOptions` 仍以 `cordis.patch.yml` 为基线定义，避免在详情页复制复杂多行 YAML 编辑器；
+  非法或越界设置提交按原子性拒绝（HTTP `400`）且不污染已保存状态。
+
 ### 共有边界与限制
 
 - 单次委派（`ask_acp` / `/acp-<profile>` / 直接调用 `acp:<profile>`）与交互式多轮 ACP 会
@@ -202,6 +221,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 合并模型与推理档位选择及上下文占用环 | 输入栏以单个带 `IconDataOutlineRegular` 的按钮呈现当前模型与 caption 推理档位，点开支持两级钻取与超 4 项模型搜索；`usage.used` 与 `usage.size` 有效时在卡片下方展示环形百分比 `AcpContextMeter` 并可点开精确用量与费用详情 |
 | 交互式输入栏语音输入（可选 `remote.speech`） | 未挂载 `remote.speech` 时不渲染麦克风；已挂载时在 Hero 与活跃对话输入栏提供麦克风按钮，未就绪可跳转语音 Bundle 详情页，就绪点击原位展开波形录音条（隐藏同排其它工具芯片与底部占用环），转写完成后草稿未变则按智能空格规则直接插入光标处，录音期间草稿被编辑则转为手动点击「插入」防覆盖，转写瞬时失败保留内存录音支持一键重试 |
 | 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
+| 插件详情页图形化运行时设置 | 在插件详情页调整交互式会话开关、收起态快捷按钮、空闲休眠分钟数与各 profile 委派/交互权限，保存至 `acp_settings` 并立即热生效（关闭会话后 `/api/acp-agents/sessions/*` 返回 `404` 且 `/api/acp-agents/settings` 仍返回 `200`）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
 
 ## 不在范围内
 

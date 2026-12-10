@@ -1,17 +1,11 @@
 /**
  * Minimal ACP v1 client used by the `dsh-acp-agents` provider.
  *
- * The official `@deepseek-ai/dsh-subagent-acp` backend deliberately drives only
- * `initialize`, `session/new`, `session/prompt`, and `session/cancel`. This
- * client adds the two capabilities the generic profile tool needs:
- *
- * - read `configOptions` from `session/new` and apply a requested model and
- *   reasoning level through `session/set_config_option`;
- * - keep the permission policy explicit while collecting the final text,
- *   usage, and safe failure facts.
- *
- * It advertises no client filesystem or terminal capabilities: the child
- * self-serves in its own process, as with the official backend.
+ * Delegates subprocess lifecycle, JSON-RPC transport, handshake, option
+ * negotiation, prompt execution, cancellation, and EOF-first teardown to
+ * {@link AcpSessionProcess}, focusing this module on one-shot subagent output
+ * collection, activity reporting, fixed permission policies, and safe failure
+ * classification.
  *
  * @module @miorin/dsh-acp-agents/acp
  */
@@ -28,30 +22,19 @@ import type {
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import {
   AcpCleanupError,
-  AcpConnection,
   AcpError,
-  AcpRpcError,
-  authRequiredHint,
-  awaitStartup,
   BoundedText,
-  classifySpawnError,
   findOption,
   findPermissionOption,
-  formatStartupRpcError,
-  initializeAcpConnection,
   isRecord,
-  negotiateSessionOptions,
-  readOptions,
   readUsage,
   safeDiagnostic,
-  teardownChildProcess,
   textOf,
   type AcpConfigOption,
-  type AcpConfigValue,
   type AcpFailureStage,
   type AcpUsage,
-  type RequestOutcome,
 } from './acp-core.js'
+import { AcpSessionProcess } from './acp-session.js'
 import { singleLineTitle } from './activity.js'
 import type { PermissionPolicy } from './config.js'
 import { AcpTimeoutError } from './deadline.js'
@@ -152,34 +135,7 @@ export async function startAcpRun(
   }).join('\n\n')
   if (promptText.trim() === '') throw new AcpError('prompt', 'the prompt is empty')
 
-  let child: SubprocessHandle
-  try {
-    child = spec.spawn({
-      argv: [spec.command, ...spec.args],
-      cwd: request.cwd,
-      stdio: {
-        stdin: 'pipe',
-        stdout: 'pipe',
-        stderr: { maxBytes: 16_384 },
-      },
-      graceMs: spec.disposeGraceMs,
-      env: { ...spec.env },
-    })
-  } catch (error) {
-    throw classifySpawnError(error, spec.command)
-      ?? new AcpError('spawn', `could not start ACP agent "${spec.command}"; check its command and installation`)
-  }
-
-  const stdin = child.stdin
-  const stdout = child.stdout
-  if (stdin === undefined || stdout === undefined) {
-    child.terminate()
-    throw new AcpError('spawn', 'the ACP agent did not expose its stdio pipes')
-  }
-
-  let sessionId: string | undefined
-  let options: AcpConfigOption[] = []
-  let authMethodNames: readonly string[] = []
+  let session: AcpSessionProcess | undefined
   let currentMessageId: string | undefined
   let toolCallSinceMessage = false
   const toolsById = new Map<string, ToolActivity>()
@@ -196,316 +152,12 @@ export async function startAcpRun(
   let timeoutError: AcpTimeoutError | undefined
   let disposed = false
   let settled = false
-  let promptSent = false
-  let promptResponse: Promise<unknown> | undefined
-  let cancelSent = false
-  let escalated = false
-  let childFailure: unknown
   let disposal: Promise<void> | undefined
   const cancelController = new AbortController()
 
-  const handleRequestOutcome = (method: string, params: unknown): RequestOutcome => {
-    if (method !== 'session/request_permission') {
-      return { error: { code: -32601, message: `unsupported client method: ${method}` } }
-    }
-    // ACP prompt-turn cancellation requires answering permission requests
-    // with `cancelled` once cancellation starts, regardless of profile policy.
-    if (cancelled || disposed || request.signal.aborted) {
-      return { result: { outcome: { outcome: 'cancelled' } } }
-    }
-    const permOptions = isRecord(params) && Array.isArray(params.options) ? params.options : []
-    if (spec.permission === 'allow') {
-      const allow = findPermissionOption(permOptions, 'allow_once', 'allow_always')
-      if (allow !== undefined) {
-        return { result: { outcome: { outcome: 'selected', optionId: allow } } }
-      }
-      permissionsDenied += 1
-      return { result: { outcome: { outcome: 'cancelled' } } }
-    }
-    permissionsDenied += 1
-    const reject = findPermissionOption(permOptions, 'reject_once', 'reject_always')
-    if (reject !== undefined) {
-      return { result: { outcome: { outcome: 'selected', optionId: reject } } }
-    }
-    return { result: { outcome: { outcome: 'cancelled' } } }
-  }
-
-  const connection = new AcpConnection(
-    stdin,
-    stdout,
-    (method, params) => {
-      if (method !== 'session/update' || !isRecord(params) || !isRecord(params.update)) return
-      if (sessionId === undefined || params.sessionId !== sessionId) return
-      const update = params.update
-      if (update.sessionUpdate === 'config_option_update') {
-        options = readOptions(update.configOptions) ?? options
-        if (!cancelled && connection.hasPendingRequest('session/prompt')) reportModel()
-        return
-      }
-      if (cancelled || !connection.hasPendingRequest('session/prompt')) return
-      switch (update.sessionUpdate) {
-        case 'agent_message_chunk': {
-          const chunk = textOf(update.content)
-          const messageId = typeof update.messageId === 'string' && update.messageId !== ''
-            ? update.messageId
-            : undefined
-          // A new tool call separates anonymous messages. Later tool status
-          // updates can interleave with chunks of the same answer.
-          const startsMessage = messageId === undefined ? toolCallSinceMessage : messageId !== currentMessageId
-          if (startsMessage) {
-            if (!currentMessage.empty) lastNonEmptyMessage = currentMessage
-            currentMessageId = messageId
-            currentMessage = new BoundedText(spec.maxOutputChars)
-          }
-          toolCallSinceMessage = false
-          if (chunk !== undefined) currentMessage.append(chunk)
-          return
-        }
-        case 'usage_update': {
-          usage = readUsage(update) ?? usage
-          return
-        }
-        case 'tool_call':
-        case 'tool_call_update': {
-          const id = update.toolCallId
-          const identified = typeof id === 'string' && id !== ''
-          if (!identified && update.sessionUpdate === 'tool_call_update') return
-          let tool = identified ? toolsById.get(id) : undefined
-          if (tool === undefined) {
-            toolCallSinceMessage = true
-            toolCalls += 1
-            // An anonymous start counts but cannot be matched to a later status.
-            if (identified) {
-              tool = { finished: false }
-              toolsById.set(id, tool)
-              if (spec.onActivity) toolOrder.push(tool)
-            }
-          }
-          if (spec.onActivity && tool && !tool.finished) {
-            if (update.status === 'completed' || update.status === 'failed') {
-              tool.finished = true
-              delete tool.title
-              while (toolOrder.at(-1)?.finished) toolOrder.pop()
-            } else {
-              tool.title = activityTitle(update.title) ?? tool.title
-            }
-          }
-          reportActivity()
-          return
-        }
-        default:
-          return
-      }
-    },
-    (method, params, respond) => {
-      // Select the outcome when writing the queued reply: cancellation may
-      // have started since the permission request arrived.
-      queueMicrotask(() => {
-        if (!connection.isOpen) return
-        try {
-          respond(handleRequestOutcome(method, params))
-        } catch {
-          respond({ error: { code: -32603, message: 'client request handler failed' } })
-        }
-      })
-    },
-  )
-
-  /**
-   * The direct command's settlement. Capturing `childFailure` in this single
-   * handler guarantees `childFailure` is always populated before `processExit`
-   * unblocks `dispose()` during startup rollback.
-   */
-  const processExit = child.done.then(
-    (outcome) => {
-      connection.close()
-      if (!disposed && !settled) {
-        spec.onDiagnostic?.(`ACP agent exited before the prompt settled (code ${String(outcome.exitCode ?? 'none')})`)
-      }
-    },
-    (error: unknown) => {
-      childFailure = error
-      const classified = classifySpawnError(error, spec.command)
-        ?? new AcpError('process', 'the ACP agent process failed')
-      connection.close(classified)
-      if (!disposed && !settled) {
-        spec.onDiagnostic?.(`ACP agent process failed: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    },
-  )
-
-  /** Start the subprocess seam's terminal escalation for the managed range. */
-  const escalate = (): void => {
-    if (escalated) return
-    escalated = true
-    child.terminate()
-  }
-
-  /** Settle local cancellation once and notify the child if a prompt is live. */
-  const requestCancel = (reason?: unknown): void => {
-    if (cancelled) return
-    cancelled = true
-    if (reason instanceof AcpTimeoutError) timeoutError = reason
-    if (sessionId !== undefined && promptSent && !settled) {
-      cancelSent = true
-      connection.notify('session/cancel', { sessionId })
-    }
-    cancelController.abort()
-  }
-
-  const dispose = (): Promise<void> => (disposal ??= (async () => {
-    disposed = true
-    request.signal.removeEventListener('abort', onAbort)
-    requestCancel()
-    await teardownChildProcess({
-      child,
-      connection,
-      cancelSent,
-      promptResponse,
-      processExit,
-      disposeEofGraceMs: spec.disposeEofGraceMs,
-      disposeGraceMs: spec.disposeGraceMs,
-      onDiagnostic: spec.onDiagnostic,
-      escalate,
-    })
-  })())
-
-  const onAbort = (): void => {
-    if (disposed) return
-    requestCancel(request.signal.reason)
-    if (timeoutError !== undefined) void dispose().catch(() => { /* teardown reports its own diagnostics */ })
-  }
-  if (request.signal.aborted) onAbort()
-  else request.signal.addEventListener('abort', onAbort, { once: true })
-
-  let startupStage: AcpFailureStage = 'initialize'
-  try {
-    const initialized = await initializeAcpConnection(connection, pending => awaitStartup(
-      pending,
-      cancelController.signal,
-      'initialize',
-      'the ACP run was cancelled during initialize',
-    ))
-    authMethodNames = initialized.authMethodNames
-
-    startupStage = 'session'
-    if (cancelled || cancelController.signal.aborted) {
-      throw new AcpError('session', 'the ACP run was cancelled while opening its session')
-    }
-    await awaitStartup(
-      connection.request('session/new', { cwd: request.cwd, mcpServers: [] }, (session) => {
-        if (!isRecord(session) || typeof session.sessionId !== 'string') {
-          throw new AcpError('session', 'the agent did not return an ACP session id')
-        }
-        sessionId = session.sessionId
-        options = readOptions(session.configOptions) ?? []
-        if (isRecord(session.models) && typeof session.models.currentModelId === 'string') {
-          sessionModel = session.models.currentModelId
-        }
-      }),
-      cancelController.signal,
-      'session',
-      'the ACP run was cancelled while opening its session',
-    )
-    if (cancelled || cancelController.signal.aborted) {
-      throw new AcpError('session', 'the ACP run was cancelled before its session opened')
-    }
-
-    startupStage = 'configuration'
-    await negotiateSessionOptions({
-      getOptions: () => options,
-      applyOption: selectOption,
-      model: spec.model,
-      effort: spec.effort,
-      modelConfigId: spec.modelConfigId,
-      effortConfigId: spec.effortConfigId,
-      sessionOptions: spec.sessionOptions,
-    })
-  } catch (error) {
-    const wasCancelled = cancelled || request.signal.aborted
-    let cleanup: string | undefined
-    try {
-      await dispose()
-    } catch (cleanupError) {
-      const detail = cleanupError instanceof AcpCleanupError ? cleanupError.message : 'could not verify ACP agent process exit'
-      cleanup = `ACP startup cleanup failed: ${detail}`
-      spec.onDiagnostic?.(cleanup)
-    }
-    const primary = classifyStartupFailure(error, wasCancelled)
-    if (cleanup === undefined) throw primary
-    const failure = primary instanceof AcpTimeoutError
-      ? new AcpTimeoutError(primary, cleanup)
-      : new AcpError(primary.stage, `${primary.message}\n${cleanup}`, { cause: primary })
-    cleanupDiagnostics.set(failure, cleanup)
-    throw failure
-  }
-
-  function classifyStartupFailure(error: unknown, wasCancelled: boolean): AcpError | AcpTimeoutError {
-    if (timeoutError !== undefined) return timeoutError
-    if (wasCancelled) return new AcpError('spawn', 'the ACP run was cancelled before it started')
-    if (childFailure !== undefined) {
-      const spawnError = classifySpawnError(childFailure, spec.command)
-      if (spawnError !== undefined) return spawnError
-    }
-    if (error instanceof AcpRpcError) {
-      return formatStartupRpcError(startupStage, error, authMethodNames, startupStage === 'session')
-    }
-    if (error instanceof AcpError) return error
-    return new AcpError(startupStage, 'the ACP session could not be established')
-  }
-
-  const result = (async (): Promise<SubagentResult> => {
-    reportModel()
-    if (cancelled || cancelController.signal.aborted) return settle('aborted')
-    promptSent = true
-    const pendingPrompt = connection.request('session/prompt', {
-      sessionId,
-      prompt: [{ type: 'text', text: promptText }],
-    })
-    promptResponse = pendingPrompt
-    let releaseAbort: (() => void) | undefined
-    const aborted = new Promise<'aborted'>((resolve) => {
-      if (cancelled || cancelController.signal.aborted) {
-        resolve('aborted')
-        return
-      }
-      releaseAbort = () => { resolve('aborted') }
-      cancelController.signal.addEventListener('abort', releaseAbort, { once: true })
-    })
-    let outcome: { kind: 'response', value: unknown } | { kind: 'failure', error: unknown } | { kind: 'aborted' }
-    try {
-      outcome = await Promise.race([
-        pendingPrompt.then(
-          (value) => ({ kind: 'response' as const, value }),
-          (error: unknown) => ({ kind: 'failure' as const, error }),
-        ),
-        aborted.then(() => ({ kind: 'aborted' as const })),
-      ])
-    } finally {
-      if (releaseAbort !== undefined) cancelController.signal.removeEventListener('abort', releaseAbort)
-    }
-    if (outcome.kind === 'aborted' || cancelled) return settle('aborted')
-    if (outcome.kind === 'failure') {
-      const error = outcome.error
-      if (error instanceof AcpRpcError) {
-        const hint = authRequiredHint(error.code, authMethodNames)
-        return settle('error', `ACP prompt failed (code ${String(error.code)})${hint}${permissionNote()}`)
-      }
-      if (error instanceof AcpError) {
-        return settle('error', `${error.message}${permissionNote()}`)
-      }
-      return settle('error', `ACP prompt failed${permissionNote()}`)
-    }
-    const rawReason = isRecord(outcome.value) ? outcome.value.stopReason : undefined
-    if (rawReason === 'max_turn_requests') {
-      return settle('error', `ACP run reached the agent's maximum turn requests limit (max_turn_requests)${permissionNote()}`)
-    }
-    return settle(stopReason(rawReason))
-  })()
-
   function reportModel(): void {
-    if (!spec.onActivity) return
-    const option = findOption(options, spec.modelConfigId, 'model', ['model'])
+    if (!spec.onActivity || session === undefined) return
+    const option = findOption(session.rawConfigOptions, spec.modelConfigId, 'model', ['model'])
     // A negotiated option supersedes the legacy model reported by session/new.
     if (option !== undefined) sessionModel = undefined
     const value = option?.currentValue ?? sessionModel
@@ -530,6 +182,213 @@ export async function startAcpRun(
       // An observer must not interrupt the prompt or its teardown.
     }
   }
+
+  session = await AcpSessionProcess.start(
+    {
+      command: spec.command,
+      args: spec.args,
+      env: spec.env,
+      cwd: request.cwd,
+      disposeEofGraceMs: spec.disposeEofGraceMs,
+      disposeGraceMs: spec.disposeGraceMs,
+      startupTimeoutMs: null,
+      spawn: spec.spawn,
+      ...spec.model === undefined ? {} : { model: spec.model },
+      ...spec.effort === undefined ? {} : { effort: spec.effort },
+      ...spec.modelConfigId === undefined ? {} : { modelConfigId: spec.modelConfigId },
+      ...spec.effortConfigId === undefined ? {} : { effortConfigId: spec.effortConfigId },
+      sessionOptions: spec.sessionOptions,
+      strictConfigReceipt: true,
+      authHintOnSessionStageOnly: true,
+      deferPermissionMicrotask: true,
+      classifyStartupAbort: () =>
+        request.signal.reason instanceof AcpTimeoutError
+          ? request.signal.reason
+          : new AcpError('spawn', 'the ACP run was cancelled before it started'),
+      wrapStartupError: (primary, cleanupError) => {
+        const detail = cleanupError instanceof AcpCleanupError
+          ? cleanupError.message
+          : 'could not verify ACP agent process exit'
+        const cleanup = `ACP startup cleanup failed: ${detail}`
+        spec.onDiagnostic?.(cleanup)
+        const failure = primary instanceof AcpTimeoutError
+          ? new AcpTimeoutError(primary, cleanup)
+          : new AcpError(
+              primary instanceof AcpError ? primary.stage : 'session',
+              `${primary.message}\n${cleanup}`,
+              { cause: primary },
+            )
+        cleanupDiagnostics.set(failure, cleanup)
+        return failure
+      },
+      ...spec.onDiagnostic === undefined ? {} : { onDiagnostic: spec.onDiagnostic },
+    },
+    {
+      onUpdate(update) {
+        if (update.sessionUpdate === 'config_option_update') {
+          if (!cancelled && session?.isPromptPending) reportModel()
+          return
+        }
+        if (cancelled || !session?.isPromptPending) return
+        switch (update.sessionUpdate) {
+          case 'agent_message_chunk': {
+            const chunk = textOf(update.content)
+            const messageId = typeof update.messageId === 'string' && update.messageId !== ''
+              ? update.messageId
+              : undefined
+            // A new tool call separates anonymous messages. Later tool status
+            // updates can interleave with chunks of the same answer.
+            const startsMessage = messageId === undefined ? toolCallSinceMessage : messageId !== currentMessageId
+            if (startsMessage) {
+              if (!currentMessage.empty) lastNonEmptyMessage = currentMessage
+              currentMessageId = messageId
+              currentMessage = new BoundedText(spec.maxOutputChars)
+            }
+            toolCallSinceMessage = false
+            if (chunk !== undefined) currentMessage.append(chunk)
+            return
+          }
+          case 'usage_update': {
+            usage = readUsage(update) ?? usage
+            return
+          }
+          case 'tool_call':
+          case 'tool_call_update': {
+            const id = update.toolCallId
+            const identified = typeof id === 'string' && id !== ''
+            if (!identified && update.sessionUpdate === 'tool_call_update') return
+            let tool = identified ? toolsById.get(id) : undefined
+            if (tool === undefined) {
+              toolCallSinceMessage = true
+              toolCalls += 1
+              // An anonymous start counts but cannot be matched to a later status.
+              if (identified) {
+                tool = { finished: false }
+                toolsById.set(id, tool)
+                if (spec.onActivity) toolOrder.push(tool)
+              }
+            }
+            if (spec.onActivity && tool && !tool.finished) {
+              if (update.status === 'completed' || update.status === 'failed') {
+                tool.finished = true
+                delete tool.title
+                while (toolOrder.at(-1)?.finished) toolOrder.pop()
+              } else {
+                tool.title = activityTitle(update.title) ?? tool.title
+              }
+            }
+            reportActivity()
+            return
+          }
+          default:
+            return
+        }
+      },
+      onPermission(permRequest) {
+        // ACP prompt-turn cancellation requires answering permission requests
+        // with `cancelled` once cancellation starts, regardless of profile policy.
+        if (cancelled || disposed || request.signal.aborted || session === undefined) {
+          return false
+        }
+        if (spec.permission === 'allow') {
+          const allow = findPermissionOption(permRequest.options, 'allow_once', 'allow_always')
+          if (allow !== undefined) {
+            session.resolvePermission(permRequest.requestId, allow)
+            return true
+          }
+          permissionsDenied += 1
+          return false
+        }
+        permissionsDenied += 1
+        const reject = findPermissionOption(permRequest.options, 'reject_once', 'reject_always')
+        if (reject !== undefined) {
+          session.resolvePermission(permRequest.requestId, reject)
+          return true
+        }
+        return false
+      },
+      onExit() {
+        // Prompt failure and teardown are observed through `promptRaw` and `dispose`.
+      },
+      onUnexpectedProcessExit(info) {
+        if (disposed || settled) return
+        if (info.error !== undefined) {
+          spec.onDiagnostic?.(`ACP agent process failed: ${info.error instanceof Error ? info.error.message : String(info.error)}`)
+        } else {
+          spec.onDiagnostic?.(`ACP agent exited before the prompt settled (code ${String(info.exitCode ?? 'none')})`)
+        }
+      },
+    },
+    request.signal,
+  )
+
+  sessionModel = session.legacyModelId
+  const activeSession = session
+
+  /** Settle local cancellation once and notify the child if a prompt is live. */
+  const requestCancel = (reason?: unknown): void => {
+    if (cancelled) return
+    cancelled = true
+    if (reason instanceof AcpTimeoutError) timeoutError = reason
+    if (!settled) activeSession.cancel()
+    cancelController.abort()
+  }
+
+  const dispose = (): Promise<void> => (disposal ??= (async () => {
+    disposed = true
+    request.signal.removeEventListener('abort', onAbort)
+    requestCancel()
+    await activeSession.dispose()
+  })())
+
+  const onAbort = (): void => {
+    if (disposed) return
+    requestCancel(request.signal.reason)
+    if (timeoutError !== undefined) void dispose().catch(() => { /* teardown reports its own diagnostics */ })
+  }
+  if (request.signal.aborted) onAbort()
+  else request.signal.addEventListener('abort', onAbort, { once: true })
+
+  const result = (async (): Promise<SubagentResult> => {
+    reportModel()
+    if (cancelled || cancelController.signal.aborted) return settle('aborted')
+    const pendingPrompt = activeSession.promptRaw(promptText)
+    void pendingPrompt.catch(() => {})
+    let releaseAbort: (() => void) | undefined
+    const aborted = new Promise<'aborted'>((resolve) => {
+      if (cancelled || cancelController.signal.aborted) {
+        resolve('aborted')
+        return
+      }
+      releaseAbort = () => { resolve('aborted') }
+      cancelController.signal.addEventListener('abort', releaseAbort, { once: true })
+    })
+    let outcome: { kind: 'response', value: unknown } | { kind: 'failure', error: unknown } | { kind: 'aborted' }
+    try {
+      outcome = await Promise.race([
+        pendingPrompt.then(
+          (value) => ({ kind: 'response' as const, value }),
+          (error: unknown) => ({ kind: 'failure' as const, error }),
+        ),
+        aborted.then(() => ({ kind: 'aborted' as const })),
+      ])
+    } finally {
+      if (releaseAbort !== undefined) cancelController.signal.removeEventListener('abort', releaseAbort)
+    }
+    if (outcome.kind === 'aborted' || cancelled) return settle('aborted')
+    if (outcome.kind === 'failure') {
+      const error = outcome.error
+      if (error instanceof AcpError) {
+        return settle('error', `${error.message}${permissionNote()}`)
+      }
+      return settle('error', `ACP prompt failed${permissionNote()}`)
+    }
+    const rawReason = isRecord(outcome.value) ? outcome.value.stopReason : undefined
+    if (rawReason === 'max_turn_requests') {
+      return settle('error', `ACP run reached the agent's maximum turn requests limit (max_turn_requests)${permissionNote()}`)
+    }
+    return settle(stopReason(rawReason))
+  })()
 
   function permissionNote(): string {
     const parts: string[] = []
@@ -561,21 +420,6 @@ export async function startAcpRun(
       ...diagnostic === undefined ? {} : { diagnostic },
       stopReason: reason,
     }
-  }
-
-  async function selectOption(option: AcpConfigOption, value: AcpConfigValue): Promise<void> {
-    await awaitStartup(
-      connection.request('session/set_config_option', { sessionId, configId: option.id, value }, (response) => {
-        const snapshot = readOptions(isRecord(response) ? response.configOptions : undefined)
-        if (snapshot === undefined) {
-          throw new AcpError('configuration', `the agent did not return configOptions after setting "${option.id}"`)
-        }
-        options = snapshot
-      }),
-      cancelController.signal,
-      'configuration',
-      'the ACP run was cancelled while applying its configuration',
-    )
   }
 
   return {

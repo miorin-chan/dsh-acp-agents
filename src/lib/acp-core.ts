@@ -8,7 +8,7 @@
 
 import { readFileSync } from 'node:fs'
 import type { Readable, Writable } from 'node:stream'
-import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 
 /** Where an ACP run or session failed; safe to expose in a diagnostic. */
 export type AcpFailureStage = 'spawn' | 'initialize' | 'session' | 'configuration' | 'prompt' | 'process'
@@ -144,6 +144,54 @@ export function errorCodeOf(value: unknown): string | undefined {
   return undefined
 }
 
+export interface SpawnAcpChildSpec {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly cwd: string
+  readonly env: Readonly<Record<string, string>>
+  readonly disposeGraceMs: number
+  readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
+}
+
+export interface SpawnedAcpChild {
+  readonly child: SubprocessHandle
+  readonly stdin: Writable
+  readonly stdout: Readable
+}
+
+/** Spawn one ACP child process with bounded stderr and validated stdio pipes. */
+export async function spawnAcpChild(spec: SpawnAcpChildSpec): Promise<SpawnedAcpChild> {
+  let child: SubprocessHandle
+  try {
+    child = spec.spawn({
+      argv: [spec.command, ...spec.args],
+      cwd: spec.cwd,
+      stdio: {
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: { maxBytes: 16_384 },
+      },
+      graceMs: spec.disposeGraceMs,
+      env: { ...spec.env },
+    })
+  } catch (error) {
+    throw classifySpawnError(error, spec.command)
+      ?? new AcpError('spawn', `could not start ACP agent "${spec.command}"; check its command and installation`)
+  }
+
+  const stdin = child.stdin
+  const stdout = child.stdout
+  if (stdin === undefined || stdout === undefined) {
+    void child.done.catch(() => {})
+    child.terminate()
+    if (typeof child.waitForExit === 'function') {
+      await waitWithin(child.waitForExit(AbortSignal.timeout(spec.disposeGraceMs)), spec.disposeGraceMs)
+    }
+    throw new AcpError('spawn', 'the ACP agent did not expose its stdio pipes')
+  }
+  return { child, stdin, stdout }
+}
+
 export function classifySpawnError(error: unknown, command: string): AcpError | undefined {
   const code = errorCodeOf(error)
   if (code === 'ENOENT' || code === 'SUBPROCESS_SPAWN_NOT_FOUND' || code === 'SUBPROCESS_EXECUTABLE_NOT_FOUND') {
@@ -247,7 +295,8 @@ export function parseConfigOptions(value: unknown): NormalizedConfigOption[] {
   if (!Array.isArray(value)) return []
   const parsed: NormalizedConfigOption[] = []
   for (const item of value) {
-    if (!isRecord(item) || typeof item.id !== 'string' || typeof item.name !== 'string') continue
+    if (!isRecord(item) || typeof item.id !== 'string') continue
+    const name = typeof item.name === 'string' && item.name.trim() !== '' ? item.name : item.id
     const type: 'select' | 'boolean' = item.type === 'boolean' ? 'boolean' : 'select'
     const currentValue: AcpConfigValue = typeof item.currentValue === 'string' || typeof item.currentValue === 'boolean'
       ? item.currentValue
@@ -282,7 +331,7 @@ export function parseConfigOptions(value: unknown): NormalizedConfigOption[] {
     }
     parsed.push({
       id: item.id,
-      name: item.name,
+      name,
       ...typeof item.description === 'string' ? { description: item.description } : {},
       ...typeof item.category === 'string' ? { category: item.category } : {},
       type,

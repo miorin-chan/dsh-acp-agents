@@ -26,11 +26,14 @@ import {
   isRecord,
   negotiateSessionOptions,
   parseConfigOptions,
+  readOptions,
+  spawnAcpChild,
   teardownChildProcess,
   textOf,
   truncateSafe,
   validateConfigOptionValue,
   waitWithin,
+  type AcpConfigOption as RawAcpConfigOption,
   type AcpFailureStage,
   type Respond,
 } from './acp-core.js'
@@ -83,6 +86,8 @@ export interface AcpSessionCallbacks {
   onPermission(request: AcpPermissionRequest): boolean
   /** Called once when the child exits unexpectedly or the ACP stream fails. */
   onExit(error: AcpError): void
+  /** Optional observer for unexpected direct child exit before disposal. */
+  onUnexpectedProcessExit?: (info: { readonly exitCode?: number | null; readonly error?: unknown }) => void
 }
 
 /** Everything needed to launch one interactive session process. */
@@ -93,7 +98,8 @@ export interface AcpSessionLaunch {
   readonly cwd: string
   readonly disposeEofGraceMs: number
   readonly disposeGraceMs: number
-  readonly startupTimeoutMs?: number
+  /** Per-RPC startup timeout in ms; omit for 60s default, or pass `null` when caller `signal` owns the deadline. */
+  readonly startupTimeoutMs?: number | null
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly resumeSessionId?: string
   /** Previously established session config options to restore after `session/load`. */
@@ -103,6 +109,16 @@ export interface AcpSessionLaunch {
   readonly modelConfigId?: string
   readonly effortConfigId?: string
   readonly sessionOptions?: Readonly<Record<string, string>>
+  /** Require `session/set_config_option` to return an explicit `configOptions` snapshot and validate raw options. */
+  readonly strictConfigReceipt?: boolean
+  /** Only attach auth-method login hints on `session` stage RPC rejections during startup. */
+  readonly authHintOnSessionStageOnly?: boolean
+  /** Defer incoming permission requests to a microtask so synchronous caller aborts settle as cancelled. */
+  readonly deferPermissionMicrotask?: boolean
+  /** Customize cancellation errors raised during startup. */
+  readonly classifyStartupAbort?: (stage: AcpFailureStage) => Error
+  /** Customize startup error wrapping when rollback teardown itself fails. */
+  readonly wrapStartupError?: (primary: Error, cleanupError: unknown) => Error
   readonly onDiagnostic?: (message: string) => void
 }
 
@@ -244,10 +260,10 @@ function readPermissionOptions(params: Record<string, unknown>): AcpPermissionOp
   const options = Array.isArray(params.options) ? params.options : []
   const read: AcpPermissionOption[] = []
   for (const option of options) {
-    if (!isRecord(option) || typeof option.optionId !== 'string' || typeof option.name !== 'string') continue
+    if (!isRecord(option) || typeof option.optionId !== 'string') continue
     read.push({
       optionId: option.optionId,
-      name: option.name,
+      name: typeof option.name === 'string' && option.name !== '' ? option.name : option.optionId,
       kind: typeof option.kind === 'string' ? option.kind : 'unknown',
     })
   }
@@ -384,6 +400,7 @@ export class AcpSessionProcess {
   private cancelSent = false
   private currentPrompt: Promise<unknown> | undefined
   private options: AcpConfigOption[] = []
+  private rawOptions: RawAcpConfigOption[] = []
 
   private constructor(
     private readonly child: SubprocessHandle,
@@ -395,12 +412,15 @@ export class AcpSessionProcess {
     readonly canLoadSession: boolean,
     readonly authMethodNames: readonly string[],
     options: readonly AcpConfigOption[],
+    rawOptions: readonly RawAcpConfigOption[],
+    readonly legacyModelId: string | undefined,
     private readonly disposeEofGraceMs: number,
     private readonly disposeGraceMs: number,
     private readonly rpcTimeoutMs: number,
     private readonly onDiagnostic?: (message: string) => void,
   ) {
     this.options = [...options]
+    this.rawOptions = [...rawOptions]
   }
 
   /**
@@ -414,44 +434,30 @@ export class AcpSessionProcess {
     signal: AbortSignal,
   ): Promise<AcpSessionProcess> {
     if (signal.aborted) {
-      throw new AcpError('spawn', 'ACP session startup was cancelled')
+      throw launch.classifyStartupAbort?.('spawn') ?? new AcpError('spawn', 'ACP session startup was cancelled')
     }
 
-    let child: SubprocessHandle
-    try {
-      child = launch.spawn({
-        argv: [launch.command, ...launch.args],
-        cwd: launch.cwd,
-        stdio: {
-          stdin: 'pipe',
-          stdout: 'pipe',
-          stderr: { maxBytes: 16_384 },
-        },
-        graceMs: launch.disposeGraceMs,
-        env: { ...launch.env },
-      })
-    } catch (error) {
-      throw classifySpawnError(error, launch.command)
-        ?? new AcpError('spawn', `could not start ACP agent "${launch.command}"; check its command and installation`)
-    }
-
-    const stdin = child.stdin
-    const stdout = child.stdout
-    if (stdin === undefined || stdout === undefined) {
-      void child.done.catch(() => {})
-      child.terminate()
-      await waitWithin(child.waitForExit(AbortSignal.timeout(launch.disposeGraceMs)), launch.disposeGraceMs)
-      throw new AcpError('spawn', 'the ACP agent did not expose its stdio pipes')
-    }
+    const { child, stdin, stdout } = await spawnAcpChild({
+      command: launch.command,
+      args: launch.args,
+      cwd: launch.cwd,
+      env: launch.env,
+      disposeGraceMs: launch.disposeGraceMs,
+      spawn: launch.spawn,
+    })
 
     let instance: AcpSessionProcess | undefined
     let activeSessionId: string | undefined
     let replayingHistory = false
     let options: AcpConfigOption[] = []
+    let rawOptions: RawAcpConfigOption[] = []
+    let legacyModelId: string | undefined
     let authMethodNames: readonly string[] = []
     let childFailure: unknown
     let startupStage: AcpFailureStage = 'initialize'
     let startupCancelled = false
+    const strictReceipt = launch.strictConfigReceipt === true
+    const deferPermissions = launch.deferPermissionMicrotask === true
 
     const connection = new AcpConnection(
       stdin,
@@ -461,8 +467,13 @@ export class AcpSessionProcess {
         if (activeSessionId === undefined || params.sessionId !== activeSessionId) return
         const update = params.update
         if (update.sessionUpdate === 'config_option_update') {
+          const nextRaw = readOptions(update.configOptions)
+          if (nextRaw !== undefined) {
+            rawOptions = nextRaw
+            if (instance !== undefined) instance.rawOptions = nextRaw
+          }
           const parsed = parseConfigOptions(update.configOptions)
-          if (parsed.length > 0) {
+          if (parsed.length > 0 || (strictReceipt && nextRaw !== undefined)) {
             options = parsed
             if (instance !== undefined) instance.options = parsed
           }
@@ -475,7 +486,13 @@ export class AcpSessionProcess {
             options = options.map(opt => opt.id === 'mode' || opt.category === 'mode'
               ? { ...opt, currentValue: mode }
               : opt)
-            if (instance !== undefined) instance.options = options
+            rawOptions = rawOptions.map(opt => opt.id === 'mode' || opt.category === 'mode'
+              ? { ...opt, currentValue: mode }
+              : opt)
+            if (instance !== undefined) {
+              instance.options = options
+              instance.rawOptions = rawOptions
+            }
           }
           if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update)
           return
@@ -485,10 +502,24 @@ export class AcpSessionProcess {
         }
       },
       (method, params, respond) => {
-        if (instance === undefined) {
-          respond({ error: { code: -32601, message: 'client is still starting' } })
+        const dispatch = (): void => {
+          if (!connection.isOpen) return
+          if (instance === undefined) {
+            respond({ error: { code: -32601, message: 'client is still starting' } })
+          } else {
+            instance.handleRequest(method, params, respond)
+          }
+        }
+        if (deferPermissions) {
+          queueMicrotask(() => {
+            try {
+              dispatch()
+            } catch {
+              respond({ error: { code: -32603, message: 'client request handler failed' } })
+            }
+          })
         } else {
-          instance.handleRequest(method, params, respond)
+          dispatch()
         }
       },
       (error) => {
@@ -503,6 +534,7 @@ export class AcpSessionProcess {
         const exitError = new AcpError('process', `ACP agent exited (code ${String(outcome.exitCode ?? 'none')})`)
         connection.close(exitError)
         if (instance !== undefined) {
+          if (!instance.isClosed) callbacks.onUnexpectedProcessExit?.({ exitCode: outcome.exitCode })
           instance.fail(exitError)
         }
       },
@@ -512,6 +544,7 @@ export class AcpSessionProcess {
           ?? new AcpError('process', `the ACP agent "${launch.command}" failed`)
         connection.close(classified)
         if (instance !== undefined) {
+          if (!instance.isClosed) callbacks.onUnexpectedProcessExit?.({ error })
           instance.fail(classified)
         }
       },
@@ -523,9 +556,19 @@ export class AcpSessionProcess {
     }
     signal.addEventListener('abort', onAbort, { once: true })
 
-    const rpcTimeoutMs = launch.startupTimeoutMs ?? INITIALIZE_TIMEOUT_MS
+    const rpcTimeoutMs = launch.startupTimeoutMs === null
+      ? INITIALIZE_TIMEOUT_MS
+      : (launch.startupTimeoutMs ?? INITIALIZE_TIMEOUT_MS)
 
     async function runStartupRpc<T>(stage: AcpFailureStage, promise: Promise<T>): Promise<T> {
+      if (launch.startupTimeoutMs === null) {
+        return await awaitStartup(
+          promise,
+          signal,
+          stage,
+          () => launch.classifyStartupAbort?.(stage).message ?? 'ACP session startup was cancelled',
+        )
+      }
       const budget = startupBudgetSignal(signal, stage, rpcTimeoutMs)
       try {
         return await awaitStartup(promise, budget.signal, stage, () => budget.reasonOf().message)
@@ -591,8 +634,12 @@ export class AcpSessionProcess {
             }
             sessionId = created.sessionId
             activeSessionId = sessionId
+            rawOptions = readOptions(created.configOptions) ?? []
             const parsed = parseConfigOptions(created.configOptions)
             if (parsed.length > 0) options = parsed
+            if (isRecord(created.models) && typeof created.models.currentModelId === 'string') {
+              legacyModelId = created.models.currentModelId
+            }
           }),
         )
       }
@@ -610,8 +657,13 @@ export class AcpSessionProcess {
             configId,
             value,
           }, (response) => {
+            const nextRaw = readOptions(isRecord(response) ? response.configOptions : undefined)
+            if (strictReceipt && nextRaw === undefined) {
+              throw new AcpError('configuration', `the agent did not return configOptions after setting "${configId}"`)
+            }
+            if (nextRaw !== undefined) rawOptions = nextRaw
             const next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
-            if (next.length > 0) {
+            if (next.length > 0 || (strictReceipt && nextRaw !== undefined)) {
               options = next
               receivedOptions = true
             } else {
@@ -625,7 +677,7 @@ export class AcpSessionProcess {
       if (!resumed) {
         startupStage = 'configuration'
         await negotiateSessionOptions({
-          getOptions: () => options,
+          getOptions: () => (strictReceipt ? rawOptions : options),
           applyOption: async (option, value) => {
             await applyOptionRpc(option.id, value)
           },
@@ -706,6 +758,8 @@ export class AcpSessionProcess {
         canLoadSession,
         authMethodNames,
         options,
+        rawOptions,
+        legacyModelId,
         launch.disposeEofGraceMs,
         launch.disposeGraceMs,
         rpcTimeoutMs,
@@ -713,6 +767,7 @@ export class AcpSessionProcess {
       )
       return instance
     } catch (error) {
+      let startupCleanupError: unknown
       try {
         await teardownChildProcess({
           child,
@@ -724,23 +779,34 @@ export class AcpSessionProcess {
           onDiagnostic: launch.onDiagnostic,
         })
       } catch (cleanupError) {
-        if (cleanupError instanceof AcpCleanupError) {
+        startupCleanupError = cleanupError
+        if (launch.wrapStartupError === undefined && cleanupError instanceof AcpCleanupError) {
           launch.onDiagnostic?.(`ACP startup cleanup failed: ${cleanupError.message}`)
         }
       }
 
+      let primary: Error
       if (startupCancelled || signal.aborted) {
-        throw new AcpError('session', 'ACP session startup was cancelled')
+        primary = launch.classifyStartupAbort?.(startupStage)
+          ?? new AcpError('session', 'ACP session startup was cancelled')
+      } else if (childFailure !== undefined) {
+        primary = classifySpawnError(childFailure, launch.command)
+          ?? (error instanceof AcpError
+            ? error
+            : new AcpError(startupStage, error instanceof Error ? error.message : 'the ACP session could not be established'))
+      } else if (error instanceof AcpRpcError) {
+        const allowAuthHint = launch.authHintOnSessionStageOnly === true ? startupStage === 'session' : true
+        primary = formatStartupRpcError(startupStage, error, authMethodNames, allowAuthHint)
+      } else if (error instanceof AcpError) {
+        primary = error
+      } else {
+        primary = new AcpError(startupStage, error instanceof Error ? error.message : 'the ACP session could not be established')
       }
-      if (childFailure !== undefined) {
-        const spawnError = classifySpawnError(childFailure, launch.command)
-        if (spawnError !== undefined) throw spawnError
+
+      if (startupCleanupError !== undefined && launch.wrapStartupError !== undefined) {
+        throw launch.wrapStartupError(primary, startupCleanupError)
       }
-      if (error instanceof AcpRpcError) {
-        throw formatStartupRpcError(startupStage, error, authMethodNames)
-      }
-      if (error instanceof AcpError) throw error
-      throw new AcpError(startupStage, error instanceof Error ? error.message : 'the ACP session could not be established')
+      throw primary
     } finally {
       signal.removeEventListener('abort', onAbort)
     }
@@ -749,6 +815,16 @@ export class AcpSessionProcess {
   /** Current configuration options, in agent order. */
   get configOptions(): readonly AcpConfigOption[] {
     return this.options
+  }
+
+  /** Current raw configuration options, preserving unnormalized peer types/values. */
+  get rawConfigOptions(): readonly RawAcpConfigOption[] {
+    return this.rawOptions
+  }
+
+  /** Whether a `session/prompt` request is currently awaiting a JSON-RPC reply. */
+  get isPromptPending(): boolean {
+    return this.connection.hasPendingRequest('session/prompt')
   }
 
   /** Whether a prompt turn is currently in flight. */
@@ -762,12 +838,12 @@ export class AcpSessionProcess {
   }
 
   /**
-   * Send one text prompt and wait for the turn to settle.
+   * Send one text prompt and return the raw JSON-RPC result.
    * When a positive `timeoutMs` is supplied, timing out sends `session/cancel`
    * and waits briefly for turn settlement; if the agent still does not settle,
    * disposes the hung process so a later prompt cannot collide with an orphaned turn.
    */
-  async prompt(text: string, timeoutMs?: number): Promise<string | undefined> {
+  async promptRaw(text: string, timeoutMs?: number): Promise<unknown> {
     if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
     if (this.running) throw new AcpError('prompt', 'a prompt is already running')
     this.running = true
@@ -795,8 +871,7 @@ export class AcpSessionProcess {
         ])
 
     try {
-      const result = await race
-      return isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
+      return await race
     } catch (error) {
       if (timedOut) {
         this.cancel()
@@ -817,6 +892,12 @@ export class AcpSessionProcess {
       this.cancelSent = false
       this.running = false
     }
+  }
+
+  /** Send one text prompt and return its string `stopReason` when present. */
+  async prompt(text: string, timeoutMs?: number): Promise<string | undefined> {
+    const result = await this.promptRaw(text, timeoutMs)
+    return isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
   }
 
   /** Ask the agent to cancel its current turn. */
@@ -889,7 +970,8 @@ export class AcpSessionProcess {
   /** Close the connection using the EOF-first teardown ladder. */
   dispose(): Promise<void> {
     this.disposal ??= Promise.resolve().then(async () => {
-      const cancelSent = this.sendCancel()
+      this.sendCancel()
+      const cancelSent = this.cancelSent
       if (!cancelSent) this.cancelPermissions()
       await teardownChildProcess({
         child: this.child,
@@ -910,7 +992,12 @@ export class AcpSessionProcess {
       respond({ error: { code: -32601, message: `unsupported client method: ${method}` } })
       return
     }
-    if (this.disposal !== undefined || this.failed || !isRecord(params) || params.sessionId !== this.sessionId) {
+    if (
+      this.disposal !== undefined
+      || this.failed
+      || !isRecord(params)
+      || (params.sessionId !== undefined && params.sessionId !== this.sessionId)
+    ) {
       respond({ result: { outcome: { outcome: 'cancelled' } } })
       return
     }

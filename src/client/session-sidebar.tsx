@@ -36,7 +36,7 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConversationT, SessionT } from './locale.js'
 import { buildConversationActionItems, summaryDotState } from './session-page.js'
 import type { AcpSessionStore } from './session-store.js'
-import { observeSidebarSpace } from './sidebar-space.js'
+import { observeSidebarFooterSpace } from '@miorin/dsh-sidebar-anchors'
 
 const PANEL_ID = 'acp-sessions' as MainPanelId
 const REPEAT_GESTURE_RADIUS_PX = 4
@@ -100,7 +100,15 @@ export function AcpSidebarSection({
 
   useLayoutEffect(() => {
     if (snapshot.unavailable) return undefined
-    if (section.current !== null) return observeSidebarSpace(section.current, setListClipped)
+    if (section.current !== null) {
+      return observeSidebarFooterSpace(section.current, setListClipped, {
+        limitProperty: '--acp-sidebar-list-limit',
+        headerSelector: '.acp-sidebar-header',
+        listSelector: '.acp-sidebar-list',
+        rowHeight: 32,
+        labelBottom: 23,
+      })
+    }
     return undefined
   }, [snapshot.unavailable])
 

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { encodeAudioBase64, encodeWave } from '../src/client/voice/capture.ts'
-import { clampSelectionRange, insertVoiceTranscript } from '../src/client/voice/insert-draft.ts'
-import { createVoiceRuntime } from '../src/client/voice/runtime.ts'
+import {
+  clampSelectionRange,
+  createVoiceRuntime,
+  encodeAudioBase64,
+  encodeWave,
+  insertVoiceTranscript,
+} from '@miorin/dsh-voice-dictation'
 
 test('clampSelectionRange orders reversed bounds and clamps invalid offsets', () => {
   assert.deepEqual(clampSelectionRange({ start: 8, end: 3 }, 10), { start: 3, end: 8 })

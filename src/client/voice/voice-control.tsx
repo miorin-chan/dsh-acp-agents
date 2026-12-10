@@ -22,10 +22,17 @@ import {
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionT } from '../locale.js'
-import { RecordingError, encodeAudioBase64, type RecordingFailure, type VoiceRecordingHandle } from './capture.js'
-import { insertVoiceTranscript, type DraftSelectionRange } from './insert-draft.js'
-import type { VoiceRuntime, VoiceRuntimeSnapshot } from './runtime.js'
-import type { SpeechSelection } from './types.js'
+import {
+  RecordingError,
+  encodeAudioBase64,
+  insertVoiceTranscript,
+  type DraftSelectionRange,
+  type RecordingFailure,
+  type SpeechSelection,
+  type VoiceRecordingHandle,
+  type VoiceRuntime,
+  type VoiceRuntimeSnapshot,
+} from '@miorin/dsh-voice-dictation'
 
 export type VoicePhase = 'idle' | 'requesting' | 'recording' | 'transcribing' | 'feedback'
 

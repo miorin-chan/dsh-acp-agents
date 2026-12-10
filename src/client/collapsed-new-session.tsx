@@ -14,7 +14,7 @@ import {
   IconNewChatOutlineRegular,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useCollapsedNewSessionAnchor } from './collapsed-anchor.js'
+import { useCollapsedAnchor } from '@miorin/dsh-sidebar-anchors'
 import type { SessionT } from './locale.js'
 import type { AcpSessionStore } from './session-store.js'
 
@@ -56,7 +56,14 @@ export function AcpCollapsedNewButton({
   useEffect(() => store.start(false), [store])
 
   const active = !snapshot.unavailable
-  const anchor = useCollapsedNewSessionAnchor(hostRef, active)
+  const anchor = useCollapsedAnchor(hostRef, active, {
+    order: 10,
+    windowsOrder: 30,
+    mountAttr: 'data-dsh-acp-collapsed-new-mount',
+    windowsAttr: 'data-dsh-acp-collapsed-new-windows',
+    railAttr: 'data-dsh-acp-collapsed-new-rail',
+    extraExcludeSelector: '.acp-body',
+  })
   const label = t('newConversation')
 
   return (

@@ -84,6 +84,12 @@ importers:
       '@deepseek-ai/dsh-working-directory':
         specifier: 0.2.3-alpha.4
         version: 0.2.3-alpha.4(84ac4a552d1bd52084c41e70c59c4a4a)
+      '@miorin/dsh-sidebar-anchors':
+        specifier: link:../../packages/dsh-sidebar-anchors
+        version: link:../../packages/dsh-sidebar-anchors
+      '@miorin/dsh-voice-dictation':
+        specifier: link:../../packages/dsh-voice-dictation
+        version: link:../../packages/dsh-voice-dictation
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5

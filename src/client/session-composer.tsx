@@ -45,7 +45,7 @@ import {
 import type { AcpConfigOption, AcpConfigValue, AcpConversationView, AcpUsage } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { formatCompactTokens, formatExactTokens } from './session-tool-view.js'
-import type { VoiceRuntime } from './voice/runtime.js'
+import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput } from './voice/voice-control.js'
 
 const SEP = '\u0000'

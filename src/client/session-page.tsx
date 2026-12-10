@@ -58,7 +58,7 @@ import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
-import type { VoiceRuntime } from './voice/runtime.js'
+import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput } from './voice/voice-control.js'
 
 /** Shared native localStorage key published by DSH `ConversationWidthControls`. */

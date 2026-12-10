@@ -33,6 +33,11 @@
   `node tools/dsh-plugin-ts/sync-template.mts --check plugins/dsh-acp-agents`、
   `node tools/dsh-plugin-ts/check-inject.mts --strict plugins/dsh-acp-agents` 与
   `npm --prefix plugins/dsh-acp-agents pack --dry-run` 全部通过；未启动 DSH Desktop 实机窗口执行人工点击冒烟。
+- 2026-12-10 发版前 DSH `0.2.3-alpha.4` Web 无头浏览器金丝雀检查
+  （`node tools/dsh-plugin-canary/cli.mts dsh-byo-service-hosts dsh-acp-agents dsh-atlas-runtime dsh-atlas-atlas --prebuilt --plugins-page`）
+  2/2 批次全部通过：独立加载批（`dsh-acp-agents`、`dsh-byo-service-hosts`、`dsh-atlas-atlas`，`active=332`、
+  `selectorDrifts=0/18`）与聚合加载批（`@miorin/dsh-atlas-runtime@0.2.0`，`active=322`、
+  `selectorDrifts=0/17`）在 `hero`、`session` 与 `plugins` 三个阶段均实现零退槽、零崩溃、零模块错误与零选择器漂移。
 
 ## 2026-12-09 左侧栏收起态左上方「新建 ACP 对话」按钮
 

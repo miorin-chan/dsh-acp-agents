@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.2.0 — 2026-12-10
 
 - Add a graphical detail-page runtime settings panel (`plugins.bundle.config`) built with `@miorin/dsh-plugin-knobs-ui`,
   backed by the `acp_settings` storage domain and authenticated `GET` / `POST /api/acp-agents/settings` routes

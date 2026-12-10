@@ -1,3 +1,7 @@
 # esbuild uses its optional platform binary.
 allowBuilds:
   'esbuild@0.28.2': false
+
+minimumReleaseAgeExclude:
+  - '@miorin/dsh-sidebar-anchors@0.1.0'
+  - '@miorin/dsh-voice-dictation@0.1.0'

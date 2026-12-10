@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { apply } from '../index.js'
+import { conversationDomain } from '../lib/session-schema.js'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 
 function fakeContext(spawn?: (spec: unknown) => unknown) {
@@ -137,4 +141,99 @@ test('passes concurrent per-call model and effort overrides privately without ho
   assert.ok(selected.some((item) => item.configId === 'effort' && item.value === 'high'))
   assert.ok(selected.some((item) => item.configId === 'model' && item.value === 'm1'))
   assert.ok(selected.some((item) => item.configId === 'effort' && item.value === 'low'))
+})
+
+function stripJsComments(source: string): string {
+  let out = ''
+  let state: 'code' | 'line' | 'block' | 'single' | 'double' | 'template' = 'code'
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (state === 'line') {
+      if (ch === '\n') {
+        state = 'code'
+        out += ch
+      }
+      continue
+    }
+    if (state === 'block') {
+      if (ch === '*' && next === '/') {
+        state = 'code'
+        i++
+        out += '  '
+      } else if (ch === '\n') {
+        out += '\n'
+      }
+      continue
+    }
+    if (state === 'single' || state === 'double' || state === 'template') {
+      out += ch
+      if (ch === '\\' && next !== undefined) {
+        out += next
+        i++
+      } else if (
+        (state === 'single' && ch === "'")
+        || (state === 'double' && ch === '"')
+        || (state === 'template' && ch === '`')
+      ) {
+        state = 'code'
+      }
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      state = 'line'
+      i++
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      state = 'block'
+      i++
+      continue
+    }
+    if (ch === "'") state = 'single'
+    else if (ch === '"') state = 'double'
+    else if (ch === '`') state = 'template'
+    out += ch
+  }
+  return out
+}
+
+test('built host and lib artifacts contain no runtime @deepseek-ai/* imports and preserve conversationDomain shape', () => {
+  const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  const libDir = join(pkgRoot, 'lib')
+  const artifacts = [
+    'index.js',
+    ...readdirSync(libDir)
+      .filter((entry) => entry.endsWith('.js'))
+      .sort()
+      .map((entry) => `lib/${entry}`),
+  ]
+  const runtimeImportPattern = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]@deepseek-ai\/[^'"]+['"]/g
+  for (const relPath of artifacts) {
+    const code = stripJsComments(readFileSync(join(pkgRoot, relPath), 'utf8'))
+    const matches = [...code.matchAll(runtimeImportPattern)].map((match) => match[0])
+    assert.deepEqual(matches, [], `${relPath} must not contain runtime @deepseek-ai/* imports`)
+  }
+
+  assert.equal(conversationDomain.name, 'acp_session')
+  assert.equal(conversationDomain.version, 1)
+  assert.equal(conversationDomain.layout, 'per-record')
+  assert.equal(conversationDomain.invalidRecords, 'backup-and-skip')
+  const schema = conversationDomain.tables.conversations.valueSchema
+  assert.equal(typeof schema.safeParse, 'function')
+
+  assert.equal(schema.safeParse({}).success, false)
+  assert.equal(schema.safeParse({
+    id: 'conv-1',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    title: 'Test conversation',
+    cwd: '/tmp/workspace',
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 0,
+    status: 'idle',
+    entries: [],
+    configOptions: [],
+  }).success, true)
 })

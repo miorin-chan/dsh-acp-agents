@@ -9,7 +9,7 @@
  */
 
 import { z } from 'zod'
-import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
+import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domain'
 
 const configValue = z.union([z.string(), z.boolean()])
 
@@ -158,16 +158,20 @@ const conversationSchema = z.object({
 /** One persisted ACP conversation. */
 export type ConversationRecord = z.infer<typeof conversationSchema>
 
+const conversationsTable: DomainTableSpec<string, ConversationRecord> = {
+  valueSchema: conversationSchema,
+}
+
 /** The storage domain owned by interactive ACP sessions. */
-export const conversationDomain = defineDomain({
+export const conversationDomain = {
   name: 'acp_session',
   version: 1,
   layout: 'per-record',
   invalidRecords: 'backup-and-skip',
   tables: {
-    conversations: domainTable<string, ConversationRecord>(conversationSchema),
+    conversations: conversationsTable,
   },
-})
+} as const satisfies DomainSpec
 
 /** One Client action, validated before it reaches the session manager. */
 export const actionSchema = z.discriminatedUnion('action', [

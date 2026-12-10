@@ -9,5 +9,7 @@ For multi-turn work, open **ACP** in the left sidebar or jump from the sidebar f
 The full-stage panel renders native diffs, terminal outputs, streamed Markdown, `session/load` resume on restart,
 and interactive per-request permission approvals (`sessionPermission: ask`).
 
-Requires DSH 0.2.2-rc.5 and a signed-in vendor CLI.
+Requires DSH 0.2.3-alpha.4 and a signed-in vendor CLI.
 Configure profiles, `sessionPermission`, `sessions`, and `maxDepth` in the bundle row.
+
+[Read the English user guide](https://github.com/miorin-chan/dsh-acp-agents/blob/main/README.md)

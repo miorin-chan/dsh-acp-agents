@@ -7,5 +7,7 @@
 多轮会话通过左侧栏 **ACP** 入口或底栏会话快捷列表打开全屏面板：原生呈现代码 diff、终端输出与工具细节，
 支持 `session/load` 重启续接上下文与按请求人工审批权限（默认 `sessionPermission: ask`）。
 
-需要 DSH 0.2.2-rc.5 与已登录的厂商 CLI。
+需要 DSH 0.2.3-alpha.4 与已登录的厂商 CLI。
 在 bundle 行中配置 profile、`sessionPermission`、`sessions` 与 `maxDepth` 上限。
+
+[查看中文使用指南](https://github.com/miorin-chan/dsh-acp-agents/blob/main/README.zh.md)

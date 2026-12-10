@@ -27,7 +27,7 @@ and runtime model selection through `session/set_config_option` with profile def
 
 ## Requirements
 
-- DSH `0.2.2-rc.5`.
+- DSH `0.2.3-alpha.4` (`main` branch; use the `dsh-0.2.2` branch for DSH `0.2.2-rc.5`).
 - At least one ACP agent installed and signed in on the host, for example `npx -y @agentclientprotocol/codex-acp`
   or `npx -y @agentclientprotocol/claude-agent-acp`.
 

@@ -103,5 +103,17 @@
   },
   "dependencies": {
     "zod": "4.6.6"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miorin-chan/dsh-acp-agents.git"
+  },
+  "homepage": "https://github.com/miorin-chan/dsh-acp-agents#readme",
+  "bugs": {
+    "url": "https://github.com/miorin-chan/dsh-acp-agents/issues"
   }
 }

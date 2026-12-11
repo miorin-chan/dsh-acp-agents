@@ -36,7 +36,7 @@ import {
 } from './acp-core.js'
 import { AcpSessionProcess } from './acp-session.js'
 import { singleLineTitle } from './activity.js'
-import type { PermissionPolicy } from './config.js'
+import type { PermissionPolicy, TeardownMode } from './config.js'
 import { AcpTimeoutError } from './deadline.js'
 
 export { AcpError, safeDiagnostic }
@@ -80,6 +80,8 @@ export interface AcpRunSpec {
   readonly disposeEofGraceMs: number
   /** Bound for the terminal escalation and the managed-range exit wait. */
   readonly disposeGraceMs: number
+  /** Child process teardown mode; defaults to `kill`. */
+  readonly teardownMode?: TeardownMode
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly onDiagnostic?: (message: string) => void
   /** Receives a full snapshot after negotiation and whenever the displayed activity changes. */
@@ -191,6 +193,7 @@ export async function startAcpRun(
       cwd: request.cwd,
       disposeEofGraceMs: spec.disposeEofGraceMs,
       disposeGraceMs: spec.disposeGraceMs,
+      ...spec.teardownMode === undefined ? {} : { teardownMode: spec.teardownMode },
       startupTimeoutMs: null,
       spawn: spec.spawn,
       ...spec.model === undefined ? {} : { model: spec.model },
@@ -338,7 +341,8 @@ export async function startAcpRun(
     disposed = true
     request.signal.removeEventListener('abort', onAbort)
     requestCancel()
-    await activeSession.dispose()
+    const forceKill = timeoutError !== undefined || request.signal.reason instanceof AcpTimeoutError
+    await activeSession.dispose({ forceKill })
   })())
 
   const onAbort = (): void => {

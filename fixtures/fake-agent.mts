@@ -73,11 +73,15 @@ export interface FakeAgentOptions {
   readonly loadSessionReplayUpdates?: readonly Message[]
   /** Hook called during `session/load`; may return replacement `configOptions`. */
   readonly onLoadSession?: (params: Message, api: FakeAgentApi) => readonly unknown[] | void
+  /** Hook called right after `session/new` or `session/load` replies so tests can emit idle notifications. */
+  readonly onSessionReady?: (api: FakeAgentApi, sessionId: string) => void
 }
 
 export interface FakeAgentApi {
   /** Write one `session/update` notification (optionally overriding sessionId). */
   update(update: Message, sessionId?: string): void
+  /** Write an arbitrary JSON-RPC notification (for testing extension pass-through). */
+  notify(method: string, params?: unknown): void
   /** Send `session/request_permission` and await the client's outcome. */
   requestPermission(params: Message, id?: JsonRpcId): Promise<unknown>
   /** Close ACP stdout while the process can still wait for stdin EOF. */
@@ -210,6 +214,9 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
         }
         write({ method: 'session/update', params: { sessionId: targetSessionId, update } })
       },
+      notify(method, params) {
+        write(params === undefined ? { method } : { method, params })
+      },
       requestPermission(params, customId) {
         const id: JsonRpcId = customId ?? nextServerId++
         const response = deferred<unknown>()
@@ -281,6 +288,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 },
               })
               options.afterConfigResponse?.(api)
+              options.onSessionReady?.(api, sessionId)
               return
             }
             case 'session/new': {
@@ -298,6 +306,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 },
               })
               options.afterConfigResponse?.(api)
+              options.onSessionReady?.(api, sessionId)
               return
             }
             case 'session/set_config_option': {

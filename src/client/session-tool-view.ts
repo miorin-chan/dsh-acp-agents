@@ -21,6 +21,7 @@ import type {
   AcpToolEntry,
   AcpUsage,
   AcpUserEntry,
+  AcpWakeEntry,
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT } from './locale.js'
 
@@ -412,10 +413,13 @@ export type TurnSegment =
 
 export type TurnOutcome = 'running' | 'completed' | 'stopped' | 'error'
 
+/** Opening anchor entry for one conversation turn (human prompt or autonomous wake). */
+export type AcpTurnAnchor = AcpUserEntry | AcpWakeEntry
+
 export interface AcpTurn {
   readonly id: string
   readonly turnNumber: number
-  readonly user: AcpUserEntry
+  readonly user: AcpTurnAnchor
   readonly isActive: boolean
   readonly outcome: TurnOutcome
   readonly startedAt: number
@@ -592,10 +596,10 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
     entry => !(entry.kind === 'permission' && entry.status === 'pending'),
   )
   const preface: AcpEntry[] = []
-  const rawTurns: { user: AcpUserEntry; body: AcpEntry[] }[] = []
+  const rawTurns: { user: AcpTurnAnchor; body: AcpEntry[] }[] = []
 
   for (const entry of visible) {
-    if (entry.kind === 'user') {
+    if (entry.kind === 'user' || entry.kind === 'wake') {
       rawTurns.push({ user: entry, body: [] })
     } else if (rawTurns.length === 0) {
       preface.push(entry)

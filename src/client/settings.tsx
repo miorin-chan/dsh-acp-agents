@@ -180,6 +180,15 @@ function msToMinutesString(ms: number): string {
   return String(Math.max(0, Math.round(ms / 60_000)))
 }
 
+function buildProfileIdleDrafts(profiles: AcpEffectiveSettingsView['profiles']): Readonly<Record<string, string>> {
+  const drafts: Record<string, string> = {}
+  for (const profile of profiles) {
+    const ms = profile.idleTimeoutMs ?? null
+    drafts[profile.id] = ms === null ? '' : msToMinutesString(ms)
+  }
+  return drafts
+}
+
 export type AcpSettingsPanelProps = PluginConfigViewProps & PropsLocale<typeof SETTINGS_NS> & {
   readonly api?: AcpSettingsApi
   readonly onSettingsSaved?: (settings: AcpEffectiveSettingsView) => void
@@ -188,11 +197,13 @@ export type AcpSettingsPanelProps = PluginConfigViewProps & PropsLocale<typeof S
 interface ProfilePendingEntry {
   readonly permission?: PermissionPolicy
   readonly sessionPermission?: SessionPermissionPolicy
+  readonly idleTimeoutMs?: number | null
 }
 
 interface ProfileFailedEntry {
   readonly permission?: boolean
   readonly sessionPermission?: boolean
+  readonly idleTimeoutMs?: boolean
 }
 
 function AcpSettingsPanelBody({
@@ -204,6 +215,8 @@ function AcpSettingsPanelBody({
   const [settings, setSettings] = useState<AcpEffectiveSettingsView>(DEFAULT_SETTINGS)
   const [idleDraft, setIdleDraft] = useState<string>(() => msToMinutesString(DEFAULT_IDLE_TIMEOUT_MS))
   const [idleError, setIdleError] = useState<string | undefined>(undefined)
+  const [profileIdleDrafts, setProfileIdleDrafts] = useState<Readonly<Record<string, string>>>({})
+  const [profileIdleErrors, setProfileIdleErrors] = useState<Readonly<Record<string, string>>>({})
   const [pendingProfiles, setPendingProfiles] = useState<Readonly<Record<string, ProfilePendingEntry>>>({})
   const [failedProfiles, setFailedProfiles] = useState<Readonly<Record<string, ProfileFailedEntry>>>({})
 
@@ -220,6 +233,8 @@ function AcpSettingsPanelBody({
         setSettings(response.settings)
         setIdleDraft(msToMinutesString(response.settings.sessionIdleTimeoutMs))
         setIdleError(undefined)
+        setProfileIdleDrafts(buildProfileIdleDrafts(response.settings.profiles))
+        setProfileIdleErrors({})
         setStatus('ready')
       },
       () => {
@@ -236,6 +251,8 @@ function AcpSettingsPanelBody({
       setSettings(updated.settings)
       setIdleDraft(msToMinutesString(updated.settings.sessionIdleTimeoutMs))
       setIdleError(undefined)
+      setProfileIdleDrafts(buildProfileIdleDrafts(updated.settings.profiles))
+      setProfileIdleErrors({})
       onSettingsSaved?.(updated.settings)
       return true
     } catch {
@@ -327,7 +344,11 @@ function AcpSettingsPanelBody({
       if (current === undefined) return prev
       const next = { ...current }
       delete next[field]
-      if (next.permission === undefined && next.sessionPermission === undefined) {
+      if (
+        next.permission === undefined
+        && next.sessionPermission === undefined
+        && next.idleTimeoutMs === undefined
+      ) {
         const rest = { ...prev }
         delete rest[profileId]
         return rest
@@ -338,6 +359,44 @@ function AcpSettingsPanelBody({
       setFailedProfiles(prev => ({
         ...prev,
         [profileId]: { ...prev[profileId], [field]: true },
+      }))
+    }
+  }
+
+  const commitProfileIdleTimeout = async (
+    profileId: string,
+    value: number | null,
+  ): Promise<void> => {
+    if (!canEdit) return
+    setPendingProfiles(prev => ({
+      ...prev,
+      [profileId]: { ...prev[profileId], idleTimeoutMs: value },
+    }))
+    setFailedProfiles(prev => ({
+      ...prev,
+      [profileId]: { ...prev[profileId], idleTimeoutMs: false },
+    }))
+    const ok = await persistPatch({ profiles: { [profileId]: { idleTimeoutMs: value } } })
+    setPendingProfiles(prev => {
+      const current = prev[profileId]
+      if (current === undefined) return prev
+      const next = { ...current }
+      delete next.idleTimeoutMs
+      if (
+        next.permission === undefined
+        && next.sessionPermission === undefined
+        && next.idleTimeoutMs === undefined
+      ) {
+        const rest = { ...prev }
+        delete rest[profileId]
+        return rest
+      }
+      return { ...prev, [profileId]: next }
+    })
+    if (!ok) {
+      setFailedProfiles(prev => ({
+        ...prev,
+        [profileId]: { ...prev[profileId], idleTimeoutMs: true },
       }))
     }
   }
@@ -354,6 +413,7 @@ function AcpSettingsPanelBody({
           disabled={saveResetAll.pending !== undefined}
           onClick={() => {
             setIdleError(undefined)
+            setProfileIdleErrors({})
             setFailedProfiles({})
             void saveResetAll.commit(true)
           }}
@@ -486,6 +546,12 @@ function AcpSettingsPanelBody({
           const sessionValue = pending?.sessionPermission ?? profile.sessionPermission
           const delegationBusy = pending?.permission !== undefined
           const sessionBusy = pending?.sessionPermission !== undefined
+          const idleBusy = pending?.idleTimeoutMs !== undefined
+          const effectiveProfileIdleMs = profile.idleTimeoutMs ?? null
+          const defaultProfileIdleMs = profile.defaultIdleTimeoutMs ?? null
+          const currentProfileIdleDraft = profileIdleDrafts[profile.id]
+            ?? (effectiveProfileIdleMs === null ? '' : msToMinutesString(effectiveProfileIdleMs))
+          const currentProfileIdleError = profileIdleErrors[profile.id]
           const delegationFeedback = knobsFeedbackKey({
             status: sourceStatus,
             writable: true,
@@ -498,11 +564,53 @@ function AcpSettingsPanelBody({
             saving: sessionBusy,
             failed: failed?.sessionPermission === true,
           })
+          const profileIdleFeedback = knobsFeedbackKey({
+            status: sourceStatus,
+            writable: true,
+            saving: idleBusy,
+            failed: failed?.idleTimeoutMs === true,
+          })
           const activeFeedback = failed?.permission
             ? delegationFeedback
             : failed?.sessionPermission
               ? sessionFeedback
-              : delegationFeedback ?? sessionFeedback
+              : failed?.idleTimeoutMs
+                ? profileIdleFeedback
+                : delegationFeedback ?? sessionFeedback ?? profileIdleFeedback
+
+          const commitProfileIdleDraft = (): void => {
+            const trimmed = currentProfileIdleDraft.trim()
+            if (trimmed === '') {
+              if (defaultProfileIdleMs === null) {
+                setProfileIdleErrors(prev => {
+                  if (!(profile.id in prev)) return prev
+                  const next = { ...prev }
+                  delete next[profile.id]
+                  return next
+                })
+                if (effectiveProfileIdleMs !== null) {
+                  void commitProfileIdleTimeout(profile.id, null)
+                }
+                return
+              }
+              setProfileIdleErrors(prev => ({ ...prev, [profile.id]: t('idleTimeoutInvalid') }))
+              return
+            }
+            const parsed = Number(trimmed)
+            if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_IDLE_TIMEOUT_MINUTES) {
+              setProfileIdleErrors(prev => ({ ...prev, [profile.id]: t('idleTimeoutInvalid') }))
+              return
+            }
+            setProfileIdleErrors(prev => {
+              if (!(profile.id in prev)) return prev
+              const next = { ...prev }
+              delete next[profile.id]
+              return next
+            })
+            const nextMs = parsed * 60_000
+            if (!canEdit || nextMs === effectiveProfileIdleMs) return
+            void commitProfileIdleTimeout(profile.id, nextMs)
+          }
 
           return (
             <KnobItem
@@ -556,7 +664,69 @@ function AcpSettingsPanelBody({
                     }}
                   />
                 </div>
-                {activeFeedback !== undefined && (
+                <div className="acp-settings-profile-line">
+                  <span className="acp-settings-profile-label">
+                    {t('profileIdleLabel')}
+                    {idleBusy && <StateDot state="ongoing" size={10} />}
+                  </span>
+                  <div className={KNOBS_INPUT_GROUP_CLASS}>
+                    <Input
+                      id={`${profilesBaseId}-${profile.id}-idle`}
+                      className="acp-settings-idle-input"
+                      inputMode="numeric"
+                      aria-label={`${profile.label} — ${t('profileIdleLabel')}`}
+                      placeholder={`${t('profileIdleInherit')} (${msToMinutesString(settings.sessionIdleTimeoutMs)})`}
+                      value={currentProfileIdleDraft}
+                      disabled={!canEdit || idleBusy}
+                      onChange={event => {
+                        setProfileIdleDrafts(prev => ({ ...prev, [profile.id]: event.target.value }))
+                        setProfileIdleErrors(prev => {
+                          if (!(profile.id in prev)) return prev
+                          const next = { ...prev }
+                          delete next[profile.id]
+                          return next
+                        })
+                      }}
+                      onBlur={commitProfileIdleDraft}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          commitProfileIdleDraft()
+                        }
+                      }}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={KNOBS_RESET_BUTTON_CLASS}
+                      disabled={
+                        !canEdit
+                        || idleBusy
+                        || effectiveProfileIdleMs === defaultProfileIdleMs
+                      }
+                      onClick={() => {
+                        setProfileIdleErrors(prev => {
+                          if (!(profile.id in prev)) return prev
+                          const next = { ...prev }
+                          delete next[profile.id]
+                          return next
+                        })
+                        setProfileIdleDrafts(prev => ({
+                          ...prev,
+                          [profile.id]: defaultProfileIdleMs === null ? '' : msToMinutesString(defaultProfileIdleMs),
+                        }))
+                        void commitProfileIdleTimeout(profile.id, null)
+                      }}
+                    >
+                      {t('idleTimeoutReset')}
+                    </Button>
+                  </div>
+                </div>
+                {currentProfileIdleError !== undefined ? (
+                  <p className="knobs-feedback" role="alert">
+                    {currentProfileIdleError}
+                  </p>
+                ) : activeFeedback !== undefined && (
                   <p className="knobs-feedback" role={knobsFeedbackTone(activeFeedback)}>
                     {t(activeFeedback)}
                   </p>

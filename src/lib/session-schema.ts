@@ -48,6 +48,16 @@ const entrySchema = z.discriminatedUnion('kind', [
   z.object({
     id: z.string(),
     at: z.number(),
+    kind: z.literal('wake'),
+    source: z.string().min(1),
+    trigger: z.string().optional(),
+    summary: z.string(),
+    endedAt: z.number().optional(),
+    turnUsage: usageSchema.optional(),
+  }),
+  z.object({
+    id: z.string(),
+    at: z.number(),
     kind: z.literal('assistant'),
     text: z.string(),
     messageId: z.string().optional(),

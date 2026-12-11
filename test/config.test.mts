@@ -181,3 +181,44 @@ test('validates sessionIdleTimeoutMs including zero to disable hibernation', () 
   assert.throws(() => normalizeConfig({ sessionIdleTimeoutMs: -1 }), /non-negative safe integer/u)
   assert.throws(() => normalizeConfig({ sessionIdleTimeoutMs: 2_147_483_648 }), /no greater than/u)
 })
+
+test('validates per-profile idleTimeoutMs and teardownMode with paired rejection cases', () => {
+  const valid = normalizeConfig({
+    profiles: [
+      { id: 'persistent', command: 'bridge-cli', idleTimeoutMs: 0, teardownMode: 'detach' },
+      { id: 'short', command: 'short-cli', idleTimeoutMs: 60_000, teardownMode: 'kill' },
+      { id: 'maxed', command: 'max-cli', idleTimeoutMs: 2_147_483_647 },
+    ],
+  })
+  assert.equal(valid.profiles[0]?.idleTimeoutMs, 0)
+  assert.equal(valid.profiles[0]?.teardownMode, 'detach')
+  assert.equal(valid.profiles[1]?.idleTimeoutMs, 60_000)
+  assert.equal(valid.profiles[1]?.teardownMode, 'kill')
+  assert.equal(valid.profiles[2]?.idleTimeoutMs, 2_147_483_647)
+  assert.equal('teardownMode' in (valid.profiles[2] ?? {}), false)
+
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'bad', command: 'x', idleTimeoutMs: -1 }] }),
+    /non-negative safe integer/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'bad', command: 'x', idleTimeoutMs: 1.5 }] }),
+    /non-negative safe integer/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'bad', command: 'x', idleTimeoutMs: 2_147_483_648 }] }),
+    /no greater than/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'bad', command: 'x', idleTimeoutMs: '0' }] }),
+    /non-negative safe integer/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'bad', command: 'x', teardownMode: 'ignore' }] }),
+    /teardownMode must be "kill" or "detach"/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ profiles: [{ id: 'bad', command: 'x', teardownMode: 123 }] }),
+    /teardownMode must be "kill" or "detach"/u,
+  )
+})

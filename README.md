@@ -88,7 +88,8 @@ without restarting DSH or editing `cordis.patch.yml`:
 
 - Toggle interactive multi-turn ACP sessions (`sessions`) on or off live.
 - Show or hide the collapsed-sidebar top-left **New ACP session** button (`collapsedNewButton`).
-- Set idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation).
+- Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
+  or override idle hibernation per profile (including `0` to keep one profile connected while others hibernate).
 - Adjust per-profile delegation permission (`reject` / `allow`)
   and interactive session permission (`ask` / `allow` / `reject`).
 - Reset individual overrides or all overrides back to the `cordis.patch.yml` baseline.
@@ -142,6 +143,8 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | `sessionOptions` | Other ACP config options applied by exact id, such as `{ mode: auto }`; an id the agent does not advertise fails startup with the available ids. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |
 | `timeoutMs` | Optional per-profile cancellation budget in milliseconds; inherits plugin `timeoutMs` when omitted (unlimited by default), or `0` to disable an inherited plugin timeout. |
+| `idleTimeoutMs` | Optional per-profile idle hibernation timeout in milliseconds for resumable (`session/load`) interactive sessions (`0`–`2147483647`); `0` disables idle hibernation for that profile while omitting inherits `sessionIdleTimeoutMs`. |
+| `teardownMode` | Optional child teardown strategy: `kill` (default EOF-first ladder with `terminate()` escalation) or `detach` (for stdio bridge processes attached to an external daemon: closes `stdin` on idle hibernation, `disconnect`, or `dispose` without escalating to `terminate()`, while forced stop `cancel(id, true)` and delegation timeouts still terminate runaway bridges). |
 
 Plugin-wide fields:
 
@@ -280,6 +283,14 @@ and a full-stage workspace panel (`main`):
 - **Resume & restart**: Closing or restarting a conversation resumes prior ACP context
   via `session/load` when the agent advertises `loadSession`, suppresses duplicate replay notifications,
   and falls back to `session/new` when rejected; use **Start fresh** when you want a clean slate.
+- **Autonomous wake turns & companion plugin seams**: Supports proactive turns anchored
+  by `kind: 'wake'` entries (rendered as a compact autonomous header rather than a user bubble) triggered either
+  by an idle long-lived ACP child or by an in-process companion plugin.
+  Optional Cordis services exported
+  under `@miorin/dsh-acp-agents/companion` expose Host `acpSessions` (read-only queries,
+  per-profile in-memory extension notification streams, and controlled wake/autonomous-turn bridges)
+  and Client `acpActiveSession` (reactive stage focus snapshot across panel mount/unmount, conversation switches,
+  and Hero profile/workspace picks).
 
 ## Limits
 

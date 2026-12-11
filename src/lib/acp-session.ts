@@ -81,7 +81,9 @@ export type AcpPermissionAnswer =
 /** Callbacks the session manager supplies. */
 export interface AcpSessionCallbacks {
   /** Receives live `session/update` notifications after startup/load completes. */
-  onUpdate(update: Record<string, unknown>): void
+  onUpdate(update: Record<string, unknown>, meta?: Record<string, unknown>): void
+  /** Optional observer for non-`session/update` JSON-RPC notifications after startup/load completes. */
+  onNotification?(method: string, params: unknown): void
   /** Registers a live permission request for an answer, or returns false to cancel it. */
   onPermission(request: AcpPermissionRequest): boolean
   /** Called once when the child exits unexpectedly or the ACP stream fails. */
@@ -98,6 +100,8 @@ export interface AcpSessionLaunch {
   readonly cwd: string
   readonly disposeEofGraceMs: number
   readonly disposeGraceMs: number
+  /** Child process teardown mode; defaults to `kill`. */
+  readonly teardownMode?: 'kill' | 'detach'
   /** Per-RPC startup timeout in ms; omit for 60s default, or pass `null` when caller `signal` owns the deadline. */
   readonly startupTimeoutMs?: number | null
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
@@ -416,6 +420,7 @@ export class AcpSessionProcess {
     readonly legacyModelId: string | undefined,
     private readonly disposeEofGraceMs: number,
     private readonly disposeGraceMs: number,
+    private readonly teardownMode: 'kill' | 'detach',
     private readonly rpcTimeoutMs: number,
     private readonly onDiagnostic?: (message: string) => void,
   ) {
@@ -463,9 +468,18 @@ export class AcpSessionProcess {
       stdin,
       stdout,
       (method, params) => {
-        if (method !== 'session/update' || !isRecord(params) || !isRecord(params.update)) return
+        if (method !== 'session/update') {
+          if (instance !== undefined && !replayingHistory) {
+            if (!isRecord(params) || params.sessionId === undefined || params.sessionId === activeSessionId) {
+              callbacks.onNotification?.(method, params)
+            }
+          }
+          return
+        }
+        if (!isRecord(params) || !isRecord(params.update)) return
         if (activeSessionId === undefined || params.sessionId !== activeSessionId) return
         const update = params.update
+        const topMeta = isRecord(params._meta) ? params._meta : undefined
         if (update.sessionUpdate === 'config_option_update') {
           const nextRaw = readOptions(update.configOptions)
           if (nextRaw !== undefined) {
@@ -477,7 +491,7 @@ export class AcpSessionProcess {
             options = parsed
             if (instance !== undefined) instance.options = parsed
           }
-          if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update)
+          if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update, topMeta)
           return
         }
         if (update.sessionUpdate === 'current_mode_update') {
@@ -494,11 +508,11 @@ export class AcpSessionProcess {
               instance.rawOptions = rawOptions
             }
           }
-          if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update)
+          if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update, topMeta)
           return
         }
         if (instance !== undefined && !replayingHistory) {
-          callbacks.onUpdate(update)
+          callbacks.onUpdate(update, topMeta)
         }
       },
       (method, params, respond) => {
@@ -762,12 +776,14 @@ export class AcpSessionProcess {
         legacyModelId,
         launch.disposeEofGraceMs,
         launch.disposeGraceMs,
+        launch.teardownMode ?? 'kill',
         rpcTimeoutMs,
         launch.onDiagnostic,
       )
       return instance
     } catch (error) {
       let startupCleanupError: unknown
+      const forceKillStartup = signal.reason instanceof Error && signal.reason.name === 'AcpTimeoutError'
       try {
         await teardownChildProcess({
           child,
@@ -776,6 +792,7 @@ export class AcpSessionProcess {
           processExit,
           disposeEofGraceMs: launch.disposeEofGraceMs,
           disposeGraceMs: launch.disposeGraceMs,
+          mode: forceKillStartup ? 'kill' : (launch.teardownMode ?? 'kill'),
           onDiagnostic: launch.onDiagnostic,
         })
       } catch (cleanupError) {
@@ -877,7 +894,7 @@ export class AcpSessionProcess {
         this.cancel()
         const settled = await waitWithin(pending, Math.min(2_000, this.disposeEofGraceMs))
         if (!settled) {
-          void this.dispose().catch(() => {})
+          void this.dispose({ forceKill: true }).catch(() => {})
         }
         throw error
       }
@@ -900,10 +917,17 @@ export class AcpSessionProcess {
     return isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
   }
 
-  /** Ask the agent to cancel its current turn. */
-  cancel(): void {
-    if (this.disposal !== undefined) return
-    this.sendCancel()
+  /** Ask the agent to cancel its current turn (pass `forceNotify` for unsolicited autonomous turns). */
+  cancel(forceNotify = false): void {
+    if (this.disposal !== undefined || this.failed) return
+    if (this.running) {
+      this.sendCancel()
+      return
+    }
+    if (forceNotify) {
+      this.connection.notify('session/cancel', { sessionId: this.sessionId })
+      this.cancelPermissions()
+    }
   }
 
   private sendCancel(): boolean {
@@ -967,8 +991,12 @@ export class AcpSessionProcess {
     this.permissions.clear()
   }
 
-  /** Close the connection using the EOF-first teardown ladder. */
-  dispose(): Promise<void> {
+  /** Close the connection using the EOF-first teardown ladder (or detach bridge mode unless `forceKill`). */
+  dispose(options?: { readonly forceKill?: boolean }): Promise<void> {
+    const forceKill = options?.forceKill === true
+    if (forceKill && this.disposal !== undefined) {
+      this.child.terminate()
+    }
     this.disposal ??= Promise.resolve().then(async () => {
       this.sendCancel()
       const cancelSent = this.cancelSent
@@ -981,6 +1009,7 @@ export class AcpSessionProcess {
         processExit: this.processExit,
         disposeEofGraceMs: this.disposeEofGraceMs,
         disposeGraceMs: this.disposeGraceMs,
+        mode: forceKill ? 'kill' : this.teardownMode,
         onDiagnostic: this.onDiagnostic,
       })
     })

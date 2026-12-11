@@ -22,11 +22,12 @@ import {
 
 const OVERRIDES_KEY = 'overrides'
 const ALLOWED_TOP_KEYS = new Set(['reset', 'sessions', 'collapsedNewButton', 'sessionIdleTimeoutMs', 'profiles'])
-const ALLOWED_PROFILE_KEYS = new Set(['permission', 'sessionPermission'])
+const ALLOWED_PROFILE_KEYS = new Set(['permission', 'sessionPermission', 'idleTimeoutMs'])
 
 const storedProfileOverridesSchema = z.object({
   permission: z.enum(['reject', 'allow']).optional(),
   sessionPermission: z.enum(['ask', 'allow', 'reject']).optional(),
+  idleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
 })
 
 const storedOverridesSchema = z.object({
@@ -91,7 +92,13 @@ function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
   if (overrides.sessionIdleTimeoutMs !== undefined) return true
   if (overrides.profiles !== undefined) {
     for (const entry of Object.values(overrides.profiles)) {
-      if (entry.permission !== undefined || entry.sessionPermission !== undefined) return true
+      if (
+        entry.permission !== undefined
+        || entry.sessionPermission !== undefined
+        || entry.idleTimeoutMs !== undefined
+      ) {
+        return true
+      }
     }
   }
   return false
@@ -157,6 +164,13 @@ export class AcpRuntimeSettingsStore {
     return this.overrides.profiles?.[profile.id]?.sessionPermission ?? profile.sessionPermission ?? 'ask'
   }
 
+  /** Effective idle hibernation timeout in milliseconds for `profile` (`0` disables hibernation). */
+  idleTimeoutMsOf(profile: ProfileConfig): number {
+    return this.overrides.profiles?.[profile.id]?.idleTimeoutMs
+      ?? profile.idleTimeoutMs
+      ?? this.sessionIdleTimeoutMs()
+  }
+
   /** Subscribe to live setting changes. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
@@ -169,6 +183,8 @@ export class AcpRuntimeSettingsStore {
   view(): AcpEffectiveSettingsView {
     const profiles: AcpProfileSettingsView[] = this.config.profiles.map(profile => {
       const defaultSessionPermission: SessionPermissionPolicy = profile.sessionPermission ?? 'ask'
+      const defaultIdleTimeoutMs = profile.idleTimeoutMs ?? null
+      const idleTimeoutMs = this.overrides.profiles?.[profile.id]?.idleTimeoutMs ?? defaultIdleTimeoutMs
       return {
         id: profile.id,
         label: profile.label,
@@ -177,6 +193,8 @@ export class AcpRuntimeSettingsStore {
         defaultPermission: profile.permission,
         sessionPermission: this.sessionPermissionOf(profile),
         defaultSessionPermission,
+        idleTimeoutMs,
+        defaultIdleTimeoutMs,
       }
     })
     return {
@@ -326,6 +344,7 @@ export class AcpRuntimeSettingsStore {
         const current = nextProfiles[profileId] ?? {}
         let nextPerm = current.permission
         let nextSessionPerm = current.sessionPermission
+        let nextProfileIdleMs = current.idleTimeoutMs
 
         if ('permission' in rawProfilePatch) {
           const val = rawProfilePatch.permission
@@ -352,11 +371,34 @@ export class AcpRuntimeSettingsStore {
           }
         }
 
+        if ('idleTimeoutMs' in rawProfilePatch) {
+          const val = rawProfilePatch.idleTimeoutMs
+          if (val === null) {
+            nextProfileIdleMs = undefined
+          } else if (
+            typeof val === 'number'
+            && Number.isSafeInteger(val)
+            && val >= 0
+            && val <= MAX_IDLE_TIMEOUT_MS
+          ) {
+            nextProfileIdleMs = val === profile.idleTimeoutMs ? undefined : val
+          } else {
+            throw new AcpSettingsValidationError(
+              `profiles.${profileId}.idleTimeoutMs must be an integer between 0 and ${String(MAX_IDLE_TIMEOUT_MS)} or null`,
+            )
+          }
+        }
+
         const pruned: StoredProfileOverrides = {
           ...nextPerm === undefined ? {} : { permission: nextPerm },
           ...nextSessionPerm === undefined ? {} : { sessionPermission: nextSessionPerm },
+          ...nextProfileIdleMs === undefined ? {} : { idleTimeoutMs: nextProfileIdleMs },
         }
-        if (pruned.permission === undefined && pruned.sessionPermission === undefined) {
+        if (
+          pruned.permission === undefined
+          && pruned.sessionPermission === undefined
+          && pruned.idleTimeoutMs === undefined
+        ) {
           delete nextProfiles[profileId]
         } else {
           nextProfiles[profileId] = pruned
@@ -402,10 +444,12 @@ export class AcpRuntimeSettingsStore {
         const permission = entry.permission === profile.permission ? undefined : entry.permission
         const baselineSessionPerm: SessionPermissionPolicy = profile.sessionPermission ?? 'ask'
         const sessionPermission = entry.sessionPermission === baselineSessionPerm ? undefined : entry.sessionPermission
-        if (permission !== undefined || sessionPermission !== undefined) {
+        const idleTimeoutMs = entry.idleTimeoutMs === profile.idleTimeoutMs ? undefined : entry.idleTimeoutMs
+        if (permission !== undefined || sessionPermission !== undefined || idleTimeoutMs !== undefined) {
           profiles[profileId] = {
             ...permission === undefined ? {} : { permission },
             ...sessionPermission === undefined ? {} : { sessionPermission },
+            ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
           }
         }
       }

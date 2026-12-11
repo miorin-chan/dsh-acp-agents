@@ -14,6 +14,9 @@ export type PermissionPolicy = 'reject' | 'allow'
 /** How a profile answers ACP permission requests in interactive sessions (defaults to `ask`). */
 export type SessionPermissionPolicy = 'ask' | 'allow' | 'reject'
 
+/** How a profile's ACP child process is torn down on normal disconnect, hibernation, or dispose. */
+export type TeardownMode = 'kill' | 'detach'
+
 /** One configured external ACP agent. */
 export interface ProfileConfig {
   /** Stable id exposed in the tool's `profile` enum. */
@@ -42,6 +45,10 @@ export interface ProfileConfig {
   readonly effortConfigId?: string
   /** Optional per-profile timeout in ms (`0` disables an inherited plugin timeout; unlimited by default). */
   readonly timeoutMs?: number
+  /** Optional per-profile idle hibernation timeout for resumable (`session/load`) sessions in ms (`0` disables hibernation; inherits `sessionIdleTimeoutMs` when omitted). */
+  readonly idleTimeoutMs?: number
+  /** Child process teardown mode; defaults to `kill` when omitted. */
+  readonly teardownMode?: TeardownMode
 }
 
 /** Normalized plugin configuration. */
@@ -66,7 +73,7 @@ export interface AcpAgentsConfig {
 
 const PROFILE_KEYS = new Set([
   'id', 'label', 'command', 'args', 'env', 'permission', 'sessionPermission', 'sessionOptions',
-  'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs',
+  'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs', 'idleTimeoutMs', 'teardownMode',
 ])
 const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
@@ -172,6 +179,12 @@ function sessionPermission(value: unknown, path: string): SessionPermissionPolic
   invalid(path, 'must be "ask", "allow", or "reject"')
 }
 
+function teardownMode(value: unknown, path: string): TeardownMode | undefined {
+  if (value === undefined) return undefined
+  if (value === 'kill' || value === 'detach') return value
+  invalid(path, 'must be "kill" or "detach"')
+}
+
 function optionalBoolean(value: unknown, path: string): boolean | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'boolean') invalid(path, 'must be a boolean')
@@ -190,6 +203,11 @@ function profile(value: unknown, path: string): ProfileConfig {
   const effortConfigId = optionalString(raw.effortConfigId, `${path}.effortConfigId`)
   const sessionPerm = sessionPermission(raw.sessionPermission, `${path}.sessionPermission`)
   const timeoutMs = optionalNonNegativeInteger(raw.timeoutMs, `${path}.timeoutMs`)
+  const idleTimeoutMs = optionalNonNegativeInteger(raw.idleTimeoutMs, `${path}.idleTimeoutMs`)
+  if (idleTimeoutMs !== undefined && idleTimeoutMs > MAX_TIMER_DELAY_MS) {
+    invalid(`${path}.idleTimeoutMs`, `must be no greater than ${String(MAX_TIMER_DELAY_MS)}`)
+  }
+  const teardown = teardownMode(raw.teardownMode, `${path}.teardownMode`)
   return {
     id,
     label,
@@ -204,6 +222,8 @@ function profile(value: unknown, path: string): ProfileConfig {
     ...modelConfigId === undefined ? {} : { modelConfigId },
     ...effortConfigId === undefined ? {} : { effortConfigId },
     ...timeoutMs === undefined ? {} : { timeoutMs },
+    ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
+    ...teardown === undefined ? {} : { teardownMode: teardown },
   }
 }
 

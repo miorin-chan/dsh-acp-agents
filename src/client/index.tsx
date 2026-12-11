@@ -30,6 +30,7 @@ import type { SessionActivity, SessionActivityStatus } from '@deepseek-ai/dsh-cl
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ActivityRow } from '../lib/activity.js'
+import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
 import { createActivityFeed, type ActivityFeed } from './activity-feed.js'
 import { ActivityView } from './activity-view.js'
 import { AcpCollapsedNewButton } from './collapsed-new-session.js'
@@ -225,6 +226,10 @@ export function apply(ctx: Context): void {
   ctx.inject(['layout'], scope => {
     const store = new AcpSessionStore()
     activeStore = store
+    const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide
+    if (typeof provide === 'function') {
+      provide.call(scope, ACP_ACTIVE_SESSION_SERVICE, store.activeSessionService)
+    }
     const presentationRuntime = createPresentationRuntime()
     const voiceRuntime = createVoiceRuntime(() => new Recording())
     scope.effect(() => () => {

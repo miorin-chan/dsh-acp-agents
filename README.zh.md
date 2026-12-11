@@ -80,7 +80,8 @@ profiles:
 
 - 实时开关交互式多轮会话（`sessions`）。
 - 控制左侧栏收起态左上方「新建 ACP 对话」快捷按钮显隐（`collapsedNewButton`）。
-- 以分钟为单位设置可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠）。
+- 以分钟为单位设置全局可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠），
+  并支持按 profile 单独覆写空闲休眠时长（例如将常驻型 profile 设为 `0` 常驻，其余 profile 照常休眠）。
 - 按 profile 调整单次委派权限策略（`reject` / `allow`）与交互式会话权限策略（`ask` / `allow` / `reject`）。
 - 支持重置单项或一键恢复全部默认，回退到 `cordis.patch.yml` 基线配置。
 
@@ -131,6 +132,8 @@ profiles:
 | `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，例如 `{ mode: auto }`；agent 没有广告该 id 时启动失败并列出可用 id。 |
 | `modelConfigId`、`effortConfigId` | 自动按 category/id 发现不适用时，显式指定的配置项 id。 |
 | `timeoutMs` | 可选，每个 profile 的取消预算（毫秒）；省略时沿用插件 `timeoutMs`（默认不限时），设为 `0` 可关闭继承的插件时限。 |
+| `idleTimeoutMs` | 可选，按 profile 覆写可恢复（`session/load`）交互式会话的空闲自动休眠时长（毫秒，`0`–`2147483647`）；`0` 表示该 profile 禁用空闲休眠，省略时继承全局 `sessionIdleTimeoutMs`。 |
+| `teardownMode` | 可选，子进程收尾策略：`kill`（默认，EOF 优先并在超时后升级强杀）或 `detach`（适用于附着到外部常驻守护进程的 stdio 桥接器：正常休眠、`disconnect` 与插件 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调用 `terminate()`，但界面二次强制停止 `cancel(id, true)` 与单次委派超时仍会终止失控子进程）。 |
 
 插件级字段：
 
@@ -247,6 +250,12 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
 - **上下文恢复与全新重开**：关闭或重启会话时，
   若 agent 广告 `loadSession` 则优先发送 `session/load` 接续上下文并过滤回放重复历史，
   被拒绝时自动回退到 `session/new`；也可在右上角或只读提示区主动选择**全新开始**。
+- **自主唤醒轮次与伴侣插件接缝**：支持以 `kind: 'wake'` 锚定的自主唤醒轮次（渲染为紧凑的自主唤醒回合头而非用户气泡），
+  既可由空闲长连 ACP 子进程主动推送触发，也可由同进程伴侣插件驱动。
+  通过 `@miorin/dsh-acp-agents/companion` 导出的可选 Cordis 服务契约向伴侣插件提供 Host 侧 `acpSessions`（只读会话查询、
+  按 `profileId` 内存透传非标准扩展通知，
+  以及受控唤醒/自治回合桥接）与 Client 侧 `acpActiveSession`（实时响应主面板进出、
+  会话切换与 Hero profile/工作区变更的焦点快照）。
 
 ## 限制
 

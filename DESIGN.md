@@ -115,10 +115,36 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
     若 agent 不支持 `loadSession` 或拒绝 `session/load`（`AcpRpcError`），
     直接向用户报错并保留输入框草稿，绝不静默回退 `session/new` 伪装成续聊，
     同时在界面提供「以此配置新建对话」（预填相同 profile 与工作区跳转到 Hero）出口。
-  - **按需自动唤醒与空闲休眠**：支持 `session/load` 的会话在离线/休眠后始终保留可编辑输入框，
-    用户发送消息或修改配置时自动 `session/load` 唤醒；闲置超过 `sessionIdleTimeoutMs`（默认 15 分钟，
-    `0` 关闭）后 Host 自动优雅回收子进程，不污染对话记录也不刷新 `updatedAt`；
+  - **按需自动唤醒、按 profile 保活与分离收尾**：支持 `session/load` 的会话在离线/休眠后始终保留可编辑输入框，
+    用户发送消息或修改配置时自动 `session/load` 唤醒；
+    闲置超过该 profile 的有效空闲超时（优先取 `acp_settings` 中的按 profile `idleTimeoutMs` 覆写，
+    其次取 `profile.idleTimeoutMs`，最后继承全局 `sessionIdleTimeoutMs`，默认 15 分钟，
+    `0` 关闭该 profile 的自动休眠）后 Host 自动优雅回收子进程，不污染对话记录也不刷新 `updatedAt`；
     不支持 `session/load` 的会话不会自动休眠销毁上下文，仅在进程结束后诚实呈现只读提示与「以此配置新建对话」。
+    profile 可显式设置 `teardownMode: 'detach'`（默认 `'kill'`）：当 stdio 子进程仅作为外部常驻守护进程的附着桥接器时，
+    正常休眠、`disconnect` 或插件卸载 `dispose` 仅发送必要的取消通知、
+    关闭 `stdin` 并在 `disposeEofGraceMs` 内等待桥接进程自行退出，
+    不升级调用 `child.terminate()` 也不因外部守护进程组仍存活抛出 `AcpCleanupError`；
+    而用户在界面二次点击「强制停止进程」（`cancel(id, true)`）及单次委派超时强退仍强制终止失控的桥接子进程。
+  - **自主唤醒轮次（`kind: 'wake'`）**：支持外部常驻进程或同进程伴侣插件触发的自主回合，
+    以向后兼容的 `kind: 'wake'` 条目（含 `source`、`summary`、可选 `trigger`、
+    `endedAt` 与 `turnUsage`，保持 `acp_session` `version: 1` 无需迁移）锚定为独立轮次，
+    既可由伴侣服务调用 `triggerWakePrompt` / `beginAutonomousTurn` 驱动，也可在已连接子进程处于 `idle` 时收
+    到主动推送的流式内容/工具/权限或显式起止通知时自动建立（`source: 'acp:autonomous'`，
+    经显式结束通知或静默收敛回 `idle`），避免将后台主动输出错挂到上一轮已结束的用户回合末尾。
+    自主轮次运行期照常遵循 `sessionPermissionOf(profile)` 权限策略、
+    支持点击停止中止及输入区 `AcpQueueDock` 追问入队与结束后自动发出；
+    前端 `groupConversationTurns` 将 `kind: 'wake'` 独立成轮，
+    由 `WakeTurnHeader` 以原生 `IconSparkleRegular` 与 `Tag` 渲染紧凑唤醒回合头（绝不伪装成蓝色 `UserMessageBubble`），
+    并完整复用 `TurnProcessBar`、`StepProcessGroup`、工具视图与 `TurnUsagePanel`。
+  - **非标准扩展通知透传与轻量伴侣服务契约（`@miorin/dsh-acp-agents/companion`）**：
+    Host 在内存里按 `profileId` 向订阅观察者只读透传非 `session/update` 的 JSON-RPC 通知以及未被标准分支消费
+    或附带 `_meta` 的 `session/update` 载荷（绝不写入 `acp_session` 持久记录，且隔离观察者同步/异步异常）；
+    在具备 `connection` 的作用域内经 Cordis `scope.provide('acpSessions', ...)` 暴露可选 `acpSessions` 服
+    务（会话只读查询与订阅、扩展帧订阅、`triggerWakePrompt` 及外部流式自治回合受控桥接，
+    并在 `running`/`starting` 或 `turnId` 失配时严格拒绝并发写入），在 Client `layout` 作用域内经
+    `scope.provide('acpActiveSession', ...)` 暴露引用稳定的 `acpActiveSession` 快照服务（在 `mainRefs` `0 ↔ 1`、
+    会话切换及 Hero profile/工作区变更时同步通知，插件停用时随 Cordis 作用域自动卸载）。
   - **创建即进页、两段式停止与跨会话隔离**：`create` 要求非空首条消息，
     校验后立即建立记录（写入首条用户消息与自动标题）并返回 `id`，后台拉起进程，前端立刻切入对话页且启动期间可随时取消；
     运行中首次点击停止发 `session/cancel`（不往聊天流写永久 `cancelling` notice），
@@ -141,8 +167,9 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
   不中断运行中轮次）、左侧栏收起态快捷新建按钮显隐（`collapsedNewButton`，
   `sessions` 关闭时联动禁用）、可恢复会话空闲休眠时长（分钟输入 `0`–`1440`，`0` 关闭，
   支持一键恢复基线）以及每个已配置 profile 的单次委派权限策略（`permission`: `reject`/`allow`，
-  即时作用于下一次委派）与交互式会话权限策略（`sessionPermission`: `ask`/`allow`/`reject`，
-  即时作用于运行中及新建的交互式会话权限请求），并提供一键恢复默认覆写。
+  即时作用于下一次委派）、交互式会话权限策略（`sessionPermission`: `ask`/`allow`/`reject`，
+  即时作用于运行中及新建的交互式会话权限请求）与按 profile 的空闲休眠分钟数覆写（`idleTimeoutMs`:
+  `0`–`1440` 分钟，支持设为 `0` 常驻或重置为继承全局/基线值并实时重排活跃会话定时器），并提供一键恢复默认覆写。
 - **配置分工边界**：外部 CLI 启动命令、参数、环境变量、
   默认模型/档位与 `sessionOptions` 仍以 `cordis.patch.yml` 为基线定义，避免在详情页复制复杂多行 YAML 编辑器；
   非法或越界设置提交按原子性拒绝（HTTP `400`）且不污染已保存状态。
@@ -221,7 +248,10 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 合并模型与推理档位选择及上下文占用环 | 输入栏以单个带 `IconDataOutlineRegular` 的按钮呈现当前模型与 caption 推理档位，点开支持两级钻取与超 4 项模型搜索；`usage.used` 与 `usage.size` 有效时在卡片下方展示环形百分比 `AcpContextMeter` 并可点开精确用量与费用详情 |
 | 交互式输入栏语音输入（可选 `remote.speech`） | 未挂载 `remote.speech` 时不渲染麦克风；已挂载时在 Hero 与活跃对话输入栏提供麦克风按钮，未就绪可跳转语音 Bundle 详情页，就绪点击原位展开波形录音条（隐藏同排其它工具芯片与底部占用环），转写完成后草稿未变则按智能空格规则直接插入光标处，录音期间草稿被编辑则转为手动点击「插入」防覆盖，转写瞬时失败保留内存录音支持一键重试 |
 | 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
-| 插件详情页图形化运行时设置 | 在插件详情页调整交互式会话开关、收起态快捷按钮、空闲休眠分钟数与各 profile 委派/交互权限，保存至 `acp_settings` 并立即热生效（关闭会话后 `/api/acp-agents/sessions/*` 返回 `404` 且 `/api/acp-agents/settings` 仍返回 `200`）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
+| 插件详情页图形化运行时设置 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按 profile 的空闲休眠分钟数与各 profile 委派/交互权限，保存至 `acp_settings` 并立即热生效（关闭会话后 `/api/acp-agents/sessions/*` 返回 `404` 且 `/api/acp-agents/settings` 仍返回 `200`）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
+| 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
+| 自主唤醒轮次（`kind: 'wake'`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入 `kind: 'wake'` 独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` 维持 `version: 1` 向后兼容 |
+| 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 在 `acp-sessions` 面板挂载/卸载、会话切换与 Hero 上下文变更时零轮询同步快照，停用插件时随作用域清理 |
 
 ## 不在范围内
 

@@ -64,12 +64,14 @@ import type {
   AcpNoticeEntry,
   AcpPermissionEntry,
   AcpToolEntry,
+  AcpWakeEntry,
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT, SessionLocaleKey, SessionT } from './locale.js'
 import { resolveChatPresentationPolicy, type ChatPresentationPolicy } from './presentation-policy.js'
 import { AcpRunningStatus, MessageIconActions, TurnUsagePanel } from './session-actions.js'
 import {
   classifyToolView,
+  formatMessageClock,
   formatProcessGroupTitle,
   formatRunDuration,
   groupConversationTurns,
@@ -463,6 +465,44 @@ export function AcpTranscript({
   )
 }
 
+function WakeTurnHeader({
+  entry,
+  t,
+  tChat,
+}: {
+  readonly entry: AcpWakeEntry
+  readonly t: SessionT
+  readonly tChat: ChatT
+}) {
+  const summary = entry.summary.trim()
+  const trigger = entry.trigger?.trim()
+  const clock = entry.at > 0 ? formatMessageClock(entry.at, tChat) : undefined
+  return (
+    <div
+      className="acp-wake-row"
+      data-flow-part="wake"
+      data-acp-entry={entry.id}
+      data-acp-wake-source={entry.source}
+    >
+      <span className="acp-wake-lead">
+        <span className="acp-wake-icon" aria-hidden="true">
+          <IconSparkleRegular size={14} />
+        </span>
+        <Tag tone="info" className="acp-wake-badge">{t('autonomousWake')}</Tag>
+        {trigger !== undefined && trigger !== '' ? (
+          <Tag tone="outline" className="acp-wake-trigger">{trigger}</Tag>
+        ) : null}
+        {summary !== '' ? (
+          <span className="acp-wake-summary" title={summary}>{summary}</span>
+        ) : null}
+      </span>
+      {clock !== undefined ? (
+        <span className="acp-wake-time">{clock}</span>
+      ) : null}
+    </div>
+  )
+}
+
 interface TurnBlockProps {
   readonly turn: AcpTurn
   readonly isLastUserTurn: boolean
@@ -528,21 +568,25 @@ function TurnBlock({
 
   return (
     <div className="acp-turn" data-acp-turn={turn.turnNumber}>
-      <div
-        className="acp-user-row"
-        data-flow-part="user"
-        data-acp-entry={turn.user.id}
-        data-actions-reveal={isLastUserTurn ? 'always' : 'hover'}
-      >
-        <UserMessageBubble className="acp-user">{turn.user.text}</UserMessageBubble>
-        <MessageIconActions
-          text={turn.user.text}
-          time={turn.user.at}
-          clock="start"
-          tConv={tConv}
-          tChat={tChat}
-        />
-      </div>
+      {turn.user.kind === 'user' ? (
+        <div
+          className="acp-user-row"
+          data-flow-part="user"
+          data-acp-entry={turn.user.id}
+          data-actions-reveal={isLastUserTurn ? 'always' : 'hover'}
+        >
+          <UserMessageBubble className="acp-user">{turn.user.text}</UserMessageBubble>
+          <MessageIconActions
+            text={turn.user.text}
+            time={turn.user.at}
+            clock="start"
+            tConv={tConv}
+            tChat={tChat}
+          />
+        </div>
+      ) : (
+        <WakeTurnHeader entry={turn.user} t={t} tChat={tChat} />
+      )}
 
       {showTurnBar ? (
         <button
@@ -832,6 +876,8 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
           {entry.text}
         </UserMessageBubble>
       )
+    case 'wake':
+      return <WakeTurnHeader entry={entry} t={t} tChat={tChat} />
     case 'assistant':
       return (
         <div

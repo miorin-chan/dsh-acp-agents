@@ -873,6 +873,7 @@ export interface TeardownSpec {
   readonly processExit: Promise<unknown>
   readonly disposeEofGraceMs: number
   readonly disposeGraceMs: number
+  readonly mode?: 'kill' | 'detach'
   readonly onDiagnostic?: (message: string) => void
   readonly escalate?: () => void
 }
@@ -880,10 +881,13 @@ export interface TeardownSpec {
 /**
  * The EOF-first teardown ladder shared by one-shot and persistent ACP runs:
  * allow a cancelled turn's final permission replies, close stdin so a
- * cooperative agent exits cleanly, verify the whole managed range quiesced,
- * escalate with `terminate()` if needed, and wait through a SIGKILL reap window.
+ * cooperative agent exits cleanly, and in `kill` mode verify the whole managed
+ * range quiesced, escalating with `terminate()` if needed. In `detach` mode,
+ * waits up to `disposeEofGraceMs` for the direct bridge child to exit after
+ * stdin EOF without terminating or failing when an external daemon stays alive.
  */
 export async function teardownChildProcess(spec: TeardownSpec): Promise<void> {
+  const mode = spec.mode ?? 'kill'
   const eofDeadline = Date.now() + spec.disposeEofGraceMs
   let escalated = false
   const escalate = spec.escalate ?? (() => {
@@ -900,6 +904,12 @@ export async function teardownChildProcess(spec: TeardownSpec): Promise<void> {
     }
     spec.connection.closeInput()
     const directExited = await waitWithin(spec.processExit, Math.max(0, eofDeadline - Date.now()))
+    if (mode === 'detach') {
+      if (!directExited) {
+        spec.onDiagnostic?.('ACP bridge child did not exit on stdin EOF within grace period; detached without termination')
+      }
+      return
+    }
     let rangeQuiet = false
     if (directExited) {
       const remaining = Math.max(1, eofDeadline - Date.now())

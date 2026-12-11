@@ -56,6 +56,7 @@
     "heroPlaceholder": "タスクを入力するか {agent} に質問…",
     "emptyTranscript": "最初のメッセージを送信してください。",
     "agent": "エージェント",
+    "autonomousWake": "自律ウェイク",
     "thought": "思考",
     "plan": "計画",
     "permission": "権限が必要です",

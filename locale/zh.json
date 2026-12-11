@@ -57,6 +57,7 @@
     "heroPlaceholder": "描述任务或向 {agent} 提问…",
     "emptyTranscript": "发送第一条消息开始对话。",
     "agent": "Agent",
+    "autonomousWake": "自主唤醒",
     "thought": "思考",
     "plan": "计划",
     "permission": "需要权限",

@@ -1071,3 +1071,47 @@ test('truncates diagnostics within 4096 UTF-8 bytes without splitting multibyte 
   const exact = 'a'.repeat(4_096)
   assert.equal(safeDiagnostic(exact), exact)
 })
+
+test('teardownMode detach closes stdin without terminating on normal exit, but force-kills on timeout', async () => {
+  // Normal completion with an attached external daemon process group: stdin EOF only, no terminate, no AcpCleanupError.
+  const detachNormal = createFakeAcp({
+    exitsOnEof: false,
+    survivingDescendantOnEof: true,
+    neverQuiesces: true,
+    onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'detached ok' } })
+      return 'end_turn'
+    },
+  })
+  const normalRun = await startAcpRun(
+    request(new AbortController().signal),
+    spec(detachNormal, { teardownMode: 'detach', disposeEofGraceMs: 25, disposeGraceMs: 25 }),
+  )
+  const normalResult = await normalRun.result
+  assert.equal(normalResult.stopReason, 'completed')
+  assert.equal(textOf(normalResult), 'detached ok')
+  await normalRun.dispose()
+  assert.deepEqual(detachNormal.events, ['eof'])
+
+  // Delegation timeout (AcpTimeoutError abort): must escalate and terminate the hung bridge process.
+  const detachTimeout = createFakeAcp({
+    exitsOnEof: false,
+    survivingDescendantOnEof: true,
+    onPrompt(_params, api) {
+      return new Promise(() => {
+        void api.cancelled
+      })
+    },
+  })
+  const controller = new AbortController()
+  const timedRun = await startAcpRun(
+    request(controller.signal),
+    spec(detachTimeout, { teardownMode: 'detach', disposeEofGraceMs: 25, disposeGraceMs: 25 }),
+  )
+  controller.abort(new AcpTimeoutError('delegation timed out after 50ms'))
+  const timedResult = await timedRun.result
+  assert.equal(timedResult.stopReason, 'aborted')
+  assert.match(timedResult.diagnostic ?? '', /timed out/u)
+  await timedRun.dispose()
+  assert.ok(detachTimeout.events.includes('terminate'), `expected terminate on timeout, got ${JSON.stringify(detachTimeout.events)}`)
+})

@@ -1,5 +1,48 @@
 # 实现与验证
 
+## 2026-12-11 按 profile 保活与分离收尾、自主唤醒轮次与伴侣插件接缝
+
+在保持 `@miorin/dsh-acp-agents` 100% 厂商中立与零 `@deepseek-ai/*` 运行时值导入的前提下，
+为 `main` 分支补齐面向常驻型/主动唤醒型外部 ACP agent 与同进程伴侣插件的四项通用底座能力（暂不升版，
+维持 `package.json` `0.2.0` 并记入 `CHANGELOG.md` `## [Unreleased]`）：
+
+1. **按 profile 的保活与收尾策略**：
+   - `src/lib/config.ts` 新增 `profile.idleTimeoutMs`（`0..MAX_TIMER_DELAY_MS`）与 `profile.teardownMode`
+     （`'kill' | 'detach'`）。
+   - `src/lib/acp-core.ts`、`src/lib/acp-session.ts`、`src/lib/acp.ts` 与 `src/lib/provider.ts` 实现 `'detach'` 模式：
+     正常休眠、`disconnect` 与 `dispose` 仅关闭 `stdin` 并在 `disposeEofGraceMs` 内等待桥接子进程自行退出，
+     不升级 `child.terminate()` 也不抛 `AcpCleanupError`；
+     强制停止 `cancel(id, true)` 与单次委派超时仍升级强杀失控桥接子进程。
+   - `src/lib/runtime-settings.ts`、`src/lib/session-protocol.ts`、`src/client/settings.tsx`、
+     `src/client/settings-locales.ts`（8 语同步）与 `src/lib/session-manager.ts` 新增按 profile 的 `idleTimeoutMs`
+     覆写与 `idleTimeoutMsOf(profile)`，并在运行时设置变更后立即重排各活跃会话定时器。
+2. **自主唤醒轮次（`kind: 'wake'`）**：
+   - `src/lib/session-protocol.ts` 与 `src/lib/session-schema.ts` 新增 `AcpWakeEntry`（保持 `acp_session`
+     `version: 1` 向后兼容）。
+   - `src/lib/session-manager.ts` 将 `finishTurn` 与崩溃恢复锚定扩展至 `user | wake`，
+     实现伴侣 `triggerWakePrompt` / `beginAutonomousTurn` / `pushAutonomousUpdate` / `finishAutonomousTurn`
+     以及空闲长连子进程主动推送自动建轮（`source: 'acp:autonomous'`，含权限审批、两段取消与静默收敛）。
+   - `src/client/session-tool-view.ts`、`src/client/session-transcript.tsx`、`src/client/session-styles.ts`、
+     `src/client/session-store.ts` 与 8 语 `locale/*.json`（`session.autonomousWake`）实现 `groupConversationTurns`
+     识别 `wake` 锚点、`WakeTurnHeader` 紧凑唤醒头（绝不伪装成用户气泡）及唤醒轮次结束后的 `AcpQueueDock` 自动发出。
+3. **非标准扩展通知按 profile 内存只读透传**：
+   - `src/lib/acp-session.ts` 新增 `onNotification` 并在非回放态把非 `session/update` 通知以及未被标准分
+     支消费或携带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者，不写入持久 `entries`，
+     并隔离观察者同步/异步异常。
+4. **轻量 Host / Client 伴侣服务契约**：
+   - 新增 `src/lib/companion.ts`（在 `package.json` 导出 `./companion`，零外部运行时依赖），
+     在 `src/host/index.ts` 经 `scope.provide('acpSessions', ...)` 暴露 Host 侧 `acpSessions` 服务，
+     在 `src/client/index.tsx` 经 `scope.provide('acpActiveSession', ...)` 暴露 Client 侧引用稳定快照服务
+     `acpActiveSession`（同步响应 `mainRefs` `0 ↔ 1`、会话切换与 Hero profile/工作区变更）。
+- 新增与扩展测试：`fixtures/fake-agent.mts`、`test/config.test.mts`、`test/acp.test.mts`、`test/client-turns.test.mts`、
+  `test/settings.test.mts`、`test/companion.test.mts` 与 `test/client-session.test.mts`（全量 266/266 通过）。
+- 已执行检查：`pnpm --dir plugins/dsh-acp-agents run check`（266/266 单测通过、`tsc` 零错误、全部构建产物一致、
+  `scripts/sync-types.mjs --check` 匹配 `DSH 0.2.3-alpha.4 / cordis 4.2.0-alpha.3`）、
+  `npm --prefix plugins/dsh-acp-agents pack --dry-run --json`、
+  `python3 -B plugins/dsh-acp-agents/docs/scripts/reflow md --check`、
+  `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`、
+  `node tools/dsh-plugin-ts/sync-template.mts --check dsh-acp-agents` 与厂商中立性检索均通过。
+
 ## 2026-12-10 协议内核收敛、跨仓共享包迁移、详情页运行时设置面板与 `0.2.2` 仅维护冻结
 
 围绕维护成本收敛与插件详情页可配置性完成三步重构并依次验证提交：

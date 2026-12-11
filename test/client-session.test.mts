@@ -6,6 +6,7 @@ import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import type { AcpConversationView, AcpStateView } from '../src/lib/session-protocol.ts'
+import { ACP_ACTIVE_SESSION_SERVICE, type AcpActiveSessionService, type AcpActiveSessionSnapshot } from '../src/lib/companion.ts'
 
 const appRequire = createRequire(import.meta.url)
 const globals = globalThis as Record<string, unknown>
@@ -4439,4 +4440,431 @@ test('AcpCollapsedNewButton adapts to Windows caption and Web 56px rail and hide
   assert.equal(disabledOverlay.tree.root.findAllByProps({ 'data-acp-collapsed-new': '' }).length, 0)
   assert.equal(disabledSeat.querySelector('[data-dsh-acp-collapsed-new-mount]'), null)
   assert.equal(disabledDom.frame.style.getPropertyValue('--dsh-frame-leading-clearance'), '')
+})
+
+test('AcpTranscript renders kind:wake turns with WakeTurnHeader (never UserMessageBubble) and preserves process and usage panels', async t => {
+  const conv: AcpConversationView = {
+    id: 'conv-wake-ui',
+    title: 'Background Watch',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    acpSessionId: 'acp-wake-ui-1',
+    createdAt: 1_000,
+    updatedAt: 20_000,
+    revision: 2,
+    status: 'idle',
+    live: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [],
+    entries: [
+      { id: 'u1', at: 1_000, kind: 'user', text: 'Watch CI builds', endedAt: 3_000 },
+      { id: 'a1', at: 2_500, kind: 'assistant', text: 'Watching now.', streaming: false },
+      {
+        id: 'w1',
+        at: 10_000,
+        kind: 'wake',
+        source: 'companion:monitor',
+        trigger: 'cron/nightly',
+        summary: 'Nightly build finished',
+        endedAt: 16_000,
+        turnUsage: { used: 520, size: 10_000 },
+      },
+      { id: 'th1', at: 10_500, kind: 'thought', text: 'Checking test report', streaming: false },
+      { id: 't1', at: 11_000, kind: 'tool', toolCallId: 'tc-w1', title: 'Read log', toolKind: 'read', status: 'completed' },
+      { id: 'a2', at: 15_500, kind: 'assistant', text: 'All tests passed overnight.', streaming: false },
+    ],
+  }
+
+  const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': conv.id },
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: conv.id,
+        title: conv.title,
+        profileId: conv.profileId,
+        profileLabel: conv.profileLabel,
+        cwd: conv.cwd,
+        acpSessionId: conv.acpSessionId,
+        status: conv.status,
+        live: conv.live,
+        canLoadSession: conv.canLoadSession,
+        pendingPermission: conv.pendingPermission,
+        createdAt: conv.createdAt,
+        updatedAt: conv.updatedAt,
+      }],
+    },
+    conversations: { [conv.id]: conv },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+  await act(async () => { await Promise.resolve() })
+
+  // UserMessageBubble renders ONLY for the user turn — never for the wake turn.
+  const userBubbles = page.tree.root.findAllByProps({ 'data-primitive': 'UserMessageBubble' })
+  assert.equal(userBubbles.length, 1)
+  assert.match(textContent(userBubbles[0]!), /Watch CI builds/)
+
+  // Wake turn renders compact WakeTurnHeader with localized badge, trigger tag, summary, and clock.
+  const wakeRows = page.tree.root.findAllByProps({ 'data-flow-part': 'wake' })
+  assert.equal(wakeRows.length, 1)
+  const wakeRow = wakeRows[0]!
+  assert.equal(wakeRow.props.className, 'acp-wake-row')
+  const wakeText = textContent(wakeRow)
+  assert.match(wakeText, new RegExp(h.labels.autonomousWake!))
+  assert.match(wakeText, /cron\/nightly/)
+  assert.match(wakeText, /Nightly build finished/)
+  assert.ok(wakeRow.findByProps({ className: 'acp-wake-time' }))
+
+  // Wake turn reuses TurnProcessBar, closing assistant reply, and TurnUsagePanel.
+  const bodyText = textContent(page.tree.root)
+  assert.match(bodyText, /All tests passed overnight\./)
+  assert.ok(page.tree.root.findAllByProps({ className: 'acp-turn-process' }).length >= 1)
+  const usageRoots = page.tree.root.findAllByProps({ className: 'acp-usage-root' })
+  assert.equal(usageRoots.length, 1)
+  assert.match(textContent(usageRoots[0]!), /Usage 520/)
+})
+
+test('AcpQueueDock auto-flushes a queued follow-up when an autonomous wake turn settles (including sleeping resumable sessions)', async t => {
+  const runningWake: AcpConversationView = {
+    id: 'conv-wake-queue',
+    title: 'Queued Wake',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    acpSessionId: 'acp-wake-q1',
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    revision: 2,
+    status: 'running',
+    live: false,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [],
+    entries: [
+      { id: 'u1', at: 1_000, kind: 'user', text: 'Initial setup', endedAt: 2_000 },
+      { id: 'a1', at: 1_800, kind: 'assistant', text: 'Done.', streaming: false },
+      { id: 'w1', at: 4_000, kind: 'wake', source: 'companion:stream', summary: 'Background sync' },
+    ],
+  }
+
+  const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': runningWake.id },
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [{
+        id: runningWake.id,
+        title: runningWake.title,
+        profileId: runningWake.profileId,
+        profileLabel: runningWake.profileLabel,
+        cwd: runningWake.cwd,
+        acpSessionId: runningWake.acpSessionId,
+        status: runningWake.status,
+        live: runningWake.live,
+        canLoadSession: runningWake.canLoadSession,
+        pendingPermission: runningWake.pendingPermission,
+        createdAt: runningWake.createdAt,
+        updatedAt: runningWake.updatedAt,
+      }],
+    },
+    conversations: { [runningWake.id]: runningWake },
+  })
+
+  const page = h.mount('main')
+  await page.render()
+  await act(async () => { await Promise.resolve() })
+
+  const textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Follow up after wake' } }) })
+  const queueBtn = page.tree.root.findByProps({ className: 'acp-send acp-queue-send' })
+  await act(async () => { queueBtn.props.onClick() })
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-queue-dock' }).length, 1)
+  assert.equal(h.actionCalls.some(c => c.action === 'prompt'), false)
+
+  // Autonomous wake turn completes back to idle on a sleeping resumable conversation -> auto-flushes queued prompt.
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 3,
+      conversation: {
+        ...runningWake,
+        revision: 3,
+        status: 'idle',
+        stopReason: 'end_turn',
+        entries: [
+          ...runningWake.entries.slice(0, 2),
+          { id: 'w1', at: 4_000, kind: 'wake', source: 'companion:stream', summary: 'Background sync', endedAt: 6_000 },
+          { id: 'a2', at: 5_800, kind: 'assistant', text: 'Synced.', streaming: false },
+        ],
+      },
+    })
+  })
+  assert.equal(
+    h.actionCalls.some(c => c.action === 'prompt' && c.id === runningWake.id && c.text === 'Follow up after wake'),
+    true,
+  )
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-queue-dock' }).length, 0)
+})
+
+test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Hero, conversation, and disposal transitions', async t => {
+  MockEventSource.instances = []
+  const prevDoc = globals.document
+  const prevStorage = globals.localStorage
+  const prevEventSource = globals.EventSource
+  const storage = createStorageStub()
+  const doc = Object.assign(new EventTarget(), {
+    hidden: false,
+    baseURI: 'https://host.invalid/harness/',
+    head: { appendChild() {} },
+    createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+  })
+  globals.document = doc
+  globals.localStorage = storage
+  globals.EventSource = MockEventSource
+
+  const conv1: AcpConversationView = {
+    id: 'conv-active-1',
+    title: 'Active Task',
+    profileId: 'claude',
+    profileLabel: 'Claude',
+    cwd: '/repo/custom',
+    acpSessionId: 'acp-123',
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    revision: 1,
+    status: 'running',
+    live: true,
+    canLoadSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    configOptions: [],
+    entries: [{ id: 'u1', at: 1_000, kind: 'user', text: 'Run task' }],
+  }
+  const state: AcpStateView = {
+    revision: 1,
+    defaultCwd: '/repo',
+    profiles: [
+      { id: 'codex', label: 'Codex' },
+      { id: 'claude', label: 'Claude' },
+    ],
+    conversations: [{
+      id: conv1.id,
+      title: conv1.title,
+      profileId: conv1.profileId,
+      profileLabel: conv1.profileLabel,
+      cwd: conv1.cwd,
+      acpSessionId: conv1.acpSessionId,
+      status: conv1.status,
+      live: conv1.live,
+      canLoadSession: conv1.canLoadSession,
+      pendingPermission: conv1.pendingPermission,
+      createdAt: conv1.createdAt,
+      updatedAt: conv1.updatedAt,
+    }],
+  }
+
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(String(input), 'https://host.invalid/harness/')
+    if (url.pathname.endsWith('/api/acp-agents/sessions/state')) return Response.json(state)
+    if (url.pathname.endsWith('/api/acp-agents/sessions/conversation')) {
+      return Response.json({ revision: conv1.revision, conversation: conv1 })
+    }
+    return Response.json({ ok: true })
+  })
+
+  const translationsByNs: Record<string, Record<string, Labels>> = {
+    common: { en: COMMON_EN },
+    conversation: { en: CONVERSATION_EN },
+    chat: { en: CHAT_EN },
+  }
+  const slots: RegisteredSlot[] = []
+  const slotRegistry = {
+    inject(_name: string, install: () => () => void) { return install() },
+    register(meta: Record<string, unknown>, component: ComponentType<Record<string, unknown>>) {
+      const entry = { meta, component }
+      slots.push(entry)
+      return () => {
+        const index = slots.indexOf(entry)
+        if (index >= 0) slots.splice(index, 1)
+      }
+    },
+  }
+
+  const root = new Context()
+  root.provide('locale', {
+    register(ns: string, bundle: Record<string, Labels>) {
+      translationsByNs[ns] = bundle
+      return () => { delete translationsByNs[ns] }
+    },
+    bind(ns: string) {
+      return createTranslator(translationsByNs[ns]?.en ?? {}, translationsByNs.common?.en ?? {})
+    },
+  })
+  root.provide('slots', slotRegistry)
+  root.provide('layout', { selectPanel() {} })
+
+  let activeService: AcpActiveSessionService | undefined
+  let serviceNotifications = 0
+  let consumerDisposed = 0
+  const snapshots: AcpActiveSessionSnapshot[] = []
+  let unsubService: (() => void) | undefined
+
+  root.plugin({
+    name: 'client-companion-consumer',
+    inject: [ACP_ACTIVE_SESSION_SERVICE],
+    apply(ctx) {
+      activeService = ctx.acpActiveSession
+      unsubService = activeService.subscribe(() => {
+        serviceNotifications += 1
+        snapshots.push(activeService!.getSnapshot())
+      })
+      ctx.effect(() => () => {
+        unsubService?.()
+        unsubService = undefined
+        activeService = undefined
+        consumerDisposed += 1
+      })
+    },
+  })
+
+  const pluginFiber = root.plugin(plugin as Parameters<Context['plugin']>[0])
+  await pluginFiber
+
+  let mainTree: ReactTestRenderer | undefined
+  let sidebarTree: ReactTestRenderer | undefined
+  t.after(async () => {
+    await act(async () => {
+      mainTree?.unmount()
+      sidebarTree?.unmount()
+    })
+    await root.fiber.dispose()
+    storage.clear()
+    globals.document = prevDoc
+    globals.localStorage = prevStorage
+    globals.EventSource = prevEventSource
+  })
+
+  assert.ok(activeService !== undefined, 'companion plugin should receive acpActiveSession')
+  const initialSnap = activeService.getSnapshot()
+  assert.deepEqual(initialSnap, { panelActive: false, view: 'none' })
+  // Referential stability when unchanged.
+  assert.equal(activeService.getSnapshot(), initialSnap)
+
+  const mainSlot = slots.find(entry => entry.meta.name === 'main')
+  const sidebarSlot = slots.find(entry => entry.meta.name === 'sidebar.footer.action')
+  assert.ok(mainSlot && sidebarSlot)
+  const tSession = createTranslator(translationsByNs.acpSessions!.en, COMMON_EN)
+  const workspaces: readonly TestWorkspaceItem[] = [
+    { workspaceId: 'ws-default', title: 'Default', path: '/repo' },
+    { workspaceId: 'ws-custom', title: 'Custom App', path: '/repo/custom' },
+  ]
+  const useWorkspaces = <S,>(selector: (snap: { phase: 'ready'; items: readonly TestWorkspaceItem[] }) => S) =>
+    selector({ phase: 'ready', items: workspaces })
+  const renderFactorySlot = (name: string, props: Record<string, unknown>) =>
+    name === 'workspace.picker'
+      ? createElement('div', {
+          'data-factory': 'workspace.picker',
+          'data-open': Boolean(props.open),
+          onPick: props.onPick,
+          onClose: props.onClose,
+        })
+      : null
+
+  // Mount AcpMainPage (`mainRefs` 0 -> 1) -> synchronous transition to Hero view.
+  await act(async () => {
+    mainTree = create(createElement(mainSlot.component, {
+      t: tSession,
+      useWorkspaces,
+      renderFactorySlot,
+    }))
+  })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(activeService.getSnapshot(), {
+    panelActive: true,
+    view: 'hero',
+    profileId: 'codex',
+    cwd: '/repo',
+    live: false,
+  })
+  assert.ok(snapshots.length >= 1)
+
+  // Switch Hero profile to 'claude' and pick 'ws-custom' -> immediate snapshot updates.
+  const profileBtn = mainTree!.root.findByProps({ 'aria-label': translationsByNs.acpSessions!.en.profile })
+  await act(async () => { profileBtn.props.onClick() })
+  const claudeItem = mainTree!.root.findByProps({ 'data-menu-item': 'claude' })
+  await act(async () => { claudeItem.props.onClick() })
+  assert.equal(activeService.getSnapshot().profileId, 'claude')
+
+  const wsBtn = mainTree!.root.findByProps({ 'aria-label': CONVERSATION_EN['hero.chooseWorkspace'] })
+  await act(async () => { wsBtn.props.onClick() })
+  const picker = mainTree!.root.findByProps({ 'data-factory': 'workspace.picker' })
+  await act(async () => { picker.props.onPick('ws-custom') })
+  assert.equal(activeService.getSnapshot().cwd, '/repo/custom')
+
+  // Mount sidebar and click conversation item -> immediate transition to conversation view with acpSessionId/status/live.
+  await act(async () => {
+    sidebarTree = create(createElement(sidebarSlot.component, {
+      t: tSession,
+      wide: true,
+      usePanelInfo: () => ({ activePanel: 'acp-sessions', collapsed: false }),
+    }))
+  })
+  const convBtn = sidebarTree!.root.findByProps({ className: 'acp-sidebar-row' })
+  await act(async () => { convBtn.props.onClick() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(activeService.getSnapshot(), {
+    panelActive: true,
+    view: 'conversation',
+    conversationId: conv1.id,
+    profileId: 'claude',
+    cwd: '/repo/custom',
+    acpSessionId: 'acp-123',
+    status: 'running',
+    live: true,
+  })
+
+  // Streaming entry deltas that keep snapshot fields identical must NOT emit redundant subscriber notifications.
+  const sse = MockEventSource.instances.at(-1)
+  assert.ok(sse !== undefined)
+  const notificationsBeforeDelta = serviceNotifications
+  const snapBeforeDelta = activeService.getSnapshot()
+  await act(async () => {
+    sse.emit('entries', {
+      id: conv1.id,
+      revision: 2,
+      entries: [{ id: 'a1', at: 1_500, kind: 'assistant', text: 'Streaming chunk…', streaming: true }],
+    })
+  })
+  assert.equal(serviceNotifications, notificationsBeforeDelta)
+  assert.equal(activeService.getSnapshot(), snapBeforeDelta)
+
+  // Status transition running -> idle immediately notifies subscribers with updated snapshot.
+  await act(async () => {
+    sse.emit('conversation', {
+      revision: 3,
+      conversation: { ...conv1, revision: 3, status: 'idle', stopReason: 'end_turn' },
+    })
+  })
+  assert.equal(serviceNotifications, notificationsBeforeDelta + 1)
+  assert.equal(activeService.getSnapshot().status, 'idle')
+
+  // Unmount AcpMainPage (`mainRefs` 1 -> 0) -> synchronous transition back to panelActive: false, view: 'none'.
+  await act(async () => {
+    mainTree!.unmount()
+    mainTree = undefined
+  })
+  assert.deepEqual(activeService.getSnapshot(), { panelActive: false, view: 'none' })
+
+  // Disposing the plugin fiber removes acpActiveSession cleanly.
+  await pluginFiber.dispose()
+  assert.equal(activeService, undefined)
+  assert.equal(consumerDisposed, 1)
 })

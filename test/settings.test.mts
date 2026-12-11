@@ -159,10 +159,12 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(initialBody.settings.profiles[0]?.commandSummary, 'fake-codex acp')
   assert.equal(initialBody.settings.profiles[0]?.permission, 'reject')
   assert.equal(initialBody.settings.profiles[0]?.sessionPermission, 'ask')
+  assert.equal(initialBody.settings.profiles[0]?.idleTimeoutMs, null)
+  assert.equal(initialBody.settings.profiles[0]?.defaultIdleTimeoutMs, null)
   assert.equal(initialBody.settings.profiles[1]?.permission, 'allow')
   assert.equal(initialBody.settings.profiles[1]?.sessionPermission, 'allow')
 
-  // Apply valid overrides across global and per-profile fields.
+  // Apply valid overrides across global and per-profile fields (including per-profile idleTimeoutMs: 0).
   const patchRes = await first.callRoute(SETTINGS_API_PATH, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -170,7 +172,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
       collapsedNewButton: false,
       sessionIdleTimeoutMs: 180_000,
       profiles: {
-        codex: { permission: 'allow', sessionPermission: 'reject' },
+        codex: { permission: 'allow', sessionPermission: 'reject', idleTimeoutMs: 0 },
       },
     }),
   })
@@ -181,6 +183,9 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(patched.settings.hasOverrides, true)
   assert.equal(patched.settings.profiles[0]?.permission, 'allow')
   assert.equal(patched.settings.profiles[0]?.sessionPermission, 'reject')
+  assert.equal(patched.settings.profiles[0]?.idleTimeoutMs, 0)
+  assert.equal(first.settingsStore.idleTimeoutMsOf(first.config.profiles[0]!), 0)
+  assert.equal(first.settingsStore.idleTimeoutMsOf(first.config.profiles[1]!), 180_000)
   assert.equal(first.manager.state().collapsedNewButton, false)
 
   // Paired rejection cases: every malformed or out-of-range payload returns HTTP 400 and leaves state unchanged.
@@ -202,6 +207,10 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     JSON.stringify({ profiles: { codex: { extra: 'bad' } } }),
     JSON.stringify({ profiles: { codex: { permission: 'ask' } } }),
     JSON.stringify({ profiles: { codex: { sessionPermission: 'sudo' } } }),
+    JSON.stringify({ profiles: { codex: { idleTimeoutMs: -1 } } }),
+    JSON.stringify({ profiles: { codex: { idleTimeoutMs: 1.5 } } }),
+    JSON.stringify({ profiles: { codex: { idleTimeoutMs: MAX_IDLE_TIMEOUT_MS + 1 } } }),
+    JSON.stringify({ profiles: { codex: { idleTimeoutMs: '0' } } }),
     // Partial valid + invalid in same payload must be rejected atomically.
     JSON.stringify({ sessions: false, profiles: { codex: { permission: 'bogus' } } }),
   ]
@@ -233,17 +242,19 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(reloaded.hasOverrides, true)
   assert.equal(reloaded.profiles[0]?.permission, 'allow')
   assert.equal(reloaded.profiles[0]?.sessionPermission, 'reject')
+  assert.equal(reloaded.profiles[0]?.idleTimeoutMs, 0)
 
   // Setting individual fields to null restores those fields to baseline.
   const clearIdleRes = await reopened.callRoute(SETTINGS_API_PATH, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionIdleTimeoutMs: null, profiles: { codex: { permission: null } } }),
+    body: JSON.stringify({ sessionIdleTimeoutMs: null, profiles: { codex: { permission: null, idleTimeoutMs: null } } }),
   })
   assert.equal(clearIdleRes.status, 200)
   const clearedIdle = (await clearIdleRes.json()) as AcpSettingsResponse
   assert.equal(clearedIdle.settings.sessionIdleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
   assert.equal(clearedIdle.settings.profiles[0]?.permission, 'reject')
+  assert.equal(clearedIdle.settings.profiles[0]?.idleTimeoutMs, null)
   assert.equal(clearedIdle.settings.hasOverrides, true)
 
   // Reset restores all fields and clears hasOverrides.
@@ -257,7 +268,78 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(afterReset.settings.collapsedNewButton, true)
   assert.equal(afterReset.settings.sessionIdleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
   assert.equal(afterReset.settings.profiles[0]?.sessionPermission, 'ask')
+  assert.equal(afterReset.settings.profiles[0]?.idleTimeoutMs, null)
   assert.equal(afterReset.settings.hasOverrides, false)
+
+  // Auto-prune: overriding a profile's idleTimeoutMs back to its own baseline removes hasOverrides.
+  const baselineIdle = makeHarness(t, {
+    profiles: [{ id: 'keepalive', command: 'fake-keep', idleTimeoutMs: 0 }],
+  })
+  await baselineIdle.ready
+  assert.equal(baselineIdle.settingsStore.view().profiles[0]?.idleTimeoutMs, 0)
+  assert.equal(baselineIdle.settingsStore.view().profiles[0]?.defaultIdleTimeoutMs, 0)
+  assert.equal(baselineIdle.settingsStore.view().hasOverrides, false)
+  await baselineIdle.settingsStore.applyPatch({ profiles: { keepalive: { idleTimeoutMs: 60_000 } } })
+  assert.equal(baselineIdle.settingsStore.view().hasOverrides, true)
+  assert.equal(baselineIdle.settingsStore.view().profiles[0]?.idleTimeoutMs, 60_000)
+  await baselineIdle.settingsStore.applyPatch({ profiles: { keepalive: { idleTimeoutMs: 0 } } })
+  assert.equal(baselineIdle.settingsStore.view().hasOverrides, false)
+  assert.equal(baselineIdle.settingsStore.view().profiles[0]?.idleTimeoutMs, 0)
+})
+
+test('per-profile idleTimeoutMs keeps keep-alive profiles connected while sibling profiles hibernate on schedule', async t => {
+  const h = makeHarness(t, {
+    sessionIdleTimeoutMs: 45,
+    profiles: [
+      { id: 'daemon', label: 'Daemon', command: 'fake-daemon', idleTimeoutMs: 0 },
+      { id: 'standard', label: 'Standard', command: 'fake-standard' },
+    ],
+    fakeOptions: {
+      loadSession: true,
+      onPrompt(_params, api) {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+        return 'end_turn'
+      },
+    },
+  })
+  await h.ready
+
+  const daemonId = await h.manager.act({
+    action: 'create',
+    profileId: 'daemon',
+    cwd: process.cwd(),
+    initialPrompt: 'stay awake',
+  })
+  const standardId = await h.manager.act({
+    action: 'create',
+    profileId: 'standard',
+    cwd: process.cwd(),
+    initialPrompt: 'sleep later',
+  })
+  assert.ok(daemonId && standardId)
+
+  await waitUntil(() => h.manager.conversation(daemonId)?.status === 'idle' && h.manager.conversation(standardId)?.status === 'idle')
+  // Standard profile inherits global 45ms timeout and hibernates; daemon profile (idleTimeoutMs: 0) stays live.
+  await waitUntil(() => h.manager.conversation(standardId)?.live === false)
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(h.manager.conversation(standardId)?.live, false)
+  assert.equal(h.manager.conversation(daemonId)?.live, true)
+
+  // Live runtime settings patch on daemon profile immediately arms its idle timer and hibernates it.
+  const patchRes = await h.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profiles: { daemon: { idleTimeoutMs: 40 } } }),
+  })
+  assert.equal(patchRes.status, 200)
+  await waitUntil(() => h.manager.conversation(daemonId)?.live === false)
+
+  // Live runtime settings patch can also promote standard profile to idleTimeoutMs: 0 so it stays awake after resume.
+  await h.settingsStore.applyPatch({ profiles: { standard: { idleTimeoutMs: 0 } } })
+  await h.manager.act({ action: 'prompt', id: standardId, text: 'wake and stay' })
+  await waitUntil(() => h.manager.conversation(standardId)?.status === 'idle')
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(h.manager.conversation(standardId)?.live, true)
 })
 
 test('toggling sessions dynamically gates session routes, closes SSE streams, hibernates idle children, and supports config.sessions:false startup', async t => {
@@ -483,6 +565,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
         defaultPermission: 'reject',
         sessionPermission: 'ask',
         defaultSessionPermission: 'ask',
+        idleTimeoutMs: null,
+        defaultIdleTimeoutMs: null,
       },
     ],
   }
@@ -505,17 +589,28 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
           collapsedNewButton: true,
           sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
           hasOverrides: false,
-          profiles: currentSettings.profiles.map(p => ({ ...p, permission: p.defaultPermission, sessionPermission: p.defaultSessionPermission })),
+          profiles: currentSettings.profiles.map(p => ({
+            ...p,
+            permission: p.defaultPermission,
+            sessionPermission: p.defaultSessionPermission,
+            idleTimeoutMs: p.defaultIdleTimeoutMs ?? null,
+          })),
         }
       } else {
         const nextProfiles = currentSettings.profiles.map(p => {
           const patchMap = patch.profiles as Record<string, Record<string, unknown>> | undefined
           const pPatch = patchMap?.[p.id]
           if (pPatch === undefined) return p
+          const nextIdle = pPatch.idleTimeoutMs === undefined
+            ? p.idleTimeoutMs
+            : pPatch.idleTimeoutMs === null
+              ? (p.defaultIdleTimeoutMs ?? null)
+              : (pPatch.idleTimeoutMs as number)
           return {
             ...p,
             permission: (pPatch.permission as typeof p.permission | undefined) ?? p.permission,
             sessionPermission: (pPatch.sessionPermission as typeof p.sessionPermission | undefined) ?? p.sessionPermission,
+            idleTimeoutMs: nextIdle,
           }
         })
         currentSettings = {
@@ -633,8 +728,9 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.equal(findSwitches().length, 2)
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
   assert.equal(findSwitches()[1]!.props['aria-checked'], true)
-  assert.equal(findInputs().length, 1)
+  assert.equal(findInputs().length, 2)
   assert.equal(findInputs()[0]!.props.value, '15')
+  assert.equal(findInputs()[1]!.props.value, '')
   assert.equal(findSegments().length, 2)
 
   // Invalid idle minutes input shows alert feedback without posting to the Host.
@@ -669,6 +765,37 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     ;(delegationAllowBtn.props.onClick as () => void)()
   })
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { permission: 'allow' } } })
+
+  // Per-profile idle minutes input rejects invalid value without posting, commits 0 for keep-alive, and clears back to null.
+  const patchesBeforeProfileIdleError = postedPatches.length
+  await act(async () => {
+    ;(findInputs()[1]!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '9999' } })
+  })
+  await act(async () => {
+    ;(findInputs()[1]!.props.onBlur as () => void)()
+  })
+  assert.equal(postedPatches.length, patchesBeforeProfileIdleError)
+  assert.ok(root.findAll(n => n.type === 'p' && n.props.role === 'alert').length >= 1)
+
+  await act(async () => {
+    ;(findInputs()[1]!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '0' } })
+  })
+  await act(async () => {
+    ;(findInputs()[1]!.props.onBlur as () => void)()
+  })
+  assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { idleTimeoutMs: 0 } } })
+  assert.equal(findInputs()[1]!.props.value, '0')
+
+  const codexCard = root.find(n => n.props['data-acp-profile-settings'] === 'codex')
+  const profileIdleResetBtn = codexCard.find(n =>
+    n.props['data-primitive'] === 'Button'
+    && n.children.includes(settingsLabels.en.idleTimeoutReset),
+  )
+  await act(async () => {
+    ;(profileIdleResetBtn.props.onClick as () => void)()
+  })
+  assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { idleTimeoutMs: null } } })
+  assert.equal(findInputs()[1]!.props.value, '')
 
   // Toggle interactive sessions switch off -> disables collapsedNewButton switch.
   await act(async () => {

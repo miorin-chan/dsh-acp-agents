@@ -310,3 +310,52 @@ test('groupConversationTurns marks reply-only turns as hasNonReplyProcess=false'
   assert.equal(replyOnly.turns[0]?.hasProcessContent, false)
   assert.equal(replyOnly.turns[0]?.hasNonReplyProcess, false)
 })
+
+test('groupConversationTurns anchors autonomous wake entries as independent turns alongside user turns', () => {
+  const conv = baseConversation({
+    status: 'idle',
+    entries: [
+      { id: 'u1', at: 1_000, kind: 'user', text: 'Monitor repo health', endedAt: 3_000, turnUsage: { used: 120 } },
+      { id: 'a1', at: 2_500, kind: 'assistant', text: 'Monitoring enabled.', streaming: false },
+      {
+        id: 'w1',
+        at: 10_000,
+        kind: 'wake',
+        source: 'companion:scheduler',
+        trigger: 'cron/nightly',
+        summary: 'Nightly build check',
+        endedAt: 16_500,
+        turnUsage: { used: 310, size: 10_000 },
+      },
+      { id: 'th1', at: 10_500, kind: 'thought', text: 'Checking test logs', streaming: false },
+      { id: 't1', at: 11_000, kind: 'tool', toolCallId: 'tc-wake', title: 'Run check', toolKind: 'execute', status: 'completed' },
+      { id: 'a2', at: 16_000, kind: 'assistant', text: 'All nightly checks passed.', streaming: false },
+      { id: 'u2', at: 20_000, kind: 'user', text: 'Thanks!', endedAt: 21_000 },
+      { id: 'a3', at: 20_800, kind: 'assistant', text: 'You are welcome.', streaming: false },
+    ],
+  })
+
+  const grouped = groupConversationTurns(conv)
+  assert.equal(grouped.preface.length, 0)
+  assert.equal(grouped.turns.length, 3)
+
+  assert.equal(grouped.turns[0]?.user.kind, 'user')
+  assert.equal(grouped.turns[0]?.closingText, 'Monitoring enabled.')
+
+  const wakeTurn = grouped.turns[1]!
+  assert.equal(wakeTurn.user.kind, 'wake')
+  if (wakeTurn.user.kind === 'wake') {
+    assert.equal(wakeTurn.user.source, 'companion:scheduler')
+    assert.equal(wakeTurn.user.trigger, 'cron/nightly')
+    assert.equal(wakeTurn.user.summary, 'Nightly build check')
+  }
+  assert.equal(wakeTurn.elapsedMs, 6_500)
+  assert.equal(wakeTurn.outcome, 'completed')
+  assert.deepEqual(wakeTurn.usage, { used: 310, size: 10_000 })
+  assert.equal(wakeTurn.hasNonReplyProcess, true)
+  assert.equal(wakeTurn.processSegments.length, 1)
+  assert.equal(wakeTurn.closingText, 'All nightly checks passed.')
+
+  assert.equal(grouped.turns[2]?.user.kind, 'user')
+  assert.equal(grouped.turns[2]?.closingText, 'You are welcome.')
+})

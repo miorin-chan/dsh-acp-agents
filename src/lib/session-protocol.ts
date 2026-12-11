@@ -84,6 +84,25 @@ export interface AcpUserEntry extends EntryBase {
   readonly turnUsage?: AcpUsage
 }
 
+/** Metadata describing what triggered an autonomous wake turn. */
+export interface AcpWakeMeta {
+  readonly source: string
+  readonly trigger?: string
+  readonly summary: string
+}
+
+/** An autonomous turn initiated by an external agent or companion rather than a human user message. */
+export interface AcpWakeEntry extends EntryBase {
+  readonly kind: 'wake'
+  readonly source: string
+  readonly trigger?: string
+  readonly summary: string
+  /** Milliseconds since the Unix epoch when this turn settled. */
+  readonly endedAt?: number
+  /** Snapshot of agent-reported usage captured when this turn settled. */
+  readonly turnUsage?: AcpUsage
+}
+
 /** A committed or still-streaming assistant message. */
 export interface AcpAssistantEntry extends EntryBase {
   readonly kind: 'assistant'
@@ -156,6 +175,7 @@ export interface AcpErrorEntry extends EntryBase {
 /** Everything the panel can draw in one conversation. */
 export type AcpEntry =
   | AcpUserEntry
+  | AcpWakeEntry
   | AcpAssistantEntry
   | AcpThoughtEntry
   | AcpToolEntry
@@ -185,6 +205,8 @@ export interface AcpConversationSummary {
   readonly live: boolean
   /** Whether an ACP session id has been established on the agent side. */
   readonly hasSession: boolean
+  /** Current ACP session id on the agent side, when established. */
+  readonly acpSessionId?: string
   /** Whether the agent advertised `agentCapabilities.loadSession: true` (undefined until known). */
   readonly canLoadSession?: boolean
   readonly pendingPermission: boolean
@@ -304,6 +326,10 @@ export interface AcpProfileSettingsView {
   readonly defaultPermission: 'reject' | 'allow'
   readonly sessionPermission: 'ask' | 'allow' | 'reject'
   readonly defaultSessionPermission: 'ask' | 'allow' | 'reject'
+  /** Effective per-profile idle hibernation timeout in ms, or `null` when inheriting global `sessionIdleTimeoutMs`. */
+  readonly idleTimeoutMs?: number | null
+  /** Baseline `profile.idleTimeoutMs` from `cordis.patch.yml`, or `null` when omitted (inherits global). */
+  readonly defaultIdleTimeoutMs?: number | null
 }
 
 /** Effective runtime settings returned by `GET` / `POST /api/acp-agents/settings`. */
@@ -328,6 +354,7 @@ export interface AcpSettingsResponse {
 export interface AcpProfileSettingsPatch {
   readonly permission?: 'reject' | 'allow' | null
   readonly sessionPermission?: 'ask' | 'allow' | 'reject' | null
+  readonly idleTimeoutMs?: number | null
 }
 
 /** Partial runtime settings patch submitted to `POST /api/acp-agents/settings`. */

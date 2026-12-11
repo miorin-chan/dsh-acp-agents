@@ -15,6 +15,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { openActivityStore } from '../lib/activity-store.js'
 import { registerProfileCommands } from '../lib/command.js'
+import { ACP_SESSIONS_SERVICE } from '../lib/companion.js'
 import { normalizeConfig } from '../lib/config.js'
 import { createProvider, createRunOverrides } from '../lib/provider.js'
 import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
@@ -43,6 +44,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const manager = new AcpSessionManager(scope, config, spec => ctx.subprocess.spawn(spec), settingsStore)
     const ready = Promise.all([manager.open(), settingsReady]).then(() => undefined)
     registerSessionRoutes(scope, manager, ready, settingsStore)
+    const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide
+    if (typeof provide === 'function') {
+      provide.call(scope, ACP_SESSIONS_SERVICE, manager.createCompanionService(ready))
+    }
     scope.effect(() => () => manager.dispose(), 'acp-agents: interactive sessions')
   })
 

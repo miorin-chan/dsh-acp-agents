@@ -116,6 +116,7 @@ export function createProvider(
         maxOutputChars: config.maxOutputChars,
         disposeEofGraceMs: config.disposeEofGraceMs,
         disposeGraceMs: config.disposeGraceMs,
+        ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
         spawn: (spec) => ctx.subprocess.spawn(spec),
         onDiagnostic: (message) => { ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`) },
       })

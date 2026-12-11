@@ -10,6 +10,10 @@
  */
 
 import type {
+  AcpActiveSessionService,
+  AcpActiveSessionSnapshot,
+} from '../lib/companion.js'
+import type {
   AcpConfigValue,
   AcpConversationDetail,
   AcpConversationStatus,
@@ -106,12 +110,36 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+const INACTIVE_SESSION_SNAPSHOT: AcpActiveSessionSnapshot = Object.freeze({
+  panelActive: false,
+  view: 'none',
+})
+
+function sameActiveSessionSnapshot(
+  left: AcpActiveSessionSnapshot,
+  right: AcpActiveSessionSnapshot,
+): boolean {
+  return left.panelActive === right.panelActive
+    && left.view === right.view
+    && left.conversationId === right.conversationId
+    && left.profileId === right.profileId
+    && left.cwd === right.cwd
+    && left.acpSessionId === right.acpSessionId
+    && left.status === right.status
+    && left.live === right.live
+}
+
 /** Shared store backing both the main ACP Sessions panel and sidebar section. */
 export class AcpSessionStore {
   private snapshot: SessionStoreSnapshot
+  private activeSessionSnapshot: AcpActiveSessionSnapshot = INACTIVE_SESSION_SNAPSHOT
   private readonly listeners = new Set<() => void>()
+  private readonly activeSessionListeners = new Set<() => void>()
   private totalRefs = 0
   private mainRefs = 0
+  private heroWorkspaceCwd: string | undefined
+  private heroResolvedProfileId: string | undefined
+  private heroResolvedCwd: string | undefined
   private eventSource: EventSource | undefined
   private streamKey: string | undefined
   private streamConnected = false
@@ -143,6 +171,17 @@ export class AcpSessionStore {
 
   readonly getSnapshot = (): SessionStoreSnapshot => this.snapshot
 
+  /** Reactive companion service exposing the currently focused `acp-sessions` stage snapshot. */
+  readonly activeSessionService: AcpActiveSessionService = {
+    getSnapshot: () => this.activeSessionSnapshot,
+    subscribe: (listener: () => void) => {
+      this.activeSessionListeners.add(listener)
+      return () => {
+        this.activeSessionListeners.delete(listener)
+      }
+    },
+  }
+
   /**
    * Retain the store while a UI surface is mounted.
    * @param watchActive - true when the main page is displaying the active transcript.
@@ -150,10 +189,14 @@ export class AcpSessionStore {
   start(watchActive = false): () => void {
     if (this.disposed) return () => {}
     this.totalRefs += 1
+    const prevMain = this.mainRefs
     if (watchActive) this.mainRefs += 1
     const first = this.totalRefs === 1
-    const becameMain = watchActive && this.mainRefs === 1
+    const becameMain = watchActive && prevMain === 0 && this.mainRefs === 1
 
+    if (becameMain) {
+      this.syncActiveSessionSnapshot()
+    }
     if (first) {
       this.bindVisibility()
       void this.refreshState()
@@ -163,9 +206,16 @@ export class AcpSessionStore {
     }
     this.syncStream()
 
+    let released = false
     return () => {
+      if (released) return
+      released = true
       this.totalRefs = Math.max(0, this.totalRefs - 1)
+      const prevMainOnExit = this.mainRefs
       if (watchActive) this.mainRefs = Math.max(0, this.mainRefs - 1)
+      if (watchActive && prevMainOnExit > 0 && this.mainRefs === 0) {
+        this.syncActiveSessionSnapshot()
+      }
       if (this.totalRefs === 0) {
         this.stop()
       } else {
@@ -181,7 +231,9 @@ export class AcpSessionStore {
     this.totalRefs = 0
     this.mainRefs = 0
     this.stop()
+    this.syncActiveSessionSnapshot()
     this.listeners.clear()
+    this.activeSessionListeners.clear()
   }
 
   /** Re-read catalog state and active conversation manually. */
@@ -268,6 +320,7 @@ export class AcpSessionStore {
     } catch {
       // The selection still works for this page if storage is unavailable.
     }
+    this.heroWorkspaceCwd = nextCwd
     const staged = this.snapshot.state?.staged
     if (staged !== undefined && (nextCwd === undefined || staged.cwd !== nextCwd)) {
       void this.unstageHero(staged.id)
@@ -275,8 +328,20 @@ export class AcpSessionStore {
     this.update({ lastWorkspaceId: workspaceId, heroCwd: undefined })
   }
 
+  /** Sync the Hero view's resolved profile and workspace path into the `acpActiveSession` snapshot. */
+  setHeroResolvedContext(profileId: string | undefined, cwd: string | undefined): void {
+    if (this.disposed) return
+    const cleanProfile = profileId !== undefined && profileId !== '' ? profileId : undefined
+    const cleanCwd = cwd !== undefined && cwd !== '' ? cwd : undefined
+    if (this.heroResolvedProfileId === cleanProfile && this.heroResolvedCwd === cleanCwd) return
+    this.heroResolvedProfileId = cleanProfile
+    this.heroResolvedCwd = cleanCwd
+    this.syncActiveSessionSnapshot()
+  }
+
   /** Switch to the Hero view pre-selected with a specific profile and working directory. */
   async openHeroWith(profileId: string | undefined, cwd: string | undefined): Promise<void> {
+    if (cwd !== undefined) this.heroWorkspaceCwd = undefined
     const staged = this.snapshot.state?.staged
     if (staged !== undefined && (staged.profileId !== profileId || staged.cwd !== cwd)) {
       void this.unstageHero(staged.id)
@@ -757,9 +822,10 @@ export class AcpSessionStore {
       this.lastStatuses.set(conv.id, conv.status)
       if ((prev === 'running' || prev === 'starting') && conv.status === 'idle') {
         const suppressed = this.suppressedAutoFlush.delete(conv.id)
+        const canSend = conv.live || !conv.hasSession || conv.canLoadSession !== false
         if (
           !suppressed
-          && conv.live
+          && canSend
           && !conv.pendingPermission
           && (this.snapshot.queues[conv.id]?.length ?? 0) > 0
         ) {
@@ -805,9 +871,10 @@ export class AcpSessionStore {
     })
     if (settledToIdle) {
       const suppressed = this.suppressedAutoFlush.delete(conversation.id)
+      const canSend = conversation.live || !conversation.hasSession || conversation.canLoadSession !== false
       if (
         !suppressed
-        && conversation.live
+        && canSend
         && !conversation.pendingPermission
         && conversation.stopReason !== 'cancelled'
         && (this.snapshot.queues[conversation.id]?.length ?? 0) > 0
@@ -933,6 +1000,72 @@ export class AcpSessionStore {
     }
   }
 
+  private computeActiveSessionSnapshot(): AcpActiveSessionSnapshot {
+    if (this.disposed || this.mainRefs <= 0 || this.snapshot.unavailable) {
+      return INACTIVE_SESSION_SNAPSHOT
+    }
+    const activeId = this.snapshot.activeId
+    if (activeId === undefined) {
+      const profiles = this.snapshot.state?.profiles ?? []
+      const staged = this.snapshot.state?.staged
+      const defaultCwd = this.snapshot.state?.defaultCwd?.trim() ?? ''
+      const cwd = this.snapshot.heroCwd
+        ?? this.heroWorkspaceCwd
+        ?? this.heroResolvedCwd
+        ?? staged?.cwd
+        ?? (defaultCwd !== '' ? defaultCwd : undefined)
+      const selectedExplicit = this.snapshot.heroProfileId !== undefined
+        && (profiles.length === 0 || profiles.some(p => p.id === this.snapshot.heroProfileId))
+        ? this.snapshot.heroProfileId
+        : undefined
+      const profileId = selectedExplicit
+        ?? this.heroResolvedProfileId
+        ?? (staged !== undefined && staged.cwd === cwd ? staged.profileId : undefined)
+        ?? profiles[0]?.id
+      const activeStaged = staged !== undefined
+        && profileId !== undefined
+        && staged.profileId === profileId
+        && staged.cwd === cwd
+        ? staged
+        : undefined
+      return Object.freeze({
+        panelActive: true,
+        view: 'hero' as const,
+        ...profileId === undefined ? {} : { profileId },
+        ...cwd === undefined || cwd === '' ? {} : { cwd },
+        ...activeStaged !== undefined
+          ? { status: (activeStaged.status === 'starting' ? 'starting' : 'idle') as AcpConversationStatus, live: true }
+          : { live: false },
+      })
+    }
+    const conv = this.snapshot.active?.id === activeId
+      ? this.snapshot.active
+      : this.snapshot.state?.conversations.find(item => item.id === activeId)
+    return Object.freeze({
+      panelActive: true,
+      view: 'conversation' as const,
+      conversationId: activeId,
+      ...conv?.profileId === undefined ? {} : { profileId: conv.profileId },
+      ...conv?.cwd === undefined ? {} : { cwd: conv.cwd },
+      ...conv?.acpSessionId === undefined ? {} : { acpSessionId: conv.acpSessionId },
+      ...conv?.status === undefined ? {} : { status: conv.status },
+      ...conv?.live === undefined ? {} : { live: conv.live },
+    })
+  }
+
+  private syncActiveSessionSnapshot(): void {
+    const next = this.computeActiveSessionSnapshot()
+    if (sameActiveSessionSnapshot(this.activeSessionSnapshot, next)) return
+    this.activeSessionSnapshot = next
+    for (const listener of [...this.activeSessionListeners]) {
+      try {
+        listener()
+      } catch {
+        // Keep companion active-session observers isolated.
+      }
+    }
+  }
+
   private update(patch: Partial<SessionStoreSnapshot>): void {
     if (this.disposed) return
     const bumpErrorSeq = patch.error !== undefined && patch.error !== ''
@@ -941,6 +1074,7 @@ export class AcpSessionStore {
       ...patch,
       ...bumpErrorSeq ? { errorSeq: this.snapshot.errorSeq + 1 } : {},
     }
+    this.syncActiveSessionSnapshot()
     for (const listener of this.listeners) listener()
   }
 }

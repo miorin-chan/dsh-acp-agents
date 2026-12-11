@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+- Add per-profile keep-alive and teardown policies: `profile.idleTimeoutMs` (`0` disables idle hibernation for that
+  profile while sibling profiles continue inheriting `sessionIdleTimeoutMs`), `profile.teardownMode` (`'kill' | 'detach'`,
+closing `stdin` without calling `child.terminate()` on normal hibernation,
+`disconnect`, and `dispose`, while preserving forced termination on `cancel(id, true)`
+and delegation timeouts), plus per-profile idle hibernation minutes overrides in `acp_settings`
+and the detail-page settings panel (`plugins.bundle.config`).
+- Add backward-compatible autonomous wake turns (`kind: 'wake'` in `acp_session` `version: 1`) driven either
+  by in-process companion plugins (`triggerWakePrompt` / `beginAutonomousTurn`) or unsolicited output pushed
+  by an idle connected ACP child (`source: 'acp:autonomous'`), rendered with a compact `WakeTurnHeader`
+  across all 8 locales instead of a user bubble while preserving permissions, stop/cancel,
+  and `AcpQueueDock` auto-flush.
+- Add read-only in-memory per-profile pass-through for non-`session/update` JSON-RPC notifications and unhandled
+  or `_meta`-carrying `session/update` frames with observer error isolation and zero transcript persistence.
+- Publish vendor-neutral Host/Client companion service contracts under `@miorin/dsh-acp-agents/companion`
+  and register optional Cordis services `acpSessions` (Host) and `acpActiveSession` (Client) scoped to plugin lifecycle.
+
 ## 0.2.0 — 2026-12-10
 
 - Add a graphical detail-page runtime settings panel (`plugins.bundle.config`) built with `@miorin/dsh-plugin-knobs-ui`,

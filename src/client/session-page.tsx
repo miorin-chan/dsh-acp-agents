@@ -11,7 +11,7 @@
  * @module @miorin/dsh-acp-agents/client/session-page
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type Ref } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type Ref } from 'react'
 import {
   Button,
   FishLogo,
@@ -367,6 +367,13 @@ export function AcpMainPage({
     } as CSSProperties
   }, [widthPref])
 
+  const syncHeroContext = useCallback(
+    (profileId: string | undefined, cwd: string | undefined) => {
+      store.setHeroResolvedContext(profileId, cwd)
+    },
+    [store],
+  )
+
   return (
     <div className="acp-main" data-phase={phase}>
       <header
@@ -571,6 +578,7 @@ export function AcpMainPage({
               tConv={tConv}
               onProfileChange={profileId => store.setHeroProfile(profileId)}
               onWorkspacePick={(id, nextCwd) => store.pickHeroWorkspace(id, nextCwd)}
+              onResolvedContext={syncHeroContext}
               onStage={(profileId, cwd) => { void store.stageHero(profileId, cwd) }}
               onUnstage={id => { void store.unstageHero(id) }}
               onStageConfig={(id, optionId, value) => { void store.setHeroConfig(id, optionId, value) }}
@@ -757,6 +765,7 @@ function HeroNewSession({
   tConv,
   onProfileChange,
   onWorkspacePick,
+  onResolvedContext,
   onStage,
   onUnstage,
   onStageConfig,
@@ -781,6 +790,7 @@ function HeroNewSession({
   readonly tConv: ConversationT
   readonly onProfileChange: (profileId: string) => void
   readonly onWorkspacePick: (id: WorkspacePickId, nextCwd: string | undefined) => void
+  readonly onResolvedContext?: (profileId: string | undefined, cwd: string | undefined) => void
   readonly onStage: (profileId: string, cwd: string) => void
   readonly onUnstage: (id: string | undefined) => void
   readonly onStageConfig: (id: string, optionId: string, value: AcpConfigValue) => void
@@ -837,6 +847,10 @@ function HeroNewSession({
         : (selectedWorkspace.title.trim() !== '' ? selectedWorkspace.title : workspaceLabel(selectedWorkspace.path)))
     : (effectiveCwd !== '' ? workspaceLabel(effectiveCwd) : undefined)
   const canSubmit = selectedProfile !== undefined && effectiveCwd !== '' && !creating
+
+  useEffect(() => {
+    onResolvedContext?.(selectedProfile?.id, effectiveCwd !== '' ? effectiveCwd : undefined)
+  }, [effectiveCwd, onResolvedContext, selectedProfile?.id])
 
   const voice = useVoiceInput({
     runtime: voiceRuntime,

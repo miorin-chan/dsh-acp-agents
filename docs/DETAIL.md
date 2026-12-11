@@ -8,6 +8,8 @@ Use `title` to name delegated runs, then expand the ACP card in the root session
 For multi-turn work, open **ACP** in the left sidebar or jump from the sidebar footer session list.
 The full-stage panel renders native diffs, terminal outputs, streamed Markdown, `session/load` resume on restart,
 and interactive per-request permission approvals (`sessionPermission: ask`).
+It also supports per-profile keep-alive and detach teardown policies, autonomous wake turns (`kind: 'wake'`),
+and optional Host/Client companion plugin services (`acpSessions` / `acpActiveSession`).
 
 Requires DSH 0.2.3-alpha.4 and a signed-in vendor CLI.
 Configure profiles, `sessionPermission`, `sessions`, and `maxDepth` in the bundle row.

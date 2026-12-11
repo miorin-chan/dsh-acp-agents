@@ -56,6 +56,7 @@
     "heroPlaceholder": "Décrivez une tâche ou demandez à {agent}…",
     "emptyTranscript": "Envoyez le premier message pour commencer.",
     "agent": "Agent",
+    "autonomousWake": "Réveil autonome",
     "thought": "Réflexion",
     "plan": "Plan",
     "permission": "Autorisation requise",

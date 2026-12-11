@@ -259,11 +259,9 @@ export class AcpSessionManager {
         return this.beginAutonomousTurn(id, meta)
       },
       pushAutonomousUpdate: (id, turnId, update) => {
-        this.assertSessionsEnabled()
         this.pushAutonomousUpdate(id, turnId, update)
       },
       finishAutonomousTurn: (id, turnId, outcome) => {
-        this.assertSessionsEnabled()
         return this.finishAutonomousTurn(id, turnId, outcome)
       },
     }
@@ -520,6 +518,32 @@ export class AcpSessionManager {
     if (this.staged !== undefined) this.scheduleStagedIdleTimer(this.staged)
     this.catalogRevision += 1
     this.emit({ kind: 'state', immediate: true })
+  }
+
+  private isTurnActive(record: ConversationRecord, process?: AcpSessionProcess): boolean {
+    return (
+      record.status === 'running'
+      || this.autonomousTurns.has(record.id)
+      || (process ?? this.runtimes.get(record.id))?.isRunning === true
+    )
+  }
+
+  private settleIdleOrHibernate(record: ConversationRecord): void {
+    const id = record.id
+    if (record.status !== 'idle' || !this.runtimes.has(id)) return
+    if (
+      this.runtimeSettings !== undefined
+      && !this.runtimeSettings.sessionsEnabled()
+      && record.canLoadSession === true
+      && !this.starts.has(id)
+      && !this.waking.has(id)
+      && !record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending')
+    ) {
+      this.clearIdleTimer(id)
+      void this.hibernateRuntime(id, record)
+      return
+    }
+    this.scheduleIdleTimer(record)
   }
 
   private scheduleIdleTimer(record: ConversationRecord): void {
@@ -1176,9 +1200,7 @@ export class AcpSessionManager {
 
   private stopRuntime(id: string, options?: { readonly forceKill?: boolean }): Promise<void> {
     this.clearIdleTimer(id)
-    const forceKill = options?.forceKill === true
     const stopping = this.stops.get(id)
-    if (stopping !== undefined && !forceKill) return stopping
     const start = this.starts.get(id)
     const runtime = this.runtimes.get(id)
     this.runtimes.delete(id)
@@ -1335,21 +1357,24 @@ export class AcpSessionManager {
     }
     this.finishTurn(record)
     this.bump(record, { touchTime: true, immediate: true })
-    if (record.status === 'idle' && this.runtimes.has(id)) {
-      this.scheduleIdleTimer(record)
-    }
+    this.settleIdleOrHibernate(record)
     await this.persist(id)
   }
 
   private async prompt(id: string, text: string): Promise<void> {
     const record = this.recordOf(id)
-    if (record.status === 'running') throw new AcpError('prompt', 'this conversation is already running')
+    if (this.isTurnActive(record)) {
+      throw new AcpError('prompt', 'this conversation is already running')
+    }
     const trimmed = text.trim()
     if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
 
     const process = await this.ensureLiveRuntime(record)
     if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
       throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
+    }
+    if (this.isTurnActive(record, process)) {
+      throw new AcpError('prompt', 'this conversation is already running')
     }
     const hadUser = record.entries.some(entry => entry.kind === 'user')
     record.entries.push({ id: newId(), at: Date.now(), kind: 'user', text: trimmed })
@@ -1391,7 +1416,7 @@ export class AcpSessionManager {
       this.finishStreaming(record)
       this.finishTurn(record)
       this.bump(record, { touchTime: true, immediate: true })
-      this.scheduleIdleTimer(record)
+      this.settleIdleOrHibernate(record)
       await this.persist(id)
     }).catch(async error => {
       this.cancelling.delete(id)
@@ -1445,7 +1470,7 @@ export class AcpSessionManager {
         this.finishTurn(record)
         this.bump(record, { touchTime: true, immediate: true })
         if (force) void this.stopRuntime(id, { forceKill: true })
-        else this.scheduleIdleTimer(record)
+        else this.settleIdleOrHibernate(record)
         void this.persist(id)
         return
       }
@@ -1501,18 +1526,21 @@ export class AcpSessionManager {
 
   private async setConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
     const record = this.recordOf(id)
-    if (record.status === 'running') {
+    if (this.isTurnActive(record)) {
       throw new AcpError('configuration', 'cannot change configuration while a turn is running')
     }
     const process = await this.ensureLiveRuntime(record)
-    if (this.runtimes.get(id) !== process) {
+    if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
       throw new AcpError('session', 'the ACP session disconnected while applying configuration')
+    }
+    if (this.isTurnActive(record, process)) {
+      throw new AcpError('configuration', 'cannot change configuration while a turn is running')
     }
     const option = process.configOptions.find(candidate => candidate.id === optionId)
     if (option === undefined) {
-      record.status = 'idle'
+      if (!this.isTurnActive(record, process)) record.status = 'idle'
       this.bump(record, { touchTime: false, immediate: true })
-      this.scheduleIdleTimer(record)
+      this.settleIdleOrHibernate(record)
       throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
     }
     try {
@@ -1521,15 +1549,15 @@ export class AcpSessionManager {
         throw new AcpError('session', 'the ACP session disconnected while applying configuration')
       }
       record.configOptions = cloneConfigOptions(process.configOptions)
-      record.status = 'idle'
+      if (!this.isTurnActive(record, process)) record.status = 'idle'
       this.bump(record, { touchTime: false, immediate: true })
-      this.scheduleIdleTimer(record)
+      this.settleIdleOrHibernate(record)
       await this.persist(id)
     } catch (error) {
       if (this.runtimes.get(id) === process && record.status === 'starting') {
         record.status = 'idle'
         this.bump(record, { touchTime: false, immediate: true })
-        this.scheduleIdleTimer(record)
+        this.settleIdleOrHibernate(record)
       }
       throw error
     }
@@ -1766,9 +1794,7 @@ export class AcpSessionManager {
     }
     this.finishTurn(record)
     this.bump(record, { touchTime: true, immediate: true })
-    if (record.status === 'idle' && this.runtimes.has(id)) {
-      this.scheduleIdleTimer(record)
-    }
+    this.settleIdleOrHibernate(record)
     void this.persist(id)
   }
 

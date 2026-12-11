@@ -30,18 +30,30 @@
      支消费或携带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者，不写入持久 `entries`，
      并隔离观察者同步/异步异常。
 4. **轻量 Host / Client 伴侣服务契约**：
-   - 新增 `src/lib/companion.ts`（在 `package.json` 导出 `./companion`，零外部运行时依赖），
+   - 新增 `src/lib/companion.ts` 与 `tsconfig.types.json`（在 `package.json` 导出
+     `./companion` 含 `types: "./lib/companion.d.ts"`，零外部运行时依赖），
      在 `src/host/index.ts` 经 `scope.provide('acpSessions', ...)` 暴露 Host 侧 `acpSessions` 服务，
      在 `src/client/index.tsx` 经 `scope.provide('acpActiveSession', ...)` 暴露 Client 侧引用稳定快照服务
      `acpActiveSession`（同步响应 `mainRefs` `0 ↔ 1`、会话切换与 Hero profile/工作区变更）。
+5. **并发守卫、断流结算与声明产物加固**：
+   - `src/lib/session-manager.ts` 在 `prompt` 与 `setConfig` 越过 `await ensureLiveRuntime`
+     后重新校验 `running` / `process.isRunning` / `autonomousTurns`，
+     防止常驻长连会话在微任务窗口被伴侣自主轮次或并发 `prompt` 抢占时误写 `user` 条目或覆写配置状态；
+     放行已启动伴侣自主轮次在 `sessions: false` 切换后继续 `pushAutonomousUpdate` / `finishAutonomousTurn` 收口并
+     在轮次回到 `idle` 后立即休眠可恢复子进程；同时修复 `stopRuntime` 在前一个子进程仍在 `disposeEofGraceMs` 排空
+     期时若会话迅速重新唤醒并再次休眠会提前返回旧 `stopping` 而遗留新子进程的边界缺陷。
+   - 新增 `tsconfig.types.json` 与 `build:types` 脚本，
+     在不改动模板策略守卫文件的前提下生成并打包 `lib/companion.d.ts` 与 `lib/session-protocol.d.ts`。
 - 新增与扩展测试：`fixtures/fake-agent.mts`、`test/config.test.mts`、`test/acp.test.mts`、`test/client-turns.test.mts`、
-  `test/settings.test.mts`、`test/companion.test.mts` 与 `test/client-session.test.mts`（全量 266/266 通过）。
-- 已执行检查：`pnpm --dir plugins/dsh-acp-agents run check`（266/266 单测通过、`tsc` 零错误、全部构建产物一致、
-  `scripts/sync-types.mjs --check` 匹配 `DSH 0.2.3-alpha.4 / cordis 4.2.0-alpha.3`）、
-  `npm --prefix plugins/dsh-acp-agents pack --dry-run --json`、
+  `test/settings.test.mts`、`test/companion.test.mts` 与 `test/client-session.test.mts`（全量 269/269 通过，
+  含 `sessions: false` 轮次中途切换结算与休眠、微任务抢占竞态及 `./companion` 虚拟消费者 `tsc` 编译回归）。
+- 已执行检查：`pnpm --dir plugins/dsh-acp-agents run test`（269/269 单测通过）、
+  `pnpm --dir plugins/dsh-acp-agents run typecheck`（`tsc` 零错误）、
+  `node plugins/dsh-acp-agents/scripts/build.mjs --check`（全部构建产物一致）、
+  `npm pack --dry-run --json ./plugins/dsh-acp-agents`（确认包含 `lib/companion.d.ts` 与 `lib/session-protocol.d.ts`）、
   `python3 -B plugins/dsh-acp-agents/docs/scripts/reflow md --check`、
   `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`、
-  `node tools/dsh-plugin-ts/sync-template.mts --check dsh-acp-agents` 与厂商中立性检索均通过。
+  `node tools/dsh-plugin-ts/sync-template.mts --check plugins/dsh-acp-agents` 与厂商中立性检索均通过。
 
 ## 2026-12-10 协议内核收敛、跨仓共享包迁移、详情页运行时设置面板与 `0.2.2` 仅维护冻结
 

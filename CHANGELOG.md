@@ -16,7 +16,12 @@ and the detail-page settings panel (`plugins.bundle.config`).
 - Add read-only in-memory per-profile pass-through for non-`session/update` JSON-RPC notifications and unhandled
   or `_meta`-carrying `session/update` frames with observer error isolation and zero transcript persistence.
 - Publish vendor-neutral Host/Client companion service contracts under `@miorin/dsh-acp-agents/companion`
+  (with emitted TypeScript declarations via `tsconfig.types.json`)
   and register optional Cordis services `acpSessions` (Host) and `acpActiveSession` (Client) scoped to plugin lifecycle.
+- Harden interactive session turn concurrency and settlement: re-verify busy/autonomous turn state
+  after `ensureLiveRuntime` in `prompt` and `config`, allow already-running companion autonomous turns to push updates
+  and settle cleanly if `sessions` is disabled mid-turn, immediately hibernate resumable runtimes once settled,
+  and ensure `stopRuntime` chains disposal of newly woken runtimes even while a prior teardown is still draining.
 
 ## 0.2.0 — 2026-12-10
 

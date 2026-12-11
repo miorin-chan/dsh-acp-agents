@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "src/lib",
+    "outDir": "lib"
+  },
+  "include": [
+    "src/lib/companion.ts",
+    "src/lib/session-protocol.ts"
+  ]
+}

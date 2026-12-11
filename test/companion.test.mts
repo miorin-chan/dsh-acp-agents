@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import ts from 'typescript'
 import { createFakeAcp, type FakeAgentApi, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import * as hostPlugin from '../index.js'
 import {
@@ -757,4 +758,255 @@ test('all 8 locale JSON files stay in exact key parity including session.autonom
       }
     }
   }
+})
+
+test('toggling sessions:false mid-turn blocks new companion wakes while letting the active turn settle and hibernate', async t => {
+  let releaseHeldPrompt: (() => void) | undefined
+  const h = makeManagerHarness(t, {
+    profiles: [
+      { id: 'daemon', label: 'Daemon', command: 'fake-daemon', teardownMode: 'detach', idleTimeoutMs: 0 },
+    ],
+    fakeOptions: {
+      loadSession: true,
+      sessionId: 'acp-sess-mid-disable',
+      async onPrompt(params, api) {
+        const text = (params.prompt as { text?: string }[])[0]?.text ?? ''
+        if (text === 'hold') {
+          await new Promise<void>(resolve => { releaseHeldPrompt = resolve })
+          api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'held done' } })
+          return 'end_turn'
+        }
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ack:${text}` } })
+        return 'end_turn'
+      },
+    },
+  })
+  await h.ready
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'daemon',
+    cwd: process.cwd(),
+    initialPrompt: 'boot',
+  })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.equal(h.manager.conversation(id)?.live, true)
+
+  // 1. Companion-driven autonomous turn active while sessions is toggled off mid-turn.
+  const turnId = h.service.beginAutonomousTurn(id, {
+    source: 'scheduler',
+    trigger: 'tick',
+    summary: 'Mid-turn toggle check',
+  })
+  assert.equal(h.manager.conversation(id)?.status, 'running')
+
+  await h.settingsStore.applyPatch({ sessions: false })
+
+  // Starting any new companion turn must reject while sessions are disabled.
+  await assert.rejects(
+    () => h.service.triggerWakePrompt(id, 'blocked', { source: 'scheduler', summary: 'Should block' }),
+    (err: unknown) => err instanceof AcpError && /disabled/i.test(err.message),
+  )
+  assert.throws(
+    () => h.service.beginAutonomousTurn(id, { source: 'scheduler', summary: 'Should block' }),
+    (err: unknown) => err instanceof AcpError && /disabled/i.test(err.message),
+  )
+
+  // The already-running turn MUST still accept updates and settle cleanly back to idle.
+  h.service.pushAutonomousUpdate(id, turnId, {
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: 'settled after sessions disabled' },
+  })
+  await h.service.finishAutonomousTurn(id, turnId, { stopReason: 'end_turn' })
+
+  const afterCompanion = h.manager.conversation(id)!
+  assert.equal(afterCompanion.status, 'idle')
+  assert.ok(afterCompanion.entries.some(e => e.kind === 'assistant' && e.text.includes('settled after sessions disabled')))
+  // Because sessions are disabled and the runtime is resumable, it hibernates once settled.
+  await waitUntil(() => h.manager.conversation(id)?.live === false)
+
+  // 2. Re-enable sessions, start an in-flight regular ACP prompt, toggle sessions:false mid-turn, and verify post-turn hibernation.
+  await h.settingsStore.applyPatch({ sessions: true })
+  await h.manager.act({ action: 'prompt', id, text: 'hold' })
+  await waitUntil(() => releaseHeldPrompt !== undefined && h.manager.conversation(id)?.status === 'running')
+  await h.settingsStore.applyPatch({ sessions: false })
+  assert.equal(h.manager.conversation(id)?.live, true)
+  releaseHeldPrompt!()
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  await waitUntil(() => h.manager.conversation(id)?.live === false)
+})
+
+test('prompt and config reject microtask preemption races on an already-connected keep-alive session', async t => {
+  let releasePrompt: (() => void) | undefined
+  const h = makeManagerHarness(t, {
+    profiles: [
+      { id: 'daemon', label: 'Daemon', command: 'fake-daemon', teardownMode: 'detach', idleTimeoutMs: 0 },
+    ],
+    fakeOptions: {
+      loadSession: true,
+      sessionId: 'acp-sess-race',
+      configOptions: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: 'auto',
+          options: [
+            { value: 'auto', name: 'Auto' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+      async onPrompt(params, api) {
+        const text = (params.prompt as { text?: string }[])[0]?.text ?? ''
+        if (text === 'first-concurrent') {
+          await new Promise<void>(resolve => { releasePrompt = resolve })
+        }
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply:${text}` } })
+        return 'end_turn'
+      },
+    },
+  })
+  await h.ready
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'daemon',
+    cwd: process.cwd(),
+    initialPrompt: 'connect',
+  })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.equal(h.manager.conversation(id)?.live, true)
+
+  // Race A: prompt() suspends on ensureLiveRuntime() while beginAutonomousTurn() starts synchronously in the same tick.
+  const racedPrompt = h.manager.act({ action: 'prompt', id, text: 'late human message' })
+  const turnId = h.service.beginAutonomousTurn(id, {
+    source: 'daemon',
+    trigger: 'event',
+    summary: 'Preempted prompt',
+  })
+  await assert.rejects(
+    racedPrompt,
+    (err: unknown) => err instanceof AcpError && /already running/i.test(err.message),
+  )
+  const duringWake = h.manager.conversation(id)!
+  assert.equal(duringWake.status, 'running')
+  assert.equal(
+    duringWake.entries.some(e => e.kind === 'user' && e.text === 'late human message'),
+    false,
+    'rejected prompt must not inject a user entry into the active wake turn',
+  )
+  assert.equal(duringWake.entries.at(-1)?.kind, 'wake')
+  await h.service.finishAutonomousTurn(id, turnId, { stopReason: 'end_turn' })
+  assert.equal(h.manager.conversation(id)?.status, 'idle')
+
+  // Race B: config() suspends on ensureLiveRuntime() while beginAutonomousTurn() starts synchronously in the same tick.
+  const racedConfig = h.manager.act({ action: 'config', id, optionId: 'mode', value: 'plan' })
+  const turnId2 = h.service.beginAutonomousTurn(id, {
+    source: 'daemon',
+    trigger: 'event',
+    summary: 'Preempted config',
+  })
+  await assert.rejects(
+    racedConfig,
+    (err: unknown) => err instanceof AcpError && /while a turn is running/i.test(err.message),
+  )
+  assert.equal(h.manager.conversation(id)?.status, 'running')
+  assert.equal(h.manager.conversation(id)?.configOptions[0]?.currentValue, 'auto')
+  await h.service.finishAutonomousTurn(id, turnId2, { stopReason: 'end_turn' })
+  assert.equal(h.manager.conversation(id)?.status, 'idle')
+
+  // Race C: two back-to-back prompt() calls in the same tick on an already-connected idle session.
+  const firstCall = h.manager.act({ action: 'prompt', id, text: 'first-concurrent' })
+  const secondCall = h.manager.act({ action: 'prompt', id, text: 'second-concurrent' })
+  const [firstOutcome, secondOutcome] = await Promise.allSettled([firstCall, secondCall])
+  assert.equal(firstOutcome.status, 'fulfilled')
+  assert.equal(secondOutcome.status, 'rejected')
+  assert.ok(secondOutcome.reason instanceof AcpError && /already running/i.test(secondOutcome.reason.message))
+  assert.equal(
+    h.manager.conversation(id)?.entries.some(e => e.kind === 'user' && e.text === 'second-concurrent'),
+    false,
+  )
+  await waitUntil(() => releasePrompt !== undefined)
+  releasePrompt!()
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+})
+
+test('./companion subpath exports emitted .d.ts declarations that typecheck cleanly for companion consumers', () => {
+  const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as {
+    readonly exports?: Record<string, unknown>
+  }
+  assert.deepEqual(pkg.exports?.['./companion'], {
+    types: './lib/companion.d.ts',
+    default: './lib/companion.js',
+  })
+  assert.equal(existsSync(join(pkgRoot, 'lib', 'companion.d.ts')), true, 'lib/companion.d.ts must exist')
+  assert.equal(existsSync(join(pkgRoot, 'lib', 'session-protocol.d.ts')), true, 'lib/session-protocol.d.ts must exist')
+
+  const virtualConsumerPath = join(pkgRoot, 'test', '__virtual_companion_consumer__.ts')
+  const virtualSource = `
+import type { Context } from '@deepseek-ai/cordis'
+import {
+  ACP_ACTIVE_SESSION_SERVICE,
+  ACP_SESSIONS_SERVICE,
+  type AcpActiveSessionService,
+  type AcpExtensionEvent,
+  type AcpSessionsService,
+} from '@miorin/dsh-acp-agents/companion'
+
+export function checkCompanionContract(ctx: Context): {
+  readonly hostKey: 'acpSessions'
+  readonly clientKey: 'acpActiveSession'
+  readonly host: AcpSessionsService
+  readonly client: AcpActiveSessionService
+} {
+  const host: AcpSessionsService = ctx.acpSessions
+  const client: AcpActiveSessionService = ctx.acpActiveSession
+  const off = host.onExtension('daemon', (event: AcpExtensionEvent) => {
+    void event.conversationId
+  })
+  off()
+  void client.getSnapshot().panelActive
+  return {
+    hostKey: ACP_SESSIONS_SERVICE,
+    clientKey: ACP_ACTIVE_SESSION_SERVICE,
+    host,
+    client,
+  }
+}
+`
+
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+    verbatimModuleSyntax: true,
+  }
+  const baseHost = ts.createCompilerHost(options)
+  const host: ts.CompilerHost = {
+    ...baseHost,
+    fileExists: fileName => fileName === virtualConsumerPath || baseHost.fileExists(fileName),
+    readFile: fileName => (fileName === virtualConsumerPath ? virtualSource : baseHost.readFile(fileName)),
+    getSourceFile: (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
+      if (fileName === virtualConsumerPath) {
+        return ts.createSourceFile(fileName, virtualSource, languageVersion, true)
+      }
+      return baseHost.getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile)
+    },
+  }
+
+  const program = ts.createProgram([virtualConsumerPath], options, host)
+  const diagnostics = ts.getPreEmitDiagnostics(program)
+  assert.deepEqual(
+    diagnostics.map(d => `${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`),
+    [],
+    'synthetic companion consumer must compile with zero TypeScript diagnostics',
+  )
 })

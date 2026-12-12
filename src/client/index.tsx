@@ -2,9 +2,10 @@
  * Client half of `dsh-acp-agents`.
  *
  * Contributes:
- * 1. ACP delegation run-details cards in the Session panel
- *    (`conversation.session.panel.section`), plus `sessionPanelActivities` and
- *    `conversation.session.panel.activity.icon` for the Session island.
+ * 1. ACP delegation activities in the Session panel (`sessionPanelActivities`,
+ *    `conversation.session.panel.activity.icon`, and
+ *    `conversation.session.panel.activity.item.content`) for the Session island
+ *    and native expandable run-details drawer.
  * 2. Scheme B interactive ACP sessions inside DSH's native shell:
  *    - left-sidebar global navigation entry (`sidebar.panellist`)
  *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale,
@@ -28,11 +29,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRenderFactories, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ActivityRow } from '../lib/activity.js'
 import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
-import { createActivityFeed, type ActivityFeed } from './activity-feed.js'
-import { ActivityView } from './activity-view.js'
+import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed.js'
+import { AcpActivityItemContent } from './activity-view.js'
 import { AcpCollapsedNewButton } from './collapsed-new-session.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
 import {
@@ -51,7 +52,7 @@ import { Recording, createVoiceRuntime, type SpeechRemote } from '@miorin/dsh-vo
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
 const CONFIG_SLOT = 'plugins.bundle.config'
-const SESSION_PANEL_SECTION = 'conversation.session.panel.section'
+const SESSION_ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
 const SESSION_ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const ACP_ACTIVITY_ID = 'acp-activity'
 const VOICE_BUNDLE_ID = '@deepseek-ai/dsh-experimental-voice-input-bundle'
@@ -70,6 +71,12 @@ function readSessionsService(scope: OptionalServiceScope): SessionsListLike | un
   return undefined
 }
 
+interface ActivityLocaleLike {
+  bind?(ns: typeof NS): TranslateNS<typeof NS>
+  getSnapshot?(): { readonly revision?: number }
+  subscribe?(listener: () => void): () => void
+}
+
 function toSessionActivityStatus(state: ActivityRow['state']): SessionPanelActivityItemStatus {
   if (state === 'starting' || state === 'running') return 'running'
   if (state === 'completed') return 'done'
@@ -79,30 +86,70 @@ function toSessionActivityStatus(state: ActivityRow['state']): SessionPanelActiv
 
 const EMPTY_ACTIVITIES: readonly SessionPanelActivityItem[] = []
 
+function buildActivityDetails(
+  row: ActivityRow,
+  baseTitle: string,
+  identity: string | undefined,
+  tActivity: TranslateNS<typeof NS> | undefined,
+): NonNullable<SessionPanelActivityItem['details']> {
+  const meta = [identity, row.profile, row.model].filter((part): part is string => Boolean(part)).join(' · ')
+  const description: string[] = []
+  if (meta) description.push(meta)
+  if (isActive(row) && row.currentTool) {
+    description.push(`${tActivity ? tActivity('currentTool') : 'Current tool'}: ${row.currentTool}`)
+  }
+  const promptPreview = row.prompt?.trim()
+  if (promptPreview) description.push(promptPreview)
+  const usage = !isActive(row) && row.endedAt !== undefined
+    ? { durationMs: Math.max(0, row.endedAt - row.startedAt) }
+    : undefined
+  return {
+    title: baseTitle,
+    statusText: tActivity ? tActivity(row.state) : row.state,
+    ...(description.length > 0 ? { description } : {}),
+    ...(usage !== undefined ? { usage } : {}),
+  }
+}
+
 function observeSessionActivities(
   feed: ActivityFeed,
   sessionId: string,
   sessions: SessionsListLike | undefined,
+  locale: ActivityLocaleLike | undefined,
 ): ObservableSnapshot<readonly SessionPanelActivityItem[]> {
+  const tActivity = locale?.bind?.(NS)
   let cachedRows: readonly ActivityRow[] | undefined
+  let cachedLocaleRev = -1
   let cachedActivities: readonly SessionPanelActivityItem[] = EMPTY_ACTIVITIES
   return {
     getSnapshot() {
       const rows = feed.get(sessionId)
-      if (rows === cachedRows) return cachedActivities
+      const localeRev = locale?.getSnapshot?.().revision ?? 0
+      if (rows === cachedRows && localeRev === cachedLocaleRev) return cachedActivities
       cachedRows = rows
+      cachedLocaleRev = localeRev
       cachedActivities = rows.length === 0
         ? EMPTY_ACTIVITIES
-        : rows.map(row => ({
-            id: row.id,
-            status: toSessionActivityStatus(row.state),
-            text: row.title || row.profile || row.id,
-            time: row.endedAt ?? row.startedAt,
-          }))
+        : rows.map(row => {
+            const baseTitle = row.title || row.profile || row.id
+            const unnamedDuplicate = !row.agentName && rows.some(other => other.id !== row.id && other.title === row.title)
+            const identity = row.agentName || (unnamedDuplicate ? row.id : undefined)
+            const active = isActive(row)
+            return {
+              id: row.id,
+              status: toSessionActivityStatus(row.state),
+              text: identity ? `${baseTitle} · ${identity}` : baseTitle,
+              time: row.endedAt ?? row.startedAt,
+              ...(active ? {} : { weight: 0 }),
+              action: { kind: 'expand' as const },
+              details: buildActivityDetails(row, baseTitle, identity, tActivity),
+            }
+          })
       return cachedActivities
     },
     subscribe(listener) {
       const offFeed = feed.subscribe(sessionId, listener)
+      const offLocale = locale?.subscribe?.(listener)
       const syncRunning = (): void => {
         if (sessions === undefined) return
         const running = Boolean(sessions.list.getSnapshot().byId[sessionId]?.running)
@@ -112,6 +159,7 @@ function observeSessionActivities(
       const offSessions = sessions?.list.subscribe(syncRunning)
       return () => {
         offSessions?.()
+        offLocale?.()
         offFeed()
       }
     },
@@ -189,12 +237,11 @@ export function apply(ctx: Context): void {
   const tActivity = ctx.locale.bind?.(NS)
   const activityHeading = (): string => (tActivity ? tActivity('heading') : 'ACP run details')
 
-  ctx.effect(() => ctx.slots.inject(SESSION_PANEL_SECTION, () => ctx.slots.register({
-    name: SESSION_PANEL_SECTION, id: ACP_ACTIVITY_ID, order: 210, locale: NS, label: activityHeading,
-  }, ({ sessionId, useSession, t }) => {
-    const running = useSession(s => s.running)
-    return <ActivityView key={sessionId} feed={feed} sessionId={sessionId} running={running} t={t} />
-  })), 'acp-agents: session panel activity section')
+  ctx.effect(() => ctx.slots.inject(SESSION_ACTIVITY_CONTENT, () => ctx.slots.register({
+    name: SESSION_ACTIVITY_CONTENT, key: ACP_ACTIVITY_ID, locale: NS,
+  }, ({ sessionId, itemId, t }) => (
+    <AcpActivityItemContent key={`${sessionId}:${itemId}`} feed={feed} sessionId={sessionId} itemId={itemId} t={t} />
+  ))), 'acp-agents: session panel activity item content')
 
   ctx.effect(() => ctx.slots.inject(SESSION_ACTIVITY_ICON, () => ctx.slots.register({
     name: SESSION_ACTIVITY_ICON, key: ACP_ACTIVITY_ID,
@@ -218,7 +265,7 @@ export function apply(ctx: Context): void {
       id: ACP_ACTIVITY_ID,
       title: activityHeading,
       order: 210,
-      observe: sessionId => observeSessionActivities(feed, sessionId, sessions),
+      observe: sessionId => observeSessionActivities(feed, sessionId, sessions, ctx.locale),
     }), 'acp-agents: session panel activities source')
   })
 

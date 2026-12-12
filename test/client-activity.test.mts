@@ -7,20 +7,34 @@ import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import type { ActivityRow } from '../src/lib/activity.ts'
 
 const appRequire = createRequire(import.meta.url)
-const SECTION = 'conversation.session.panel.section'
+const ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
 const ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const CONFIG_SLOT = 'plugins.bundle.config'
 const globals = globalThis as Record<string, unknown>
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
 
 type Labels = Record<string, string>
-type SlotProps = {
+type ContentSlotProps = {
   sessionId: string
-  useSession: (selector: (s: { running: boolean }) => boolean) => boolean
+  itemId: string
   t: (key: string, values?: Record<string, unknown>) => string
 }
+type ProjectedItem = {
+  id: string
+  status: string
+  text: string
+  time?: number
+  weight?: number
+  action?: { kind: string }
+  details?: {
+    title?: string | null
+    statusText?: string
+    description?: readonly string[]
+    usage?: { durationMs?: number }
+  }
+}
 
-function page(testCase: TestContext) {
+function page(testCase: TestContext, withSessionActivities = true) {
   const clock = testCase.mock.timers
   clock.enable({ apis: ['Date', 'setTimeout'], now: 1000000 })
   const doc = Object.assign(new EventTarget(), { hidden: false, baseURI: 'https://host.invalid/harness/' })
@@ -32,40 +46,58 @@ function page(testCase: TestContext) {
     assert.equal(url.pathname, '/harness/api/acp-agents/activity')
     return new Promise<Response>(resolve => requests.push({ url, signal: options.signal!, resolve }))
   })
-  const slots: { name: string; options: Record<string, unknown>; component: ComponentType<SlotProps> }[] = []
+  const slots: { name: string; options: Record<string, unknown>; component: ComponentType<ContentSlotProps> }[] = []
   const translationsByNs: Record<string, Record<string, Labels>> = {}
-  const activitySources: { id: string; title: () => string; order?: number; observe: (sessionId: string) => { getSnapshot(): readonly { id: string; status: string; text: string; time?: number }[]; subscribe(listener: () => void): () => void } }[] = []
-  let sessionRunning = false
+  const activitySources: {
+    id: string
+    title: () => string
+    order?: number
+    observe: (sessionId: string) => {
+      getSnapshot(): readonly ProjectedItem[]
+      subscribe(listener: () => void): () => void
+    }
+  }[] = []
+  let activeLocale: 'zh' | 'en' = 'zh'
+  let localeRevision = 1
+  const localeListeners = new Set<() => void>()
+  const runningBySession = new Map<string, boolean>()
   const sessionListeners = new Set<() => void>()
   const sessionsService = {
     list: {
-      getSnapshot: () => ({ byId: { collapsed: { running: sessionRunning } } }),
+      getSnapshot: () => ({
+        byId: Object.fromEntries([...runningBySession.entries()].map(([id, running]) => [id, { running }])),
+      }),
       subscribe: (listener: () => void) => {
         sessionListeners.add(listener)
         return () => { sessionListeners.delete(listener) }
       },
     },
   }
-  const applyCtx = (withSessionActivities = false) => {
+  const applyCtx = (includeActivities: boolean) => {
     plugin.apply({
       effect: (install: () => unknown) => install(),
       locale: {
         register(ns: string, labels: Record<string, Labels>) { translationsByNs[ns] = labels },
         bind(ns: string) {
           return (key: string, args: Record<string, unknown> = {}) =>
-            (translationsByNs[ns]?.zh?.[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(args[name]))
+            (translationsByNs[ns]?.[activeLocale]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(args[name]))
+        },
+        getSnapshot: () => ({ active: activeLocale, revision: localeRevision }),
+        subscribe: (listener: () => void) => {
+          localeListeners.add(listener)
+          return () => { localeListeners.delete(listener) }
         },
       },
       slots: {
         inject: (name: string, install: () => unknown) => {
-          assert.ok(name === SECTION || name === ACTIVITY_ICON || name === CONFIG_SLOT, `unexpected slot ${name}`)
+          assert.ok(name === ACTIVITY_CONTENT || name === ACTIVITY_ICON || name === CONFIG_SLOT, `unexpected slot ${name}`)
           return install()
         },
-        register: (options: Record<string, unknown>, component: ComponentType<SlotProps>) => {
+        register: (options: Record<string, unknown>, component: ComponentType<ContentSlotProps>) => {
           slots.push({ name: String(options.name), options, component })
         },
       },
-      ...(withSessionActivities
+      ...(includeActivities
         ? {
             inject(deps: readonly string[], callback: (scope: Record<string, unknown>) => void) {
               if (!deps.includes('sessionPanelActivities')) return
@@ -84,33 +116,54 @@ function page(testCase: TestContext) {
         : {}),
     })
   }
-  applyCtx(false)
+  applyCtx(withSessionActivities)
   const translations = translationsByNs.acpAgents!
-  const labels = translations.zh
   let tree: ReactTestRenderer | undefined
+  const releases: (() => void)[] = []
   async function unmount() {
     await act(() => tree?.unmount())
     tree = undefined
   }
   testCase.after(async () => {
+    for (const release of releases.splice(0)) release()
     await unmount()
     delete globals.document
   })
   return {
     requests, slots, translations, translationsByNs, activitySources, applyCtx, unmount,
-    setCollapsedRunning(next: boolean) {
-      sessionRunning = next
+    setSessionRunning(sessionId: string, next: boolean) {
+      runningBySession.set(sessionId, next)
       for (const listener of sessionListeners) listener()
     },
+    setLocale(next: 'zh' | 'en') {
+      activeLocale = next
+      localeRevision += 1
+      for (const listener of localeListeners) listener()
+    },
+    observe(sessionId: string, onChange: () => void = () => {}) {
+      const obs = activitySources[0]!.observe(sessionId)
+      const off = obs.subscribe(onChange)
+      releases.push(off)
+      return {
+        getSnapshot: () => obs.getSnapshot(),
+        release: () => {
+          off()
+          const idx = releases.indexOf(off)
+          if (idx >= 0) releases.splice(idx, 1)
+        },
+      }
+    },
     get tree() { return tree! },
-    async show(sessionId: string, running = false) {
-      const props: SlotProps = {
-        sessionId, useSession: selector => selector({ running }),
+    async showDrawer(sessionId: string, itemId: string) {
+      const labels = translations[activeLocale]
+      const props: ContentSlotProps = {
+        sessionId,
+        itemId,
         t: (key, args = {}) => labels[key].replace(/\{(\w+)\}/g, (_, name: string) => String(args[name])),
       }
-      const sectionSlot = slots.find(slot => slot.name === SECTION)!
+      const contentSlot = slots.find(slot => slot.name === ACTIVITY_CONTENT)!
       await act(async () => {
-        const element = createElement(sectionSlot.component, props)
+        const element = createElement(contentSlot.component, props)
         if (tree) tree.update(element)
         else tree = create(element)
       })
@@ -134,13 +187,12 @@ function row(id: string, state: ActivityRow['state']): ActivityRow {
   return { id, state, title: `检查 ${id} 🐳`, profile: 'codex', model: 'astra', startedAt: Date.now() - 62000, toolCalls: 9 }
 }
 
-test('the client registers the session panel section and icon when layout is absent and all eight locale contracts match', t => {
-  const p = page(t)
-  assert.deepEqual(p.slots.map(slot => slot.name), [CONFIG_SLOT, SECTION, ACTIVITY_ICON])
-  const section = p.slots.find(slot => slot.name === SECTION)!
-  assert.equal(section.options.id, 'acp-activity')
-  assert.equal(section.options.order, 210)
-  assert.equal((section.options.label as () => string)(), 'ACP 运行详情')
+test('registers native activity item content and icon slots without a custom panel section, and all eight locale contracts match', t => {
+  const p = page(t, false)
+  assert.deepEqual(p.slots.map(slot => slot.name), [CONFIG_SLOT, ACTIVITY_CONTENT, ACTIVITY_ICON])
+  const content = p.slots.find(slot => slot.name === ACTIVITY_CONTENT)!
+  assert.equal(content.options.key, 'acp-activity')
+  assert.equal(content.options.locale, 'acpAgents')
   const icon = p.slots.find(slot => slot.name === ACTIVITY_ICON)!
   assert.equal(icon.options.key, 'acp-activity')
   assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions', 'acpSettings'])
@@ -156,160 +208,152 @@ test('the client registers the session panel section and icon when layout is abs
   }
 })
 
-test('sessionPanelActivities source reports live delegation statuses and tracks parent running state while panel is collapsed', async t => {
+test('sessionPanelActivities source projects expand actions, weights, disambiguation, exact statusText, and locale revisions', async t => {
   const p = page(t)
-  p.applyCtx(true)
   assert.equal(p.activitySources.length, 1)
   const [source] = p.activitySources
   assert.equal(source.id, 'acp-activity')
   assert.equal(source.order, 210)
   assert.equal(source.title(), 'ACP 运行详情')
-  const obs = source.observe('collapsed')
+
   let notifications = 0
-  const release = obs.subscribe(() => { notifications += 1 })
-  try {
-    assert.deepEqual(obs.getSnapshot(), [])
-    assert.equal(p.requests.length, 1)
-    await p.respond(0, [])
-    p.setCollapsedRunning(true)
-    assert.equal(p.requests.length, 2, 'starting the parent turn triggers discovery polling even when the panel is collapsed')
-    const now = Date.now()
-    const rowA = row('a', 'starting')
-    const rowB = row('b', 'running')
-    const rowC = { ...row('c', 'completed'), endedAt: now }
-    const rowD = { ...row('d', 'timeout'), endedAt: now }
-    const rowE = { ...row('e', 'cancelled'), endedAt: now }
-    await p.respond(1, [rowA, rowB, rowC, rowD, rowE])
-    assert.equal(notifications, 1)
-    const snap = obs.getSnapshot()
-    assert.equal(obs.getSnapshot(), snap, 'snapshot identity is memoized while rows are unchanged')
-    assert.deepEqual(snap, [
-      { id: 'a', status: 'running', text: rowA.title, time: rowA.startedAt },
-      { id: 'b', status: 'running', text: rowB.title, time: rowB.startedAt },
-      { id: 'c', status: 'done', text: rowC.title, time: now },
-      { id: 'd', status: 'failed', text: rowD.title, time: now },
-      { id: 'e', status: 'canceled', text: rowE.title, time: now },
-    ])
-  } finally {
-    release()
-  }
+  const obs = p.observe('collapsed', () => { notifications += 1 })
+  assert.deepEqual(obs.getSnapshot(), [])
+  assert.equal(p.requests.length, 1)
+  await p.respond(0, [])
+  p.setSessionRunning('collapsed', true)
+  assert.equal(p.requests.length, 2, 'starting the parent turn triggers discovery polling even when the panel is collapsed')
+
+  const now = Date.now()
+  const rowStarting = { ...row('a', 'starting'), agentName: 'agent-1', currentTool: 'read_file', prompt: '核对分帧' }
+  const rowRunning = { ...row('b', 'running'), title: '同名任务' }
+  const rowDup = { ...row('c', 'running'), title: '同名任务' }
+  const states = ['completed', 'cancelled', 'timeout', 'error', 'refusal', 'max-tokens'] as const
+  const settledRows = states.map(state => ({ ...row(state, state), endedAt: now }))
+  await p.respond(1, [rowStarting, rowRunning, rowDup, ...settledRows])
+  assert.equal(notifications, 1)
+
+  const snap = obs.getSnapshot()
+  assert.equal(obs.getSnapshot(), snap, 'snapshot identity is memoized while rows and locale revision are unchanged')
+
+  assert.deepEqual(snap[0], {
+    id: 'a',
+    status: 'running',
+    text: `${rowStarting.title} · agent-1`,
+    time: rowStarting.startedAt,
+    action: { kind: 'expand' },
+    details: {
+      title: rowStarting.title,
+      statusText: '启动中',
+      description: ['agent-1 · codex · astra', '当前工具: read_file', '核对分帧'],
+    },
+  })
+  assert.equal(snap[1]!.text, '同名任务 · b')
+  assert.equal(snap[2]!.text, '同名任务 · c')
+  assert.equal(snap[1]!.weight, undefined)
+
+  const expectedStatuses = [
+    ['completed', 'done', '已完成'],
+    ['cancelled', 'canceled', '已取消'],
+    ['timeout', 'failed', '已超时'],
+    ['error', 'failed', '失败'],
+    ['refusal', 'failed', '已拒绝'],
+    ['max-tokens', 'failed', '已达 token 上限'],
+  ] as const
+  expectedStatuses.forEach(([id, status, statusText], offset) => {
+    const item = snap[3 + offset]!
+    assert.equal(item.id, id)
+    assert.equal(item.status, status)
+    assert.equal(item.weight, 0)
+    assert.deepEqual(item.action, { kind: 'expand' })
+    assert.equal(item.details?.statusText, statusText)
+    assert.deepEqual(item.details?.usage, { durationMs: 62000 })
+  })
+
+  p.setLocale('en')
+  assert.equal(notifications, 2, 'locale revision updates notify subscribers')
+  const enSnap = obs.getSnapshot()
+  assert.notEqual(enSnap, snap)
+  assert.equal(enSnap[0]!.details?.statusText, 'Starting')
+  assert.equal(enSnap[5]!.details?.statusText, 'Timed out')
+  assert.equal(enSnap[8]!.details?.statusText, 'Token limit reached')
 })
 
-test('the footer stays empty for an idle session without valid activity', async t => {
+test('expanded activity content drawer renders multiline prompt, live timer, exact terminal state, and hides missing rows', async t => {
   const p = page(t)
-  await p.show('past')
+  const sessionId = 'α & /?𠮷'
+  const prompt = '核对分帧 🐳\n\n  保留原有缩进和 <原始文本>'
+  const first = { ...row('A', 'running'), agentName: 'agent-1', currentTool: 'read file', prompt }
+  const second = { ...row('B', 'running'), title: first.title, agentName: 'agent-2', model: 'model B' }
+
+  const obs = p.observe(sessionId)
+  assert.deepEqual(p.requests[0].url.searchParams.getAll('sessionId'), [sessionId])
+  await p.respond(0, [first, second, { ...first, id: 'invalid', agentName: {} }])
+  assert.equal(obs.getSnapshot().length, 2)
+
+  await p.showDrawer(sessionId, 'missing')
+  assert.equal(p.tree.toJSON(), null)
+
+  await p.showDrawer(sessionId, 'B')
+  const panelB = () => p.tree.root.findByType('dl')
+  assert.match(text(panelB()), /model B/)
+  assert.doesNotMatch(text(panelB()), /原始任务/)
+
+  await p.showDrawer(sessionId, 'A')
+  const stateNode = () => p.tree.root.findByProps({ className: 'acp-activity-state' })
+  const promptNodes = () => p.tree.root.findAllByProps({ className: 'acp-prompt' })
+  assert.equal(stateNode().props['data-state'], 'running')
+  assert.equal(text(stateNode()), '进行中')
+  assert.deepEqual(promptNodes()[0].children, [prompt])
+  for (const value of ['codex', 'astra', 'read file', '9', '1:02']) {
+    assert.ok(text(panelB()).includes(value), value)
+  }
+
+  await p.tick(1000)
+  assert.match(text(panelB()), /1:03/)
+
+  await p.tick(1500)
+  const settled = { ...first, state: 'timeout' as const, endedAt: Date.now() }
+  await p.respond(1, [second, settled])
+  assert.equal(stateNode().props['data-state'], 'timeout')
+  assert.equal(text(stateNode()), '已超时')
+  assert.doesNotMatch(text(panelB()), /read file|model B/)
+  assert.deepEqual(promptNodes()[0].children, [prompt])
+  const frozenText = text(panelB())
+  await p.tick(2000)
+  assert.equal(text(panelB()), frozenText, 'terminal elapsed time is frozen')
+})
+
+test('stays empty for an idle session without valid activity and does not poll', async t => {
+  const p = page(t)
+  const obs = p.observe('past')
   await p.respond(0, [
     { ...row('broken', 'completed'), title: {} },
     { ...row('broken prompt', 'completed'), prompt: {} },
   ])
-  assert.equal(p.tree.toJSON(), null)
+  assert.deepEqual(obs.getSnapshot(), [])
   await p.tick(60000)
   assert.equal(p.requests.length, 1, 'empty idle sessions do not poll')
 })
 
-test('the menu keeps concurrent same-title runs separate through parent idle and completion', async t => {
-  const p = page(t)
-  const sessionId = 'α & /?𠮷'
-  await p.show(sessionId, true)
-  assert.deepEqual(p.requests[0].url.searchParams.getAll('sessionId'), [sessionId])
-  const prompt = '核对分帧 🐳\n\n  保留原有缩进和 <原始文本>'
-  const first = { ...row('A', 'running'), agentName: 'agent-1', currentTool: 'read file', prompt }
-  const second = { ...row('B', 'running'), title: first.title, agentName: 'agent-2', model: 'model B' }
-  await p.respond(0, [first, second])
-  const heads = () => p.tree.root.findAllByProps({ className: 'acp-card-head' })
-  const panel = () => p.tree.root.findByType('dl')
-  const click = async (node: ReactTestInstance) => { await act(() => node.props.onClick()) }
-  assert.deepEqual(heads().map(node => node.props['aria-expanded']), [false, false])
-  assert.match(text(heads()[0]), /agent-1/)
-  assert.match(text(heads()[1]), /agent-2/)
-  const promptNodes = () => p.tree.root.findAllByProps({ className: 'acp-prompt' })
-  assert.equal(p.tree.root.findAllByType('dl').length, 0)
-  assert.equal(promptNodes().length, 0)
-  await click(heads()[1])
-  assert.match(text(panel()), /model B/)
-  assert.doesNotMatch(text(panel()), /原始任务/)
-  await click(heads()[0])
-  assert.match(text(panel()), /原始任务/)
-  assert.deepEqual(promptNodes()[0].children, [prompt])
-  assert.deepEqual(heads().map(node => node.props['aria-expanded']), [true, false])
-  const openId = heads()[0].props['aria-controls']
-  assert.equal(p.tree.root.findByProps({ id: openId }).props['aria-labelledby'], heads()[0].props.id)
-  for (const value of ['codex', 'astra', 'read file', '9', '1:02']) assert.ok(text(panel()).includes(value), value)
-  await p.tick(1000)
-  assert.match(text(panel()), /1:03/)
-  await p.show(sessionId)
-  assert.match(text(panel()), /read file/, 'settling the parent preserves the open card while refreshing')
-  const settled = { ...first, state: 'completed', endedAt: Date.now() }
-  await p.respond(1, [second, settled])
-  assert.equal(heads()[1].props['aria-controls'], openId)
-  assert.equal(heads()[1].props['aria-expanded'], true)
-  assert.match(text(heads()[1]), /已完成/)
-  assert.doesNotMatch(text(panel()), /read file|model B/)
-  assert.deepEqual(promptNodes()[0].children, [prompt])
-  await p.tick(1000)
-  assert.match(text(panel()), /1:03/, 'terminal elapsed time is frozen')
-  await click(heads()[1])
-  assert.equal(p.tree.root.findAllByType('dl').length, 0)
-})
-
-test('earlier tasks follow their history control and a selected task stays open when newer outcomes arrive', async t => {
-  const p = page(t)
-  await p.show('past', true)
-  const states = ['completed', 'cancelled', 'timeout', 'error', 'refusal', 'max-tokens'] as const
-  const finished = states.map(state => ({ ...row(state, state), endedAt: Date.now() }))
-  await p.respond(0, finished.slice(0, 3))
-  const heads = () => p.tree.root.findAllByProps({ className: 'acp-card-head' })
-  const earlier = () => p.tree.root.findByProps({ className: 'acp-history' })
-  const click = async (node: ReactTestInstance) => { await act(() => node.props.onClick()) }
-  await click(heads()[2])
-  const openId = heads()[2].props['aria-controls']
-  await p.tick(8000)
-  await p.respond(1, [...finished.slice(3), ...finished.slice(0, 3)])
-  assert.equal(heads().length, 6)
-  assert.equal(heads()[5].props['aria-controls'], openId)
-  assert.equal(heads()[5].props['aria-expanded'], true)
-  await click(earlier())
-  assert.equal(heads().length, 3)
-  assert.equal(earlier().props['aria-expanded'], false)
-  await click(earlier())
-  assert.equal(heads().length, 6)
-  assert.equal(p.tree.root.findAllByType('button')[3], earlier())
-  assert.equal(p.tree.root.findAllByType('dl').length, 0)
-  for (const state of ['已完成', '已取消', '已超时', '失败', '已拒绝', '已达 token 上限']) assert.match(text(p.tree.root), new RegExp(state))
-})
-
-test('pre-publication duplicates can be distinguished and switching sessions clears disclosures', async t => {
-  const p = page(t)
-  const a = row('call-A', 'starting')
-  const b = { ...a, id: 'call-B' }
-  await p.show('one')
-  await p.respond(0, [a, b, { ...a, id: 'invalid', agentName: {} }])
-  const heads = () => p.tree.root.findAllByProps({ className: 'acp-card-head' })
-  assert.equal(heads().length, 2)
-  assert.match(text(heads()[1]), /call-B/)
-  await act(() => heads()[0].props.onClick())
-  await p.show('two')
-  await p.respond(1, [a])
-  assert.equal(heads()[0].props['aria-expanded'], false)
-})
-
 test('ending the parent turn during discovery refetches once to pick up a late background call', async t => {
   const p = page(t)
-  await p.show('parent', true)
-  await p.show('parent', false)
+  p.setSessionRunning('parent', true)
+  const obs = p.observe('parent')
+  p.setSessionRunning('parent', false)
   assert.equal(p.requests.length, 1)
   assert.equal(p.requests[0].signal.aborted, false)
   await p.respond(0, [])
   assert.equal(p.requests.length, 2)
   await p.respond(1, [row('late', 'running')])
-  assert.match(text(p.tree.root.findByType('li')), /late/)
+  assert.equal(obs.getSnapshot()[0]?.id, 'late')
   await p.tick(2500)
   assert.equal(p.requests.length, 3)
 })
 
 test('an idle session retries a failed first read, restores history, then stops polling', async t => {
   const p = page(t)
-  await p.show('past')
+  const obs = p.observe('past')
   await act(async () => p.requests[0].resolve(new Response(null, { status: 503 })))
   await p.tick(8000)
   assert.equal(p.requests.length, 2, 'the first failure is retried')
@@ -319,47 +363,49 @@ test('an idle session retries a failed first read, restores history, then stops 
   await p.tick(8000)
   assert.equal(p.requests.length, 3)
   await p.respond(2, [{ ...row('past job', 'completed'), endedAt: Date.now() - 60000 }])
-  assert.match(text(p.tree.root.findByType('li')), /past job/)
+  assert.equal(obs.getSnapshot()[0]?.id, 'past job')
   await p.tick(60000)
   assert.equal(p.requests.length, 3)
 })
 
 test('a temporarily unavailable background call retries and an access denial clears its rows', async t => {
   const p = page(t)
-  await p.show('background')
+  const obs = p.observe('background')
   await p.respond(0, [row('active', 'running')])
   await p.tick(2500)
   await act(async () => p.requests[1].resolve(new Response(null, { status: 503 })))
-  assert.match(text(p.tree.root.findByType('li')), /进行中/, 'transient failure preserves the card')
+  assert.equal(obs.getSnapshot()[0]?.details?.statusText, '进行中', 'transient failure preserves the row')
   await p.tick(8000)
   await p.respond(2, [row('active', 'running')])
-  assert.match(text(p.tree.root.findByType('li')), /进行中/)
+  assert.equal(obs.getSnapshot()[0]?.details?.statusText, '进行中')
   await p.tick(2500)
   await act(async () => p.requests[3].resolve(new Response(null, { status: 403 })))
-  assert.equal(p.tree.toJSON(), null)
+  assert.deepEqual(obs.getSnapshot(), [])
   await p.tick(60000)
   assert.equal(p.requests.length, 4)
 })
 
-test('session switches, hidden pages and unmounts abort pending work and discard stale responses', async t => {
+test('session switches, hidden pages and releases abort pending work and discard stale responses', async t => {
   const p = page(t)
-  await p.show('one')
-  await p.show('two')
+  const one = p.observe('one')
+  one.release()
+  const two = p.observe('two')
   assert.ok(p.requests[0].signal.aborted)
   await p.respond(0, [row('stale', 'running')])
-  assert.equal(p.tree.toJSON(), null)
+  assert.deepEqual(two.getSnapshot(), [])
   await p.visibility(true)
   assert.ok(p.requests[1].signal.aborted)
   await p.respond(1, [row('also stale', 'running')])
   await p.tick(60000)
-  assert.equal(p.tree.toJSON(), null)
+  assert.deepEqual(two.getSnapshot(), [])
   assert.equal(p.requests.length, 2)
   await p.visibility(false)
   const history = { ...row('finished', 'completed'), endedAt: Date.now() - 45000 }
   await p.respond(2, [history])
-  assert.match(text(p.tree.root.findByType('li')), /finished/)
-  await p.show('three')
-  await p.unmount()
+  assert.equal(two.getSnapshot()[0]?.id, 'finished')
+  two.release()
+  const three = p.observe('three')
+  three.release()
   assert.ok(p.requests[3].signal.aborted)
   await p.visibility(true)
   await p.visibility(false)

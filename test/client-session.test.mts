@@ -530,7 +530,8 @@ function harness(t: TestContext, options: {
 test('registers Scheme B slots without sidebar.right.pane.tab and disposes cleanly', t => {
   const h = harness(t)
   const names = h.slots.map(s => String(s.meta.name))
-  assert.equal(names.includes('conversation.session.panel.section'), true)
+  assert.equal(names.includes('conversation.session.panel.activity.item.content'), true)
+  assert.equal(names.includes('conversation.session.panel.section'), false)
   assert.equal(names.includes('conversation.session.panel.activity.icon'), true)
   assert.equal(names.includes('conversation.session.header.actions.subagent.footer'), false)
   assert.equal(names.includes('main'), true)

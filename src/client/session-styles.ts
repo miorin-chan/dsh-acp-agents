@@ -2320,8 +2320,6 @@ export const SESSION_STYLES = `
 }
 
 /* --- Left Sidebar Footer Quick List (sidebar.footer.action) --- */
-div:has(> .acp-sidebar-section),
-div:has(> [data-slot="sidebar.footer.action"] > .acp-sidebar-section),
 div:has(> [data-slot="sidebar.footer.action"] > [data-slot-item] > .acp-sidebar-section) {
   flex-wrap: wrap;
 }

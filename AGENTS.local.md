@@ -89,9 +89,9 @@ Check whether new behavior belongs in its own bundle.
 
 ## Version lines
 
-- `main` is the active development line targeting DSH `0.2.3+` (`engines.dsh`: `>=0.2.3-alpha.4 <0.2.4-0`).
-- `dsh-0.2.2` is frozen in maintenance-only mode: accept only critical bug or security fixes; new features,
-  refactors, and UI enhancements land on `main` only without backporting to `dsh-0.2.2`.
+- `main` is the active development line targeting DSH `0.3.0+` (`engines.dsh`: `>=0.3.0-alpha.1 <0.3.1-0`).
+- `dsh-0.2.3` and `dsh-0.2.2` are frozen in maintenance-only mode: accept only critical bug or security fixes;
+  new features, refactors, and UI enhancements land on `main` only without backporting to older lines.
 
 ## Release
 

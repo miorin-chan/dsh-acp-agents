@@ -3,7 +3,7 @@
  *
  * Contributes:
  * 1. ACP delegation run-details cards in the Session panel
- *    (`conversation.session.panel.section`), plus `sessionActivities` and
+ *    (`conversation.session.panel.section`), plus `sessionPanelActivities` and
  *    `conversation.session.panel.activity.icon` for the Session island.
  * 2. Scheme B interactive ACP sessions inside DSH's native shell:
  *    - left-sidebar global navigation entry (`sidebar.panellist`)
@@ -26,7 +26,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import type { SessionActivity, SessionActivityStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
+import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ActivityRow } from '../lib/activity.js'
@@ -70,21 +70,22 @@ function readSessionsService(scope: OptionalServiceScope): SessionsListLike | un
   return undefined
 }
 
-function toSessionActivityStatus(state: ActivityRow['state']): SessionActivityStatus {
+function toSessionActivityStatus(state: ActivityRow['state']): SessionPanelActivityItemStatus {
   if (state === 'starting' || state === 'running') return 'running'
-  if (state === 'completed' || state === 'cancelled') return 'done'
+  if (state === 'completed') return 'done'
+  if (state === 'cancelled') return 'canceled'
   return 'failed'
 }
 
-const EMPTY_ACTIVITIES: readonly SessionActivity[] = []
+const EMPTY_ACTIVITIES: readonly SessionPanelActivityItem[] = []
 
 function observeSessionActivities(
   feed: ActivityFeed,
   sessionId: string,
   sessions: SessionsListLike | undefined,
-): ObservableSnapshot<readonly SessionActivity[]> {
+): ObservableSnapshot<readonly SessionPanelActivityItem[]> {
   let cachedRows: readonly ActivityRow[] | undefined
-  let cachedActivities: readonly SessionActivity[] = EMPTY_ACTIVITIES
+  let cachedActivities: readonly SessionPanelActivityItem[] = EMPTY_ACTIVITIES
   return {
     getSnapshot() {
       const rows = feed.get(sessionId)
@@ -92,7 +93,12 @@ function observeSessionActivities(
       cachedRows = rows
       cachedActivities = rows.length === 0
         ? EMPTY_ACTIVITIES
-        : rows.map(row => ({ id: row.id, status: toSessionActivityStatus(row.state) }))
+        : rows.map(row => ({
+            id: row.id,
+            status: toSessionActivityStatus(row.state),
+            text: row.title || row.profile || row.id,
+            time: row.endedAt ?? row.startedAt,
+          }))
       return cachedActivities
     },
     subscribe(listener) {
@@ -205,14 +211,15 @@ export function apply(ctx: Context): void {
 
   if (typeof ctx.inject !== 'function') return
 
-  ctx.inject(['sessionActivities'], activityScope => {
+  ctx.inject(['sessionPanelActivities'], activityScope => {
     const typed = activityScope as unknown as OptionalServiceScope
     const sessions = readSessionsService(typed)
-    activityScope.effect(() => activityScope.sessionActivities.registerSource({
+    activityScope.effect(() => activityScope.sessionPanelActivities.register({
       id: ACP_ACTIVITY_ID,
       title: activityHeading,
+      order: 210,
       observe: sessionId => observeSessionActivities(feed, sessionId, sessions),
-    }), 'acp-agents: session activities source')
+    }), 'acp-agents: session panel activities source')
   })
 
   const tSession = ctx.locale.bind?.(SESSION_NS)

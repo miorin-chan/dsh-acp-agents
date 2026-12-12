@@ -34,7 +34,7 @@ function page(testCase: TestContext) {
   })
   const slots: { name: string; options: Record<string, unknown>; component: ComponentType<SlotProps> }[] = []
   const translationsByNs: Record<string, Record<string, Labels>> = {}
-  const activitySources: { id: string; title: () => string; observe: (sessionId: string) => { getSnapshot(): readonly { id: string; status: string }[]; subscribe(listener: () => void): () => void } }[] = []
+  const activitySources: { id: string; title: () => string; order?: number; observe: (sessionId: string) => { getSnapshot(): readonly { id: string; status: string; text: string; time?: number }[]; subscribe(listener: () => void): () => void } }[] = []
   let sessionRunning = false
   const sessionListeners = new Set<() => void>()
   const sessionsService = {
@@ -68,12 +68,12 @@ function page(testCase: TestContext) {
       ...(withSessionActivities
         ? {
             inject(deps: readonly string[], callback: (scope: Record<string, unknown>) => void) {
-              if (!deps.includes('sessionActivities')) return
+              if (!deps.includes('sessionPanelActivities')) return
               callback({
                 effect: (install: () => unknown) => install(),
                 get: (name: string) => (name === 'sessions' ? sessionsService : undefined),
-                sessionActivities: {
-                  registerSource(source: (typeof activitySources)[number]) {
+                sessionPanelActivities: {
+                  register(source: (typeof activitySources)[number]) {
                     activitySources.push(source)
                     return () => {}
                   },
@@ -156,12 +156,13 @@ test('the client registers the session panel section and icon when layout is abs
   }
 })
 
-test('sessionActivities source reports live delegation statuses and tracks parent running state while panel is collapsed', async t => {
+test('sessionPanelActivities source reports live delegation statuses and tracks parent running state while panel is collapsed', async t => {
   const p = page(t)
   p.applyCtx(true)
   assert.equal(p.activitySources.length, 1)
   const [source] = p.activitySources
   assert.equal(source.id, 'acp-activity')
+  assert.equal(source.order, 210)
   assert.equal(source.title(), 'ACP 运行详情')
   const obs = source.observe('collapsed')
   let notifications = 0
@@ -172,20 +173,22 @@ test('sessionActivities source reports live delegation statuses and tracks paren
     await p.respond(0, [])
     p.setCollapsedRunning(true)
     assert.equal(p.requests.length, 2, 'starting the parent turn triggers discovery polling even when the panel is collapsed')
-    await p.respond(1, [
-      row('a', 'starting'),
-      row('b', 'running'),
-      { ...row('c', 'completed'), endedAt: Date.now() },
-      { ...row('d', 'timeout'), endedAt: Date.now() },
-    ])
+    const now = Date.now()
+    const rowA = row('a', 'starting')
+    const rowB = row('b', 'running')
+    const rowC = { ...row('c', 'completed'), endedAt: now }
+    const rowD = { ...row('d', 'timeout'), endedAt: now }
+    const rowE = { ...row('e', 'cancelled'), endedAt: now }
+    await p.respond(1, [rowA, rowB, rowC, rowD, rowE])
     assert.equal(notifications, 1)
     const snap = obs.getSnapshot()
     assert.equal(obs.getSnapshot(), snap, 'snapshot identity is memoized while rows are unchanged')
     assert.deepEqual(snap, [
-      { id: 'a', status: 'running' },
-      { id: 'b', status: 'running' },
-      { id: 'c', status: 'done' },
-      { id: 'd', status: 'failed' },
+      { id: 'a', status: 'running', text: rowA.title, time: rowA.startedAt },
+      { id: 'b', status: 'running', text: rowB.title, time: rowB.startedAt },
+      { id: 'c', status: 'done', text: rowC.title, time: now },
+      { id: 'd', status: 'failed', text: rowD.title, time: now },
+      { id: 'e', status: 'canceled', text: rowE.title, time: now },
     ])
   } finally {
     release()

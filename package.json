@@ -1,6 +1,6 @@
 {
   "name": "@miorin/dsh-acp-agents",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "description": "Delegates tasks to external ACP agents and provides interactive multi-turn ACP sessions.",
   "type": "module",

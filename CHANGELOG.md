@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## 0.2.1 — 2026-12-15
+
+- Show ACP activity in the native session panel on DSH 0.3.0.
 
 - Add per-profile keep-alive and teardown policies: `profile.idleTimeoutMs` (`0` disables idle hibernation for that
   profile while sibling profiles continue inheriting `sessionIdleTimeoutMs`), `profile.teardownMode` (`'kill' | 'detach'`,

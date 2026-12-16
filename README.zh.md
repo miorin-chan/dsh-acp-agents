@@ -23,7 +23,8 @@ DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`
 
 ## 依赖
 
-- DSH `0.2.3-alpha.4`（`main` 分支；面向 DSH `0.2.2-rc.5` 的 `dsh-0.2.2` 分支已冻结为仅维护模式）。
+- DSH `0.3.0-alpha.1` 及同代版本（`engines.dsh`：`>=0.3.0-alpha.1 <0.3.1-0`）；
+  早期 DSH 版本线对应的历史发布仍可通过对应 npm `dist-tag` 与 `v*` Git 标签获取。
 - 至少一个已安装并登录的 ACP agent，
   例如 `npx -y @agentclientprotocol/codex-acp` 或 `npx -y @agentclientprotocol/claude-agent-acp`。
 

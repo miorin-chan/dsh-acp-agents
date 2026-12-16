@@ -89,9 +89,12 @@ Check whether new behavior belongs in its own bundle.
 
 ## Version lines
 
-- `main` is the active development line targeting DSH `0.3.0+` (`engines.dsh`: `>=0.3.0-alpha.1 <0.3.1-0`).
-- `dsh-0.2.3` and `dsh-0.2.2` are frozen in maintenance-only mode: accept only critical bug or security fixes;
-  new features, refactors, and UI enhancements land on `main` only without backporting to older lines.
+- Keep a single long-lived `main` branch targeting DSH `0.3.0+` (`engines.dsh`: `>=0.3.0-alpha.1 <0.3.1-0`);
+  do not keep long-lived `dsh-*` maintenance branches or extra DSH tags.
+- Earlier DSH release lines are anchored by their published `v*` Git tags and npm `dist-tag`s;
+  new features, refactors, and UI enhancements land on `main` only.
+  If an older line ever needs a critical fix, branch temporarily from its `v*` tag, release a new `v*` tag,
+  and delete the temporary branch afterward.
 
 ## Release
 

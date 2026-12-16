@@ -27,7 +27,8 @@ and runtime model selection through `session/set_config_option` with profile def
 
 ## Requirements
 
-- DSH `0.2.3-alpha.4` (`main` branch; the `dsh-0.2.2` branch for DSH `0.2.2-rc.5` is frozen in maintenance-only mode).
+- DSH `0.3.0-alpha.1` or newer in the `0.3.0` line (`engines.dsh`: `>=0.3.0-alpha.1 <0.3.1-0`).
+  Earlier DSH release lines remain available via their published npm `dist-tag`s and `v*` Git tags.
 - At least one ACP agent installed and signed in on the host, for example `npx -y @agentclientprotocol/codex-acp`
   or `npx -y @agentclientprotocol/claude-agent-acp`.
 

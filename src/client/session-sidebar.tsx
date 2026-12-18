@@ -66,6 +66,8 @@ export function AcpPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
 
 interface SidebarSectionProps {
   readonly store: AcpSessionStore
+  readonly initialExpanded: boolean
+  readonly onExpandedChange: (expanded: boolean) => void
   readonly t: SessionT
   readonly tConv?: ConversationT
   readonly usePanelInfo?: UsePanelInfo
@@ -76,6 +78,8 @@ interface SidebarSectionProps {
 /** Compact ACP sessions section rendered above Settings in the expanded left sidebar. */
 export function AcpSidebarSection({
   store,
+  initialExpanded,
+  onExpandedChange,
   t,
   tConv = fallbackTConv,
   usePanelInfo,
@@ -89,7 +93,7 @@ export function AcpSidebarSection({
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [listClipped, setListClipped] = useState(false)
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useState(initialExpanded)
   const [contextMenu, setContextMenu] = useState<SidebarContextMenuState | null>(null)
   const [renameTarget, setRenameTarget] = useState<SidebarDialogTarget | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -255,7 +259,9 @@ export function AcpSidebarSection({
               aria-controls={paneId}
               aria-disabled={listClipped || undefined}
               onClick={() => {
-                if (!listClipped) setExpanded(prev => !prev)
+                if (listClipped) return
+                onExpandedChange(!expanded)
+                setExpanded(!expanded)
               }}
             >
               <span className="acp-sidebar-label-group">

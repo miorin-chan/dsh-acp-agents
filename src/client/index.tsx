@@ -46,7 +46,7 @@ import { AcpMainPage } from './session-page.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
-import { AcpSettingsPanel } from './settings.js'
+import { AcpSettingsPanel, readDefaultExpanded } from './settings.js'
 import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
 import { Recording, createVoiceRuntime, type SpeechRemote } from '@miorin/dsh-voice-dictation'
 
@@ -218,6 +218,8 @@ export const inject = ['locale', 'slots']
 
 export function apply(ctx: Context): void {
   const feed = createActivityFeed()
+  // Sample the default once. Sidebar remounts reuse this page's last manual choice.
+  let sidebarExpanded = readDefaultExpanded()
   let activeStore: AcpSessionStore | undefined
   ctx.effect(() => ctx.locale.register(NS, labels), 'acp-agents: activity translations')
   ctx.effect(() => ctx.locale.register(SESSION_NS, sessionLabels), 'acp-agents: session translations')
@@ -374,6 +376,8 @@ export function apply(ctx: Context): void {
         ? (
             <AcpSidebarSection
               store={store}
+              initialExpanded={sidebarExpanded}
+              onExpandedChange={next => { sidebarExpanded = next }}
               t={props.t}
               tConv={tConv}
               usePanelInfo={props.usePanelInfo}

@@ -29,8 +29,11 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 用户可为委派提供简短标题，以便同时运行多个任务时在原生子代理菜单认出各自的工作；
 斜杠命令发起的运行自动取任务首行（单行、最多 80 字符，空则回退为 `ACP <label>`）作为标题。
 ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPanelActivities`）并在顶栏 Session island 显示进行中计数。
-活动区为根会话直接委派的任务各显示一行活动项，默认收起，由原生 `ActivitySection` 统一处理状态图标、实时计时、排序、悬停摘要卡与折叠控制。
-行文本结合任务标题与已分配的智能体名字（或未命名重名时的调用 ID）区分并发任务，点击展开内联详情抽屉（`conversation.session.panel.activity.item.content`）可查看精确状态、原始任务、配置档、模型、当前工具、调用次数和耗时。
+活动区为根会话直接委派的任务各显示一行活动项，默认收起，由原生 `ActivitySection` 统一处理状态图标、
+实时计时、排序、悬停摘要卡与折叠控制。
+行文本结合任务标题与已分配的智能体名字（或未命名重名时的调用 ID）区分并发任务，
+点击展开内联详情抽屉（`conversation.session.panel.activity.item.content`）可查看精确状态、
+原始任务、配置档、模型、当前工具、调用次数和耗时。
 原始任务保留换行，不包含插件自动附加的委派约束。
 任务结束后可在同一位置回看原文和最终状态，未记录原文的旧记录仍显示其他详情。
 配置集中在插件行的一张 profile 表里，停用插件后工具、命令、provider 和进度视图一起移除。
@@ -157,9 +160,15 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 ### 三、插件详情页图形化运行时设置（`plugins.bundle.config`）
 
 插件在详情页（`plugins.bundle.config`，
-`view === 'page'`）提供基于 `@miorin/dsh-plugin-knobs-ui` 的图形化运行时设置面板，
-覆写项持久化于独立 storage domain `acp_settings`（`layout: 'single'`，键 `'overrides'`），
-经同源鉴权路由 `GET`/`POST /api/acp-agents/settings` 读写并即时在内存热生效，无需重启宿主或强杀运行中的 ACP 子进程：
+`view === 'page'`）提供基于 `@miorin/dsh-plugin-knobs-ui` 的图形化运行时设置面板。
+
+「默认展开 ACP 会话列表」紧邻收起态快捷新建按钮设置，默认开启。
+它只控制左侧栏底部快捷列表在下次打开或刷新页面时的开合，保存在当前浏览器中。
+手动开合仅影响当前页面，收起再展开侧栏时保留。空间不足时暂时收起列表，空间恢复后沿用当页选择。
+这一偏好独立于整条侧栏、其他分区、ACP 主面板和宿主设置的重置操作。
+
+宿主覆写项持久化于独立 storage domain `acp_settings`（`layout: 'single'`，键 `'overrides'`），
+经同源鉴权路由 `GET`/`POST /api/acp-agents/settings` 读写并即时在内存热生效，无需重启宿主或强杀运行中的 ACP 子进程。
 
 - **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
   即使 `cordis.patch.yml` 初始设为 `sessions: false` 也可在详情页重新开启；
@@ -248,6 +257,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 合并模型与推理档位选择及上下文占用环 | 输入栏以单个带 `IconDataOutlineRegular` 的按钮呈现当前模型与 caption 推理档位，点开支持两级钻取与超 4 项模型搜索；`usage.used` 与 `usage.size` 有效时在卡片下方展示环形百分比 `AcpContextMeter` 并可点开精确用量与费用详情 |
 | 交互式输入栏语音输入（可选 `remote.speech`） | 未挂载 `remote.speech` 时不渲染麦克风；已挂载时在 Hero 与活跃对话输入栏提供麦克风按钮，未就绪可跳转语音 Bundle 详情页，就绪点击原位展开波形录音条（隐藏同排其它工具芯片与底部占用环），转写完成后草稿未变则按智能空格规则直接插入光标处，录音期间草稿被编辑则转为手动点击「插入」防覆盖，转写瞬时失败保留内存录音支持一键重试 |
 | 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
+| 修改 ACP 快捷列表的默认开合 | 点击设置标题或开关后当前列表保持原状，下次打开或刷新页面按保存值显示。保存失败时开关保持原值并显示本地化错误。手动切换与空间不足导致的暂时收起均不改写偏好。 |
 | 插件详情页图形化运行时设置 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按 profile 的空闲休眠分钟数与各 profile 委派/交互权限，保存至 `acp_settings` 并立即热生效（关闭会话后 `/api/acp-agents/sessions/*` 返回 `404` 且 `/api/acp-agents/settings` 仍返回 `200`）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
 | 自主唤醒轮次（`kind: 'wake'`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入 `kind: 'wake'` 独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` 维持 `version: 1` 向后兼容 |

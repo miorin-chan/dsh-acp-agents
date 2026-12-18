@@ -1,5 +1,22 @@
 # 实现与验证
 
+## 2026-12-18 左侧栏底部 ACP 会话快捷列表的默认开合
+
+按[产品设计](../DESIGN.md)将浏览器偏好与当页操作分开保存。
+客户端 `apply` 读取 `localStorage` 的 `dsh.acp-agents.default-expanded.v1`，仅字符串 `false` 表示收起。
+缺失、非法值或读取异常均沿用原有展开行为。
+`AcpSidebarSection` 手动切换时只更新当页状态，侧栏重挂时从 `apply` 的闭包恢复。
+`observeSidebarFooterSpace` 报告高度不足时暂时收起列表，保留当页选择。
+
+`plugins.bundle.config` 中的 `DefaultExpandedSetting` 用 `KnobRow` 与原生 `Switch` 显示保存值。
+点击标题或开关会写入 `true` 或 `false`，写入失败时保留原值并在行下显示 `saveFailed`。
+这一操作不调用 `/api/acp-agents/settings`，重置宿主覆写也不改动本地偏好。
+
+`npm test` 和 `npm run check` 各通过 276 项测试，类型与 DSH `0.3.0-rc.4`、Cordis `4.2.1` 一致。
+`test/client-session.test.mts` 和 `test/settings.test.mts` 的客户端夹具覆盖保存、重挂、
+重新初始化、读写失败与重试、空间受限时的开合、八语键一致性及宿主设置隔离。
+这些检查使用构建产物和测试夹具，未启动真实 ACP 子进程。
+
 ## 2026-12-11 按 profile 保活与分离收尾、自主唤醒轮次与伴侣插件接缝
 
 在保持 `@miorin/dsh-acp-agents` 100% 厂商中立与零 `@deepseek-ai/*` 运行时值导入的前提下，

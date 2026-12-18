@@ -76,17 +76,20 @@ profiles:
 
 ## 插件详情页图形化运行时设置
 
-打开 **插件 → ACP 外部 agent** 详情页即可图形化调整高频运行时选项（`plugins.bundle.config`），修改后无需重启 DSH，
-也不会中断正在运行的 ACP 轮次：
+左侧栏底部的 ACP 会话快捷列表在空间足够时默认展开。
+在 **插件 → ACP 外部 agent** 中关闭「默认展开 ACP 会话列表」，下次打开或刷新页面时列表就会收起。
+这个偏好保存在当前浏览器中。点击列表标题只改变当前页面的开合状态，收起再展开侧栏也会保留这次选择。
+
+同一详情页还可调整以下宿主设置。修改后立即生效，无需重启 DSH，也不会中断正在运行的 ACP 轮次。
 
 - 实时开关交互式多轮会话（`sessions`）。
 - 控制左侧栏收起态左上方「新建 ACP 对话」快捷按钮显隐（`collapsedNewButton`）。
 - 以分钟为单位设置全局可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠），
   并支持按 profile 单独覆写空闲休眠时长（例如将常驻型 profile 设为 `0` 常驻，其余 profile 照常休眠）。
 - 按 profile 调整单次委派权限策略（`reject` / `allow`）与交互式会话权限策略（`ask` / `allow` / `reject`）。
-- 支持重置单项或一键恢复全部默认，回退到 `cordis.patch.yml` 基线配置。
+- 单独或一键重置宿主覆写项，回到 `cordis.patch.yml` 基线配置，保留本地列表偏好。
 
-覆写项持久化在独立 `acp_settings` storage domain 中，通过同源鉴权路由 `GET` / `POST /api/acp-agents/settings` 读写。
+宿主覆写项持久化在独立 `acp_settings` storage domain 中，通过同源鉴权路由 `GET` / `POST /api/acp-agents/settings` 读写。
 增删或修改外部 CLI 命令、参数、环境变量与 `sessionOptions` 仍以 `cordis.patch.yml` 为准。
 
 ## 配置 profile

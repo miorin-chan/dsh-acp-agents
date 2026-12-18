@@ -11,6 +11,7 @@ import { ACP_ACTIVE_SESSION_SERVICE, type AcpActiveSessionService, type AcpActiv
 const appRequire = createRequire(import.meta.url)
 const globals = globalThis as Record<string, unknown>
 const { plugin, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
+const DEFAULT_EXPANDED_KEY = 'dsh.acp-agents.default-expanded.v1'
 
 type Labels = Record<string, string>
 
@@ -193,6 +194,7 @@ function harness(t: TestContext, options: {
   readonly stateStatus?: number
   readonly conversations?: Record<string, AcpConversationView>
   readonly workspaces?: readonly TestWorkspaceItem[]
+  readonly storage?: ReturnType<typeof createStorageStub>
   readonly initialStorage?: Readonly<Record<string, string>>
   readonly chatSettings?: Readonly<Record<string, unknown>>
   readonly withConfigForms?: boolean
@@ -228,7 +230,7 @@ function harness(t: TestContext, options: {
   const prevDoc = globals.document
   const prevStorage = globals.localStorage
   const prevEventSource = globals.EventSource
-  const storage = createStorageStub()
+  const storage = options.storage ?? createStorageStub()
   if (options.initialStorage !== undefined) {
     for (const [key, value] of Object.entries(options.initialStorage)) {
       storage.setItem(key, value)
@@ -443,13 +445,14 @@ function harness(t: TestContext, options: {
   ) {
     const found = slots.find(s => s.meta.name === slotName)
     assert.ok(found, `expected slot ${slotName} to be registered`)
+    const translate = typeof found.meta.locale === 'string' ? ctx.locale.bind(found.meta.locale) : tSession
     let tree!: ReactTestRenderer
     const mocksByClass = new Map<string, { inert: boolean }>()
     return {
       async render(props: Record<string, unknown> = extraProps) {
         await act(async () => {
           const el = createElement(found.component, {
-            t: tSession,
+            t: translate,
             useWorkspaces,
             renderFactorySlot,
             ...props,
@@ -646,6 +649,10 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
   await act(async () => { headingBtn.props.onClick() })
   assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
   assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, true)
+  await sidebar.render({ wide: false, usePanelInfo })
+  await sidebar.render({ wide: true, usePanelInfo })
+  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
+  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), null)
   await act(async () => { sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props.onClick() })
   assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], true)
   assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, false)
@@ -654,6 +661,110 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
   await act(async () => { newBtn.props.onClick() })
   assert.deepEqual(h.selectedPanels, ['acp-sessions', 'acp-sessions'])
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)
+})
+
+test('the ACP footer keeps its page state across remounts and saves only the next page default', async t => {
+  const otherKey = 'dsh.other.default-expanded.v1'
+  const h = harness(t, { initialStorage: { [DEFAULT_EXPANDED_KEY]: 'false', [otherKey]: 'false' } })
+  const settings = h.mount('plugins.bundle.config', { view: 'page' })
+  await settings.render()
+  const row = settings.tree.root.findByProps({ 'data-dsh-default-view': '' })
+  const control = row.findByProps({ role: 'switch' })
+  assert.equal(control.props['aria-checked'], false)
+  await act(async () => { row.findByProps({ 'data-knobs-toggle': '' }).props.onClick() })
+  assert.equal(control.props['aria-checked'], true)
+  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'true')
+  assert.equal(h.storage.getItem(otherKey), 'false')
+
+  // The page default was sampled at apply, before the first wide sidebar mount.
+  const sidebar = h.mount('sidebar.footer.action', { wide: true })
+  const heading = () => sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' })
+  await sidebar.render()
+  assert.equal(heading().props['aria-expanded'], false)
+  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, true)
+  await act(async () => { control.props.onClick() })
+  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'false')
+  await act(async () => { heading().props.onClick() })
+  assert.equal(heading().props['aria-expanded'], true)
+  await sidebar.render({ wide: false })
+  await sidebar.render({ wide: true })
+  assert.equal(heading().props['aria-expanded'], true)
+  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, false)
+  assert.equal(control.props['aria-checked'], false)
+  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'false')
+  assert.equal(h.storage.getItem(otherKey), 'false')
+  assert.deepEqual(h.selectedPanels, [])
+  assert.deepEqual(h.actionCalls, [])
+
+  await t.test('a new page starts with the saved choice', async page => {
+    const nextPage = harness(page, { storage: h.storage })
+    const nextSidebar = nextPage.mount('sidebar.footer.action', { wide: true })
+    await nextSidebar.render()
+    assert.equal(nextSidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
+  })
+})
+
+for (const value of ['true', 'FALSE', ' false ', '0', 'unreadable']) {
+  test(`the ACP footer starts expanded with ${JSON.stringify(value)} storage`, async t => {
+    const storage = createStorageStub()
+    storage.setItem(DEFAULT_EXPANDED_KEY, value)
+    if (value === 'unreadable') {
+      t.mock.method(storage, 'getItem', () => { throw new Error('blocked') })
+    }
+    const h = harness(t, { storage })
+    const sidebar = h.mount('sidebar.footer.action', { wide: true })
+    await sidebar.render()
+    assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], true)
+  })
+}
+
+test('a failed ACP footer preference write keeps the switch unchanged and can be retried', async t => {
+  const h = harness(t)
+  const settings = h.mount('plugins.bundle.config', { view: 'page' })
+  await settings.render()
+  const row = settings.tree.root.findByProps({ 'data-dsh-default-view': '' })
+  const control = row.findByProps({ role: 'switch' })
+  const errors = () => row.findAllByProps({ role: 'alert' }).map(textContent)
+  t.mock.method(h.storage, 'setItem', () => { throw new Error('quota') }, { times: 1 })
+  await act(async () => { control.props.onClick() })
+  assert.equal(control.props['aria-checked'], true)
+  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), null)
+  assert.deepEqual(errors(), ['Couldn’t save the setting.'])
+  await act(async () => { control.props.onClick() })
+  assert.equal(control.props['aria-checked'], false)
+  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'false')
+  assert.deepEqual(errors(), [])
+})
+
+test('a clipped ACP footer ignores clicks and restores the page choice when space returns', async t => {
+  const h = harness(t, { initialStorage: { [DEFAULT_EXPANDED_KEY]: 'true' } })
+  const observers = installFakeObservers(t)
+  const { makeNode } = createFakeCollapsedDom()
+  const column = Object.assign(makeNode('div'), { clientTop: 0, clientHeight: 48 })
+  column.appendChild(makeNode('div', { 'data-sidebar-scrollport': '' }))
+  const foot = column.appendChild(makeNode('div'))
+  const outlet = foot.appendChild(makeNode('div')).appendChild(makeNode('div'))
+  const section = outlet.appendChild(makeNode('section'))
+  section.closest = () => outlet
+  section.appendChild(makeNode('header', { class: 'acp-sidebar-header' }, { height: 36 }))
+  const { getComputedStyle, requestAnimationFrame } = globals
+  globals.getComputedStyle = () => ({ paddingBlockEnd: '0', borderBlockEndWidth: '0' })
+  globals.requestAnimationFrame = (fn: () => void) => fn()
+  t.after(() => { Object.assign(globals, { getComputedStyle, requestAnimationFrame }) })
+
+  const sidebar = h.mount('sidebar.footer.action', { wide: true }, {
+    createNodeMock: element => element.props.className === 'acp-sidebar-section' ? section : undefined,
+  })
+  await sidebar.render()
+  const heading = sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' })
+  assert.equal(heading.props['aria-disabled'], true)
+  assert.equal(heading.props['aria-expanded'], false)
+  await act(async () => { heading.props.onClick() })
+  column.clientHeight = 300
+  await act(async () => { observers.notifyResize() })
+  assert.equal(heading.props['aria-disabled'], undefined)
+  assert.equal(heading.props['aria-expanded'], true)
+  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'true')
 })
 
 test('Hero keeps native headline/preview copy and reuses workspace.picker path only', async t => {

@@ -84,8 +84,12 @@ when an agent allows an action inside its own mode policy without sending a perm
 
 ## Detail-page runtime settings
 
-Open **Plugins → ACP agent profiles** to adjust day-to-day runtime controls graphically (`plugins.bundle.config`)
-without restarting DSH or editing `cordis.patch.yml`:
+The quick list at the bottom of the left sidebar starts expanded when space allows.
+To start with it collapsed, turn off **Expand ACP sessions by default** in **Plugins → ACP agent profiles**.
+Your browser saves the preference for the next time you open or reload the page.
+Clicking the list heading changes only the current page, even if you hide and reopen the sidebar.
+
+The same page lets you change these host settings without restarting DSH or editing `cordis.patch.yml`.
 
 - Toggle interactive multi-turn ACP sessions (`sessions`) on or off live.
 - Show or hide the collapsed-sidebar top-left **New ACP session** button (`collapsedNewButton`).
@@ -93,9 +97,9 @@ without restarting DSH or editing `cordis.patch.yml`:
   or override idle hibernation per profile (including `0` to keep one profile connected while others hibernate).
 - Adjust per-profile delegation permission (`reject` / `allow`)
   and interactive session permission (`ask` / `allow` / `reject`).
-- Reset individual overrides or all overrides back to the `cordis.patch.yml` baseline.
+- Reset individual or all host overrides to the `cordis.patch.yml` baseline, keeping your local list preference.
 
-Overrides persist in the `acp_settings` storage domain and are served
+Host overrides persist in the `acp_settings` storage domain and are served
 over authenticated `GET` / `POST /api/acp-agents/settings`.
 Adding, removing, or editing CLI executables, arguments, environment variables,
 and `sessionOptions` remains in `cordis.patch.yml`.

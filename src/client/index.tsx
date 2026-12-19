@@ -43,6 +43,7 @@ import {
   type ChatSettingsFormLike,
 } from './presentation-policy.js'
 import { AcpMainPage } from './session-page.js'
+import { attachActivityHub } from './session-hub.js'
 import { AcpPanelIcon, AcpSidebarSection } from './session-sidebar.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
@@ -340,6 +341,13 @@ export function apply(ctx: Context): void {
         // Panel registration may be tearing down concurrently.
       }
     }
+
+    injectOptional(['sidebarActivityHub'], hubScope => {
+      const typed = hubScope as unknown as OptionalServiceScope
+      if (!tSession) return
+      typed.effect(() => attachActivityHub(typed.get?.('sidebarActivityHub'), store, tSession, tConv,
+        openMainPanel, listener => ctx.locale.subscribe?.(listener)), 'acp-agents: interactive session activities')
+    })
 
     scope.effect(() => scope.slots.inject('main', () => scope.slots.register({
       name: 'main',

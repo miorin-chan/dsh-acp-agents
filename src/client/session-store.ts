@@ -19,6 +19,7 @@ import type {
   AcpConversationStatus,
   AcpConversationView,
   AcpEntriesDelta,
+  AcpPermissionEntry,
   AcpStateView,
 } from '../lib/session-protocol.js'
 import {
@@ -63,6 +64,7 @@ export interface SessionStoreSnapshot {
   readonly sendingIds: readonly string[]
   readonly cancellingIds: readonly string[]
   readonly answeringPermissions: readonly string[]
+  readonly activityHub: boolean
 }
 
 const EMPTY: SessionStoreSnapshot = {
@@ -86,6 +88,7 @@ const EMPTY: SessionStoreSnapshot = {
   sendingIds: [],
   cancellingIds: [],
   answeringPermissions: [],
+  activityHub: false,
 }
 
 function readStoredId(key: string): string | undefined {
@@ -263,6 +266,7 @@ export class AcpSessionStore {
         error: undefined,
         state: undefined,
         active: undefined,
+        answeringPermissions: [],
       })
       return
     }
@@ -619,23 +623,48 @@ export class AcpSessionStore {
     }
   }
 
-  async answerPermission(requestId: string, optionId: string | undefined): Promise<void> {
-    const active = this.snapshot.active
-    if (active === undefined) return
-    if (!this.snapshot.answeringPermissions.includes(requestId)) {
-      this.update({ answeringPermissions: [...this.snapshot.answeringPermissions, requestId] })
-    }
+  setActivityHub(activityHub: boolean): void {
+    this.update({ activityHub })
+  }
+
+  isPending(id: string, requestId: string): boolean {
+    if (this.disposed || this.snapshot.unavailable) return false
+    const summary = this.snapshot.state?.conversations.find(item => item.id === id)
+    if (!summary?.live || summary.cancelling || !summary.pendingPermission) return false
+    if (summary.pendingPermissions) return summary.pendingPermissions.some(p => p.requestId === requestId)
+    // A still-running older Host can only identify requests in the open transcript.
+    const { active } = this.snapshot
+    return active?.id === id && active.entries.some(p => p.kind === 'permission' && p.status === 'pending' && p.requestId === requestId)
+  }
+
+  /** Request IDs are UUIDs assigned by the Host. Never infer the target from the current selection. */
+  async answerPermission(id: string, entry: AcpPermissionEntry, optionId: string | undefined, panel = false): Promise<boolean> {
+    const { requestId } = entry
+    const { answeringPermissions } = this.snapshot
+    const current = () => !this.disposed && (panel
+      ? this.snapshot.activityHub && this.isPending(id, requestId)
+      : !this.snapshot.activityHub && this.snapshot.active?.id === id && this.snapshot.active.entries.some(
+          item => item.kind === 'permission' && item.requestId === requestId && item.status === 'pending',
+        ))
+    if (entry.status !== 'pending' || answeringPermissions.includes(requestId) || !current()) return false
+    if (optionId !== undefined && !entry.options.some(option => option.optionId === optionId)) return false
+    this.update({ answeringPermissions: [...answeringPermissions, requestId] })
+    let accepted = false
     try {
-      await this.act({
-        action: 'permission',
-        id: active.id,
-        requestId,
-        ...optionId === undefined ? {} : { optionId },
-      })
+      if (!current()) return false
+      await runAction({ action: 'permission', id, requestId, optionId }, new AbortController().signal)
+      accepted = true
+      if (!this.hasLiveStream) await this.refresh()
+      return true
+    } catch (error) {
+      if (panel) throw error
+      this.update({ error: messageOf(error) })
+      return false
     } finally {
-      this.update({
-        answeringPermissions: this.snapshot.answeringPermissions.filter(item => item !== requestId),
-      })
+      // A successful HTTP response can arrive before the catalog withdraws the row.
+      if (!accepted || !panel || !this.isPending(id, requestId)) {
+        this.update({ answeringPermissions: this.snapshot.answeringPermissions.filter(item => item !== requestId) })
+      }
     }
   }
 
@@ -841,10 +870,14 @@ export class AcpSessionStore {
     const clearingInitialError = !this.snapshot.loaded && this.snapshot.error !== undefined
 
     if (shouldUpdateState || this.snapshot.unavailable || staleActive || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
+      const answeringPermissions = this.snapshot.answeringPermissions.filter(requestId => state.conversations.some(conv =>
+        conv.pendingPermission && (conv.pendingPermissions?.some(p => p.requestId === requestId) ?? conv.id === activeId),
+      ))
       this.update({
         loaded: true,
         unavailable: false,
         state,
+        answeringPermissions,
         ...clearingInitialError ? { error: undefined } : {},
         cancellingIds,
         ...staleActive ? { activeId: undefined, active: undefined } : {},
@@ -937,9 +970,12 @@ export class AcpSessionStore {
     const controller = new AbortController()
     this.stateRequest = controller
     try {
-      const since = force ? undefined : this.snapshot.state?.revision
+      const previous = this.snapshot.state
+      const since = force ? undefined : previous?.revision
       const state = await loadState(controller.signal, since)
       if (this.disposed || controller.signal.aborted) return
+      // A catalog pushed while this read was in flight may already have withdrawn a permission.
+      if (this.snapshot.state !== previous && state && state.revision < (this.snapshot.state?.revision ?? 0)) return
       if (state !== undefined) this.applyState(state)
       else if (!this.snapshot.loaded || this.snapshot.unavailable) {
         this.update({ loaded: true, unavailable: false, error: undefined })

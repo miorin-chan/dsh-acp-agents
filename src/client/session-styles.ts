@@ -1072,6 +1072,13 @@ export const SESSION_STYLES = `
   opacity: 0.88;
 }
 
+.acp-review-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
 .acp-approval-body {
   display: flex;
   flex-direction: column;

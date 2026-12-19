@@ -55,6 +55,7 @@ import type { ChatT, ConversationT, SessionT } from './locale.js'
 import { createPresentationRuntime, type PresentationRuntime } from './presentation-policy.js'
 import { AcpComposer, AcpModeExtraControls, AcpModelEffortControls } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
+import { PermissionNotice } from './permission-review.js'
 import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
@@ -618,13 +619,14 @@ export function AcpMainPage({
                 ) : null}
 
                 <div className="acp-composer-stack">
-                  {pendingPermissions.length > 0 ? (
+                  {!snapshot.activityHub && pendingPermissions.length > 0 ? (
                     <AcpApprovalDock
                       pending={pendingPermissions}
                       answeringPermissions={snapshot.answeringPermissions}
                       diffLabels={diffLabels}
                       onAnswer={(requestId, optionId) => {
-                        void store.answerPermission(requestId, optionId)
+                        const entry = pendingPermissions[0]
+                        if (entry?.requestId === requestId) void store.answerPermission(active.id, entry, optionId)
                       }}
                       t={t}
                       tConv={tConv}
@@ -710,6 +712,8 @@ export function AcpMainPage({
                       tConv={tConv}
                     />
                   )}
+                  {snapshot.activityHub && <PermissionNotice key={active.id} store={store} conversation={active}
+                    pending={pendingPermissions} t={t} tConv={tConv} />}
                 </div>
               </div>
             </>

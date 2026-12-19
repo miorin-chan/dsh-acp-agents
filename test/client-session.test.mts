@@ -202,6 +202,7 @@ function harness(t: TestContext, options: {
   readonly speechRemote?: unknown
   readonly onOpenBundle?: (packageName: string) => void
   readonly onCloseContextMenus?: () => void
+  readonly activityHub?: unknown
 } = {}) {
   MockEventSource.instances = []
   const styles: { dataset: Record<string, string>; textContent: string; remove(): void; removed: boolean }[] = []
@@ -354,6 +355,10 @@ function harness(t: TestContext, options: {
                 throw new Error(`cannot get property "${prop}" without inject`)
               },
             })
+            if (childDeps.length === 1 && childDeps[0] === 'sidebarActivityHub') {
+              if (options.activityHub) childCb(makeGuardedChildScope({ sidebarActivityHub: options.activityHub }))
+              return
+            }
             if (childDeps.length === 1 && childDeps[0] === 'configForms') {
               if (options.withConfigForms ?? options.chatSettings !== undefined) {
                 childCb(makeGuardedChildScope({
@@ -559,6 +564,29 @@ test('registers Scheme B slots without sidebar.right.pane.tab and disposes clean
   for (const dispose of h.disposers) dispose()
   assert.equal(h.slots.length, 0)
   assert.equal(h.styles[0]?.removed, true)
+})
+
+test('failed activity registration releases the feed and retains the standalone permission dock', async t => {
+  const conv = {
+    id: 'standalone', title: 'Test', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', live: true,
+    hasSession: true, status: 'running' as const, pendingPermission: true, cancelling: false, updatedAt: 1, revision: 1,
+  }
+  let registered = false
+  const h = harness(t, {
+    activityHub: { version: 1, registerSource() { registered = true; throw new Error('registration failed') } },
+    initialStorage: { 'dsh-acp-agents.session.active': conv.id },
+    initialState: { revision: 1, defaultCwd: '/work', profiles: [], conversations: [conv] },
+    conversations: { [conv.id]: { ...conv, createdAt: 1, configOptions: [], entries: [
+      { kind: 'permission', id: 'test', requestId: 'test', title: 'Review', at: 1, status: 'pending', options: [] },
+    ] } },
+  })
+  assert.ok(registered)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.eventSources.length, 0)
+  const page = h.mount('main')
+  await page.render()
+  assert.ok(page.tree.root.findByProps({ className: 'acp-approval-card' }))
+  assert.deepEqual(h.actionCalls, [])
 })
 
 test('AcpPanelIcon renders the icon primitive directly without a wrapper span', t => {

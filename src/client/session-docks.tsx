@@ -98,6 +98,83 @@ interface ApprovalDockProps {
   readonly tConv: ConversationT
 }
 
+interface PermissionDetailsProps {
+  readonly entry: AcpPermissionEntry
+  readonly tConv: ConversationT
+  readonly diffLabels: DiffBlockLabels
+}
+
+export function PermissionDetails({ entry, tConv, diffLabels }: PermissionDetailsProps) {
+  const { title, command, diffs, detail } = entry
+  return (
+    <>
+      <div className="acp-approval-headline">{title}</div>
+      {command !== undefined ? (
+        <CommandText
+          text={command}
+          label={tConv('row.commandArguments')}
+          className="acp-approval-command"
+        />
+      ) : null}
+      {diffs !== undefined && diffs.length > 0 ? (
+        <DiffBlock
+          diffs={diffs.map(d => ({ path: d.path, oldText: d.oldText, newText: d.newText }))}
+          labels={diffLabels}
+        />
+      ) : null}
+      {detail !== undefined && detail.trim() !== '' ? (
+        <CodeBlock
+          code={detail}
+          showHeader={false}
+          copyLabel={tConv('copy')}
+          copiedLabel={tConv('copied')}
+        />
+      ) : null}
+    </>
+  )
+}
+
+interface PermissionActionsProps {
+  readonly entry: AcpPermissionEntry
+  readonly answering: boolean
+  readonly onAnswer: ApprovalDockProps['onAnswer']
+  readonly tConv: ConversationT
+  readonly panel?: boolean
+}
+
+export function PermissionActions({ entry, answering, onAnswer, tConv, panel }: PermissionActionsProps) {
+  return (
+    <>
+      {entry.options.length === 0 ? (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={answering}
+          onClick={event => { if (!panel || event.isTrusted) onAnswer(entry.requestId, undefined) }}
+        >
+          {tConv('cancel')}
+        </Button>
+      ) : entry.options.map(option => {
+        const allow = option.kind.startsWith('allow')
+        const reject = option.kind.startsWith('reject')
+        return (
+          <Button
+            key={option.optionId}
+            size="sm"
+            variant={allow ? 'primary' : 'outline'}
+            className={reject ? 'acp-approval-reject' : undefined}
+            data-primary={panel && option.kind === 'allow_once' ? '' : undefined}
+            disabled={answering}
+            onClick={event => { if (!panel || event.isTrusted) onAnswer(entry.requestId, option.optionId) }}
+          >
+            {option.name}
+          </Button>
+        )
+      })}
+    </>
+  )
+}
+
 /** Docked native approval card for the frontmost pending permission request. */
 export function AcpApprovalDock({
   pending,
@@ -154,9 +231,6 @@ export function AcpApprovalDock({
 
   if (entry === undefined) return null
 
-  const hasDiffs = entry.diffs !== undefined && entry.diffs.length > 0
-  const hasDetail = entry.detail !== undefined && entry.detail.trim() !== ''
-
   const onCardKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.defaultPrevented) return
     handleShortcut(
@@ -194,55 +268,10 @@ export function AcpApprovalDock({
           ) : null}
         </div>
         <div className="acp-approval-body" tabIndex={0}>
-          <div className="acp-approval-headline">{entry.title}</div>
-          {entry.command !== undefined ? (
-            <CommandText
-              text={entry.command}
-              label={tConv('row.commandArguments')}
-              className="acp-approval-command"
-            />
-          ) : null}
-          {hasDiffs ? (
-            <DiffBlock
-              diffs={entry.diffs!.map(d => ({ path: d.path, oldText: d.oldText, newText: d.newText }))}
-              labels={diffLabels}
-            />
-          ) : null}
-          {hasDetail ? (
-            <CodeBlock
-              code={entry.detail!}
-              showHeader={false}
-              copyLabel={tConv('copy')}
-              copiedLabel={tConv('copied')}
-            />
-          ) : null}
+          <PermissionDetails entry={entry} tConv={tConv} diffLabels={diffLabels} />
         </div>
         <div className="acp-approval-actions">
-          {entry.options.length === 0 ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={answering}
-              onClick={() => onAnswer(entry.requestId, undefined)}
-            >
-              {tConv('cancel')}
-            </Button>
-          ) : entry.options.map(option => {
-            const allow = option.kind.startsWith('allow')
-            const reject = option.kind.startsWith('reject')
-            return (
-              <Button
-                key={option.optionId}
-                size="sm"
-                variant={allow ? 'primary' : 'outline'}
-                className={reject ? 'acp-approval-reject' : undefined}
-                disabled={answering}
-                onClick={() => onAnswer(entry.requestId, option.optionId)}
-              >
-                {option.name}
-              </Button>
-            )
-          })}
+          <PermissionActions entry={entry} answering={answering} onAnswer={onAnswer} tConv={tConv} />
         </div>
       </div>
     </div>

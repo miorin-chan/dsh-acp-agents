@@ -68,6 +68,19 @@ export interface CompletedAcpDelegation {
 
 export type AcpDelegationResult = StartedAcpDelegation | CompletedAcpDelegation
 
+/** Keep the tool diagnostic and let command adapters localize the failure without parsing it. */
+export class DelegationStartError extends Error {
+  constructor(
+    message: string,
+    readonly reason: 'cancelled' | 'timeout' | 'failed',
+    cause: unknown,
+    readonly cleanup?: string,
+  ) {
+    super(cleanup ? `${message}\n${cleanup}` : message, { cause })
+    if (reason === 'cancelled') this.name = 'AbortError'
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -148,7 +161,8 @@ export async function runAcpDelegation(
   deps?: AcpDelegationDeps,
 ): Promise<AcpDelegationResult> {
   if (request.signal.aborted) {
-    throw abortError(`ACP ${request.profile.id} was cancelled before it started`)
+    throw new DelegationStartError(`ACP ${request.profile.id} was cancelled before it started`,
+      'cancelled', request.signal.reason)
   }
 
   const model = request.model ?? request.profile.model
@@ -170,16 +184,17 @@ export async function runAcpDelegation(
     if (reason !== 'aborted') return reason
     return cancelCause === 'timeout' ? 'timeout' : 'cancelled'
   }
+  const startupController = new AbortController()
   const rejectCancelledStartup = (cleanup?: string): never => {
-    const detail = cleanup ? `\n${cleanup}` : ''
     if (cancelCause === 'timeout') {
       activity.finish('timeout')
-      throw new Error(`ACP ${request.profile.id} did not start within ${String(timeoutMs)} ms${detail}`)
+      throw new DelegationStartError(`ACP ${request.profile.id} did not start within ${String(timeoutMs)} ms`,
+        'timeout', startupController.signal.reason, cleanup)
     }
     activity.finish('cancelled')
-    throw abortError(`ACP ${request.profile.id} was cancelled before it started${detail}`)
+    throw new DelegationStartError(`ACP ${request.profile.id} was cancelled before it started`,
+      'cancelled', startupController.signal.reason, cleanup)
   }
-  const startupController = new AbortController()
   const stopActivation = (target: SubagentActivation): void => {
     void target.dispose().catch(() => {
       // Teardown failures are reported by the activation/provider diagnostics.
@@ -226,7 +241,8 @@ export async function runAcpDelegation(
     deadline?.clear()
     if (startupController.signal.aborted) rejectCancelledStartup(startupCleanupDiagnostic(error))
     activity.finish('error')
-    throw new Error(`ACP ${request.profile.id} could not start: ${error instanceof Error ? error.message : String(error)}`)
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new DelegationStartError(`ACP ${request.profile.id} could not start: ${detail}`, 'failed', error)
   } finally {
     deps?.overrides?.delete(prompt)
   }

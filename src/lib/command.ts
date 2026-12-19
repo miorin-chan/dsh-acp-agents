@@ -18,10 +18,11 @@ import type { CommandDefinition, CommandInvocation, CommandResult } from '@deeps
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 import type enLocale from '../../locale/en.json'
+import { AcpError, safeDiagnostic, startupCleanupDiagnostic } from './acp.js'
 import { singleLineTitle, type PublishActivity } from './activity.js'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
-import { delegationDepth, runAcpDelegation } from './delegation.js'
+import { DelegationStartError, delegationDepth, runAcpDelegation } from './delegation.js'
 import type { AcpRunOverrides } from './provider.js'
 
 export type CommandLocaleMessages = typeof enLocale.command
@@ -49,7 +50,14 @@ const FALLBACK_MESSAGES: CommandLocaleMessages = {
   context: 'The user started ACP {profile} as {agent} with {command}.\n\nDelegated task:\n{task}',
   contextSummary: 'Started ACP {profile} as {agent} via {command}',
   depth: '{command} is unavailable at delegation depth {depth}; maxDepth is {maxDepth}.',
-  failure: 'Could not start ACP {profile}: {reason}',
+  option: '{command} does not support {option}. Remove it or ask the agent to use {tool}.',
+  failure: 'Could not start {profile}. Check the DSH log for details.',
+  spawn: 'Could not launch {profile}. Check the executable, its permissions and the working directory.',
+  session: 'Could not open an ACP session with {profile}. Check your sign-in and ACP support.',
+  configuration: 'Could not configure {profile}. Check the model, reasoning effort and session options.',
+  cancelled: 'Startup cancelled for {profile}.',
+  timeout: '{profile} did not start within {timeoutMs} ms. Check the timeout setting.',
+  cleanup: 'The process may still be running. Check before retrying.',
 }
 
 interface TemplateVars {
@@ -61,7 +69,9 @@ interface TemplateVars {
   readonly task?: string
   readonly depth?: string
   readonly maxDepth?: string
-  readonly reason?: string
+  readonly tool?: string
+  readonly option?: string
+  readonly timeoutMs?: string
 }
 
 const localeCache = new Map<CommandLocale, CommandLocaleMessages>()
@@ -111,7 +121,7 @@ export function commandMessages(preference: unknown): CommandLocaleMessages {
 /** Interpolate `{profile}`, `{agent}`, `{command}`, and contextual placeholders. */
 export function formatTemplate(template: string, vars: TemplateVars): string {
   return template.replace(
-    /\{(profile|agent|command|hint|usage|task|depth|maxDepth|reason)\}/gu,
+    /\{(profile|agent|command|hint|usage|task|depth|maxDepth|tool|option|timeoutMs)\}/gu,
     (match, key: keyof TemplateVars) => vars[key] ?? match,
   )
 }
@@ -137,10 +147,17 @@ function readLocale(ctx: Context): CommandLocale {
   }
 }
 
-function formatStartFailureReason(profileId: string, error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error)
-  const prefix = `ACP ${profileId} could not start: `
-  return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw
+function startFailure(messages: CommandLocaleMessages, error: unknown): string {
+  if (!(error instanceof DelegationStartError)) return messages.failure
+  if (error.reason !== 'failed') return messages[error.reason]
+  if (!(error.cause instanceof AcpError)) return messages.failure
+  switch (error.cause.stage) {
+    case 'spawn': return messages.spawn
+    case 'configuration': return messages.configuration
+    case 'initialize':
+    case 'session': return messages.session
+    default: return messages.failure
+  }
 }
 
 /**
@@ -245,6 +262,8 @@ export function createProfileCommand(
     name: commandName,
     description: formatTemplate(messages.description, baseVars),
     input: { hint },
+    // Activity and the start notice carry successful tasks. Rejections carry their own retry text.
+    recordInput: false,
     async handler(invocation: CommandInvocation): Promise<CommandResult> {
       if ((invocation.attachments?.length ?? 0) > 0) {
         return { kind: 'error', text: formatTemplate(messages.noAttachments, baseVars) }
@@ -253,16 +272,20 @@ export function createProfileCommand(
       if (task === '') {
         return { kind: 'error', text: formatTemplate(messages.empty, baseVars) }
       }
+      // The native composer may consume an admitted, text-only command even on handler failure.
+      // Multiline results open in the native disclosure, without replacing a newer draft.
+      const reject = (text: string): CommandResult => ({ kind: 'error', text: `${text}\n\n${command} ${task}` })
+      const option = /^--(?:model|effort|wait|cwd)(?=$|[\s=])/u.exec(task)?.[0]
+      if (option) {
+        return reject(formatTemplate(messages.option, { ...baseVars, option, tool: config.toolName }))
+      }
       const depth = delegationDepth(invocation.agent)
       if (depth >= config.maxDepth) {
-        return {
-          kind: 'error',
-          text: formatTemplate(messages.depth, {
-            ...baseVars,
-            depth: String(depth),
-            maxDepth: String(config.maxDepth),
-          }),
-        }
+        return reject(formatTemplate(messages.depth, {
+          ...baseVars,
+          depth: String(depth),
+          maxDepth: String(config.maxDepth),
+        }))
       }
 
       const title = commandTaskTitle(task, profile.label)
@@ -284,11 +307,13 @@ export function createProfileCommand(
           text: formatTemplate(messages.started, { ...baseVars, agent: started.name }),
         }
       } catch (error) {
-        const reason = formatStartFailureReason(profile.id, error)
-        return {
-          kind: 'error',
-          text: formatTemplate(messages.failure, { ...baseVars, reason }),
+        const failure = error instanceof DelegationStartError ? error : undefined
+        const cleanup = failure?.cleanup ?? startupCleanupDiagnostic(error)
+        if (cleanup || failure?.reason !== 'cancelled') {
+          ctx.logger.warn(`acp-agents: ${command}: ${safeDiagnostic(error instanceof Error ? error.message : String(error))}`)
         }
+        const text = formatTemplate(startFailure(messages, error), { ...baseVars, timeoutMs: timeoutMs?.toString() })
+        return reject(cleanup ? `${text} ${messages.cleanup}` : text)
       }
     },
   }

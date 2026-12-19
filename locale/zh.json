@@ -33,7 +33,14 @@
     "context": "用户通过 {command} 启动了 ACP {profile}（{agent}）。\n\n委派的任务：\n{task}",
     "contextSummary": "ACP {profile} 已启动（{agent}，{command}）",
     "depth": "当前委派深度为 {depth}（上限 {maxDepth}），无法使用 {command}。",
-    "failure": "无法启动 ACP {profile}：{reason}"
+    "option": "{command} 不支持 {option}。请移除该选项，或让智能体使用 {tool} 工具。",
+    "failure": "无法启动 {profile}。请查看 DSH 日志了解详情。",
+    "spawn": "无法启动 {profile} 进程。请检查可执行文件、执行权限和工作目录。",
+    "session": "无法与 {profile} 建立 ACP 会话。请检查登录状态及客户端是否支持 ACP。",
+    "configuration": "无法配置 {profile}。请检查模型、推理档位和会话选项。",
+    "cancelled": "已取消启动 {profile}。",
+    "timeout": "{profile} 未能在 {timeoutMs} 毫秒内启动。请检查超时设置。",
+    "cleanup": "进程可能仍在运行，请核实后再重试。"
   },
   "session": {
     "navLabel": "ACP",

@@ -229,8 +229,9 @@ If an option disappears or changes, startup reports which selection failed.
 
 ### Slash commands
 
-When DSH provides the `commands` service, each configured profile registers a slash command named `/acp-<id>`
-(with the default profiles: `/acp-codex`, `/acp-claude`, and `/acp-antigravity`):
+Type `/acp` at the start of the composer to find `/acp-codex`, `/acp-claude`, and `/acp-antigravity` by default.
+Select a command, enter the task and press Enter to submit.
+You can also type the full line directly.
 
 ```text
 /acp-codex Review this module for race conditions.
@@ -247,17 +248,23 @@ The command also injects a model-facing context notice into the current session:
 it names the profile, command, assigned child agent, and the delegated task.
 The notice does not wake an idle model; it joins the next request, normally the one carrying the completion notice.
 Pending context can be discarded if the session is cancelled or disposed before that step.
-Command descriptions and replies follow the DSH interface language and update automatically
-when the locale setting changes.
+
+Search by command name, such as `/claude` for `/acp-claude`.
+DSH does not search third-party host command descriptions.
+Descriptions, task hints and plugin replies use the language explicitly selected in DSH.
+The host falls back to English for automatic browser selection or an unsupported language.
+Changes apply to new requests. Pending requests keep their original language and custom profile names stay unchanged.
 
 Slash command rules and limits:
 
-- **Defaults only.** Inline flags (`model`, `effort`, `wait`, `cwd`) and composer attachments are not accepted;
-  use `ask_acp` when you need per-call overrides or synchronous `wait: true`.
-- **Prefix and conflicts.** Every command uses the `acp-` prefix (`/acp-<id>`),
-  so profile ids never shadow DSH's built-in or client commands.
-  Duplicate registration conflicts warn and skip only the colliding command while keeping the remaining commands,
-  `ask_acp`, and all providers available.
+- **Defaults only.** A leading `--model`, `--effort`, `--wait` or `--cwd` option prevents launch.
+  You can mention flags in the task, as in `/acp-codex Explain --wait`.
+  Ask the agent to use `ask_acp` for overrides.
+- **Retrying.** The Web composer rejects attachments and keeps the draft.
+  It may clear an admitted text command.
+  For unsupported options, depth limits or startup failures, expand the error receipt to copy and edit the command.
+- **Prefix and conflicts.** Each profile registers one `/acp-<id>` host command.
+  If the host rejects a duplicate, the plugin logs a warning and skips only that command.
 - **Headless and depth limits.** Headless hosts without the `commands` service still mount all providers and `ask_acp`.
   Setting `maxDepth: 0` or configuring no profiles skips command registration,
   and nested sessions check `maxDepth` at invocation time.

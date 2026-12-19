@@ -32,7 +32,14 @@
     "context": "El usuario inició ACP {profile} como {agent} con {command}.\n\nTarea delegada:\n{task}",
     "contextSummary": "ACP {profile} iniciado como {agent} mediante {command}",
     "depth": "{command} no está disponible en la profundidad de delegación {depth} (maxDepth: {maxDepth}).",
-    "failure": "No se pudo iniciar ACP {profile}: {reason}"
+    "option": "{command} no admite {option}. Elimina la opción o pide al agente que use {tool}.",
+    "failure": "No se pudo iniciar {profile}. Consulta el registro de DSH para obtener más información.",
+    "spawn": "No se pudo iniciar {profile}. Comprueba el ejecutable, sus permisos y el directorio de trabajo.",
+    "session": "No se pudo abrir una sesión ACP con {profile}. Comprueba el inicio de sesión y la compatibilidad con ACP.",
+    "configuration": "No se pudo configurar {profile}. Revisa el modelo, el nivel de razonamiento y las opciones de sesión.",
+    "cancelled": "Se canceló el inicio de {profile}.",
+    "timeout": "{profile} no se inició en {timeoutMs} ms. Revisa el tiempo de espera.",
+    "cleanup": "Es posible que el proceso siga activo. Compruébalo antes de volver a intentarlo."
   },
   "session": {
     "navLabel": "ACP",

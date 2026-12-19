@@ -33,7 +33,13 @@ importers:
       '@deepseek-ai/dsh-client-ui-chat':
         specifier: 0.3.0-rc.4
         version: 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)
+      '@deepseek-ai/dsh-client-ui-commands':
+        specifier: 0.3.0-rc.4
+        version: 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)
       '@deepseek-ai/dsh-client-ui-conversation':
+        specifier: 0.3.0-rc.4
+        version: 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)
+      '@deepseek-ai/dsh-client-ui-input-trigger':
         specifier: 0.3.0-rc.4
         version: 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)
       '@deepseek-ai/dsh-client-ui-layout':
@@ -328,8 +334,18 @@ packages:
     peerDependencies:
       '@deepseek-ai/cordis': ~4.2.1
 
+  '@deepseek-ai/dsh-client-ui-commands@0.3.0-rc.4':
+    resolution: {integrity: sha512-/koip0FjSkxba10KAll9nthcdBKY8MCuh3joF4gToSK6Qopv6bcANE9Ev7qwAq3xuLixjjbO1ihnPGGaTZydJg==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.1
+
   '@deepseek-ai/dsh-client-ui-conversation@0.3.0-rc.4':
     resolution: {integrity: sha512-ioeslUNMnaKn11gzs2BeOJ6dgpJAL/u3nokV9+FpzUG5dcFBEV6jvC5Z1m9VX0k+mQ1kCn5/2o2K3EvpNBmcyw==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.1
+
+  '@deepseek-ai/dsh-client-ui-input-trigger@0.3.0-rc.4':
+    resolution: {integrity: sha512-4N/iNqsRduck91ZqCsSs1icUs1i+9gaoKLai5wKh3J8bIUViQhrXt4LESAITt7LbjvRWvhKuaiqbDjpsexFAqA==}
     peerDependencies:
       '@deepseek-ai/cordis': ~4.2.1
 
@@ -1481,10 +1497,18 @@ snapshots:
       '@deepseek-ai/cordis': 4.2.1(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1(@deepseek-ai/cordis@4.2.1)(node-addon-require-builtin@0.1.10))
       '@deepseek-ai/schemastery': 3.20.1
 
+  '@deepseek-ai/dsh-client-ui-commands@0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.1(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1(@deepseek-ai/cordis@4.2.1)(node-addon-require-builtin@0.1.10))
+
   '@deepseek-ai/dsh-client-ui-conversation@0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)':
     dependencies:
       '@deepseek-ai/cordis': 4.2.1(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1(@deepseek-ai/cordis@4.2.1)(node-addon-require-builtin@0.1.10))
       '@deepseek-ai/schemastery': 3.20.1
+
+  '@deepseek-ai/dsh-client-ui-input-trigger@0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.1(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1(@deepseek-ai/cordis@4.2.1)(node-addon-require-builtin@0.1.10))
 
   '@deepseek-ai/dsh-client-ui-layout@0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)':
     dependencies:

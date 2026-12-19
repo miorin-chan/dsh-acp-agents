@@ -33,7 +33,14 @@
     "context": "The user started ACP {profile} as {agent} with {command}.\n\nDelegated task:\n{task}",
     "contextSummary": "Started ACP {profile} as {agent} via {command}",
     "depth": "{command} is unavailable at delegation depth {depth}; maxDepth is {maxDepth}.",
-    "failure": "Could not start ACP {profile}: {reason}"
+    "option": "{command} does not support {option}. Remove it or ask the agent to use {tool}.",
+    "failure": "Could not start {profile}. Check the DSH log for details.",
+    "spawn": "Could not launch {profile}. Check the executable, its permissions and the working directory.",
+    "session": "Could not open an ACP session with {profile}. Check your sign-in and ACP support.",
+    "configuration": "Could not configure {profile}. Check the model, reasoning effort and session options.",
+    "cancelled": "Startup cancelled for {profile}.",
+    "timeout": "{profile} did not start within {timeoutMs} ms. Check the timeout setting.",
+    "cleanup": "The process may still be running. Check before retrying."
   },
   "session": {
     "navLabel": "ACP",

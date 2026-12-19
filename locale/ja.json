@@ -32,7 +32,14 @@
     "context": "ユーザーが {command} で ACP {profile}（{agent}）を起動しました。\n\n委任されたタスク：\n{task}",
     "contextSummary": "{command} で ACP {profile}（{agent}）を起動しました",
     "depth": "現在の委任深度は {depth}（上限 {maxDepth}）のため、{command} は使用できません。",
-    "failure": "ACP {profile} を開始できませんでした：{reason}"
+    "option": "{command} は {option} に対応していません。オプションを削除するか、エージェントに {tool} の使用を依頼してください。",
+    "failure": "{profile} を起動できませんでした。詳細は DSH のログを確認してください。",
+    "spawn": "{profile} を起動できませんでした。実行ファイル、実行権限、作業ディレクトリを確認してください。",
+    "session": "{profile} で ACP セッションを開始できませんでした。ログイン状態と ACP への対応を確認してください。",
+    "configuration": "{profile} を設定できませんでした。モデル、推論レベル、セッション設定を確認してください。",
+    "cancelled": "{profile} の起動をキャンセルしました。",
+    "timeout": "{profile} が {timeoutMs} ミリ秒以内に起動しませんでした。タイムアウト設定を確認してください。",
+    "cleanup": "プロセスがまだ実行中の可能性があります。確認してから再試行してください。"
   },
   "session": {
     "navLabel": "ACP",

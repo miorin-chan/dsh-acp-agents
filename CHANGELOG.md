@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Reject unsupported leading `--model`, `--effort`, `--wait` and `--cwd` options before starting an ACP task.
+  Show localized recovery guidance and a copyable command on rejection or startup failure in all eight languages.
+
 ## 0.2.2 — 2026-12-19
 
 - Add a setting to choose whether the ACP sidebar session list expands by default.

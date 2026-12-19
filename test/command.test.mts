@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { CommandRuntime } from '@deepseek-ai/dsh-commands'
+import { createCommandTest } from '../fixtures/command-test.mts'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
+import { AcpError } from '../lib/acp.js'
 import * as bundle from '../index.js'
 import { apply, inject } from '../index.js'
 import {
@@ -262,7 +266,7 @@ test('registers one acp-prefixed command per configured profile with matching na
   assert.ok(codex && claude)
   assert.equal(codex.input?.hint, '<task>')
   assert.equal(codex.input?.attachments, undefined)
-  assert.equal(codex.recordInput, undefined)
+  assert.equal(codex.recordInput, false)
   assert.match(codex.description, /Codex/u)
   assert.match(claude.description, /Claude Code/u)
 })
@@ -341,6 +345,7 @@ test('returns usage, attachment, depth, and startup failure errors cleanly', asy
   const depthResult = await codex.handler(makeInvocation({ rawInput: 'review', depth: 1 }) as never)
   assert.equal(depthResult.kind, 'error')
   assert.match(depthResult.text, /depth 1/u)
+  assert.ok(depthResult.text.endsWith('\n\n/acp-codex review'))
   assert.equal(host.activationRequests.length, 0)
 
   const runtimeDepthResult = await codex.handler(makeInvocation({ rawInput: 'review', runtimeDepth: 1 }) as never)
@@ -351,7 +356,9 @@ test('returns usage, attachment, depth, and startup failure errors cleanly', asy
   const failResult = await codex.handler(makeInvocation({ commandId: 'cmd-fail', rawInput: 'review' }) as never)
   assert.equal(failResult.kind, 'error')
   assert.match(failResult.text, /Codex/u)
-  assert.match(failResult.text, /command not found/u)
+  assert.match(failResult.text, /DSH log/u)
+  assert.doesNotMatch(failResult.text, /command not found/u)
+  assert.match(host.warnings.at(-1) ?? '', /acp-codex.*command not found/u)
   assert.equal(host.activationRequests.length, 1)
 
   const rows = await host.activityRows()
@@ -517,21 +524,202 @@ test('keeps the command successful when the start notice cannot be injected', as
   assert.match(host.warnings.at(-1) ?? '', /start notice.*inbox closed/u)
 })
 
-test('all 8 locales provide complete command templates supporting profile, agent, and command placeholders', () => {
-  for (const locale of ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']) {
-    const messages = commandMessages(locale)
+const locales = ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']
+const profiles = [
+  { id: 'codex', label: 'Codex', command: 'codex' },
+  { id: 'claude', label: 'Claude Code', command: 'claude' },
+  { id: 'antigravity', label: 'Antigravity', command: 'agy' },
+]
+
+test('all eight dictionaries have the same keys and placeholders before any locale fallback', () => {
+  const english = commandMessages('en')
+  const slots = (value: string) => (value.match(/\{[^}]+\}/gu) ?? []).sort()
+  for (const locale of locales) {
+    const path = new URL(`../locale/${locale}.json`, import.meta.url)
+    const messages = JSON.parse(readFileSync(path, 'utf8')).command as Record<string, string>
+    assert.deepEqual(Object.keys(messages).sort(), Object.keys(english).sort(), locale)
+    assert.deepEqual(commandMessages(locale), messages)
     for (const [key, value] of Object.entries(messages)) {
-      assert.equal(typeof value, 'string', `${locale}.${key} should be a string`)
-      assert.notEqual(value.trim(), '', `${locale}.${key} should be non-empty`)
+      assert.ok(value.trim(), `${locale}.${key}`)
+      assert.deepEqual(slots(value), slots(english[key]), `${locale}.${key}`)
     }
-    const rendered = formatTemplate(messages.started, {
-      profile: 'Codex',
-      agent: 'agent-9',
-      command: '/acp-codex',
-    })
-    assert.match(rendered, /Codex/u)
-    assert.match(rendered, /agent-9/u)
   }
+})
+
+test('native menu exposes one leading row per profile and refreshes all eight languages', async t => {
+  const host = fakeHostContext()
+  apply(host.ctx as never, { profiles })
+  t.after(host.disposeEffects)
+  const app = createCommandTest({
+    locale: 'zh',
+    catalog: () => [{ name: 'file', description: 'File' }, ...host.commands.values()],
+  })
+  t.after(app.dispose)
+  app.commandUi.register({
+    name: 'notes', label: () => '笔记', available: () => true,
+    ui: { kind: 'action', run: () => assert.fail('unexpected action') },
+  })
+  await app.edit('/')
+  assert.equal(app.rows().find(row => row.highlighted)?.name, 'file')
+  assert.equal(app.rows().find(row => row.name === 'acp-codex')?.hint, '<task>', 'automatic host fallback')
+  for (const locale of locales) {
+    host.setLocale(locale === 'pt' ? 'pt-BR' : locale)
+    await app.setLocale(locale)
+    await app.refreshCatalog()
+    await app.edit('/acp')
+    const messages = commandMessages(locale)
+    assert.equal(app.rows().length, profiles.length)
+    for (const { id, label } of profiles) {
+      const name = `acp-${id}`
+      const row = app.rows().find(item => item.name === name)
+      assert.ok(row, `${locale} /${name}`)
+      const vars = { profile: label, command: `/${name}`, agent: 'agent-1' }
+      assert.equal(row.description, formatTemplate(messages.description, vars))
+      assert.equal(row.hint, messages.hint)
+      const handler = host.commands.get(name)!.handler
+      const run = (rawInput: string) => handler(makeInvocation({ commandId: `${locale}-${id}`, rawInput }) as never)
+      const before = host.activationRequests.length
+      const usage = formatTemplate(messages.usage, { ...vars, hint: messages.hint })
+      assert.deepEqual(await run(' '), { kind: 'error', text: formatTemplate(messages.empty, { ...vars, usage }) })
+      const guidance = formatTemplate(messages.option, { ...vars, option: '--wait', tool: 'ask_acp' })
+      assert.deepEqual(await run('--wait'), { kind: 'error', text: `${guidance}\n\n/${name} --wait` })
+      assert.equal(host.activationRequests.length, before)
+      assert.deepEqual(await run('review'), { kind: 'success', text: formatTemplate(messages.started, vars) })
+      assert.equal(host.activationRequests.length, before + 1)
+      assert.equal(host.activationRequests.at(-1)?.provider, `acp:${id}`)
+    }
+  }
+  host.setLocale('zh-CN')
+  await app.setLocale('zh')
+  await app.refreshCatalog()
+  await app.edit('/委派')
+  assert.deepEqual(app.rows(), [], 'native search excludes host descriptions')
+  await app.edit('/claude')
+  assert.deepEqual(app.rows().map(row => row.name), ['acp-claude'])
+  await app.edit('正文 /acp')
+  assert.deepEqual(app.rows(), [])
+  host.setLocale('xx')
+  await app.flush() // commands/change follows the deferred settings read.
+  await app.refreshCatalog()
+  await app.edit('/acp')
+  assert.deepEqual(app.rows().map(row => row.hint), profiles.map(() => '<task>'))
+  host.disposeEffects()
+  await app.refreshCatalog()
+  await app.edit('/')
+  assert.deepEqual(app.rows().map(row => row.name), ['file', 'notes'])
+})
+
+test('native picks, restoration, attachment refusal and direct submission reach only the intended command', async t => {
+  const host = fakeHostContext({ localePreference: 'zh' })
+  apply(host.ctx as never, { profiles, toolName: 'custom_acp' })
+  t.after(host.disposeEffects)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const registry = new CommandRuntime(ctx)
+  for (const command of host.commands.values()) registry.register(command)
+  const injected: unknown[] = []
+  const events: { type: string, data: Record<string, unknown> }[] = []
+  const { agent } = makeInvocation({}, injected)
+  Object.assign(agent.session, {
+    append(type: string, data: Record<string, unknown>) { events.push({ type, data }) },
+  })
+  const app = createCommandTest({
+    locale: 'zh', catalog: () => registry.list(agent as never),
+    async execute({ line, attachments }) {
+      const execution = await registry.execute(agent as never, line, attachments, new AbortController().signal)
+      return execution?.result
+    },
+  })
+  t.after(app.dispose)
+  await app.edit('/codex')
+  assert.equal(app.key('enter', true), 'pass')
+  assert.equal(app.key('escape'), 'consumed')
+  assert.equal(app.input.state.getSnapshot().draft, '/codex')
+  for (const key of ['tab', 'enter', 'click', 'space']) {
+    await app.edit('')
+    await app.edit('/acp-codex')
+    if (key === 'click') app.pick('acp-codex')
+    else if (key === 'space') assert.equal(app.controller.onSpace(), true)
+    else assert.equal(app.key(key), 'pick-highlighted')
+    await app.flush()
+    assert.equal(app.input.state.getSnapshot().draft, '/acp-codex ')
+    assert.equal(app.claim?.hint, '<任务>')
+  }
+  const restored = await app.controller.resolveClaim('/acp-claude', new AbortController().signal)
+  assert.equal(restored?.token, '/acp-claude ')
+  await app.edit('/acp-codex task', ['image'])
+  const draft = app.input.state.getSnapshot()
+  await assert.rejects(app.adjudicate(), /不接受附件/u)
+  assert.deepEqual(app.input.state.getSnapshot(), draft)
+  assert.deepEqual(app.requests, [])
+  const submit = async (args: string) => {
+    await app.edit(`/acp-codex ${args}`)
+    const outcome = await app.adjudicate()
+    assert.ok(outcome && outcome !== 'handled' && 'claim' in outcome)
+    // DSH acknowledges admission even for a logged handler error without attachments.
+    assert.equal((await outcome.claim.submit(args, app.actx, [])).kind, 'success')
+    return app.results.at(-1)
+  }
+  assert.match((await submit(''))?.text ?? '', /用法/u)
+  for (const args of ['--model=x task', '--wait', '--effort high', '  --cwd\t. task']) {
+    const result = await submit(args)
+    assert.equal(result?.kind, 'error')
+    assert.match(result?.text ?? '', /不支持 --\w+.*custom_acp/u)
+    assert.ok(result?.text?.endsWith(`\n\n/acp-codex ${args.trim()}`))
+  }
+  assert.equal(host.activationRequests.length, 0)
+  assert.deepEqual(injected, [])
+  const task = '--modeling\n解释 --wait 和 --cwd 的含义'
+  assert.equal((await submit(task))?.kind, 'success')
+  assert.equal(host.activationRequests.length, 1)
+  assert.equal(host.activationRequests[0]?.provider, 'acp:codex')
+  assert.equal(injected.length, 1)
+  assert.equal(app.requests.at(-1)?.line, `/acp-codex ${task}`)
+  assert.deepEqual(events.map(e => e.type), app.requests.flatMap(() => ['command/run', 'command/done']))
+  assert.ok(events.every(e => !('args' in e.data)))
+  assert.deepEqual(events.filter(e => e.type === 'command/done').map(e => e.data.text), app.results.map(r => r.text))
+})
+
+test('startup failures show localized guidance and keep technical diagnostics in the host log', async () => {
+  for (const stage of ['spawn', 'configuration', 'session', 'initialize'] as const) {
+    const host = fakeHostContext({ localePreference: 'zh', startError: new AcpError(stage, 'internal diagnostic') })
+    apply(host.ctx as never, { profiles })
+    const injected: unknown[] = []
+    const rawInput = 'check {profile}\n  preserve indentation'
+    const result = await host.commands.get('acp-claude')!.handler(makeInvocation({ rawInput }, injected) as never)
+    const template = commandMessages('zh')[stage === 'initialize' ? 'session' : stage]
+    assert.deepEqual(result, { kind: 'error', text: `${template.replace('{profile}', 'Claude Code')}\n\n/acp-claude ${rawInput}` })
+    assert.match(host.warnings.at(-1) ?? '', /internal diagnostic/u)
+    assert.deepEqual(injected, [])
+    host.disposeEffects()
+  }
+})
+
+test('cancellation and startup timeout retain the launch language and warn on uncertain cleanup', async t => {
+  const initializing = Promise.withResolvers<void>()
+  const fake = createFakeAcp({
+    onInitialize: initializing.resolve, silentSessionNew: true, waitForExitError: new Error('internal diagnostic'),
+  })
+  const host = fakeHostContext({ localePreference: 'zh', spawn: spec => fake.spawn(spec as never) })
+  apply(host.ctx as never, { profiles, timeoutMs: 40 })
+  t.after(host.disposeEffects)
+  const command = host.commands.get('acp-codex')!
+  const cancelled = await command.handler(makeInvocation({ signal: AbortSignal.abort() }) as never)
+  assert.deepEqual(cancelled, { kind: 'error', text: '已取消启动 Codex。\n\n/acp-codex Check module concurrency' })
+  assert.equal(host.activationRequests.length, 0)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const pending = command.handler(makeInvocation() as never)
+  await initializing.promise
+  host.setLocale('fr')
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(40)
+  const result = await pending
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /Codex.*40 毫秒.*进程可能仍在运行/u)
+  assert.doesNotMatch(result.text, /internal diagnostic/u)
+  assert.equal(host.commands.get('acp-codex')?.input?.hint, '<tâche>')
+  assert.equal(host.activationRequests.length, 1)
+  assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
 })
 
 test('mounts on real Cordis without commands, activates when commands arrives, and unregisters on dispose', async () => {

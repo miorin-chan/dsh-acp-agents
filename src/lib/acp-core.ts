@@ -90,6 +90,15 @@ export interface AcpUsage {
   readonly cost?: { readonly amount: number; readonly currency: string }
 }
 
+/** Outcome reported by the ACP `_session/steering` extension request. */
+export type AcpSteerOutcome = 'injected' | 'promptRequired' | 'startedNewTurn' | 'failed'
+
+/** Parsed response from the ACP `_session/steering` extension request. */
+export interface AcpSteerResult {
+  readonly outcome: AcpSteerOutcome
+  readonly reason?: string
+}
+
 export type JsonRpcId = string | number
 
 interface Pending {
@@ -106,6 +115,7 @@ export interface RequestOutcome {
 export type Respond = (outcome: RequestOutcome) => boolean
 
 export const ACP_AUTH_REQUIRED_CODE = -32000
+export const ACP_STEERING_METHOD = '_session/steering'
 export const MAX_TIMER_DELAY_MS = 2_147_483_647
 export const MAX_CANCEL_REPLY_MS = 1_000
 export const MIN_SIGKILL_REAP_MS = 100
@@ -429,11 +439,12 @@ export function formatStartupRpcError(
 export interface AcpInitializeResult {
   readonly authMethodNames: readonly string[]
   readonly canLoadSession: boolean
+  readonly canSteer: boolean
 }
 
 /**
  * Send ACP v1 `initialize`, enforce `protocolVersion === 1`, and extract
- * `authMethods` and `agentCapabilities.loadSession`.
+ * `authMethods`, `agentCapabilities.loadSession`, and top-level `_meta.steering`.
  */
 export async function initializeAcpConnection(
   connection: AcpConnection,
@@ -455,7 +466,10 @@ export async function initializeAcpConnection(
   const authMethodNames = extractAuthMethodNames(initialized.authMethods)
   const canLoadSession = isRecord(initialized.agentCapabilities)
     && initialized.agentCapabilities.loadSession === true
-  return { authMethodNames, canLoadSession }
+  const canSteer = isRecord(initialized._meta)
+    && isRecord(initialized._meta.steering)
+    && initialized._meta.steering.supported === true
+  return { authMethodNames, canLoadSession, canSteer }
 }
 
 /** Minimal option shape accepted by {@link negotiateSessionOptions}. */

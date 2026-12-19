@@ -64,6 +64,7 @@ export interface SessionStoreSnapshot {
   readonly errorSeq: number
   readonly busyIds: readonly string[]
   readonly sendingIds: readonly string[]
+  readonly steeringIds: readonly string[]
   readonly cancellingIds: readonly string[]
   readonly answeringPermissions: readonly string[]
   readonly activityHub: boolean
@@ -89,6 +90,7 @@ const EMPTY: SessionStoreSnapshot = {
   errorSeq: 0,
   busyIds: [],
   sendingIds: [],
+  steeringIds: [],
   cancellingIds: [],
   answeringPermissions: [],
   activityHub: false,
@@ -461,6 +463,26 @@ export class AcpSessionStore {
     }
   }
 
+  /** Steer a running ACP turn with a mid-turn follow-up; clears its draft only on success. */
+  async steer(text: string, id = this.snapshot.activeId): Promise<boolean> {
+    const trimmed = text.trim()
+    if (id === undefined || trimmed === '' || this.snapshot.steeringIds.includes(id)) return false
+    this.suppressedAutoFlush.delete(id)
+    this.addId('steeringIds', id)
+    this.update({ error: undefined })
+    try {
+      await runAction({ action: 'steer', id, text: trimmed }, new AbortController().signal)
+      this.setDraft(id, '')
+      if (!this.hasLiveStream && this.snapshot.activeId === id) await this.refreshConversation(true)
+      return true
+    } catch (error) {
+      this.update({ error: messageOf(error) })
+      return false
+    } finally {
+      this.removeId('steeringIds', id)
+    }
+  }
+
   /** Queue a follow-up prompt while a turn is running; clears the current draft. */
   enqueue(text: string, id = this.snapshot.activeId): boolean {
     const trimmed = text.trim()
@@ -556,6 +578,65 @@ export class AcpSessionStore {
     } finally {
       this.removeId('sendingIds', id)
     }
+  }
+
+  /** Steer a specific queued prompt directly into the running turn; restores it on failure. */
+  async steerQueued(itemId: string, id = this.snapshot.activeId): Promise<boolean> {
+    if (id === undefined || this.snapshot.steeringIds.includes(id)) return false
+    const summary = this.snapshot.active?.id === id
+      ? this.snapshot.active
+      : this.snapshot.state?.conversations.find(conv => conv.id === id)
+    if (
+      summary === undefined
+      || !summary.live
+      || summary.canSteer !== true
+      || summary.status !== 'running'
+      || summary.cancelling
+      || summary.pendingPermission
+    ) {
+      return false
+    }
+    const existing = this.snapshot.queues[id] ?? []
+    const index = existing.findIndex(item => item.id === itemId)
+    if (index < 0) return false
+    const item = existing[index]!
+    const remaining = [...existing.slice(0, index), ...existing.slice(index + 1)]
+    const nextQueues = { ...this.snapshot.queues }
+    if (remaining.length === 0) delete nextQueues[id]
+    else nextQueues[id] = remaining
+    this.suppressedAutoFlush.delete(id)
+    const steeringIds = this.snapshot.steeringIds.includes(id)
+      ? this.snapshot.steeringIds
+      : [...this.snapshot.steeringIds, id]
+    this.update({ queues: nextQueues, steeringIds, error: undefined })
+    try {
+      await runAction({ action: 'steer', id, text: item.text }, new AbortController().signal)
+      if (!this.hasLiveStream && this.snapshot.activeId === id) await this.refreshConversation(true)
+      return true
+    } catch (error) {
+      const current = this.snapshot.queues[id] ?? []
+      const insertAt = Math.min(index, current.length)
+      const restored = [...current.slice(0, insertAt), item, ...current.slice(insertAt)]
+      this.update({
+        queues: { ...this.snapshot.queues, [id]: restored },
+        error: messageOf(error),
+      })
+      return false
+    } finally {
+      this.removeId('steeringIds', id)
+    }
+  }
+
+  /** Steer all currently queued prompts in FIFO order (Cmd/Ctrl+Enter on an empty composer). */
+  async steerAllQueued(id = this.snapshot.activeId): Promise<boolean> {
+    if (id === undefined || this.snapshot.steeringIds.includes(id)) return false
+    const snapshotItems = [...(this.snapshot.queues[id] ?? [])]
+    if (snapshotItems.length === 0) return false
+    for (const item of snapshotItems) {
+      const ok = await this.steerQueued(item.id, id)
+      if (!ok) return false
+    }
+    return true
   }
 
   /** Create a conversation when sending the opening user prompt. */
@@ -957,13 +1038,13 @@ export class AcpSessionStore {
     }
   }
 
-  private addId(field: 'busyIds' | 'sendingIds' | 'cancellingIds', id: string): void {
+  private addId(field: 'busyIds' | 'sendingIds' | 'steeringIds' | 'cancellingIds', id: string): void {
     const current = this.snapshot[field]
     if (current.includes(id)) return
     this.update({ [field]: [...current, id] } as Partial<SessionStoreSnapshot>)
   }
 
-  private removeId(field: 'busyIds' | 'sendingIds' | 'cancellingIds', id: string): void {
+  private removeId(field: 'busyIds' | 'sendingIds' | 'steeringIds' | 'cancellingIds', id: string): void {
     const current = this.snapshot[field]
     if (!current.includes(id)) return
     this.update({ [field]: current.filter(item => item !== id) } as Partial<SessionStoreSnapshot>)

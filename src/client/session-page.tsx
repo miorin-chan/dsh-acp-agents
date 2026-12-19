@@ -52,7 +52,12 @@ import type {
   AcpStagedSessionView,
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT, SessionT } from './locale.js'
-import { createPresentationRuntime, type PresentationRuntime } from './presentation-policy.js'
+import {
+  createPresentationRuntime,
+  createSubmissionRuntime,
+  type PresentationRuntime,
+  type SubmissionRuntime,
+} from './presentation-policy.js'
 import { AcpComposer, AcpComposerRow } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import { PermissionNotice } from './permission-review.js'
@@ -101,6 +106,7 @@ function readWidthPreference(): number | null {
 interface PageProps {
   readonly store: AcpSessionStore
   readonly presentationRuntime?: PresentationRuntime | undefined
+  readonly submissionRuntime?: SubmissionRuntime | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -189,6 +195,7 @@ function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined,
 export function AcpMainPage({
   store,
   presentationRuntime,
+  submissionRuntime,
   voiceRuntime,
   t,
   tConv,
@@ -200,6 +207,9 @@ export function AcpMainPage({
   const fallbackPresentation = useMemo(() => createPresentationRuntime(), [])
   const activePresentation = presentationRuntime ?? fallbackPresentation
   const presentationPolicy = useSyncExternalStore(activePresentation.subscribe, activePresentation.getSnapshot)
+  const fallbackSubmission = useMemo(() => createSubmissionRuntime(), [])
+  const activeSubmission = submissionRuntime ?? fallbackSubmission
+  const busyEnter = useSyncExternalStore(activeSubmission.subscribe, activeSubmission.getSnapshot)
   const panelId = useId()
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
@@ -254,6 +264,7 @@ export function AcpMainPage({
   const starting = active?.status === 'starting'
   const running = active?.status === 'running' || starting
   const sending = active !== undefined && snapshot.sendingIds.includes(active.id)
+  const steering = active !== undefined && snapshot.steeringIds.includes(active.id)
   const convBusy = active !== undefined && snapshot.busyIds.includes(active.id)
   const cancelling = active !== undefined && (active.cancelling || snapshot.cancellingIds.includes(active.id))
   const profileMissing = active !== undefined && profiles.length > 0 && !profiles.some(p => p.id === active.profileId)
@@ -299,6 +310,13 @@ export function AcpMainPage({
       entry.kind === 'permission' && entry.status === 'pending',
     ) ?? []
   ), [active])
+  const canSteerNow = active !== undefined
+    && !readOnly
+    && active.live
+    && active.canSteer === true
+    && active.status === 'running'
+    && !cancelling
+    && pendingPermissions.length === 0
 
   const latestPlan = useMemo<AcpPlanEntry | undefined>(() => {
     if (active === undefined) return undefined
@@ -576,10 +594,13 @@ export function AcpMainPage({
                     <AcpQueueDock
                       items={queuedItems}
                       canSendNow={!running && pendingPermissions.length === 0}
+                      canSteerNow={canSteerNow}
                       sending={sending}
+                      steering={steering}
                       onEdit={(itemId, text) => store.updateQueued(itemId, text, active.id)}
                       onRemove={itemId => store.removeQueued(itemId, active.id)}
                       onSendNow={itemId => { void store.sendQueuedNow(itemId, active.id) }}
+                      onSteerNow={itemId => { void store.steerQueued(itemId, active.id) }}
                       tConv={tConv}
                     />
                   ) : null}
@@ -636,9 +657,15 @@ export function AcpMainPage({
                       draft={snapshot.drafts[active.id] ?? ''}
                       onDraftChange={text => store.setDraft(active.id, text)}
                       sending={sending || convBusy}
+                      steering={steering}
                       cancelling={cancelling}
+                      busyEnter={busyEnter}
+                      canSteer={canSteerNow}
+                      queuedCount={queuedItems.length}
                       onSend={text => { void store.send(text, active.id) }}
                       onQueue={text => { store.enqueue(text, active.id) }}
+                      onSteer={text => { void store.steer(text, active.id) }}
+                      onSteerQueue={() => { void store.steerAllQueued(active.id) }}
                       onStop={force => { void store.cancel(active.id, force) }}
                       onConfig={(optionId, value) => { void store.setConfig(optionId, value) }}
                       voiceRuntime={voiceRuntime}

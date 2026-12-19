@@ -15,6 +15,7 @@ import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-sub
 import {
   AcpCleanupError,
   AcpConnection,
+  ACP_STEERING_METHOD,
   AcpError,
   AcpRpcError,
   authRequiredHint,
@@ -35,6 +36,7 @@ import {
   waitWithin,
   type AcpConfigOption as RawAcpConfigOption,
   type AcpFailureStage,
+  type AcpSteerResult,
   type Respond,
 } from './acp-core.js'
 import { scheduleLongTimeout } from './deadline.js'
@@ -414,6 +416,7 @@ export class AcpSessionProcess {
     readonly sessionId: string,
     readonly resumed: boolean,
     readonly canLoadSession: boolean,
+    readonly canSteer: boolean,
     readonly authMethodNames: readonly string[],
     options: readonly AcpConfigOption[],
     rawOptions: readonly RawAcpConfigOption[],
@@ -595,6 +598,7 @@ export class AcpSessionProcess {
       const initialized = await initializeAcpConnection(connection, pending => runStartupRpc('initialize', pending))
       authMethodNames = initialized.authMethodNames
       const canLoadSession = initialized.canLoadSession
+      const canSteer = initialized.canSteer
 
       startupStage = 'session'
       if (signal.aborted) throw new AcpError('session', 'ACP session startup was cancelled')
@@ -770,6 +774,7 @@ export class AcpSessionProcess {
         sessionId,
         resumed,
         canLoadSession,
+        canSteer,
         authMethodNames,
         options,
         rawOptions,
@@ -915,6 +920,56 @@ export class AcpSessionProcess {
   async prompt(text: string, timeoutMs?: number): Promise<string | undefined> {
     const result = await this.promptRaw(text, timeoutMs)
     return isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
+  }
+
+  /**
+   * Inject a mid-turn steering prompt via the ACP `_session/steering` extension.
+   * Always opts into `idleBehavior: 'promptRequired'` so an idle race stays
+   * Host-owned instead of launching an untracked detached turn.
+   */
+  async steer(text: string): Promise<AcpSteerResult> {
+    if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
+    if (!this.canSteer) throw new AcpError('prompt', 'this ACP agent does not support mid-turn steering')
+    if (!this.running) return { outcome: 'promptRequired', reason: 'noRunningTurn' }
+
+    const budget = startupBudgetSignal(new AbortController().signal, 'prompt', this.rpcTimeoutMs)
+    try {
+      const raw = await awaitStartup(
+        this.connection.request(ACP_STEERING_METHOD, {
+          sessionId: this.sessionId,
+          prompt: [{ type: 'text', text }],
+          _meta: { steering: { idleBehavior: 'promptRequired' } },
+        }),
+        budget.signal,
+        'prompt',
+        () => budget.reasonOf().message,
+      )
+      if (!isRecord(raw) || typeof raw.outcome !== 'string') {
+        throw new AcpError('prompt', 'unexpected ACP steering response')
+      }
+      const reason = typeof raw.reason === 'string' && raw.reason.trim() !== '' ? raw.reason.trim() : undefined
+      switch (raw.outcome) {
+        case 'injected':
+        case 'startedNewTurn':
+          return { outcome: raw.outcome }
+        case 'promptRequired':
+        case 'failed':
+          return {
+            outcome: raw.outcome,
+            ...reason === undefined ? {} : { reason },
+          }
+        default:
+          throw new AcpError('prompt', `unexpected ACP steering outcome "${raw.outcome}"`)
+      }
+    } catch (error) {
+      if (error instanceof AcpRpcError) {
+        const detail = error.message.trim()
+        throw new AcpError('prompt', detail !== '' ? detail : `ACP steering failed (code ${String(error.code)})`)
+      }
+      throw error
+    } finally {
+      budget.cleanup()
+    }
   }
 
   /** Ask the agent to cancel its current turn (pass `forceNotify` for unsolicited autonomous turns). */

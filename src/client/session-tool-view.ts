@@ -408,7 +408,7 @@ export type TurnSegment =
     }
   | {
       readonly kind: 'entry'
-      readonly entry: AcpAssistantEntry | AcpNoticeEntry | AcpErrorEntry
+      readonly entry: AcpAssistantEntry | AcpUserEntry | AcpNoticeEntry | AcpErrorEntry
     }
 
 export type TurnOutcome = 'running' | 'completed' | 'stopped' | 'error'
@@ -428,6 +428,7 @@ export interface AcpTurn {
   readonly processSegments: readonly TurnSegment[]
   readonly hasProcessContent: boolean
   readonly hasNonReplyProcess: boolean
+  readonly hasInterleavedInput: boolean
   readonly closingAssistants: readonly AcpAssistantEntry[]
   readonly tailEntries: readonly (AcpErrorEntry | AcpNoticeEntry)[]
   readonly closingText: string
@@ -573,7 +574,7 @@ function buildSegments(entries: readonly AcpEntry[]): TurnSegment[] {
   for (const entry of entries) {
     if (isProcessEntry(entry)) {
       buffer.push(entry)
-    } else if (entry.kind === 'assistant' || entry.kind === 'notice' || entry.kind === 'error') {
+    } else if (entry.kind === 'assistant' || entry.kind === 'user' || entry.kind === 'notice' || entry.kind === 'error') {
       flush()
       segments.push({ kind: 'entry', entry })
     }
@@ -599,7 +600,7 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
   const rawTurns: { user: AcpTurnAnchor; body: AcpEntry[] }[] = []
 
   for (const entry of visible) {
-    if (entry.kind === 'user' || entry.kind === 'wake') {
+    if ((entry.kind === 'user' && entry.steered !== true) || entry.kind === 'wake') {
       rawTurns.push({ user: entry, body: [] })
     } else if (rawTurns.length === 0) {
       preface.push(entry)
@@ -614,6 +615,7 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
   const turns: AcpTurn[] = rawTurns.map(({ user, body }, index) => {
     const isLast = index === rawTurns.length - 1
     const isActive = isLast && convRunning
+    const hasInterleavedInput = body.some(entry => entry.kind === 'user')
 
     if (isActive) {
       const processSegments = buildSegments(body)
@@ -629,6 +631,7 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
         processSegments,
         hasProcessContent: processSegments.length > 0,
         hasNonReplyProcess: processSegments.some(isNonReplySegment),
+        hasInterleavedInput,
         closingAssistants: [],
         tailEntries: [],
         closingText: '',
@@ -688,6 +691,7 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
       processSegments,
       hasProcessContent: processSegments.length > 0,
       hasNonReplyProcess: processSegments.some(isNonReplySegment),
+      hasInterleavedInput,
       closingAssistants,
       tailEntries,
       closingText,

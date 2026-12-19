@@ -67,6 +67,16 @@ export interface FakeAgentOptions {
   readonly afterPromptResponse?: (api: FakeAgentApi) => void
   /** Advertise `agentCapabilities.loadSession: true` from `initialize`. */
   readonly loadSession?: boolean
+  /** Advertise top-level `_meta.steering.supported: true` from `initialize`. */
+  readonly steering?: boolean
+  /** Override top-level `_meta` returned from `initialize`. */
+  readonly initializeMeta?: Message
+  /** Optional `_meta` nested inside `agentCapabilities` (for verifying top-level-only detection). */
+  readonly agentCapabilitiesMeta?: Message
+  /** Handle `_session/steering` requests and return their result payload. */
+  readonly onSteer?: (params: Message, api: FakeAgentApi) => Promise<Message> | Message
+  /** Scripted JSON-RPC error returned for `_session/steering`. */
+  readonly steerError?: { readonly code: number, readonly message: string }
   /** Scripted JSON-RPC error returned for `session/load`. */
   readonly loadSessionError?: { readonly code: number, readonly message: string }
   /** `session/update` notifications emitted while servicing `session/load` (history replay). */
@@ -255,12 +265,20 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
             case 'initialize': {
               if (options.silentInitialize === true) return
               await options.onInitialize?.()
+              const agentCapabilities: Message = {
+                ...options.loadSession === true ? { loadSession: true } : {},
+                ...options.agentCapabilitiesMeta === undefined ? {} : { _meta: options.agentCapabilitiesMeta },
+              }
+              const topMeta = options.initializeMeta ?? (options.steering === true
+                ? { steering: { supported: true } }
+                : undefined)
               write({
                 id: requestId,
                 result: {
                   protocolVersion: options.protocolVersion ?? 1,
                   authMethods: options.authMethods ?? [],
-                  agentCapabilities: options.loadSession === true ? { loadSession: true } : {},
+                  agentCapabilities,
+                  ...topMeta === undefined ? {} : { _meta: topMeta },
                 },
               })
               return
@@ -334,6 +352,15 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               }
               const reason = await (options.onPrompt?.(params as Message, api) ?? 'end_turn')
               write({ id: requestId, result: { stopReason: reason } })
+              return
+            }
+            case '_session/steering': {
+              if (options.steerError !== undefined) {
+                write({ id: requestId, error: options.steerError })
+                return
+              }
+              const result = await (options.onSteer?.(params as Message, api) ?? { outcome: 'injected' })
+              write({ id: requestId, result })
               return
             }
             default: {

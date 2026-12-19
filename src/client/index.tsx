@@ -37,7 +37,9 @@ import { AcpCollapsedNewButton } from './collapsed-new-session.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
 import {
   CHAT_SETTINGS_NAMESPACE,
+  CONVERSATION_SETTINGS_NAMESPACE,
   createPresentationRuntime,
+  createSubmissionRuntime,
   isChatSettingsForm,
   type ChatSettingsFormLike,
 } from './presentation-policy.js'
@@ -199,12 +201,12 @@ function readPluginNavigation(scope: OptionalServiceScope): { openBundle(package
     : undefined
 }
 
-function readChatSettingsForm(scope: OptionalServiceScope): ChatSettingsFormLike | undefined {
+function readSettingsForm(scope: OptionalServiceScope, namespace: string): ChatSettingsFormLike | undefined {
   const configForms = scope.get?.('configForms') as
     | { get?: (namespace: string) => unknown }
     | undefined
   if (typeof configForms?.get !== 'function') return undefined
-  const candidate = configForms.get(CHAT_SETTINGS_NAMESPACE)
+  const candidate = configForms.get(namespace)
   return isChatSettingsForm(candidate) ? candidate : undefined
 }
 
@@ -284,6 +286,7 @@ export function apply(ctx: Context): void {
       provide.call(scope, ACP_ACTIVE_SESSION_SERVICE, store.activeSessionService)
     }
     const presentationRuntime = createPresentationRuntime()
+    const submissionRuntime = createSubmissionRuntime()
     const voiceRuntime = createVoiceRuntime(() => new Recording())
     scope.effect(() => () => {
       if (activeStore === store) activeStore = undefined
@@ -296,10 +299,16 @@ export function apply(ctx: Context): void {
 
     injectOptional(['configForms'], settingsScope => {
       const typed = settingsScope as unknown as OptionalServiceScope
-      const form = readChatSettingsForm(typed)
-      if (form === undefined) return
-      presentationRuntime.attach(form)
-      typed.effect(() => () => presentationRuntime.detach(form), 'acp-agents: chat presentation settings')
+      const chatForm = readSettingsForm(typed, CHAT_SETTINGS_NAMESPACE)
+      if (chatForm !== undefined) {
+        presentationRuntime.attach(chatForm)
+        typed.effect(() => () => presentationRuntime.detach(chatForm), 'acp-agents: chat presentation settings')
+      }
+      const convForm = readSettingsForm(typed, CONVERSATION_SETTINGS_NAMESPACE)
+      if (convForm !== undefined) {
+        submissionRuntime.attach(convForm)
+        typed.effect(() => () => submissionRuntime.detach(convForm), 'acp-agents: conversation submission settings')
+      }
     })
 
     injectOptional(['remote.speech'], speechScope => {
@@ -346,6 +355,7 @@ export function apply(ctx: Context): void {
       <AcpMainPage
         store={store}
         presentationRuntime={presentationRuntime}
+        submissionRuntime={submissionRuntime}
         voiceRuntime={voiceRuntime}
         t={props.t}
         tConv={tConv}

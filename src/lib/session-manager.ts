@@ -106,6 +106,16 @@ function findLastEntry<T>(entries: readonly T[], predicate: (entry: T) => boolea
   return undefined
 }
 
+function isTurnAnchor(
+  entry: ConversationRecord['entries'][number],
+): entry is Extract<ConversationRecord['entries'][number], { kind: 'user' | 'wake' }> {
+  return (entry.kind === 'user' && entry.steered !== true) || entry.kind === 'wake'
+}
+
+function hasPendingPermission(record: ConversationRecord): boolean {
+  return record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending')
+}
+
 function firstLine(text: string): string {
   const line = text.trim().split(/\r?\n/, 1)[0]?.trim() ?? ''
   return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line
@@ -162,6 +172,8 @@ export class AcpSessionManager {
   private readonly startCancelled = new Set<string>()
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly autonomousTurns = new Map<string, ActiveAutonomousTurn>()
+  private readonly promptSettlements = new Map<string, Promise<void>>()
+  private readonly steerQueues = new Map<string, Promise<void>>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly subscribers = new Set<(change: SessionChange) => void>()
   private readonly extensionListeners = new Map<string, Set<(event: AcpExtensionEvent) => void>>()
@@ -310,7 +322,7 @@ export class AcpSessionManager {
         if (this.records.has(id)) continue
         loadedAny = true
         if (record.status === 'running' || record.status === 'starting') {
-          const lastAnchor = findLastEntry(record.entries, entry => entry.kind === 'user' || entry.kind === 'wake')
+          const lastAnchor = findLastEntry(record.entries, isTurnAnchor)
           const unfinishedTurn = record.status === 'running'
             || ((lastAnchor?.kind === 'user' || lastAnchor?.kind === 'wake') && lastAnchor.endedAt === undefined)
           this.cancelPendingPermissions(record)
@@ -398,6 +410,7 @@ export class AcpSessionManager {
       case 'unstage': await this.unstage(request.id); return undefined
       case 'stage_config': await this.setStagedConfig(request.id, request.optionId, request.value); return undefined
       case 'prompt': await this.prompt(request.id, request.text); return undefined
+      case 'steer': await this.steer(request.id, request.text); return undefined
       case 'cancel': this.cancel(request.id, request.force === true); return undefined
       case 'config': await this.setConfig(request.id, request.optionId, request.value); return undefined
       case 'permission': await this.answerPermission(request.id, request.requestId, request.optionId); return undefined
@@ -440,6 +453,7 @@ export class AcpSessionManager {
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
     const runtime = this.runtimes.get(record.id)
     const canLoadSession = runtime?.canLoadSession ?? record.canLoadSession
+    const canSteer = runtime?.canSteer ?? record.canSteer
     const pendingPermissions: Pick<PermissionEntry, 'requestId' | 'title' | 'at'>[] = []
     for (const entry of record.entries) {
       if (entry.kind !== 'permission' || entry.status !== 'pending') continue
@@ -460,6 +474,7 @@ export class AcpSessionManager {
       hasSession: record.acpSessionId !== undefined,
       ...record.acpSessionId === undefined ? {} : { acpSessionId: record.acpSessionId },
       ...canLoadSession === undefined ? {} : { canLoadSession },
+      ...canSteer === undefined ? {} : { canSteer },
       pendingPermission: pendingPermissions.length > 0,
       ...pendingPermissions.length === 0 ? {} : { pendingPermissions },
       cancelling: this.cancelling.has(record.id),
@@ -953,6 +968,7 @@ export class AcpSessionManager {
         this.runtimes.set(record.id, process)
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
+        record.canSteer = process.canSteer
         if (process.configOptions.length > 0) {
           record.configOptions = cloneConfigOptions(process.configOptions)
         }
@@ -1017,6 +1033,7 @@ export class AcpSessionManager {
       this.runtimes.set(id, process)
       record.acpSessionId = process.sessionId
       record.canLoadSession = process.canLoadSession
+      record.canSteer = process.canSteer
       record.configOptions = cloneConfigOptions(process.configOptions)
       await this.beginPromptTurn(record, process, firstPrompt)
     } catch (error) {
@@ -1137,6 +1154,7 @@ export class AcpSessionManager {
         this.runtimes.set(id, process)
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
+        record.canSteer = process.canSteer
         if (process.configOptions.length > 0 || resumeSessionId === undefined) {
           record.configOptions = cloneConfigOptions(process.configOptions)
         }
@@ -1392,6 +1410,137 @@ export class AcpSessionManager {
     await this.beginPromptTurn(record, process, trimmed)
   }
 
+  private serializeSteer<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.steerQueues.get(id) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(work)
+    const tail = run.then(() => undefined, () => undefined)
+    this.steerQueues.set(id, tail)
+    void tail.finally(() => {
+      if (this.steerQueues.get(id) === tail) this.steerQueues.delete(id)
+    })
+    return run
+  }
+
+  private steer(id: string, text: string): Promise<void> {
+    return this.serializeSteer(id, async () => {
+      this.assertOpen()
+      const record = this.recordOf(id)
+      const trimmed = text.trim()
+      if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
+
+      if (record.status === 'starting' || this.starts.has(id) || this.waking.has(id)) {
+        throw new AcpError('session', 'cannot steer while this conversation is starting')
+      }
+      if (this.cancelling.has(id)) {
+        throw new AcpError('session', 'cannot steer while this turn is cancelling')
+      }
+      if (hasPendingPermission(record)) {
+        throw new AcpError('session', 'answer the pending permission request before steering')
+      }
+      if (this.autonomousTurns.has(id)) {
+        throw new AcpError('session', 'cannot steer an autonomous turn without an active prompt')
+      }
+
+      const process = this.runtimes.get(id)
+      const supportsSteer = process?.canSteer ?? record.canSteer
+      if (supportsSteer !== true) {
+        throw new AcpError('prompt', 'this ACP agent does not support mid-turn steering')
+      }
+
+      if (!this.isTurnActive(record, process)) {
+        if (record.status === 'idle') {
+          await this.prompt(id, trimmed)
+          return
+        }
+        throw new AcpError('session', 'no active turn to steer')
+      }
+
+      if (process === undefined || !process.isRunning) {
+        const settlement = this.promptSettlements.get(id)
+        if (settlement !== undefined) await settlement
+        if (
+          this.disposal === undefined
+          && this.records.get(id) === record
+          && !this.isTurnActive(record, this.runtimes.get(id))
+          && record.status === 'idle'
+          && !this.cancelling.has(id)
+          && !hasPendingPermission(record)
+        ) {
+          await this.prompt(id, trimmed)
+          return
+        }
+        throw new AcpError('session', 'no active ACP prompt to steer')
+      }
+
+      const result = await process.steer(trimmed)
+      if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+        throw new AcpError('session', 'the ACP session disconnected while steering')
+      }
+
+      if (result.outcome === 'injected') {
+        this.finishStreaming(record)
+        record.entries.push({ id: newId(), at: Date.now(), kind: 'user', text: trimmed, steered: true })
+        this.bump(record, { touchTime: true, immediate: true })
+        await this.persist(id)
+        return
+      }
+
+      if (result.outcome === 'promptRequired') {
+        if (process.isRunning) {
+          // Allow a prompt response from the same stdout chunk to settle its microtask.
+          await Promise.resolve()
+        }
+        if (!process.isRunning) {
+          const settlement = this.promptSettlements.get(id)
+          if (settlement !== undefined) await settlement
+        }
+        if (
+          this.disposal === undefined
+          && this.records.get(id) === record
+          && this.runtimes.get(id) === process
+          && !this.isTurnActive(record, process)
+          && record.status === 'idle'
+          && !this.cancelling.has(id)
+          && !hasPendingPermission(record)
+        ) {
+          await this.prompt(id, trimmed)
+          return
+        }
+        const detail = result.reason !== undefined ? ` (${result.reason})` : ''
+        throw new AcpError('session', `ACP agent cannot accept steering right now${detail}`)
+      }
+
+      if (result.outcome === 'startedNewTurn') {
+        if (process.isRunning) {
+          this.finishStreaming(record)
+          record.entries.push({ id: newId(), at: Date.now(), kind: 'user', text: trimmed, steered: true })
+          this.bump(record, { touchTime: true, immediate: true })
+          await this.persist(id)
+          return
+        }
+        const settlement = this.promptSettlements.get(id)
+        if (settlement !== undefined) await settlement
+        if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+          return
+        }
+        this.clearIdleTimer(id)
+        const turnId = newId()
+        record.entries.push({ id: turnId, at: Date.now(), kind: 'user', text: trimmed })
+        record.status = 'running'
+        record.lastError = undefined
+        record.stopReason = undefined
+        this.cancelling.delete(id)
+        this.autonomousTurns.set(id, { turnId, origin: 'acp' })
+        this.bump(record, { touchTime: true, immediate: true })
+        this.scheduleAutonomousQuietSettle(record)
+        await this.persist(id)
+        return
+      }
+
+      throw new AcpError('prompt', result.reason ?? 'ACP steering failed')
+    })
+  }
+
   private async beginPromptTurn(
     record: ConversationRecord,
     process: AcpSessionProcess,
@@ -1416,7 +1565,7 @@ export class AcpSessionManager {
       throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
     }
 
-    void process.prompt(trimmed, timeoutMs).then(async stopReason => {
+    const settlement = process.prompt(trimmed, timeoutMs).then(async stopReason => {
       this.cancelling.delete(id)
       if (this.runtimes.get(id) !== process) return
       process.cancelPermissions()
@@ -1441,7 +1590,10 @@ export class AcpSessionManager {
       this.finishTurn(record)
       this.bump(record, { touchTime: true, immediate: true })
       await this.persist(id)
+    }).finally(() => {
+      if (this.promptSettlements.get(id) === settlement) this.promptSettlements.delete(id)
     })
+    this.promptSettlements.set(id, settlement)
   }
 
   private cancel(id: string, force = false): void {
@@ -1679,6 +1831,7 @@ export class AcpSessionManager {
     this.clearIdleTimer(id)
     record.status = 'starting'
     record.acpSessionId = undefined
+    record.canSteer = undefined
     record.stopReason = undefined
     record.lastError = undefined
     this.cancelPendingPermissions(record)
@@ -2202,7 +2355,7 @@ export class AcpSessionManager {
   }
 
   private finishTurn(record: ConversationRecord): void {
-    const anchor = findLastEntry(record.entries, entry => entry.kind === 'user' || entry.kind === 'wake')
+    const anchor = findLastEntry(record.entries, isTurnAnchor)
     if (anchor?.kind !== 'user' && anchor?.kind !== 'wake') return
     if (anchor.endedAt === undefined) anchor.endedAt = Date.now()
     if (record.usage !== undefined) {

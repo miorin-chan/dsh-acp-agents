@@ -379,6 +379,10 @@ export const SESSION_STYLES = `
   margin-block: 8px;
 }
 
+.acp-turn-process-body > [data-flow-part='user'] {
+  margin-block: 12px 8px;
+}
+
 /* --- Step Process Group (mirrors ChatGroupSeat.module.css) --- */
 .acp-step-group {
   display: flex;

@@ -9,8 +9,9 @@
  * - Optional in-place voice dictation via `remote.speech` (`AcpVoiceTrigger` /
  *   `AcpVoiceCaptureRow`), hiding sibling chips while capturing
  * - Docked `AcpContextMeter` ring + breakdown popover below the composer card
- * - Per-conversation drafts, follow-up queuing while busy, and native primary
- *   send/stop controls
+ * - Per-conversation drafts, follow-up queuing & mid-turn steering while busy
+ *   (following `ui-conversation.busyEnter` and Cmd/Ctrl+Enter), and native
+ *   primary send/stop controls
  *
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
@@ -44,6 +45,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConfigOption, AcpConfigValue, AcpConversationView, AcpUsage } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
+import { resolveBusySubmitMode, type BusyEnterBehavior } from './presentation-policy.js'
 import { formatCompactTokens, formatExactTokens } from './session-tool-view.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput, type VoiceInputController } from './voice/voice-control.js'
@@ -57,9 +59,15 @@ interface ComposerProps {
   readonly draft: string
   readonly onDraftChange: (text: string) => void
   readonly sending: boolean
+  readonly steering?: boolean
   readonly cancelling: boolean
+  readonly busyEnter?: BusyEnterBehavior
+  readonly canSteer?: boolean
+  readonly queuedCount?: number
   readonly onSend: (text: string) => void
   readonly onQueue: (text: string) => void
+  readonly onSteer?: (text: string) => void
+  readonly onSteerQueue?: () => void
   readonly onStop: (force: boolean) => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -889,9 +897,15 @@ export function AcpComposer({
   draft,
   onDraftChange,
   sending,
+  steering = false,
   cancelling,
+  busyEnter = 'queue',
+  canSteer = false,
+  queuedCount = 0,
   onSend,
   onQueue,
+  onSteer,
+  onSteerQueue,
   onStop,
   onConfig,
   voiceRuntime,
@@ -904,16 +918,25 @@ export function AcpComposer({
   const running = conversation.status === 'running' || starting
   const disabled = !conversation.live && !starting && conversation.hasSession && conversation.canLoadSession === false
   const hasDraft = draft.trim() !== ''
+  const canSteerNow = !disabled && !starting && conversation.status === 'running' && canSteer && onSteer !== undefined
+  const primaryBusyMode = resolveBusySubmitMode(busyEnter, running, false, canSteerNow)
 
   const voice = useVoiceInput({
     runtime: voiceRuntime,
     draft,
     onDraftChange,
     textareaRef: areaRef,
-    locked: disabled || sending,
+    locked: disabled || sending || steering,
     sessionKey: conversation.id,
     t,
   })
+  const canSteerQueue = canSteerNow
+    && !sending
+    && !steering
+    && !hasDraft
+    && !voice.busy
+    && queuedCount > 0
+    && onSteerQueue !== undefined
 
   useEffect(() => {
     const element = areaRef.current
@@ -922,9 +945,15 @@ export function AcpComposer({
     element.style.height = `${Math.min(element.scrollHeight, 336)}px`
   }, [draft])
 
-  const submit = (): void => {
+  const submit = (accelerated = false): void => {
     if (disabled || !hasDraft || voice.busy) return
     if (running) {
+      const mode = resolveBusySubmitMode(busyEnter, running, accelerated, canSteerNow)
+      if (mode === 'steer' && onSteer !== undefined) {
+        if (sending || steering) return
+        onSteer(draft)
+        return
+      }
       onQueue(draft)
       return
     }
@@ -932,7 +961,9 @@ export function AcpComposer({
     onSend(draft)
   }
 
-  const placeholder = t('placeholder', { agent: conversation.profileLabel })
+  const placeholder = canSteerQueue
+    ? tConv('placeholder.steerQueue')
+    : t('placeholder', { agent: conversation.profileLabel })
   const sendLabel = sending ? tConv('input.sending') : tConv('input.send')
   const forceStop = cancelling && conversation.status === 'running'
   const stopLabel = forceStop
@@ -941,6 +972,8 @@ export function AcpComposer({
       ? t('cancelling')
       : tConv('input.stop')
   const queueLabel = tConv('input.send.queue')
+  const steerLabel = steering ? tConv('input.sending') : tConv('input.send.steer')
+  const busySendLabel = primaryBusyMode === 'steer' ? steerLabel : queueLabel
 
   return (
     <div className="acp-composer-wrap">
@@ -955,10 +988,24 @@ export function AcpComposer({
             aria-label={placeholder}
             onChange={event => onDraftChange(event.target.value)}
             onKeyDown={event => {
-              if (event.key !== 'Enter' || event.shiftKey) return
-              if (event.nativeEvent.isComposing || voice.busy) return
+              if (event.key !== 'Enter') return
+              if (
+                event.altKey
+                || (event.ctrlKey && event.metaKey)
+                || (event.shiftKey && (event.ctrlKey || event.metaKey))
+              ) return
+              if (event.shiftKey) return
+              if (event.nativeEvent?.isComposing || event.keyCode === 229 || voice.busy) return
+              const accelerated = Boolean(event.ctrlKey || event.metaKey)
+              if (accelerated && canSteerQueue) {
+                event.preventDefault()
+                if (event.repeat) return
+                onSteerQueue?.()
+                return
+              }
               event.preventDefault()
-              submit()
+              if (event.repeat) return
+              submit(accelerated)
             }}
           />
         </div>
@@ -969,20 +1016,24 @@ export function AcpComposer({
             disabled: disabled || running,
             onSelectValue: onConfig,
           }}
-          voice={voice} voiceDisabled={disabled || sending} t={t}
+          voice={voice} voiceDisabled={disabled || sending || steering} t={t}
         >
           {running ? (
             <>
               {hasDraft && !voice.busy ? (
-                <Tooltip label={queueLabel} side="top" portal>
+                <Tooltip label={busySendLabel} side="top" portal>
                   <button
                     type="button"
-                    className="acp-send acp-queue-send"
-                    disabled={disabled}
-                    aria-label={queueLabel}
-                    onClick={submit}
+                    className={primaryBusyMode === 'steer' ? 'acp-send acp-steer-send' : 'acp-send acp-queue-send'}
+                    data-submit-mode={primaryBusyMode}
+                    data-sending={primaryBusyMode === 'steer' && steering ? '' : undefined}
+                    disabled={disabled || (primaryBusyMode === 'steer' && (sending || steering))}
+                    aria-label={busySendLabel}
+                    onClick={() => submit(false)}
                   >
-                    <IconSendOutlineRegular size={16} />
+                    {primaryBusyMode === 'steer' && steering
+                      ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
+                      : <IconSendOutlineRegular size={16} />}
                   </button>
                 </Tooltip>
               ) : null}
@@ -1002,15 +1053,15 @@ export function AcpComposer({
               </Tooltip>
             </>
           ) : (
-            <Tooltip label={sendLabel} side="top" portal>
-              <button
-                type="button"
-                className="acp-send"
-                data-sending={sending ? '' : undefined}
-                aria-label={sendLabel}
-                disabled={disabled || !hasDraft || sending || voice.busy}
-                onClick={submit}
-              >
+              <Tooltip label={sendLabel} side="top" portal>
+                <button
+                  type="button"
+                  className="acp-send"
+                  data-sending={sending ? '' : undefined}
+                  aria-label={sendLabel}
+                  disabled={disabled || !hasDraft || sending || voice.busy}
+                  onClick={() => submit(false)}
+                >
                 {sending
                   ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
                   : <IconSendOutlineRegular size={16} />}

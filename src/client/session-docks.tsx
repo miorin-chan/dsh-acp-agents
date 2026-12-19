@@ -342,10 +342,13 @@ export function AcpPlanDock({ conversationId, plan, tConv }: PlanDockProps) {
 interface QueueDockProps {
   readonly items: readonly QueuedPrompt[]
   readonly canSendNow: boolean
+  readonly canSteerNow?: boolean
   readonly sending: boolean
+  readonly steering?: boolean
   readonly onEdit: (itemId: string, text: string) => void
   readonly onRemove: (itemId: string) => void
   readonly onSendNow: (itemId: string) => void
+  readonly onSteerNow?: (itemId: string) => void
   readonly tConv: ConversationT
 }
 
@@ -353,10 +356,13 @@ interface QueueDockProps {
 export function AcpQueueDock({
   items,
   canSendNow,
+  canSteerNow = false,
   sending,
+  steering = false,
   onEdit,
   onRemove,
   onSendNow,
+  onSteerNow,
   tConv,
 }: QueueDockProps) {
   const [collapsed, setCollapsed] = useState(false)
@@ -435,9 +441,22 @@ export function AcpQueueDock({
                           <button
                             type="button"
                             className="acp-queue-action"
-                            disabled={sending}
+                            disabled={sending || steering}
                             aria-label={tConv('input.send')}
                             onClick={() => onSendNow(item.id)}
+                          >
+                            <IconSendOutlineRegular size={14} />
+                          </button>
+                        </Tooltip>
+                      ) : canSteerNow && onSteerNow !== undefined ? (
+                        <Tooltip label={tConv('queue.steer')} side="top" portal>
+                          <button
+                            type="button"
+                            className="acp-queue-action"
+                            data-acp-queue-steer={item.id}
+                            disabled={sending || steering}
+                            aria-label={tConv('queue.steer')}
+                            onClick={() => onSteerNow(item.id)}
                           >
                             <IconSendOutlineRegular size={14} />
                           </button>

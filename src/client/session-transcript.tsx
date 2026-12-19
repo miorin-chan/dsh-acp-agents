@@ -355,6 +355,7 @@ export function AcpTranscript({
       ? turn.hasNonReplyProcess
       : turn.hasProcessContent
     const canCollapseTurn = !turn.isActive
+      && !turn.hasInterleavedInput
       && turn.outcome === 'completed'
       && effectivePolicy.foldCompletedTurns
       && hasFoldableContent
@@ -911,13 +912,22 @@ const TranscriptEntryRow = memo(function TranscriptEntryRow({
   switch (entry.kind) {
     case 'user':
       return (
-        <UserMessageBubble
-          className="acp-user"
+        <div
+          className={entry.steered ? 'acp-user-row acp-steered-user-row' : 'acp-user-row'}
           data-flow-part="user"
           data-acp-entry={entry.id}
+          data-acp-steered={entry.steered ? '' : undefined}
+          data-actions-reveal="hover"
         >
-          {entry.text}
-        </UserMessageBubble>
+          <UserMessageBubble className="acp-user">{entry.text}</UserMessageBubble>
+          <MessageIconActions
+            text={entry.text}
+            time={entry.at}
+            clock="start"
+            tConv={tConv}
+            tChat={tChat}
+          />
+        </div>
       )
     case 'wake':
       return <WakeTurnHeader entry={entry} t={t} tChat={tChat} />

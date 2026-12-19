@@ -1692,3 +1692,309 @@ test('persists live mode updates across restart, handles omitted session/load co
   assert.equal(upgraded.manager.conversation(upId)?.live, false)
   assert.equal(upgraded.manager.conversation(upId)?.entries.length, entriesBefore)
 })
+
+test('mid-turn steering detects top-level _meta.steering.supported, injects via _session/steering, seals prior chunks, and anchors duration/usage to opening user', async t => {
+  let releasePrompt!: (reason: string) => void
+  const promptReady = new Promise<void>(resolve => {
+    setTimeout(() => { resolve() }, 0)
+  })
+  let promptStarted!: () => void
+  const started = new Promise<void>(resolve => { promptStarted = resolve })
+  let liveApi!: Parameters<NonNullable<FakeAgentOptions['onPrompt']>>[1]
+
+  const h = makeHarness(t, {
+    steering: true,
+    async onPrompt(_params, api) {
+      liveApi = api
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Before steer ' } })
+      promptStarted()
+      const reason = await new Promise<string>(resolve => { releasePrompt = resolve })
+      return reason
+    },
+    async onSteer(params, api) {
+      assert.equal(params.sessionId, 'sess-test')
+      assert.deepEqual(params.prompt, [{ type: 'text', text: 'Focus on tests only' }])
+      assert.deepEqual(params._meta, { steering: { idleBehavior: 'promptRequired' } })
+      setTimeout(() => {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'After steer reply.' } })
+        api.update({ sessionUpdate: 'usage_update', used: 777, size: 10_000 })
+        releasePrompt('end_turn')
+      }, 15)
+      return { outcome: 'injected' }
+    },
+  })
+  await h.ready
+  await promptReady
+
+  const id = (await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Refactor module' }))!
+  await started
+  await waitUntil(() => h.manager.conversation(id)?.entries.some(e => e.kind === 'assistant' && e.text.includes('Before steer')))
+
+  const beforeView = h.manager.conversation(id)!
+  assert.equal(beforeView.canSteer, true)
+  assert.equal(h.manager.state().conversations.find(c => c.id === id)?.canSteer, true)
+
+  // Send mid-turn steer via the HTTP action route.
+  const actionRoute = h.routes.get(`${SESSION_API_PREFIX}/action`)!
+  const res = await actionRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id, text: '  Focus on tests only  ' }),
+  }))
+  assert.equal(res.status, 200)
+
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.ok(liveApi !== undefined)
+
+  const afterView = h.manager.conversation(id)!
+  assert.equal(afterView.stopReason, 'end_turn')
+  // Entries order: opening user -> sealed pre-steer assistant -> steered user -> post-steer assistant
+  const kinds = afterView.entries.map(entry => (entry.kind === 'user' && entry.steered ? 'user:steered' : entry.kind))
+  assert.deepEqual(kinds, ['user', 'assistant', 'user:steered', 'assistant'])
+  const [opening, preAssistant, steeredUser, postAssistant] = afterView.entries
+  assert.equal(opening?.kind, 'user')
+  if (opening?.kind === 'user') {
+    assert.equal(opening.steered, undefined)
+    assert.equal(typeof opening.endedAt, 'number')
+    assert.deepEqual(opening.turnUsage, { used: 777, size: 10_000 })
+  }
+  assert.equal(preAssistant?.kind, 'assistant')
+  if (preAssistant?.kind === 'assistant') {
+    assert.equal(preAssistant.text, 'Before steer ')
+    assert.equal(preAssistant.streaming, false)
+  }
+  assert.equal(steeredUser?.kind, 'user')
+  if (steeredUser?.kind === 'user') {
+    assert.equal(steeredUser.text, 'Focus on tests only')
+    assert.equal(steeredUser.steered, true)
+    assert.equal(steeredUser.endedAt, undefined)
+    assert.equal(steeredUser.turnUsage, undefined)
+  }
+  assert.equal(postAssistant?.kind, 'assistant')
+  if (postAssistant?.kind === 'assistant') {
+    assert.equal(postAssistant.text, 'After steer reply.')
+    assert.equal(postAssistant.streaming, false)
+  }
+})
+
+test('steering ignores nested agentCapabilities._meta.steering and rejects unsupported, pending-permission, cancelling, and failed steers', async t => {
+  // Nested agentCapabilities._meta.steering must NOT be treated as top-level _meta.steering.supported.
+  let releaseUnsupported!: () => void
+  let startedUnsupported!: () => void
+  const waitUnsupported = new Promise<void>(resolve => { startedUnsupported = resolve })
+  const unsupported = makeHarness(t, {
+    agentCapabilitiesMeta: { steering: { supported: true } },
+    async onPrompt() {
+      startedUnsupported()
+      await new Promise<void>(resolve => { releaseUnsupported = resolve })
+      return 'end_turn'
+    },
+  })
+  await unsupported.ready
+
+  const uId = (await unsupported.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Start' }))!
+  await waitUnsupported
+  assert.equal(unsupported.manager.conversation(uId)?.canSteer, false)
+  const uRoute = unsupported.routes.get(`${SESSION_API_PREFIX}/action`)!
+  const uRes = await uRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id: uId, text: 'Try steering' }),
+  }))
+  assert.equal(uRes.status, 400)
+  const uBody = await uRes.json() as { ok: boolean; error: { code: string; message: string } }
+  assert.equal(uBody.ok, false)
+  assert.match(uBody.error.message, /does not support mid-turn steering/i)
+  releaseUnsupported()
+  await waitUntil(() => unsupported.manager.conversation(uId)?.status === 'idle')
+
+  // Reject steer while a permission request is pending, while cancelling, and when adapter returns failed.
+  let releaseGated!: (reason: string) => void
+  let steerMode: 'failed' | 'rpc-error' = 'failed'
+  const gated = makeHarness(t, {
+    steering: true,
+    async onPrompt(_params, api) {
+      void api.requestPermission({
+        title: 'Run shell',
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      })
+      return await new Promise<string>(resolve => { releaseGated = resolve })
+    },
+    onSteer() {
+      if (steerMode === 'failed') return { outcome: 'failed', reason: 'queue full' }
+      throw new Error('backend crashed')
+    },
+  })
+  await gated.ready
+
+  const gId = (await gated.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Work' }))!
+  await waitUntil(() => gated.manager.conversation(gId)?.pendingPermission === true)
+
+  const gRoute = gated.routes.get(`${SESSION_API_PREFIX}/action`)!
+  const permRes = await gRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id: gId, text: 'Blocked by approval' }),
+  }))
+  assert.equal(permRes.status, 409)
+  assert.match((await permRes.json() as { error: { message: string } }).error.message, /pending permission/i)
+
+  // Answer the permission, then observe adapter { outcome: 'failed' } rejection without polluting transcript.
+  const permEntry = gated.manager.conversation(gId)!.entries.find(e => e.kind === 'permission')!
+  assert.equal(permEntry.kind, 'permission')
+  await gated.manager.act({ action: 'permission', id: gId, requestId: permEntry.requestId, optionId: 'allow' })
+  const countBeforeFail = gated.manager.conversation(gId)!.entries.length
+  const failRes = await gRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id: gId, text: 'Will fail' }),
+  }))
+  assert.equal(failRes.status, 400)
+  assert.match((await failRes.json() as { error: { message: string } }).error.message, /queue full/)
+  assert.equal(gated.manager.conversation(gId)!.entries.length, countBeforeFail)
+
+  // Cancelling blocks steering with 409.
+  await gated.manager.act({ action: 'cancel', id: gId })
+  const cancelRes = await gRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id: gId, text: 'While cancelling' }),
+  }))
+  assert.equal(cancelRes.status, 409)
+  assert.match((await cancelRes.json() as { error: { message: string } }).error.message, /cancelling/i)
+
+  // Empty steer text is rejected by action validation.
+  const emptyRes = await gRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id: gId, text: '   ' }),
+  }))
+  assert.equal(emptyRes.status, 400)
+
+  releaseGated('cancelled')
+  await waitUntil(() => gated.manager.conversation(gId)?.status === 'idle')
+})
+
+test('steering promptRequired falls back to normal session/prompt when the turn settled, and returns 409 when a turn still blocks injection', async t => {
+  let promptCount = 0
+  let releaseFirst!: (reason: string) => void
+  let firstStarted!: () => void
+  const waitFirst = new Promise<void>(resolve => { firstStarted = resolve })
+  let steerBehavior: 'race-settle' | 'still-blocked' = 'still-blocked'
+
+  const h = makeHarness(t, {
+    steering: true,
+    async onPrompt(params, api) {
+      promptCount += 1
+      if (promptCount === 1) {
+        firstStarted()
+        const reason = await new Promise<string>(resolve => { releaseFirst = resolve })
+        return reason
+      }
+      const blocks = params.prompt as readonly { readonly text?: string }[]
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Fallback reply to: ${blocks[0]?.text ?? ''}` } })
+      return 'end_turn'
+    },
+    onSteer() {
+      if (steerBehavior === 'still-blocked') {
+        return { outcome: 'promptRequired', reason: 'awaitingPlanApproval' }
+      }
+      // Simulate the turn finishing in the exact race window as promptRequired arrives.
+      releaseFirst('end_turn')
+      return { outcome: 'promptRequired', reason: 'noRunningTurn' }
+    },
+  })
+  await h.ready
+
+  const id = (await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Turn 1' }))!
+  await waitFirst
+  const actionRoute = h.routes.get(`${SESSION_API_PREFIX}/action`)!
+
+  // Case 1: Original prompt is still active and blocked -> 409, no concurrent session/prompt, no orphaned entry.
+  const blockedRes = await actionRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id, text: 'Not accepted yet' }),
+  }))
+  assert.equal(blockedRes.status, 409)
+  assert.match((await blockedRes.json() as { error: { message: string } }).error.message, /awaitingPlanApproval/)
+  assert.equal(promptCount, 1)
+  assert.equal(h.manager.conversation(id)!.entries.filter(e => e.kind === 'user').length, 1)
+
+  // Case 2: Turn finishes in the race window -> Host owns fallback to a standard session/prompt!
+  steerBehavior = 'race-settle'
+  const fallbackRes = await actionRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id, text: 'Steer turned prompt' }),
+  }))
+  assert.equal(fallbackRes.status, 200)
+  await waitUntil(() => promptCount === 2 && h.manager.conversation(id)?.status === 'idle')
+
+  const conv = h.manager.conversation(id)!
+  const userEntries = conv.entries.filter(e => e.kind === 'user')
+  assert.equal(userEntries.length, 2)
+  assert.equal(userEntries[1]?.text, 'Steer turned prompt')
+  assert.equal(userEntries[1]?.steered, undefined)
+  assert.ok(conv.entries.some(e => e.kind === 'assistant' && e.text === 'Fallback reply to: Steer turned prompt'))
+
+  // Case 3: Steer arriving after the conversation is already idle also falls back cleanly to normal prompt.
+  const idleFallbackRes = await actionRoute.fetch(new Request(`http://local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id, text: 'Idle race message' }),
+  }))
+  assert.equal(idleFallbackRes.status, 200)
+  await waitUntil(() => promptCount === 3 && h.manager.conversation(id)?.status === 'idle')
+  assert.ok(h.manager.conversation(id)!.entries.some(e => e.kind === 'assistant' && e.text === 'Fallback reply to: Idle race message'))
+})
+
+test('concurrent steer requests on the same conversation serialize in arrival order', async t => {
+  let releasePrompt!: (reason: string) => void
+  let promptStarted!: () => void
+  const started = new Promise<void>(resolve => { promptStarted = resolve })
+  const observedSteers: string[] = []
+  let releaseFirstSteer!: () => void
+  const firstSteerInFlight = new Promise<void>(resolve => {
+    setTimeout(() => { resolve() }, 0)
+  })
+
+  const h = makeHarness(t, {
+    steering: true,
+    async onPrompt() {
+      promptStarted()
+      return await new Promise<string>(resolve => { releasePrompt = resolve })
+    },
+    async onSteer(params) {
+      const blocks = params.prompt as readonly { readonly text?: string }[]
+      const text = blocks[0]?.text ?? ''
+      observedSteers.push(text)
+      if (observedSteers.length === 1) {
+        await new Promise<void>(resolve => { releaseFirstSteer = resolve })
+      }
+      return { outcome: 'injected' }
+    },
+  })
+  await h.ready
+  await firstSteerInFlight
+
+  const id = (await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Long run' }))!
+  await started
+
+  const firstPromise = h.manager.act({ action: 'steer', id, text: 'First steer' })
+  const secondPromise = h.manager.act({ action: 'steer', id, text: 'Second steer' })
+  await waitUntil(() => observedSteers.length === 1)
+  // Second steer must wait until the first steer completes.
+  assert.deepEqual(observedSteers, ['First steer'])
+  releaseFirstSteer()
+  await Promise.all([firstPromise, secondPromise])
+
+  assert.deepEqual(observedSteers, ['First steer', 'Second steer'])
+  const steeredTexts = h.manager.conversation(id)!.entries
+    .filter(entry => entry.kind === 'user' && entry.steered === true)
+    .map(entry => entry.text)
+  assert.deepEqual(steeredTexts, ['First steer', 'Second steer'])
+
+  releasePrompt('end_turn')
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+})

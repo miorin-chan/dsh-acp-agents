@@ -3,10 +3,13 @@ import test from 'node:test'
 import type { ChatT, ConversationT } from '../src/client/locale.ts'
 import {
   createPresentationRuntime,
+  createSubmissionRuntime,
   defaultTranscriptViewMode,
+  normalizeBusyEnterBehavior,
   normalizeCollapseTiming,
   normalizeFoldedReplies,
   normalizeTranscriptViewMode,
+  resolveBusySubmitMode,
   resolveChatPresentationPolicy,
 } from '../src/client/presentation-policy.ts'
 import {
@@ -358,4 +361,98 @@ test('groupConversationTurns anchors autonomous wake entries as independent turn
 
   assert.equal(grouped.turns[2]?.user.kind, 'user')
   assert.equal(grouped.turns[2]?.closingText, 'You are welcome.')
+})
+
+test('normalizeBusyEnterBehavior, resolveBusySubmitMode, and createSubmissionRuntime mirror native ui-conversation behavior', () => {
+  assert.equal(normalizeBusyEnterBehavior(undefined), 'queue')
+  assert.equal(normalizeBusyEnterBehavior('queue'), 'queue')
+  assert.equal(normalizeBusyEnterBehavior('steer'), 'steer')
+  assert.equal(normalizeBusyEnterBehavior('invalid'), 'queue')
+
+  // Outside steering-capable running state, every gesture resolves to queue.
+  assert.equal(resolveBusySubmitMode('steer', false, false, true), 'queue')
+  assert.equal(resolveBusySubmitMode('steer', true, false, false), 'queue')
+  assert.equal(resolveBusySubmitMode('queue', true, true, false), 'queue')
+
+  // While running and steeringAvailable, plain Enter uses preferred and Cmd/Ctrl+Enter uses the opposite.
+  assert.equal(resolveBusySubmitMode('queue', true, false, true), 'queue')
+  assert.equal(resolveBusySubmitMode('queue', true, true, true), 'steer')
+  assert.equal(resolveBusySubmitMode('steer', true, false, true), 'steer')
+  assert.equal(resolveBusySubmitMode('steer', true, true, true), 'queue')
+
+  const runtime = createSubmissionRuntime()
+  assert.equal(runtime.getSnapshot(), 'queue')
+
+  let notifications = 0
+  const unsub = runtime.subscribe(() => { notifications += 1 })
+  let formValue: unknown = { busyEnter: 'steer' }
+  const formListeners = new Set<() => void>()
+  const form = {
+    getSnapshot: () => ({ value: formValue }),
+    subscribe(listener: () => void) {
+      formListeners.add(listener)
+      return () => { formListeners.delete(listener) }
+    },
+  }
+
+  runtime.attach(form)
+  assert.equal(runtime.getSnapshot(), 'steer')
+  assert.equal(notifications, 1)
+
+  // Identical value must not emit redundant notifications.
+  formValue = { busyEnter: 'steer' }
+  for (const listener of formListeners) listener()
+  assert.equal(notifications, 1)
+
+  formValue = { busyEnter: 'queue' }
+  for (const listener of formListeners) listener()
+  assert.equal(runtime.getSnapshot(), 'queue')
+  assert.equal(notifications, 2)
+
+  formValue = { busyEnter: 'steer' }
+  for (const listener of formListeners) listener()
+  assert.equal(runtime.getSnapshot(), 'steer')
+  assert.equal(notifications, 3)
+
+  runtime.detach(form)
+  assert.equal(formListeners.size, 0)
+  assert.equal(runtime.getSnapshot(), 'queue')
+  assert.equal(notifications, 4)
+  unsub()
+})
+
+test('groupConversationTurns keeps steered user messages inside their owning turn and sets hasInterleavedInput', () => {
+  const conv = baseConversation({
+    status: 'idle',
+    entries: [
+      { id: 'u1', at: 1_000, kind: 'user', text: 'Build feature', endedAt: 12_000, turnUsage: { used: 600 } },
+      { id: 't1', at: 2_000, kind: 'tool', toolCallId: 'tc1', title: 'Read src/a.ts', toolKind: 'read', status: 'completed' },
+      { id: 'a1', at: 3_000, kind: 'assistant', text: 'Starting refactor…', streaming: false },
+      { id: 'u-steer', at: 5_000, kind: 'user', text: 'Keep API backward compatible', steered: true },
+      { id: 't2', at: 6_000, kind: 'tool', toolCallId: 'tc2', title: 'Edit src/a.ts', toolKind: 'edit', status: 'completed' },
+      { id: 'a2', at: 11_000, kind: 'assistant', text: 'Done with compatibility preserved.', streaming: false },
+    ],
+  })
+
+  const grouped = groupConversationTurns(conv)
+  assert.equal(grouped.preface.length, 0)
+  assert.equal(grouped.turns.length, 1)
+
+  const turn = grouped.turns[0]!
+  assert.equal(turn.user.id, 'u1')
+  assert.equal(turn.hasInterleavedInput, true)
+  assert.equal(turn.elapsedMs, 11_000)
+  assert.deepEqual(turn.usage, { used: 600 })
+  // Segments: [group(t1), entry(a1), entry(u-steer), group(t2)]
+  assert.equal(turn.processSegments.length, 4)
+  assert.equal(turn.processSegments[0]?.kind, 'process-group')
+  assert.equal(turn.processSegments[1]?.kind, 'entry')
+  assert.equal(turn.processSegments[2]?.kind, 'entry')
+  if (turn.processSegments[2]?.kind === 'entry') {
+    assert.equal(turn.processSegments[2].entry.kind, 'user')
+    assert.equal(turn.processSegments[2].entry.id, 'u-steer')
+  }
+  assert.equal(turn.processSegments[3]?.kind, 'process-group')
+  assert.equal(turn.closingAssistants.length, 1)
+  assert.equal(turn.closingText, 'Done with compatibility preserved.')
 })

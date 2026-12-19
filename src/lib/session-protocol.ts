@@ -78,6 +78,8 @@ interface EntryBase {
 export interface AcpUserEntry extends EntryBase {
   readonly kind: 'user'
   readonly text: string
+  /** True when injected mid-turn via ACP `_session/steering` rather than opening a new turn. */
+  readonly steered?: boolean
   /** Milliseconds since the Unix epoch when this turn settled. */
   readonly endedAt?: number
   /** Snapshot of agent-reported usage captured when this turn settled. */
@@ -209,6 +211,8 @@ export interface AcpConversationSummary {
   readonly acpSessionId?: string
   /** Whether the agent advertised `agentCapabilities.loadSession: true` (undefined until known). */
   readonly canLoadSession?: boolean
+  /** Whether the agent advertised top-level `_meta.steering.supported: true` (undefined until known). */
+  readonly canSteer?: boolean
   readonly pendingPermission: boolean
   /** Pending requests in transcript order. Full permission details stay in the conversation. */
   readonly pendingPermissions?: readonly Pick<AcpPermissionEntry, 'requestId' | 'title' | 'at'>[]
@@ -284,6 +288,7 @@ export type AcpActionRequest =
   | { readonly action: 'unstage'; readonly id?: string }
   | { readonly action: 'stage_config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
   | { readonly action: 'prompt'; readonly id: string; readonly text: string }
+  | { readonly action: 'steer'; readonly id: string; readonly text: string }
   | { readonly action: 'cancel'; readonly id: string; readonly force?: boolean }
   | { readonly action: 'config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
   | { readonly action: 'permission'; readonly id: string; readonly requestId: string; readonly optionId?: string }

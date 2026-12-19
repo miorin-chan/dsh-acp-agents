@@ -74,9 +74,12 @@ const CONVERSATION_EN: Labels = {
   'input.stop': 'Stop generating',
   'input.sending': 'Sending message',
   'input.send.queue': 'Queue message',
+  'input.send.steer': 'Steer message',
+  'placeholder.steerQueue': 'Cmd/Ctrl+Enter to steer all queued messages',
   'queue.count': '{n} queued messages',
   'queue.edit': 'Edit queued message',
   'queue.remove': 'Remove queued message',
+  'queue.steer': 'Steer',
   'todo.title': 'To-dos',
   'todo.rowTitle': 'Update to-do list',
   'todo.completed': '{done}/{total} completed',
@@ -208,6 +211,7 @@ function harness(t: TestContext, options: {
   readonly storage?: ReturnType<typeof createStorageStub>
   readonly initialStorage?: Readonly<Record<string, string>>
   readonly chatSettings?: Readonly<Record<string, unknown>>
+  readonly conversationSettings?: Readonly<Record<string, unknown>>
   readonly withConfigForms?: boolean
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
   readonly speechRemote?: unknown
@@ -270,6 +274,17 @@ function harness(t: TestContext, options: {
     subscribe(listener: () => void) {
       chatSettingsListeners.add(listener)
       return () => { chatSettingsListeners.delete(listener) }
+    },
+  }
+  let convSettingsValue: Readonly<Record<string, unknown>> | undefined = options.conversationSettings
+  const convSettingsListeners = new Set<() => void>()
+  const convSettingsForm = {
+    getSnapshot() {
+      return { value: convSettingsValue }
+    },
+    subscribe(listener: () => void) {
+      convSettingsListeners.add(listener)
+      return () => { convSettingsListeners.delete(listener) }
     },
   }
 
@@ -371,11 +386,13 @@ function harness(t: TestContext, options: {
               return
             }
             if (childDeps.length === 1 && childDeps[0] === 'configForms') {
-              if (options.withConfigForms ?? options.chatSettings !== undefined) {
+              if (options.withConfigForms ?? (options.chatSettings !== undefined || options.conversationSettings !== undefined)) {
                 childCb(makeGuardedChildScope({
                   configForms: {
                     get(namespace: string) {
-                      return namespace === 'ui-chat' ? chatSettingsForm : undefined
+                      if (namespace === 'ui-chat') return chatSettingsForm
+                      if (namespace === 'ui-conversation') return convSettingsForm
+                      return undefined
                     },
                   },
                 }))
@@ -544,6 +561,13 @@ function harness(t: TestContext, options: {
     },
     get chatSettingsListenerCount() {
       return chatSettingsListeners.size
+    },
+    setConversationSettings(next: Readonly<Record<string, unknown>> | undefined) {
+      convSettingsValue = next
+      for (const listener of convSettingsListeners) listener()
+    },
+    get conversationSettingsListenerCount() {
+      return convSettingsListeners.size
     },
   }
 }
@@ -3765,12 +3789,23 @@ test('attaches to real Cordis configForms Service via scope.get without uninject
       return () => { listeners.delete(listener) }
     },
   }
+  let uiConvValue: Record<string, unknown> | undefined = { busyEnter: 'steer' }
+  const convListeners = new Set<() => void>()
+  const uiConvForm = {
+    getSnapshot: () => ({ value: uiConvValue }),
+    subscribe: (listener: () => void) => {
+      convListeners.add(listener)
+      return () => { convListeners.delete(listener) }
+    },
+  }
   class FakeConfigFormsService extends Service {
     constructor(ctx: Context) {
       super(ctx, 'configForms')
     }
     get(namespace: string) {
-      return namespace === 'ui-chat' ? uiChatForm : undefined
+      if (namespace === 'ui-chat') return uiChatForm
+      if (namespace === 'ui-conversation') return uiConvForm
+      return undefined
     }
   }
 
@@ -3785,6 +3820,7 @@ test('attaches to real Cordis configForms Service via scope.get without uninject
   assert.equal(tree.root.findByProps({ 'data-acp-turn-process': 'u-1' }).props['aria-expanded'], true)
   assert.ok(tree.root.findByProps({ 'data-acp-entry': 'tc-1' }))
   assert.equal(listeners.size, 1)
+  assert.equal(convListeners.size, 1)
 
   // Live update to `compact` folds completed Turn 1 again.
   await act(async () => {
@@ -3799,6 +3835,7 @@ test('attaches to real Cordis configForms Service via scope.get without uninject
     await settingsFiber.dispose()
   })
   assert.equal(listeners.size, 0)
+  assert.equal(convListeners.size, 0)
   assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
 })
 
@@ -4963,4 +5000,282 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   await pluginFiber.dispose()
   assert.equal(activeService, undefined)
   assert.equal(consumerDisposed, 1)
+})
+
+test('aligns busy composer steering with ui-conversation.busyEnter, Cmd/Ctrl+Enter complementary toggle, and safe capability gating', async t => {
+  let failNextSteer = false
+  const runningConv: AcpConversationView = {
+    id: 'conv-steer',
+    title: 'Steering test',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    status: 'running',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    canSteer: true,
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    revision: 1,
+    configOptions: [],
+    entries: [{ id: 'u1', at: 1_000, kind: 'user', text: 'Initial task' }],
+  }
+  const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': 'conv-steer' },
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [runningConv],
+    },
+    conversations: { 'conv-steer': runningConv },
+    conversationSettings: { busyEnter: 'queue' },
+    onAction(body) {
+      if (body.action === 'steer' && failNextSteer) {
+        failNextSteer = false
+        return Response.json({ ok: false, error: { code: 'session', message: 'cannot steer right now' } }, { status: 409 })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+  const page = h.mount('main')
+  await page.render()
+  await act(async () => { await Promise.resolve() })
+  assert.equal(h.conversationSettingsListenerCount, 1)
+
+  // Default busyEnter='queue': plain Enter queues, button is Queue message, Cmd/Ctrl+Enter steers.
+  let textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Queued via enter' } }) })
+  const queueBtn = page.tree.root.findByProps({ className: 'acp-send acp-queue-send' })
+  assert.equal(queueBtn.props['aria-label'], 'Queue message')
+  await act(async () => {
+    textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false, nativeEvent: { isComposing: false }, preventDefault() {} })
+  })
+  assert.equal(h.actionCalls.length, 0)
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-queue-dock' }).length, 1)
+
+  // Cmd+Enter with non-empty draft triggers steer even when busyEnter='queue'.
+  textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Steer via cmd+enter' } }) })
+  await act(async () => {
+    textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: true, altKey: false, repeat: false, nativeEvent: { isComposing: false }, preventDefault() {} })
+  })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'steer', id: 'conv-steer', text: 'Steer via cmd+enter' })
+  assert.equal(page.tree.root.findByType('textarea').props.value, '')
+
+  // Live switch ui-conversation.busyEnter -> 'steer': button flips to Steer, Enter steers, Ctrl+Enter queues.
+  await act(async () => { h.setConversationSettings({ busyEnter: 'steer' }) })
+  textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Steer via primary button' } }) })
+  const steerBtn = page.tree.root.findByProps({ className: 'acp-send acp-steer-send' })
+  assert.equal(steerBtn.props['aria-label'], 'Steer message')
+  await act(async () => { steerBtn.props.onClick() })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'steer', id: 'conv-steer', text: 'Steer via primary button' })
+
+  // Failed steer preserves the draft and shows Toast.
+  failNextSteer = true
+  textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Keep my draft' } }) })
+  await act(async () => {
+    textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false, nativeEvent: { isComposing: false }, preventDefault() {} })
+  })
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'Keep my draft')
+  const toast = page.tree.root.findByProps({ 'data-primitive': 'Toast' })
+  assert.match(textContent(toast), /cannot steer right now/)
+
+  // Complementary Ctrl+Enter while busyEnter='steer' queues instead of steering.
+  const callsBeforeCtrl = h.actionCalls.length
+  textarea = page.tree.root.findByType('textarea')
+  await act(async () => {
+    textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, ctrlKey: true, metaKey: false, altKey: false, repeat: false, nativeEvent: { isComposing: false }, preventDefault() {} })
+  })
+  assert.equal(h.actionCalls.length, callsBeforeCtrl)
+  assert.equal(page.tree.root.findByType('textarea').props.value, '')
+
+  // When agent does NOT support steering (canSteer: false), even busyEnter='steer' and Cmd+Enter only queue.
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 2,
+      conversation: { ...runningConv, revision: 2, canSteer: false },
+    })
+  })
+  textarea = page.tree.root.findByType('textarea')
+  await act(async () => { textarea.props.onChange({ target: { value: 'Must queue only' } }) })
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-send acp-steer-send' }).length, 0)
+  assert.equal(page.tree.root.findAllByProps({ className: 'acp-send acp-queue-send' }).length, 1)
+  const callsBeforeUnsupported = h.actionCalls.length
+  await act(async () => {
+    textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: true, altKey: false, repeat: false, nativeEvent: { isComposing: false }, preventDefault() {} })
+  })
+  assert.equal(h.actionCalls.length, callsBeforeUnsupported)
+})
+
+test('AcpQueueDock steers individual queued items and empty-draft Cmd/Ctrl+Enter steers queued prompts in FIFO order', async t => {
+  let failText: string | undefined
+  const runningConv: AcpConversationView = {
+    id: 'conv-q-steer',
+    title: 'Queue steer',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    status: 'running',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    canSteer: true,
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    revision: 1,
+    configOptions: [],
+    entries: [{ id: 'u1', at: 1_000, kind: 'user', text: 'Long work' }],
+  }
+  const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': 'conv-q-steer' },
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [runningConv],
+    },
+    conversations: { 'conv-q-steer': runningConv },
+    onAction(body) {
+      if (body.action === 'steer' && failText !== undefined && body.text === failText) {
+        return Response.json({ ok: false, error: { code: 'session', message: 'steer rejected' } }, { status: 409 })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+  const page = h.mount('main')
+  await page.render()
+  await act(async () => { await Promise.resolve() })
+
+  // Enqueue 3 messages while running.
+  for (const text of ['First follow-up', 'Second follow-up', 'Third follow-up']) {
+    const textarea = page.tree.root.findByType('textarea')
+    await act(async () => { textarea.props.onChange({ target: { value: text } }) })
+    await act(async () => {
+      textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false, nativeEvent: { isComposing: false }, preventDefault() {} })
+    })
+  }
+
+  // Empty draft + queued prompts + canSteer -> native steerQueue placeholder is shown.
+  const emptyTextarea = page.tree.root.findByType('textarea')
+  assert.equal(emptyTextarea.props.placeholder, CONVERSATION_EN['placeholder.steerQueue'])
+
+  // Queue rows expose the running Steer button (`queue.steer`).
+  const steerButtons = page.tree.root.findByProps({ className: 'acp-queue-dock' })
+    .findAllByProps({ 'aria-label': 'Steer' })
+  assert.equal(steerButtons.length, 3)
+
+  // Clicking Steer on the second queued item when it fails restores it in place and shows Toast.
+  failText = 'Second follow-up'
+  await act(async () => { steerButtons[1]!.props.onClick() })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /3 queued messages/)
+  assert.match(textContent(page.tree.root.findByProps({ 'data-primitive': 'Toast' })), /steer rejected/)
+
+  // Clicking Steer on the first item succeeds and removes only that item.
+  failText = undefined
+  const steerButtonsAfterFail = page.tree.root.findByProps({ className: 'acp-queue-dock' })
+    .findAllByProps({ 'aria-label': 'Steer' })
+  await act(async () => { steerButtonsAfterFail[0]!.props.onClick() })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'steer', id: 'conv-q-steer', text: 'First follow-up' })
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /2 queued messages/)
+
+  // Empty-draft Cmd+Enter steers remaining items in FIFO order; if the last fails, earlier succeeds and failed stays.
+  failText = 'Third follow-up'
+  await act(async () => {
+    page.tree.root.findByType('textarea').props.onKeyDown({
+      key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: true, altKey: false, repeat: false,
+      nativeEvent: { isComposing: false }, preventDefault() {},
+    })
+  })
+  assert.deepEqual(
+    h.actionCalls.slice(-2),
+    [
+      { action: 'steer', id: 'conv-q-steer', text: 'Second follow-up' },
+      { action: 'steer', id: 'conv-q-steer', text: 'Third follow-up' },
+    ],
+  )
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /1 queued messages/)
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-queue-dock' })), /Third follow-up/)
+
+  // When a permission request becomes pending, steer buttons and steerQueue placeholder are disabled/hidden.
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 2,
+      conversation: {
+        ...runningConv,
+        revision: 2,
+        pendingPermission: true,
+        entries: [
+          ...runningConv.entries,
+          {
+            id: 'perm-1', at: 2_500, kind: 'permission', requestId: 'req-1', title: 'Approve',
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }], status: 'pending',
+          },
+        ],
+      },
+    })
+  })
+  assert.equal(
+    page.tree.root.findByProps({ className: 'acp-queue-dock' }).findAllByProps({ 'aria-label': 'Steer' }).length,
+    0,
+  )
+  assert.notEqual(page.tree.root.findByType('textarea').props.placeholder, CONVERSATION_EN['placeholder.steerQueue'])
+})
+
+test('AcpTranscript renders steered mid-turn user bubbles inline and keeps interleaved turns unfolded', async t => {
+  const steeredConv: AcpConversationView = {
+    id: 'conv-steered-view',
+    title: 'Steered transcript',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/repo',
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    canLoadSession: true,
+    canSteer: true,
+    pendingPermission: false,
+    cancelling: false,
+    createdAt: 1_000,
+    updatedAt: 15_000,
+    revision: 4,
+    configOptions: [],
+    entries: [
+      { id: 'u1', at: 1_000, kind: 'user', text: 'Inspect code', endedAt: 12_000, turnUsage: { used: 450 } },
+      { id: 't1', at: 2_000, kind: 'tool', toolCallId: 'tc1', title: 'Read index.ts', toolKind: 'read', status: 'completed' },
+      { id: 'u-steer', at: 5_000, kind: 'user', text: 'Skip formatting changes', steered: true },
+      { id: 'a-final', at: 11_000, kind: 'assistant', text: 'Finished without reformatting.', streaming: false },
+    ],
+  }
+  const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': 'conv-steered-view' },
+    initialState: {
+      revision: 1,
+      defaultCwd: '/repo',
+      profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [steeredConv],
+    },
+    conversations: { 'conv-steered-view': steeredConv },
+    chatSettings: { transcriptView: 'compact', collapseTiming: 'completion', foldedReplies: 'final' },
+  })
+  const page = h.mount('main')
+  await page.render()
+  await act(async () => { await Promise.resolve() })
+
+  // Even in compact + immediate collapse mode, a turn with interleaved steering stays expanded and uncollapsible.
+  const turnBar = page.tree.root.findByProps({ 'data-acp-turn-process': 'u1' })
+  assert.equal(turnBar.props.disabled, true)
+  assert.equal(turnBar.props['data-open'], true)
+
+  const steeredRow = page.tree.root.findByProps({ 'data-acp-entry': 'u-steer' })
+  assert.equal(steeredRow.props['data-acp-steered'], '')
+  assert.match(textContent(steeredRow), /Skip formatting changes/)
+  assert.match(textContent(page.tree.root), /Finished without reformatting\./)
 })

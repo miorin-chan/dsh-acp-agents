@@ -429,7 +429,7 @@ function harness(t: TestContext, options: {
         })
         return
       }
-      if (deps.length === 1 && deps[0] === 'sessionPanelActivities') return
+      if (deps[0] === 'sessionPanelActivities' || deps[0] === 'inputTriggers') return
       assert.fail(`unexpected inject deps: ${deps.join(',')}`)
     },
   }

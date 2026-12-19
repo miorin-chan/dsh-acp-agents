@@ -1,8 +1,8 @@
 /**
  * Per-profile slash commands for `dsh-acp-agents`.
  *
- * Registers one global host command (`/acp-<profile.id> <task>`) per configured
- * ACP profile when the optional `commands` service is present. Each command
+ * Web composer claims and standalone host commands share one handler for
+ * `/acp-<profile.id> <task>`. Each command
  * starts a background (`delivery: 'parent'`) delegation through the shared
  * lifecycle module, using the profile's defaults without creating a model
  * message or changing the active agent.
@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { CommandDefinition, CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
+import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 import type enLocale from '../../locale/en.json'
@@ -24,6 +24,7 @@ import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import { DelegationStartError, delegationDepth, runAcpDelegation } from './delegation.js'
 import type { AcpRunOverrides } from './provider.js'
+import { mountCommandRoute } from './command-route.js'
 
 export type CommandLocaleMessages = typeof enLocale.command
 export type CommandLocale = 'en' | 'zh' | 'ja' | 'de' | 'es' | 'fr' | 'pt' | 'ru'
@@ -251,7 +252,7 @@ export function createProfileCommand(
   messages: CommandLocaleMessages,
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,
-): CommandDefinition {
+) {
   const commandName = profileCommandName(profile.id)
   const command = `/${commandName}`
   const hint = formatTemplate(messages.hint, { profile: profile.label, command })
@@ -264,7 +265,7 @@ export function createProfileCommand(
     input: { hint },
     // Activity and the start notice carry successful tasks. Rejections carry their own retry text.
     recordInput: false,
-    async handler(invocation: CommandInvocation): Promise<CommandResult> {
+    async handler(invocation: Omit<CommandInvocation, 'commandId'> & { commandId?: string }): Promise<CommandResult> {
       if ((invocation.attachments?.length ?? 0) > 0) {
         return { kind: 'error', text: formatTemplate(messages.noAttachments, baseVars) }
       }
@@ -272,9 +273,11 @@ export function createProfileCommand(
       if (task === '') {
         return { kind: 'error', text: formatTemplate(messages.empty, baseVars) }
       }
-      // The native composer may consume an admitted, text-only command even on handler failure.
-      // Multiline results open in the native disclosure, without replacing a newer draft.
-      const reject = (text: string): CommandResult => ({ kind: 'error', text: `${text}\n\n${command} ${task}` })
+      // Only the host registry issues a command id and records a retryable receipt.
+      // The Web composer keeps the original draft on rejection.
+      const reject = (text: string): CommandResult => ({
+        kind: 'error', text: invocation.commandId === undefined ? text : `${text}\n\n${command} ${task}`,
+      })
       const option = /^--(?:model|effort|wait|cwd)(?=$|[\s=])/u.exec(task)?.[0]
       if (option) {
         return reject(formatTemplate(messages.option, { ...baseVars, option, tool: config.toolName }))
@@ -294,7 +297,7 @@ export function createProfileCommand(
         const started = await runAcpDelegation(ctx, {
           parent: invocation.agent,
           profile,
-          activityId: `command:${invocation.commandId}`,
+          activityId: `command:${invocation.commandId ?? randomUUID()}`,
           title,
           prompt: task,
           ...timeoutMs === undefined ? {} : { timeoutMs },
@@ -356,8 +359,8 @@ function disposeAll(scope: Context, disposers: readonly (() => void)[]): void {
 }
 
 /**
- * Register per-profile slash commands whenever the optional `commands` service
- * is available, re-registering on `settings/document-updated` locale changes.
+ * Web owns the only visible row when available. A standalone command registry
+ * follows the Host locale and can be mounted before the Web runtime arrives.
  */
 export function registerProfileCommands(
   ctx: Context,
@@ -365,12 +368,34 @@ export function registerProfileCommands(
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,
 ): void {
+  let web = false
+  let syncHost: (() => void) | undefined
+  ctx.inject(['webApp', 'connection', 'sessionController', 'agents'], browser => {
+    browser.effect(() => {
+      const close = mountCommandRoute(browser, config, (profile, language, invocation) =>
+        createProfileCommand(browser, profile, config, commandMessages(language), overrides, publish).handler(invocation))
+      web = true
+      syncHost?.()
+      return () => {
+        web = false
+        // During parent teardown the registry is also going away.
+        queueMicrotask(() => syncHost?.())
+        return close()
+      }
+    }, 'acp-agents: Web profile commands')
+  })
+  if (config.maxDepth === 0 || !config.profiles.length) return
   ctx.inject(['commands'], (scope) => {
     scope.effect(() => {
       let locale = readLocale(scope)
-      let disposers = registerBatch(scope, config, locale, overrides, publish)
+      let disposers: (() => void)[] = []
       let disposed = false
       let scheduled = false
+      syncHost = () => {
+        disposeAll(scope, disposers)
+        disposers = web ? [] : registerBatch(scope, config, locale, overrides, publish)
+      }
+      syncHost()
 
       const unlisten = typeof scope.on === 'function'
         ? scope.on('settings/document-updated', (ns) => {
@@ -382,15 +407,15 @@ export function registerProfileCommands(
             if (disposed) return
             const nextLocale = readLocale(scope)
             if (nextLocale === locale) return
-            disposeAll(scope, disposers)
-            disposers = registerBatch(scope, config, nextLocale, overrides, publish)
             locale = nextLocale
+            syncHost?.()
           })
         })
         : () => {}
 
       return () => {
         disposed = true
+        syncHost = undefined
         unlisten()
         disposeAll(scope, disposers)
         disposers = []

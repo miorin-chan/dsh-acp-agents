@@ -23,6 +23,12 @@
     "refusal": "Declined",
     "max-tokens": "Token limit reached"
   },
+  "commandMenu": {
+    "title": "Delegate to {profile}",
+    "description": "Run in the background and report back here",
+    "unavailable": "ACP commands are unavailable. Check the plugin and current session.",
+    "uncertain": "No start confirmation received. Check activity before delegating again."
+  },
   "command": {
     "description": "Delegate one background task to ACP {profile}",
     "hint": "<task>",

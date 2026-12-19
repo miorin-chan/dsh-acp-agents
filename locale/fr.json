@@ -22,6 +22,12 @@
     "refusal": "Refusée",
     "max-tokens": "Limite de tokens atteinte"
   },
+  "commandMenu": {
+    "title": "Déléguer à {profile}",
+    "description": "Exécuter en arrière-plan et signaler la fin ici",
+    "unavailable": "Commandes ACP indisponibles. Vérifiez le plugin et la session en cours.",
+    "uncertain": "Démarrage non confirmé. Vérifiez l’activité avant de déléguer à nouveau."
+  },
   "command": {
     "description": "Déléguer une tâche en arrière-plan à ACP {profile}",
     "hint": "<tâche>",

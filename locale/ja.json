@@ -22,6 +22,12 @@
     "refusal": "拒否",
     "max-tokens": "トークン上限に到達"
   },
+  "commandMenu": {
+    "title": "{profile} に委任",
+    "description": "バックグラウンドで実行し、完了時にこの会話に通知",
+    "unavailable": "ACP コマンドを利用できません。プラグインと現在のセッションを確認してください。",
+    "uncertain": "開始を確認できません。再度委任する前にアクティビティを確認してください。"
+  },
   "command": {
     "description": "ACP {profile} にバックグラウンドタスクを 1 件委任する",
     "hint": "<タスク>",

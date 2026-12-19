@@ -10,8 +10,8 @@ Unifies external [ACP](https://agentclientprotocol.com) agents under two complem
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
 Pass `wait: true` when you want the final text in the same call.
-In interactive UIs that provide DSH's command registry, each configured profile also exposes a slash command (such
-as `/acp-codex <task>`) that launches the same background delegation directly from the composer.
+You can also delegate directly from the Web composer with a [slash command](#slash-commands) such
+as `/acp-codex <task>`.
 
 In interactive session mode, each conversation owns a long-lived ACP v1 child process
 over the shared `acp-core` transport, streams live Markdown, diffs, terminals,
@@ -229,8 +229,10 @@ If an option disappears or changes, startup reports which selection failed.
 
 ### Slash commands
 
-Type `/acp` at the start of the composer to find `/acp-codex`, `/acp-claude`, and `/acp-antigravity` by default.
-Select a command, enter the task and press Enter to submit.
+Type `/delegate` or `/acp` at the start of the Web composer to find Codex, Claude Code and Antigravity by default.
+Type `/codex` to find **Delegate to Codex**.
+The gray `acp-codex` next to it gives the command name.
+Select the command, enter the task and press Enter to submit.
 You can also type the full line directly.
 
 ```text
@@ -249,22 +251,22 @@ it names the profile, command, assigned child agent, and the delegated task.
 The notice does not wake an idle model; it joins the next request, normally the one carrying the completion notice.
 Pending context can be discarded if the session is cancelled or disposed before that step.
 
-Search by command name, such as `/claude` for `/acp-claude`.
-DSH does not search third-party host command descriptions.
-Descriptions, task hints and plugin replies use the language explicitly selected in DSH.
-The host falls back to English for automatic browser selection or an unsupported language.
-Changes apply to new requests. Pending requests keep their original language and custom profile names stay unchanged.
-
-Slash command rules and limits:
+Menu titles, descriptions, task hints and receipts follow the Web interface language.
+Custom profile names stay unchanged.
+Search by localized title, but use `/acp-<id>` when typing the whole line.
+Unrecognized text may be sent as a chat message.
 
 - **Defaults only.** A leading `--model`, `--effort`, `--wait` or `--cwd` option prevents launch.
   You can mention flags in the task, as in `/acp-codex Explain --wait`.
   Ask the agent to use `ask_acp` for overrides.
-- **Retrying.** The Web composer rejects attachments and keeps the draft.
-  It may clear an admitted text command.
-  For unsupported options, depth limits or startup failures, expand the error receipt to copy and edit the command.
-- **Prefix and conflicts.** Each profile registers one `/acp-<id>` host command.
-  If the host rejects a duplicate, the plugin logs a warning and skips only that command.
+- **Retrying.** The Web composer keeps the draft on attachment refusal, invalid options,
+  depth limits or startup failures.
+  If you get no start confirmation, check activity before delegating again.
+- **Access.** The owner can run Web commands.
+  The composer shows startup feedback and ACP activity tracks progress.
+  Other clients relying solely on the same host's command catalog cannot discover or invoke these Web commands.
+  Without the Web entry point, the plugin uses the host catalog and its receipts follow the explicit language setting,
+  falling back to English for automatic language selection.
 - **Headless and depth limits.** Headless hosts without the `commands` service still mount all providers and `ask_acp`.
   Setting `maxDepth: 0` or configuring no profiles skips command registration,
   and nested sessions check `maxDepth` at invocation time.

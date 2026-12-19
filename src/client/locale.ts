@@ -12,6 +12,16 @@ import zh from '../../locale/zh.json'
 
 export const NS = 'acpAgents' as const
 export const SESSION_NS = 'acpSessions' as const
+export const COMMAND_NS = 'acpCommandMenu' as const
+
+function menuCopy({ commandMenu, command: { hint, noAttachments, usage } }: Pick<typeof en, 'commandMenu' | 'command'>) {
+  return { ...commandMenu, hint, noAttachments, usage }
+}
+
+export const commandLabels = {
+  de: menuCopy(de), en: menuCopy(en), es: menuCopy(es), fr: menuCopy(fr),
+  ja: menuCopy(ja), pt: menuCopy(pt), ru: menuCopy(ru), zh: menuCopy(zh),
+}
 
 type ActivityLabels = typeof en.activity
 export type SessionLocaleKey = keyof typeof en.session
@@ -21,6 +31,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
     acpAgents: keyof ActivityLabels
     acpSessions: SessionLocaleKey
+    acpCommandMenu: keyof typeof commandLabels.en
   }
 
   interface SlotFactoryMap {

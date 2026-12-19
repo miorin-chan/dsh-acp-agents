@@ -22,6 +22,12 @@
     "refusal": "Abgelehnt",
     "max-tokens": "Token-Limit erreicht"
   },
+  "commandMenu": {
+    "title": "An {profile} delegieren",
+    "description": "Im Hintergrund ausführen und hier berichten",
+    "unavailable": "ACP-Befehle sind nicht verfügbar. Prüfe das Plugin und die aktuelle Sitzung.",
+    "uncertain": "Start nicht bestätigt. Prüfe die Aktivitäten, bevor du erneut delegierst."
+  },
   "command": {
     "description": "Eine Hintergrundaufgabe an ACP {profile} delegieren",
     "hint": "<Aufgabe>",

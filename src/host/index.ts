@@ -51,6 +51,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     scope.effect(() => () => manager.dispose(), 'acp-agents: interactive sessions')
   })
 
+  if (config.profiles.length === 0 || config.maxDepth === 0) {
+    // Keep disabled command tokens recognizable in saved Web drafts.
+    registerProfileCommands(ctx, config)
+  }
   if (config.profiles.length === 0) {
     ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
     return

@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- Show a native icon, localized action title, stable command name and short description for each Web profile.
+  Search by title or command name in all eight languages.
+  Keep `/acp-<id> <task>` and restore saved command drafts.
+  Web commands now use the owner-only composer integration.
+  Hosts without this integration retain the command catalog.
 - Reject unsupported leading `--model`, `--effort`, `--wait` and `--cwd` options before starting an ACP task.
-  Show localized recovery guidance and a copyable command on rejection or startup failure in all eight languages.
+  Keep failed drafts in the Web composer and include the retry command in standalone host error receipts.
 
 ## 0.2.2 — 2026-12-19
 

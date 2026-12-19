@@ -29,6 +29,7 @@ function host(options: {
   const ctx = {
     logger: { warn: (message: string) => warnings.push(message) },
     inject(names: string[], register: (scope: unknown) => void) {
+      if (names.includes('commands') || names.includes('webApp')) return // No command registry or Web GUI.
       const key = names[0]
       const list = plugins.get(key) ?? []
       list.push(register)

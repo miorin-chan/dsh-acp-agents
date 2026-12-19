@@ -22,6 +22,12 @@
     "refusal": "Rechazada",
     "max-tokens": "Límite de tokens alcanzado"
   },
+  "commandMenu": {
+    "title": "Delegar en {profile}",
+    "description": "Ejecutar en segundo plano y avisar aquí al terminar",
+    "unavailable": "Los comandos ACP no están disponibles. Revisa el complemento y la sesión actual.",
+    "uncertain": "No se confirmó el inicio. Revisa la actividad antes de volver a delegar."
+  },
   "command": {
     "description": "Delegar una tarea en segundo plano a ACP {profile}",
     "hint": "<tarea>",

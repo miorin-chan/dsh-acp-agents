@@ -34,6 +34,7 @@ import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
 import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed.js'
 import { AcpActivityItemContent } from './activity-view.js'
 import { AcpCollapsedNewButton } from './collapsed-new-session.js'
+import { registerCommandMenu } from './command-menu.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
 import {
   CHAT_SETTINGS_NAMESPACE,
@@ -258,6 +259,8 @@ export function apply(ctx: Context): void {
   }, 'acp-agents: session styles')
 
   if (typeof ctx.inject !== 'function') return
+
+  ctx.inject(['inputTriggers', 'sessions'], registerCommandMenu)
 
   ctx.inject(['sessionPanelActivities'], activityScope => {
     const typed = activityScope as unknown as OptionalServiceScope

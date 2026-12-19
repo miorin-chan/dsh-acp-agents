@@ -23,6 +23,12 @@
     "refusal": "已拒绝",
     "max-tokens": "已达 token 上限"
   },
+  "commandMenu": {
+    "title": "委派给 {profile}",
+    "description": "在后台执行，完成后通知当前会话",
+    "unavailable": "ACP 命令暂不可用，请检查插件和当前会话。",
+    "uncertain": "未收到启动回执。请先查看活动记录，避免重复委派。"
+  },
   "command": {
     "description": "向 ACP {profile} 委派一次后台任务",
     "hint": "<任务>",

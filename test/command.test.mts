@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test from 'node:test'
+import { createRequire } from 'node:module'
+import test, { type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { createCommandTest } from '../fixtures/command-test.mts'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
+import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import { AcpError } from '../lib/acp.js'
 import * as bundle from '../index.js'
 import { apply, inject } from '../index.js'
@@ -14,11 +16,14 @@ import {
   commandTaskTitle,
   formatTemplate,
   profileCommandName,
+  registerProfileCommands,
 } from '../lib/command.js'
 import type { CommandDefinition, CommandResult } from '@deepseek-ai/dsh-commands'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 
 interface FakeContextOptions {
+  readonly webAgent?: ReturnType<typeof makeInvocation>['agent'] & { id: string }
+  readonly conflicts?: string[]
   readonly hasCommands?: boolean
   readonly localePreference?: unknown
   readonly failRegisterNames?: ReadonlySet<string>
@@ -54,6 +59,7 @@ function fakeHostContext(options: FakeContextOptions = {}) {
   }
 
   const commandsService = {
+    find(_agent: unknown, name: string) { return options.conflicts?.includes(name) ? { name } : commands.get(name) },
     register(definition: CommandDefinition) {
       if (options.failRegisterNames?.has(definition.name)) {
         throw new Error(`duplicate command /${definition.name}`)
@@ -89,6 +95,7 @@ function fakeHostContext(options: FakeContextOptions = {}) {
   const ctx = {
     logger: { warn: (message: string) => { warnings.push(message) } },
     get(service: string) {
+      if (service === 'commands' && options.hasCommands !== false) return commandsService
       if (service === 'settings') return localePreference === undefined ? undefined : settingsService
       return undefined
     },
@@ -109,6 +116,10 @@ function fakeHostContext(options: FakeContextOptions = {}) {
       }
     },
     inject(deps: readonly string[], callback: (scope: typeof ctx) => void) {
+      if (deps.includes('webApp')) {
+        if (options.webAgent) callback(ctx)
+        return
+      }
       if (deps.includes('commands') && options.hasCommands !== false) {
         callback(ctx)
       } else if (deps.includes('connection')) {
@@ -116,6 +127,8 @@ function fakeHostContext(options: FakeContextOptions = {}) {
       }
     },
     commands: commandsService,
+    agents: { get: (id: string) => options.webAgent?.id === id ? options.webAgent : undefined },
+    sessionController: { resolveAgent: async () => ({ agent: options.webAgent }) },
     connection: connectionService,
     subagents: {
       registerProvider(provider: {
@@ -176,6 +189,7 @@ function fakeHostContext(options: FakeContextOptions = {}) {
     providers,
     tools,
     commands,
+    routes,
     registeredOrder,
     disposedCommands,
     warnings,
@@ -531,6 +545,233 @@ const profiles = [
   { id: 'antigravity', label: 'Antigravity', command: 'agy' },
 ]
 
+const { plugin, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
+
+function webCommands(t: TestContext, config = {}, options: FakeContextOptions = {}, offline = false) {
+  const injected: unknown[] = []
+  const agent = { ...makeInvocation({}, injected).agent, id: 'sess-parent' }
+  const host = fakeHostContext({ webAgent: agent, ...options })
+  apply(host.ctx as never, { profiles, sessions: false, ...config })
+  t.after(host.disposeEffects)
+  assert.equal(host.commands.size, 0)
+  const route = host.routes.get('/api/acp-agents/commands')!
+  assert.ok(route)
+  const app = createCommandTest({
+    sessionId: agent.id, locale: 'zh',
+    catalog: () => [{ name: 'file', description: 'File' }, ...host.commands.values(),
+      ...(options.conflicts ?? []).map(name => ({ name, description: 'Other plugin' }))],
+  })
+  t.after(app.dispose)
+  const globals = globalThis as Record<string, unknown>
+  globals.document = { baseURI: 'https://example.invalid/harness/' }
+  t.after(() => { delete globals.document })
+  const posts: unknown[] = []
+  const transport = { offline, loseReceipt: false }
+  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    assert.equal(url.pathname, `/harness${route.path}`)
+    assert.equal(init.credentials, 'same-origin')
+    if (transport.offline) throw new Error('private network diagnostic')
+    const request = new Request(url, init)
+    if (init.method === 'POST') posts.push(JSON.parse(String(init.body)))
+    const result = await route.fetch(request)
+    if (init.method === 'POST' && transport.loseReceipt) throw new Error('response lost')
+    return result
+  })
+  const cleanups: Array<() => void> = []
+  const unload = () => { for (const dispose of cleanups.splice(0).reverse()) dispose() }
+  t.after(unload)
+  let binding = { sessionId: agent.id, ctx: app.actx }
+  const mount = () => plugin.apply({
+    locale: app.locale, slots: { inject() { return () => {} } },
+    effect(install: () => () => void) { cleanups.push(install()) },
+    inject(deps: string[], register: (ctx: unknown) => void) {
+      if (deps.includes('inputTriggers')) register({
+        ...this, inputTriggers: app.inputTriggers, sessions: { binding: () => binding },
+      })
+    },
+  })
+  mount()
+  const submit = async (args: string) => {
+    await app.edit(`/acp-codex ${args}`)
+    const outcome = await app.adjudicate()
+    assert.ok(outcome && outcome !== 'handled' && 'claim' in outcome)
+    return outcome.claim.submit(args, app.actx, [])
+  }
+  return { app, host, agent, injected, posts, mount, unload, route, submit, transport,
+    replaceSession: () => { binding = { ...binding } } }
+}
+
+test('Web shows one native icon, localized action, stable alias and result per profile in all eight languages', async t => {
+  const { app, host, posts, mount, unload } = webCommands(t)
+  app.commandUi.register({ name: 'note', label: () => '记至边记部', available: () => true,
+    ui: { kind: 'action', run: () => assert.fail('unexpected action') } })
+  await app.edit('/')
+  assert.equal(app.rows().find(row => row.highlighted)?.name, 'file')
+  assert.equal(app.menu().groups.find(group => group.source === 'acp-agents')?.showGroupTitle, false)
+  assert.equal(app.rows().length, 5)
+  const names = profiles.map(p => `acp-${p.id}`).sort()
+  await app.edit('/acp')
+  for (const locale of locales) {
+    await app.setLocale(locale === 'pt' ? 'pt-BR' : locale)
+    const { commandMenu, command } = JSON.parse(readFileSync(new URL(`../locale/${locale}.json`, import.meta.url), 'utf8'))
+    assert.deepEqual(app.rows().map(row => row.name), names)
+    for (const { id, label } of profiles) {
+      const row = app.rows().find(item => item.name === `acp-${id}`)!
+      assert.equal(row.icon, primitives.IconAgentPresetOutlineRegular)
+      assert.equal(row.label, commandMenu.title.replace('{profile}', label))
+      assert.equal(row.description, commandMenu.description)
+      assert.equal(row.hint, command.hint)
+    }
+    await app.edit(`/${commandMenu.title.replace('{profile}', 'Codex').replaceAll(' ', '')}`)
+    assert.deepEqual(app.rows().map(item => item.name), ['acp-codex'])
+    await app.edit('/acp')
+  }
+  await app.setLocale('zh')
+  await app.edit('/委派')
+  assert.deepEqual(app.rows().map(row => row.name), names)
+  assert.equal(app.rows().at(-1)?.label, '委派给 Codex')
+  for (const query of ['codex', 'CODEX', 'acp-codex', '委派给Codex']) {
+    await app.edit(`/${query}`)
+    assert.deepEqual(app.rows().map(row => row.name), ['acp-codex'])
+  }
+  for (const query of ['/后台', '正文 /acp', '/delegate']) {
+    await app.edit(query)
+    assert.deepEqual(app.rows(), [])
+  }
+  host.setLocale('de')
+  await app.edit('/acp')
+  unload()
+  assert.deepEqual(app.rows(), [])
+  mount()
+  await app.edit('/委派')
+  assert.deepEqual(app.rows().map(row => row.name), names)
+  assert.deepEqual(posts, [])
+  assert.equal(host.commands.size, 0)
+})
+
+test('Web picks, typed commands and restored drafts use a single text-only background submission', async t => {
+  const { app, host, injected, posts, submit, agent, replaceSession } = webCommands(t)
+  await app.edit('/委派')
+  assert.equal(app.key('enter', true), 'pass')
+  assert.equal(app.key('escape'), 'consumed')
+  assert.equal(app.input.state.getSnapshot().draft, '/委派')
+  for (const key of ['click', 'enter', 'tab', 'space']) {
+    await app.edit(key === 'space' ? '/acp-codex' : '/codex')
+    if (key === 'click') app.pick('acp-codex')
+    else if (key === 'space') assert.equal(app.controller.onSpace(), true)
+    else assert.equal(app.key(key), 'pick-highlighted')
+    await app.flush()
+    assert.equal(app.input.state.getSnapshot().draft, '/acp-codex ')
+    assert.equal(app.claim?.hint, '<任务>')
+  }
+  const restored = await app.controller.resolveClaim('/acp-claude', new AbortController().signal)
+  assert.equal(restored?.token, '/acp-claude ')
+  for (const line of ['/委派给Codex review', '/acp-codex2 review', '/codex review', 'text /acp-codex review']) {
+    await app.edit(line)
+    assert.equal(await app.adjudicate(), undefined)
+  }
+  await app.edit('/acp-codex review', ['file'])
+  const draft = app.input.state.getSnapshot()
+  await assert.rejects(app.adjudicate(), /不接受附件/u)
+  assert.deepEqual(app.input.state.getSnapshot(), draft)
+  assert.deepEqual(posts, [])
+  assert.match((await submit(''))?.text ?? '', /用法/u)
+  const failure = await submit('--model=x inspect')
+  assert.equal(failure.kind, 'error')
+  assert.match(failure.text!, /不支持 --model/u)
+  assert.doesNotMatch(failure.text!, /inspect/u)
+  agent.session.header.delegationDepth = 1
+  assert.equal((await submit('review')).kind, 'error')
+  assert.equal(host.activationRequests.length, 0)
+  assert.deepEqual(injected, [])
+  agent.session.header.delegationDepth = 0
+  const task = 'review\n  keep this indentation'
+  const success = await submit(task)
+  assert.equal(success.kind, 'success')
+  assert.match(success.text!, /已启动 ACP Codex/u)
+  assert.deepEqual(posts.at(-1), { id: 'codex', sessionId: agent.id, task, locale: 'zh' })
+  assert.equal(host.activationRequests.length, 1)
+  assert.equal(host.activationRequests[0]?.provider, 'acp:codex')
+  assert.equal(host.activationRequests[0]?.parent, agent)
+  assert.equal(injected.length, 1)
+  assert.equal((await host.activityRows())[0]?.prompt, task)
+  await app.setLocale('fr')
+  assert.match((await restored!.submit('review', app.actx, [])).text!, /Claude Code/u)
+  assert.equal(host.activationRequests.at(-1)?.provider, 'acp:claude')
+  replaceSession()
+  assert.equal((await restored!.submit('again', app.actx, [])).kind, 'error')
+  assert.equal(host.activationRequests.length, 2)
+  assert.deepEqual(app.requests, [])
+})
+
+test('Web uses custom labels and reports launch failures without copying the draft or leaking diagnostics', async t => {
+  const { app, submit, unload, posts, host } = webCommands(t, {
+    profiles: [{ id: 'codex', label: '本地代码助手', command: 'private-path' }],
+  }, { startError: new AcpError('spawn', 'private diagnostic') })
+  await app.edit('/代码助手')
+  assert.deepEqual(app.rows().map(row => row.label), ['委派给 本地代码助手'])
+  const result = await submit('private task')
+  assert.equal(result.kind, 'error')
+  assert.match(result.text!, /本地代码助手/u)
+  assert.doesNotMatch(result.text!, /private/u)
+  assert.match(host.warnings.at(-1)!, /private diagnostic/u)
+  const chip = await app.controller.resolveClaim('/acp-codex', new AbortController().signal)
+  assert.equal((await chip!.submit('other', {} as never, [])).kind, 'error')
+  unload()
+  const stale = await chip!.submit('stale', app.actx, [])
+  assert.equal(stale.kind, 'error')
+  assert.match(stale.text!, /暂不可用/u)
+  assert.equal(posts.length, 1)
+})
+
+test('Web hides disabled profiles but refuses their direct and persisted commands without sending chat', async t => {
+  const { app, posts, submit } = webCommands(t, { maxDepth: 0 })
+  await app.edit('/acp')
+  assert.deepEqual(app.rows(), [])
+  assert.equal((await submit('task')).kind, 'error')
+  for (const token of ['/acp-codex', '/acp-deleted']) {
+    const restored = await app.controller.resolveClaim(token, new AbortController().signal)
+    assert.equal((await restored!.submit('review', app.actx, [])).kind, 'error')
+  }
+  assert.deepEqual(posts, [])
+})
+
+test('Web catalog errors block exact submissions, and a lost response never retries a launch', async t => {
+  const { app, posts, transport, host, submit } = webCommands(t, {}, { hasCommands: false }, true)
+  await app.edit('/acp-codex task')
+  await assert.rejects(app.adjudicate(), /ACP 命令暂不可用/u)
+  assert.equal(app.input.state.getSnapshot().draft, '/acp-codex task')
+  assert.deepEqual(posts, [])
+  transport.offline = false
+  transport.loseReceipt = true
+  const failed = await submit('review')
+  assert.equal(failed.kind, 'error')
+  assert.match(failed.text!, /活动记录/u)
+  assert.equal(posts.length, 1)
+  assert.equal(host.activationRequests.length, 1)
+})
+
+test('Web route exposes only menu metadata and rejects unknown profiles, conflicts and stale sessions', async t => {
+  const { app, host, route, agent } = webCommands(t, {}, { conflicts: ['acp-claude'] })
+  await app.edit('/acp')
+  assert.equal(app.rows().filter(row => row.name === 'acp-claude').length, 1)
+  assert.equal(app.rows().find(row => row.name === 'acp-claude')?.description, 'Other plugin')
+  const url = `https://example.invalid${route.path}?sessionId=${agent.id}`
+  const res = await route.fetch(new Request(url))
+  assert.equal(res.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await res.json(), profiles.filter(p => p.id !== 'claude').map(({ id, label }) => ({ id, label, enabled: true })))
+  const post = (args = {}) => route.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: agent.id, id: 'codex', locale: 'zh', task: 'inspect', ...args }) }))
+  assert.equal((await post({ command: 'unexpected' })).status, 400)
+  assert.equal((await post({ id: 'removed' })).status, 404)
+  assert.equal((await post({ sessionId: 'other' })).status, 409)
+  assert.equal((await post({ id: 'claude' })).status, 409)
+  host.disposeEffects()
+  assert.equal(host.routes.has(route.path), false)
+  assert.equal((await post()).status, 503)
+  assert.equal(host.activationRequests.length, 0)
+})
+
 test('all eight dictionaries have the same keys and placeholders before any locale fallback', () => {
   const english = commandMessages('en')
   const slots = (value: string) => (value.match(/\{[^}]+\}/gu) ?? []).sort()
@@ -546,7 +787,7 @@ test('all eight dictionaries have the same keys and placeholders before any loca
   }
 })
 
-test('native menu exposes one leading row per profile and refreshes all eight languages', async t => {
+test('standalone host catalog exposes one leading row per profile and refreshes all eight languages', async t => {
   const host = fakeHostContext()
   apply(host.ctx as never, { profiles })
   t.after(host.disposeEffects)
@@ -609,7 +850,7 @@ test('native menu exposes one leading row per profile and refreshes all eight la
   assert.deepEqual(app.rows().map(row => row.name), ['file', 'notes'])
 })
 
-test('native picks, restoration, attachment refusal and direct submission reach only the intended command', async t => {
+test('standalone host picks, restoration, attachment refusal and direct submission reach only the intended command', async t => {
   const host = fakeHostContext({ localePreference: 'zh' })
   apply(host.ctx as never, { profiles, toolName: 'custom_acp' })
   t.after(host.disposeEffects)
@@ -720,6 +961,37 @@ test('cancellation and startup timeout retain the launch language and warn on un
   assert.equal(host.commands.get('acp-codex')?.input?.hint, '<tâche>')
   assert.equal(host.activationRequests.length, 1)
   assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+})
+
+test('real Cordis switches between the host registry and Web only while all Web dependencies are live', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const host = fakeHostContext()
+  ctx.provide('commands', host.ctx.commands)
+  ctx.provide('connection', host.ctx.connection)
+  ctx.provide('webApp', {})
+  ctx.provide('agents', host.ctx.agents)
+  const fork = await ctx.plugin(scope => { registerProfileCommands(scope, { profiles, maxDepth: 1 } as never) })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  await flush()
+  assert.equal(host.commands.size, 3)
+  assert.equal(host.routes.size, 0)
+  const drop = ctx.provide('sessionController', host.ctx.sessionController)
+  await flush()
+  assert.equal(host.commands.size, 0)
+  assert.equal(host.routes.size, 1)
+  drop()
+  await flush()
+  assert.equal(host.commands.size, 3)
+  assert.equal(host.routes.size, 0)
+  ctx.provide('sessionController', host.ctx.sessionController)
+  await flush()
+  assert.equal(host.commands.size, 0)
+  assert.equal(host.routes.size, 1)
+  await fork.dispose()
+  await flush()
+  assert.equal(host.commands.size, 0)
+  assert.equal(host.routes.size, 0)
 })
 
 test('mounts on real Cordis without commands, activates when commands arrives, and unregisters on dispose', async () => {

@@ -37,9 +37,12 @@ It is not sandboxed by this plugin, and DSH's permission preset does not apply t
 
 ## Install
 
-From this checkout:
+For a source checkout, build the shared interaction components before installing the plugin dependencies.
+The packaged plugin includes the components.
 
 ```sh
+pnpm --dir ../../packages/dsh-interaction-ui install --frozen-lockfile
+pnpm --dir ../../packages/dsh-interaction-ui run build
 pnpm install --frozen-lockfile
 ```
 
@@ -275,11 +278,17 @@ and a full-stage workspace panel (`main`):
   alongside the agent profile switcher; **New ACP session** actions return to Hero without starting an ACP client,
   and sending your first prompt creates the conversation and launches the agent;
   double-click any active conversation title to rename it inline via `InlineEditor`.
+- **ACP approval**. With Activity hub enabled, select a running session to open it
+  or a pending request to review its command, changes and available options in place.
+  The source link takes you to the conversation.
+  The prompt below the ACP composer opens the same review for the first pending request.
+  Escape or an outside click closes the review without answering.
+  Without Activity hub, use the original card above the composer and its Enter and Escape shortcuts.
 - **Native transcript primitives, icons & composer**: Renders user bubbles, streaming Markdown,
   collapsible thought summaries, `ReadBlock`, `DiffBlock`, `TerminalBlock`, `CommandText`, `CodeBlock`,
   `FileTypeIcon`, and `JsonTree` cards using DSH's shared `'conversation'`/`'chat'`/`'common'` labels,
-  along with a `TextShimmer` tail running indicator, native `Toast` error notifications, docked permission approval,
-  plan, and follow-up queue panels above the composer, per-session drafts preserved across failed sends,
+  along with a `TextShimmer` tail running indicator, native `Toast` error notifications,
+  plan and follow-up queue panels above the composer, per-session drafts preserved across failed sends,
   semantic `PermissionIcon*` mode glyphs, a combined two-level `Model + Reasoning effort` selector
   with model search, a docked context-occupancy ring (`AcpContextMeter`),
   optional click-to-record voice dictation via DSH's `remote.speech` bundle, and live synchronization

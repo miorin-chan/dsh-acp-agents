@@ -32,9 +32,12 @@ DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`
 
 ## 安装
 
-在源码目录运行：
+从源码安装时，在插件目录先构建共享交互组件，再安装插件依赖。
+打包后的插件已包含这些组件。
 
 ```sh
+pnpm --dir ../../packages/dsh-interaction-ui install --frozen-lockfile
+pnpm --dir ../../packages/dsh-interaction-ui run build
 pnpm install --frozen-lockfile
 ```
 
@@ -244,9 +247,13 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
   复用原生 `workspace.picker` 组件（仅读取选中工作区的 `path`）与 profile 选择器；
   「新建对话」操作仅切回 Hero 准备页而不启动子进程，真正发出首条消息时才建立对话记录并启动 ACP agent；
   对话中双击顶栏标题或经菜单可使用 `InlineEditor` 原地重命名，左侧栏与切换菜单随时切换已有会话。
+- **ACP 审批**。启用侧栏中控台后，点击运行项可进入会话，点击「ACP 审批」可原地查看命令、变更和所有权限选项。
+  点击面板里的会话名可跳转到来源会话。
+  ACP 输入框下方的同名入口打开队列中第一条请求。按 Esc 或点击面板外部只收起面板。
+  停用中控台后，输入框上方恢复原审批卡和 Enter 放行、Esc 拒绝快捷键。
 - **原生对话原语、图标与输入栏**：直接复用 `'conversation'`/`'chat'`/`'common'` 共享词条并渲染 `UserMessageBubble`、
   `MarkdownText`、`DisclosureRow`、`ReadBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、`CodeBlock`、
-  `FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方停靠权限审批卡、计划进度条与运行期追问队列、
+  `FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方的计划进度条与运行期追问队列、
   原生 `Toast` 错误提示、带 `PermissionIcon*` 语义图标的模式选择器、合并带搜索的两级 `Model + 推理档位` 选择器、
   输入卡片下方的上下文占用环（`AcpContextMeter`）、复用 DSH `remote.speech` 的可选原位波形语音输入、
   失败不丢失的按会话草稿保存，以及对 DSH 通用设置中会话细节偏好（`ui-chat` 的 `transcriptView`、`collapseTiming`、

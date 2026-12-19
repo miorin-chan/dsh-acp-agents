@@ -1,6 +1,6 @@
 /**
  * Wire types shared by the Host interactive session manager, HTTP/SSE routes,
- * and the browser UI (`main` panel & left sidebar section).
+ * and the browser UI (`main` panel and activity hub).
  *
  * Kept strictly pure TypeScript types (no Node runtime imports) so browser
  * bundles can import types safely under `verbatimModuleSyntax`.
@@ -194,7 +194,7 @@ export interface AcpUsage {
   readonly cost?: { readonly amount: number; readonly currency: string }
 }
 
-/** One row in the conversation list and left sidebar footer. */
+/** One conversation shared by the panel switcher and the activity hub. */
 export interface AcpConversationSummary {
   readonly id: string
   readonly title: string

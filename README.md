@@ -5,8 +5,7 @@
 Unifies external [ACP](https://agentclientprotocol.com) agents under two complementary workflows:
 
 1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
-2. **Interactive multi-turn ACP sessions** integrated into DSH's native shell
-   via the left-sidebar navigation entry (`ACP`), quick footer list, and full-stage main panel (`acp-sessions`).
+2. **Interactive multi-turn ACP sessions** with navigation in Activity hub and a full-stage panel (`acp-sessions`).
 
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
@@ -87,20 +86,17 @@ when an agent allows an action inside its own mode policy without sending a perm
 
 ## Detail-page runtime settings
 
-The quick list at the bottom of the left sidebar starts expanded when space allows.
-To start with it collapsed, turn off **Expand ACP sessions by default** in **Plugins → ACP agent profiles**.
-Your browser saves the preference for the next time you open or reload the page.
-Clicking the list heading changes only the current page, even if you hide and reopen the sidebar.
-
-The same page lets you change these host settings without restarting DSH or editing `cordis.patch.yml`.
+Open **Plugins → ACP agent profiles** to change these host settings without restarting DSH
+or editing `cordis.patch.yml`.
 
 - Toggle interactive multi-turn ACP sessions (`sessions`) on or off live.
-- Show or hide the collapsed-sidebar top-left **New ACP session** button (`collapsedNewButton`).
+- Show or hide the collapsed-sidebar **New ACP session** button
+  when hub navigation is unavailable (`collapsedNewButton`).
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
   or override idle hibernation per profile (including `0` to keep one profile connected while others hibernate).
 - Adjust per-profile delegation permission (`reject` / `allow`)
   and interactive session permission (`ask` / `allow` / `reject`).
-- Reset individual or all host overrides to the `cordis.patch.yml` baseline, keeping your local list preference.
+- Reset individual or all host overrides to the `cordis.patch.yml` baseline.
 
 Host overrides persist in the `acp_settings` storage domain and are served
 over authenticated `GET` / `POST /api/acp-agents/settings`.
@@ -267,11 +263,14 @@ Slash command rules and limits:
 
 ### Interactive ACP sessions (native shell panel)
 
-When DSH provides `connection` and `layout`, the plugin adds an **ACP** entry
-in the left sidebar (`sidebar.panellist`), a compact session list above Settings (`sidebar.footer.action`),
-a global top-left **New ACP session** button beside DSH's native collapsed-sidebar controls (`shell.overlay`,
-adapting across macOS Desktop / narrow drawers, Windows custom titlebar, and the 56 px Web rail),
-and a full-stage workspace panel (`main`):
+Select **ACP +** in the Activity hub heading to start a session.
+The number beside ACP counts all ACP sessions.
+The same control appears in the hub popover when the sidebar is collapsed.
+History follows live work in order of most recent update and does not increase the live count.
+Select a session to open it. Right-click or press `Shift+F10` to rename it, start another
+with the same settings, wake or disconnect its process, or confirm deletion.
+When hub navigation is unavailable, open **ACP** and switch sessions from the panel header.
+The separate ACP list has been removed.
 
 - **Launch on first message**: Starts from the single-column Hero view keeping DSH's native headline
   and preview badge, reusing the native `workspace.picker` Factory (reading only the chosen `workspace.path`)

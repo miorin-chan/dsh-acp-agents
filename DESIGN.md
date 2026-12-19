@@ -12,7 +12,7 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 ## 目标体验与边界
 
 插件用同一套 ACP v1 协议内核同时提供两种能力：
-**单次子代理委派**（`ask_acp` 与 `/acp-<profile>`）与**交互式多轮 ACP 会话**（DSH 原生左侧栏全局面板与底栏快捷列表）。
+**单次子代理委派**（`ask_acp` 与 `/acp-<profile>`）与**交互式多轮 ACP 会话**（中控台会话导航与 DSH 主面板）。
 
 ### 一、单次子代理委派（`ask_acp` 与 `/acp-<profile>`）
 
@@ -42,27 +42,25 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 
 当 `sessions` 不为 `false` 且宿主提供 `connection` 服务时，Host 挂载共享协议内核之上的会话管理器 `AcpSessionManager`（持
 久化于 `acp_session` storage domain）与四个同源路由（`/api/acp-agents/sessions/{events,state,conversation,action}`）；
-Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.panellist`，`id: 'acp-sessions'`）、主舞台视图（`main`，
-`key: 'acp-sessions'`）、左侧栏底部快捷列表（`sidebar.footer.action`）与收起态左上方快捷新建入口（`shell.overlay`，
-`id: 'acp-sessions-collapsed-new'`），不再占用右侧栏标签页（不注册 `sidebar.right.pane.tab`）。
+Client 在具备 `layout` 服务时注册主舞台视图（`main`，`key: 'acp-sessions'`）。
+中控台接管会话导航后，侧栏只保留中控台提供的入口。
+ACP 不再注册独立列表或占用右侧栏标签页。
 
 - **共享协议与启动校验**：复用 `acp-core` 的 8 MiB 行上限 NDJSON 传输、分组 `configOptions` 解析、
   严格 `protocolVersion === 1` 校验、`-32000` 登录提示与 EOF 优先的进程收尾梯子。
 - **实时 SSE 推送**：`/events` 经 Server-Sent Events 推送 `state`（50ms 流式分片合并）与状态/权限即时事件，
   辅以 `?sinceRevision=N` 条件拉取返回 `204`。
-- **原语复用与原生手势**：
-  左侧栏入口（`sidebar.panellist`）采用独立的 `IconAgentPresetOutlineRegular` 图标（避免与原生新建对话图标冲突），
+- **独立使用**。仅当中控台缺少会话导航、停用或注册失败时，提供主面板入口和收起态新建按钮。
+  面板入口（`sidebar.panellist`）使用 `IconAgentPresetOutlineRegular` 图标。
   左侧栏收起且交互式 ACP 会话可用时，经 `shell.overlay` 在左上方全局常驻展示「新建 ACP 对话」按钮（原生
   `IconNewChatOutlineRegular` 主图标叠加经径向透明镂空隔离的右下角 `IconAgentPresetOutlineRegular` 角标）：
   在 macOS Desktop 与窄屏抽屉中紧随原生收起态控件并排插入 `[data-shell-leading]`（位于 `dsh-collapsed-sidebar-status`
   状态胶囊之前），动态维护 `--dsh-frame-leading-clearance` 以避免遮挡标题栏；在 Windows 自定义标题栏
   （`[data-windows-titlebar]`）中置于原生收起态按钮及状态条之后并动态维护 `--dsh-windows-menu-start`；
   在 Web 56px 收起窄栏中等待展开态淡出结束后插入原生新建对话按钮下方（状态条与面板列表之前）；
-  无论当前处于原生会话、插件页还是 ACP 面板，点击均直接切换至 ACP 主面板 Hero 准备页而不启动底层进程，展开侧栏、
-  `sessions: false` 或停用插件时自动卸载并恢复宿主 CSS 变量；主舞台对齐 DSH 原生单栏对话骨架（移除内嵌左侧抽屉，
-  会话切换由左侧栏 `AcpSidebarSection` 与带图标和下拉箭头的顶栏 profile 面包屑菜单承接；
-  左侧栏会话卡片支持右键与 `Shift+F10`/`ContextMenu` 弹出原生上下文菜单，与宿主全局 `contextMenus` 互斥协调，
-  提供工作目录/运行态概览、弹窗重命名、以此配置新建对话、唤醒/断开进程与删除确认操作），
+  无论当前处于原生会话、插件页还是 ACP 面板，点击均直接切换至 ACP 主面板 Hero 准备页而不启动底层进程，
+  展开侧栏、`sessions: false`、中控台接管导航或停用插件时自动卸载按钮并恢复宿主 CSS 变量。
+- **原语复用与原生手势**。主舞台对齐 DSH 原生单栏对话骨架，会话切换由中控台与顶栏 profile 菜单承接，
   并同步读取原生 `localStorage['dsh.conversation.contentWidth']` 偏好以匹配内容列宽；
   顶栏在空白 Hero 期隐藏底线且不展示新建会话操作（仅在已有历史会话时保留右上角切换列表），
   所有「新建对话」入口仅切回 Hero 准备页而不启动底层进程，
@@ -106,7 +104,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
   - **持久化能力与真实状态展示**：持久化 `canLoadSession`，在会话摘要与详情透传 `hasSession`、
     `canLoadSession` 与 `acpSessionId`；输入区底栏与「更多」菜单以轻量文字如实反映当前是「进程运行中」、
     「进程运行中 · 仅当前进程内保活」、「进程已休眠 · 发送时自动恢复」还是「进程已停止 · 不支持恢复上下文」；
-    侧栏与顶栏 `StateDot` 只反映对话活动、待审批与错误状态，不用绿点表示空闲进程常驻内存。
+    中控台状态点与顶栏 `StateDot` 只反映对话活动、待审批与错误状态，不用绿点表示空闲进程常驻内存。
   - **严格 `session/load`（不静默回退 `session/new`）与会话配置恢复**：
     恢复已有会话时若 agent 广告 `agentCapabilities.loadSession: true`，
     调用 `session/load` 恢复上下文并抑制加载期回放的历史通知，随后按「模型 → 推理档位 → 其它选项 → 权限/模式」
@@ -153,9 +151,14 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
     若 agent 挂死未收敛可二次点击「强制停止进程」直接终止子进程；菜单以「断开进程」（`disconnect`，不污染记录、
     不改变侧栏排序）替代易混淆的「关闭」；`busy`/`sending` 按会话隔离，Hero 所选工作区与 Agent 随 Store 保持，
     追问队列监听全量 `state` 变更，切走会话或切回原生 DSH 面板后仍能在本轮结束时自动发出。
-- **中控台与权限审批**。中控台按会话列出启动中、运行中和正在取消的交互式任务。
-  需要人工审批时，每条请求单独计入待办，同一会话暂时隐藏运行项。
-  历史会话保留在 ACP 快捷列表。点击运行项可进入来源会话，点击警告色的「ACP 审批」可原地审阅。
+- **中控台会话导航**。宽栏和窄轨弹层标题旁都显示 ACP 会话总数与新建按钮。
+  会话为空时也可以新建。运行、启动、取消和人工审批与其他实时事项一起排序。
+  其余会话按最近更新时间排在后面，保留标题、profile 与运行态，不增加实时计数或触发自动展开。
+  主面板打开的会话高亮显示。点击会话进入主面板。
+  右键、`Shift+F10` 或菜单键打开原生菜单，显示工作目录与运行态，支持重命名、以此配置新建、唤醒或断开进程、确认删除。
+  菜单与宿主全局 `contextMenus` 互斥。
+- **中控台与权限审批**。需要人工审批时，每条请求单独计入待办，同一会话暂时隐藏运行项。
+  点击警告色的「ACP 审批」可原地审阅，右键菜单还可直接打开来源会话。
   输入框下方露出的窗沿显示第一项和队列计数。点击后向上展开，操作按钮随面板排版，避开窗沿。
   两处共用面板，保留命令、差异、原始详情和 agent 提供的全部选项。
   从中控台打开且仅有一次性允许与拒绝时，独立操作栏把拒绝放在靠近触发点的一侧。
@@ -169,10 +172,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 插件在详情页（`plugins.bundle.config`，
 `view === 'page'`）提供基于 `@miorin/dsh-plugin-knobs-ui` 的图形化运行时设置面板。
 
-「默认展开 ACP 会话列表」紧邻收起态快捷新建按钮设置，默认开启。
-它只控制左侧栏底部快捷列表在下次打开或刷新页面时的开合，保存在当前浏览器中。
-手动开合仅影响当前页面，收起再展开侧栏时保留。空间不足时暂时收起列表，空间恢复后沿用当页选择。
-这一偏好独立于整条侧栏、其他分区、ACP 主面板和宿主设置的重置操作。
+列表开合由中控台统一管理。ACP 不再读写独立列表的展开偏好。
 
 宿主覆写项持久化于独立 storage domain `acp_settings`（`layout: 'single'`，键 `'overrides'`），
 经同源鉴权路由 `GET`/`POST /api/acp-agents/settings` 读写并即时在内存热生效，无需重启宿主或强杀运行中的 ACP 子进程。
@@ -180,7 +180,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 - **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
   即使 `cordis.patch.yml` 初始设为 `sessions: false` 也可在详情页重新开启；
   关闭后 `/api/acp-agents/sessions/*` 立即返回 `404`、关闭在途 SSE 连接并休眠空闲进程，
-  不中断运行中轮次）、左侧栏收起态快捷新建按钮显隐（`collapsedNewButton`，
+  不中断运行中轮次）、独立使用时的收起态快捷新建按钮显隐（`collapsedNewButton`，
   `sessions` 关闭时联动禁用）、可恢复会话空闲休眠时长（分钟输入 `0`–`1440`，`0` 关闭，
   支持一键恢复基线）以及每个已配置 profile 的单次委派权限策略（`permission`: `reject`/`allow`，
   即时作用于下一次委派）、交互式会话权限策略（`sessionPermission`: `ask`/`allow`/`reject`，
@@ -252,9 +252,9 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 斜杠命令收到空输入、附件、超深度调用或启动失败 | 返回对应语言的错误提示并保留失败原因，不吞错；切换界面语言后命令描述与回执同步更新且不泄漏旧注册 |
 | `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
 | 历史 ACP 会话休眠、按需唤醒与严格 `session/load` | 支持 `session/load` 的会话空闲超时后静默休眠（不刷新 `updatedAt`、不写 notice），界面保持可输入并标注休眠态，发送消息、手动唤醒或改其它配置时自动 `session/load` 唤醒、抑制回放重复并按序恢复该会话保存的模型、推理档位与权限模式（`session/load` 返回默认值、回放旧模式或省略 `configOptions` 均不回落默认；已下架旧选项跳过并记诊断；被 agent 静默回退则报错且不留孤立用户消息）；若 `session/load` 被拒或 agent 不支持 `loadSession`，严格报错不静默回退 `session/new`，保留草稿并提供「以此配置新建对话」；不支持 `loadSession` 的会话不被自动休眠，离线后诚实展示只读说明 |
-| 左侧栏 ACP 会话卡片右键上下文菜单 | 在左侧栏会话卡片右键或按 `Shift+F10`/`ContextMenu` 弹出原生上下文菜单并高亮当前行（关闭宿主已开的其它上下文菜单，同位置重复右键切换关闭，点外部右键或折叠分区自动关闭），展示工作目录与运行态并可直接对目标会话执行重命名（弹窗校验非空）、以此配置新建对话、唤醒/断开进程与确认删除（不强切主面板，无双分隔线） |
-| 左侧栏收起态左上方新建 ACP 对话按钮 | 左侧栏收起且交互式 ACP 会话启用时，在 macOS Desktop / 窄屏抽屉（`[data-shell-leading]`，位于 `dsh-collapsed-sidebar-status` 之前并更新 `--dsh-frame-leading-clearance`）、Windows 标题栏（更新 `--dsh-windows-menu-start`）与 Web 56px 窄栏（等待淡出后置于原生新建按钮下方）全局展示带右下角 Agent 角标的新建对话图标按钮；在任意主面板点击均清回 ACP Hero 准备页并切换至 `acp-sessions` 面板而不启动子进程；展开侧栏、抽屉打开（`inert`）、`sessions: false`（HTTP 404）或停用插件后卸载按钮并恢复宿主 CSS 变量 |
-| 创建首轮对话、两段式停止与跨会话隔离 | 所有「新建对话」操作仅切回 Hero 而不启动 ACP 进程，Hero 内不展示新建或空会话入口（右上角切换列表仅在有历史会话时展示已有会话），缺失或空白 `initialPrompt` 的 `create` 请求被拒绝且不留记录；Hero 发送首条消息后立即返回并切入对话页（含首条消息、标题与可取消启动）；运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程；A 会话发送/启动不锁死 B 会话；Hero 所选工作区与 Agent 切走再返回不重置；追问队列在切换会话或面板后仍随 `state` 结束事件自动发出；侧栏空闲会话圆点保持 `idle` |
+| 中控台 ACP 会话菜单 | 右键或键盘打开菜单时关闭宿主已有菜单，同一位置重复右键可关闭菜单。改名须非空，删除须确认，目录更新顺序不会改变操作目标，目标消失后菜单关闭。 |
+| 独立使用时的快捷新建按钮 | 无中控台会话导航、左侧栏收起且交互式 ACP 会话启用时，在 macOS Desktop / 窄屏抽屉（`[data-shell-leading]`，位于 `dsh-collapsed-sidebar-status` 之前并更新 `--dsh-frame-leading-clearance`）、Windows 标题栏（更新 `--dsh-windows-menu-start`）与 Web 56px 窄栏（等待淡出后置于原生新建按钮下方）全局展示带右下角 Agent 角标的新建对话图标按钮；在任意主面板点击均清回 ACP Hero 准备页并切换至 `acp-sessions` 面板而不启动子进程；展开侧栏、抽屉打开（`inert`）、`sessions: false`（HTTP 404）或停用插件后卸载按钮并恢复宿主 CSS 变量 |
+| 创建首轮对话、两段式停止与跨会话隔离 | 所有「新建对话」操作仅切回 Hero 而不启动 ACP 进程，Hero 内不展示新建或空会话入口（右上角切换列表仅在有历史会话时展示已有会话），缺失或空白 `initialPrompt` 的 `create` 请求被拒绝且不留记录；Hero 发送首条消息后立即返回并切入对话页（含首条消息、标题与可取消启动）；运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程；A 会话发送/启动不锁死 B 会话；Hero 所选工作区与 Agent 切走再返回不重置；追问队列在切换会话或面板后仍随 `state` 结束事件自动发出；空闲会话保持中性状态点 |
 | 在 Hero 显式预加载 ACP 客户端并配置模型与权限 | 点击 ACP 配置旁边的「加载 ACP 客户端」按钮后拉起暂存进程（不产生空白对话记录），按钮切换为刷新图标（「关闭当前客户端」），Hero 输入栏出现该 agent 广告的权限/模式、合并模型+推理档位及附加配置选择器并可通过 `stage_config` 实时切换；点击刷新图标、切换 profile 或切换工作区自动关闭暂存客户端并隐藏选择器；在已加载态发送首条消息通过 `stagedId` 直接复用该进程且保留所选配置，不再重复启动子进程；过期的 `stagedId` 被严格拒绝不静默回退默认配置 |
 | 在 ACP 工作区选择器明确选中一项，再刷新并打开新建会话 | 从当前原生工作区列表按记住的 ID 恢复选中项和路径。列表尚未确定时不启动，选中项已移除时回到 ACP 默认目录。「以此配置新建对话」只在当前页面预填，不覆盖记忆，也不改变原生会话的选择。 |
 | 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 下两处入口按来源会话和请求标识提交，重复点击只发送一次，撤回后失效，失败可重试。独立使用时保留原审批卡和非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝。已结算请求在对话流显示可展开回执。`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`，取消或关闭时挂起请求结算为 `cancelled`。 |
@@ -264,7 +264,7 @@ Client 在具备 `layout` 服务时注册左侧栏全局面板入口（`sidebar.
 | 合并模型与推理档位选择及上下文占用环 | 输入栏以单个带 `IconDataOutlineRegular` 的按钮呈现当前模型与 caption 推理档位，点开支持两级钻取与超 4 项模型搜索；`usage.used` 与 `usage.size` 有效时在卡片下方展示环形百分比 `AcpContextMeter` 并可点开精确用量与费用详情 |
 | 交互式输入栏语音输入（可选 `remote.speech`） | 未挂载 `remote.speech` 时不渲染麦克风；已挂载时在 Hero 与活跃对话输入栏提供麦克风按钮，未就绪可跳转语音 Bundle 详情页，就绪点击原位展开波形录音条（隐藏同排其它工具芯片与底部占用环），转写完成后草稿未变则按智能空格规则直接插入光标处，录音期间草稿被编辑则转为手动点击「插入」防覆盖，转写瞬时失败保留内存录音支持一键重试 |
 | 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
-| 修改 ACP 快捷列表的默认开合 | 点击设置标题或开关后当前列表保持原状，下次打开或刷新页面按保存值显示。保存失败时开关保持原值并显示本地化错误。手动切换与空间不足导致的暂时收起均不改写偏好。 |
+| 中控台接管与退出 | 任意加载顺序下只有一份列表。接管后全局 ACP 入口与收起态快捷按钮消失。停用中控台后仍能打开主面板，独立列表不恢复。 |
 | 插件详情页图形化运行时设置 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按 profile 的空闲休眠分钟数与各 profile 委派/交互权限，保存至 `acp_settings` 并立即热生效（关闭会话后 `/api/acp-agents/sessions/*` 返回 `404` 且 `/api/acp-agents/settings` 仍返回 `200`）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
 | 自主唤醒轮次（`kind: 'wake'`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入 `kind: 'wake'` 独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` 维持 `version: 1` 向后兼容 |

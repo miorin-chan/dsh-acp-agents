@@ -5,7 +5,8 @@ For standalone delegation, `ask_acp` returns as soon as the child starts (or pas
 for the final text inline), and each profile also registers a `/acp-<profile> <task>` slash command.
 Use `title` to name delegated runs, then expand the ACP card in the root session's subagent menu to follow progress.
 
-For multi-turn work, open **ACP** in the left sidebar or jump from the sidebar footer session list.
+Start or resume a session in Activity hub.
+When hub navigation is unavailable, open **ACP** in the sidebar.
 The full-stage panel renders native diffs, terminal outputs, streamed Markdown, `session/load` resume on restart,
 and interactive per-request permission approvals (`sessionPermission: ask`).
 It also supports per-profile keep-alive and detach teardown policies, autonomous wake turns (`kind: 'wake'`),

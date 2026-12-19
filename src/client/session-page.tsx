@@ -53,7 +53,7 @@ import type {
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT, SessionT } from './locale.js'
 import { createPresentationRuntime, type PresentationRuntime } from './presentation-policy.js'
-import { AcpComposer, AcpModeExtraControls, AcpModelEffortControls } from './session-composer.js'
+import { AcpComposer, AcpComposerRow } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import { PermissionNotice } from './permission-review.js'
 import { SessionTabs, type SessionTab } from './session-tabs.js'
@@ -61,7 +61,7 @@ import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
-import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput } from './voice/voice-control.js'
+import { useVoiceInput } from './voice/voice-control.js'
 
 /** Shared native localStorage key published by DSH `ConversationWidthControls`. */
 const WIDTH_PREF_KEY = 'dsh.conversation.contentWidth'
@@ -945,32 +945,15 @@ function HeroNewSession({
                   }}
                 />
               </div>
-              <div className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
-                {!voice.expanded ? (
-                  <>
-                    {stagedReady && activeStaged !== undefined ? (
-                      <AcpModeExtraControls
-                        scopeKey={`staged:${activeStaged.id}`}
-                        configOptions={activeStaged.configOptions}
-                        disabled={creating || configuringStaged}
-                        onSelectValue={(optionId, value) => onStageConfig(activeStaged.id, optionId, value)}
-                        t={t}
-                      />
-                    ) : null}
-                    <span className="acp-grow" />
-                    {stagedReady && activeStaged !== undefined ? (
-                      <AcpModelEffortControls
-                        configOptions={activeStaged.configOptions}
-                        disabled={creating || configuringStaged}
-                        onSelectValue={(optionId, value) => onStageConfig(activeStaged.id, optionId, value)}
-                        t={t}
-                      />
-                    ) : null}
-                    <AcpVoiceTrigger voice={voice} disabled={creating || selectedProfile === undefined} t={t} />
-                  </>
-                ) : (
-                  <AcpVoiceCaptureRow voice={voice} disabled={creating || selectedProfile === undefined} t={t} />
-                )}
+              <AcpComposerRow
+                controls={stagedReady && activeStaged !== undefined ? {
+                  scopeKey: `staged:${activeStaged.id}`,
+                  configOptions: activeStaged.configOptions,
+                  disabled: creating || configuringStaged,
+                  onSelectValue: (optionId, value) => onStageConfig(activeStaged.id, optionId, value),
+                } : undefined}
+                voice={voice} voiceDisabled={creating || selectedProfile === undefined} t={t}
+              >
                 <Tooltip label={creating ? t('creating') : tConv('input.send')} side="top" portal>
                   <button
                     type="button"
@@ -985,7 +968,7 @@ function HeroNewSession({
                       : <IconSendOutlineRegular size={16} />}
                   </button>
                 </Tooltip>
-              </div>
+              </AcpComposerRow>
             </div>
           </div>
         )}

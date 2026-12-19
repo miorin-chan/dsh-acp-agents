@@ -1994,6 +1994,10 @@ test('merges Model + Effort into a single two-level selector, renders native ico
   assert.equal(modelTrigger.findAllByProps({ 'data-primitive': 'IconDataOutlineRegular' }).length, 1)
   assert.match(textContent(modelTrigger), /GPT-5\.4/)
   assert.match(textContent(modelTrigger), /High/)
+  const trailing = page.tree.root.findByProps({ className: 'acp-composer-trailing' })
+  assert.equal(trailing.findByProps({ 'data-acp-model-trigger': '' }), modelTrigger)
+  assert.ok(trailing.findByProps({ className: 'acp-send' }))
+  assert.equal(modeBtn.props['aria-label'], modeBtn.props.title)
 
   // Opening combined trigger starts at two-row root pane, drills into searchable models (> 4 choices), and selects.
   await act(async () => { modelTrigger.props.onClick() })
@@ -3108,6 +3112,9 @@ test('Hero load button stages the ACP client, switches to refresh/close icon, ex
   const modelTrigger = page.tree.root.findByProps({ 'data-acp-model-trigger': '' })
   assert.match(textContent(modelTrigger), /GPT-5/)
   assert.match(textContent(modelTrigger), /Medium/)
+  const trailing = page.tree.root.findByProps({ className: 'acp-composer-trailing' })
+  assert.equal(trailing.findByProps({ 'data-acp-model-trigger': '' }), modelTrigger)
+  assert.ok(trailing.findByProps({ className: 'acp-send' }))
 
   // Pick permission mode `auto` -> dispatches stage_config and updates Hero chip.
   await act(async () => { modeBtn.props.onClick() })

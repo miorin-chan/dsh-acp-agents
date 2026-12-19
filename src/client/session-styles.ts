@@ -160,7 +160,7 @@ export const SESSION_STYLES = `
 
   --dsh-chat-content-width: var(
     --dsh-chat-user-width,
-    clamp(680px, 64cqw, 920px)
+    clamp(680px, 64cqw, 880px)
   );
   --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
@@ -1401,6 +1401,12 @@ export const SESSION_STYLES = `
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
+@media (pointer: coarse) {
+  .acp-composer-card {
+    font-size: max(16px, var(--dsh-content-font-size, 14px));
+  }
+}
+
 .acp-composer-scroll {
   max-height: var(--dsh-composer-text-max-height);
   overflow-y: auto;
@@ -1441,10 +1447,12 @@ export const SESSION_STYLES = `
 .acp-composer-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 2px 8px 6px;
+  gap: 12px;
+  padding: 4px 8px 8px;
   min-width: 0;
+  container-type: inline-size;
 }
 
 .acp-composer-row-voice {
@@ -1452,9 +1460,36 @@ export const SESSION_STYLES = `
   gap: 10px;
 }
 
-.acp-composer-row .acp-grow {
-  flex: 1;
-  min-width: 12px;
+.acp-composer-tools,
+.acp-composer-trailing {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+}
+
+.acp-composer-tools:empty {
+  display: none;
+}
+
+.acp-composer-trailing {
+  flex: none;
+  margin-left: auto;
+}
+
+.acp-composer-row[data-model-compact] .acp-model-trigger :is(.acp-chip-label, .acp-model-trigger-effort, .acp-chip-chevron) {
+  display: none;
+}
+
+@container (max-width: 560px) {
+  .acp-composer-tools,
+  .acp-composer-trailing {
+    gap: 8px;
+  }
+  .acp-composer-tools .acp-chip-label,
+  .acp-composer-trailing .acp-chip-btn:not(.acp-model-trigger) .acp-chip-label {
+    display: none;
+  }
 }
 
 .acp-chip-btn {
@@ -1819,17 +1854,16 @@ export const SESSION_STYLES = `
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 999px;
   corner-shape: round;
-  background: var(--dsw-alias-button-info-fill, var(--dsw-alias-state-business-primary));
-  color: var(--dsw-alias-label-on-color, #fff);
+  background: var(--dsw-alias-button-info-fill);
+  color: var(--dsw-alias-label-on-color);
   cursor: pointer;
   transition: background-color 100ms ease;
-  transform: translateY(-2px);
 }
 
 @media (hover: hover) {
@@ -1860,8 +1894,8 @@ export const SESSION_STYLES = `
 }
 
 .acp-send.acp-stop[data-force-stop] {
-  background: var(--dsw-alias-state-error-primary, #e5484d);
-  color: var(--dsw-alias-label-inverse, #fff);
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-on-color);
 }
 
 /* --- Composer Bottom Dock & ContextMeter (mirrors InputBar .dock + ContextMeter.module.css) --- */
@@ -1870,7 +1904,7 @@ export const SESSION_STYLES = `
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 8px 14px;
+  gap: 8px 12px;
   max-width: 100%;
   min-height: calc(22px + var(--dsh-content-font-delta-secondary, 0px));
   padding-top: 4px;
@@ -2066,7 +2100,7 @@ export const SESSION_STYLES = `
   align-items: center;
   justify-content: center;
   min-width: 0;
-  padding: 0 var(--dsh-composer-side-clearance) 32px;
+  padding: 0 24px;
 }
 
 .acp-composer-hero-stack {
@@ -2155,9 +2189,8 @@ export const SESSION_STYLES = `
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   min-width: 0;
-  margin-top: 4px;
 }
 
 .acp-hero-workspace-row {
@@ -2170,6 +2203,7 @@ export const SESSION_STYLES = `
 
 .acp-hero-workspace {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   max-width: min(100%, 340px);
@@ -2203,6 +2237,7 @@ export const SESSION_STYLES = `
 
 .acp-hero-profile-static {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   min-height: 28px;
@@ -2232,11 +2267,15 @@ export const SESSION_STYLES = `
 
 .acp-hero-options {
   display: flex;
-  flex: none;
+  max-width: 55%;
   align-items: center;
   gap: 4px;
   min-width: 0;
   margin-left: auto;
+}
+
+.acp-hero-options > :first-child {
+  min-width: 0;
 }
 
 .acp-hero-stage-btn {

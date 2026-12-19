@@ -15,7 +15,7 @@
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import {
   Button,
   IconCheckOutlineRegular,
@@ -46,7 +46,7 @@ import type { AcpConfigOption, AcpConfigValue, AcpConversationView, AcpUsage } f
 import type { ConversationT, SessionT } from './locale.js'
 import { formatCompactTokens, formatExactTokens } from './session-tool-view.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
-import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput } from './voice/voice-control.js'
+import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput, type VoiceInputController } from './voice/voice-control.js'
 
 const SEP = '\u0000'
 const METER_RADIUS = 5
@@ -191,6 +191,7 @@ function ToolbarSelector({
         type="button"
         className="acp-chip-btn"
         disabled={disabled}
+        aria-label={`${label}: ${valueText}`}
         title={`${label}: ${valueText}`}
         onClick={() => onSelectValue(option.id, option.currentValue !== true)}
       >
@@ -223,6 +224,7 @@ function ToolbarSelector({
           type="button"
           className="acp-chip-btn"
           disabled={disabled || items.length === 0}
+          aria-label={`${label}: ${valueText}`}
           aria-haspopup="menu"
           aria-expanded={open}
           title={`${label}: ${valueText}`}
@@ -696,20 +698,21 @@ function AcpRuntimeBadge({
   )
 }
 
+interface ComposerControls {
+  readonly scopeKey: string
+  readonly configOptions: readonly AcpConfigOption[]
+  readonly disabled: boolean
+  readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
+}
+
 /** Render the leading mode/permission selector and extra ACP config menu. */
-export function AcpModeExtraControls({
+function AcpModeExtraControls({
   scopeKey,
   configOptions,
   disabled,
   onSelectValue,
   t,
-}: {
-  readonly scopeKey: string
-  readonly configOptions: readonly AcpConfigOption[]
-  readonly disabled: boolean
-  readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
-  readonly t: SessionT
-}) {
+}: ComposerControls & { readonly t: SessionT }) {
   const [extraOpen, setExtraOpen] = useState(false)
 
   useEffect(() => {
@@ -789,17 +792,12 @@ export function AcpModeExtraControls({
 }
 
 /** Render the trailing combined Model + Reasoning effort selector (and any boolean fallbacks). */
-export function AcpModelEffortControls({
+function AcpModelEffortControls({
   configOptions,
   disabled,
   onSelectValue,
   t,
-}: {
-  readonly configOptions: readonly AcpConfigOption[]
-  readonly disabled: boolean
-  readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
-  readonly t: SessionT
-}) {
+}: ComposerControls & { readonly t: SessionT }) {
   const rawModelOpt = configOptions.find(isModelOption)
   const rawEffortOpt = configOptions.find(isEffortOption)
   const modelSelectOpt = rawModelOpt?.type === 'select' ? rawModelOpt : undefined
@@ -823,6 +821,65 @@ export function AcpModelEffortControls({
         t={t}
       />
     </>
+  )
+}
+
+/** Both the staged and live composer keep the send controls together when wrapping. */
+export function AcpComposerRow({ controls, voice, voiceDisabled, t, children }: {
+  readonly controls?: ComposerControls | undefined
+  readonly voice: VoiceInputController
+  readonly voiceDisabled: boolean
+  readonly t: SessionT
+  readonly children: ReactNode
+}) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const row = rowRef.current
+    if (!row || voice.expanded || typeof ResizeObserver === 'undefined') return
+    const view = row.ownerDocument?.defaultView
+    if (!view) return
+    const measure = () => {
+      // Measure expanded demand even while the model name is hidden.
+      row.removeAttribute('data-model-compact')
+      if (!row.querySelector('[data-acp-model-trigger]')) return
+      const style = view.getComputedStyle(row)
+      const available = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      const widths = Array.from(row.children, group => group.getBoundingClientRect().width).filter(w => w > 0)
+      const needed = widths.reduce((sum, width) => sum + width, 0) + (widths.length - 1) * parseFloat(style.columnGap)
+      row.toggleAttribute('data-model-compact', needed > available)
+    }
+    measure()
+    let frame: number | undefined
+    const resize = new ResizeObserver(() => {
+      frame ??= view.requestAnimationFrame(() => { frame = undefined; measure() })
+    })
+    resize.observe(row)
+    for (const group of row.children) resize.observe(group)
+    const changes = new MutationObserver(measure)
+    changes.observe(row, { childList: true, characterData: true, subtree: true })
+    row.ownerDocument.fonts?.addEventListener('loadingdone', measure)
+    return () => {
+      resize.disconnect()
+      changes.disconnect()
+      row.ownerDocument.fonts?.removeEventListener('loadingdone', measure)
+      if (frame !== undefined) view.cancelAnimationFrame(frame)
+      row.removeAttribute('data-model-compact')
+    }
+  }, [voice.expanded])
+
+  return (
+    <div ref={rowRef} className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
+      {voice.expanded ? <AcpVoiceCaptureRow voice={voice} disabled={voiceDisabled} t={t} /> : (
+        <div className="acp-composer-tools">
+          {controls && <AcpModeExtraControls {...controls} t={t} />}
+        </div>
+      )}
+      <div className="acp-composer-trailing">
+        {!voice.expanded && controls && <AcpModelEffortControls {...controls} t={t} />}
+        {!voice.expanded && <AcpVoiceTrigger voice={voice} disabled={voiceDisabled} t={t} />}
+        {children}
+      </div>
+    </div>
   )
 }
 
@@ -905,29 +962,15 @@ export function AcpComposer({
             }}
           />
         </div>
-        <div className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
-          {!voice.expanded ? (
-            <>
-              <AcpModeExtraControls
-                scopeKey={conversation.id}
-                configOptions={conversation.configOptions}
-                disabled={disabled || running}
-                onSelectValue={onConfig}
-                t={t}
-              />
-              <span className="acp-grow" />
-              <AcpModelEffortControls
-                configOptions={conversation.configOptions}
-                disabled={disabled || running}
-                onSelectValue={onConfig}
-                t={t}
-              />
-              <AcpVoiceTrigger voice={voice} disabled={disabled || sending} t={t} />
-            </>
-          ) : (
-            <AcpVoiceCaptureRow voice={voice} disabled={disabled || sending} t={t} />
-          )}
-
+        <AcpComposerRow
+          controls={{
+            scopeKey: conversation.id,
+            configOptions: conversation.configOptions,
+            disabled: disabled || running,
+            onSelectValue: onConfig,
+          }}
+          voice={voice} voiceDisabled={disabled || sending} t={t}
+        >
           {running ? (
             <>
               {hasDraft && !voice.busy ? (
@@ -974,7 +1017,7 @@ export function AcpComposer({
               </button>
             </Tooltip>
           )}
-        </div>
+        </AcpComposerRow>
       </div>
 
       {!voice.expanded ? (

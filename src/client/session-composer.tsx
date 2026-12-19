@@ -841,6 +841,13 @@ export function AcpComposerRow({ controls, voice, voiceDisabled, t, children }: 
   readonly children: ReactNode
 }) {
   const rowRef = useRef<HTMLDivElement>(null)
+  const [toolbarHeight, setToolbarHeight] = useState<number>()
+  const startVoice = () => {
+    // Preserve the space occupied by wrapped controls on narrow panels.
+    setToolbarHeight(rowRef.current?.offsetHeight)
+    void voice.start()
+  }
+
   useLayoutEffect(() => {
     const row = rowRef.current
     if (!row || voice.expanded || typeof ResizeObserver === 'undefined') return
@@ -876,7 +883,11 @@ export function AcpComposerRow({ controls, voice, voiceDisabled, t, children }: 
   }, [voice.expanded])
 
   return (
-    <div ref={rowRef} className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}>
+    <div
+      ref={rowRef}
+      className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}
+      style={voice.expanded ? { minHeight: toolbarHeight } : undefined}
+    >
       {voice.expanded ? <AcpVoiceCaptureRow voice={voice} disabled={voiceDisabled} t={t} /> : (
         <div className="acp-composer-tools">
           {controls && <AcpModeExtraControls {...controls} t={t} />}
@@ -884,7 +895,7 @@ export function AcpComposerRow({ controls, voice, voiceDisabled, t, children }: 
       )}
       <div className="acp-composer-trailing">
         {!voice.expanded && controls && <AcpModelEffortControls {...controls} t={t} />}
-        {!voice.expanded && <AcpVoiceTrigger voice={voice} disabled={voiceDisabled} t={t} />}
+        {!voice.expanded && <AcpVoiceTrigger voice={voice} onStart={startVoice} disabled={voiceDisabled} t={t} />}
         {children}
       </div>
     </div>
@@ -1074,18 +1085,16 @@ export function AcpComposer({
         </AcpComposerRow>
       </div>
 
-      {!voice.expanded ? (
-        <div className="acp-composer-dock">
-          <AcpRuntimeBadge conversation={conversation} t={t} />
-          <AcpContextMeter
-            usage={conversation.usage}
-            profileLabel={conversation.profileLabel}
-            configOptions={conversation.configOptions}
-            t={t}
-            tConv={tConv}
-          />
-        </div>
-      ) : null}
+      <div className="acp-composer-dock">
+        <AcpRuntimeBadge conversation={conversation} t={t} />
+        <AcpContextMeter
+          usage={conversation.usage}
+          profileLabel={conversation.profileLabel}
+          configOptions={conversation.configOptions}
+          t={t}
+          tConv={tConv}
+        />
+      </div>
     </div>
   )
 }

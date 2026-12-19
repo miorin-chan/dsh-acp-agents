@@ -1481,6 +1481,7 @@ export const SESSION_STYLES = `
 }
 
 .acp-composer-row-voice {
+  box-sizing: border-box;
   flex-wrap: nowrap;
   gap: 10px;
 }
@@ -1812,7 +1813,6 @@ export const SESSION_STYLES = `
   gap: 10px;
   flex: 1;
   min-width: 0;
-  min-height: 34px;
 }
 
 .acp-voice-round {

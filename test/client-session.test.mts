@@ -2145,6 +2145,7 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   const prevMediaRecorder = globals.MediaRecorder
 
   let denyMic = false
+  let microphonePermission: Promise<void> | undefined
   let getUserMediaCalls = 0
   let stoppedTracks = 0
   let sampleCount = 1600
@@ -2205,6 +2206,7 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
       mediaDevices: {
         async getUserMedia() {
           getUserMediaCalls += 1
+          if (microphonePermission) await microphonePermission
           if (denyMic) {
             const err = new Error('Permission denied')
             err.name = 'NotAllowedError'
@@ -2345,7 +2347,11 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
     selectionStart: undefined as number | undefined,
     selectionEnd: undefined as number | undefined,
   }
-  const page = h.mount('main', {}, { createNodeMock: ({ type }) => type === 'textarea' ? area : undefined })
+  const toolbar = { offsetHeight: 44 }
+  const page = h.mount('main', {}, { createNodeMock: ({ type, props }) => {
+    if (type === 'textarea') return area
+    return props.className === 'acp-composer-row' ? toolbar : undefined
+  } })
   await page.render()
   const action = (name: string) => page.tree.root.findByProps({ 'data-voice-action': name })
   const click = (name: string) => act(async () => { action(name).props.onClick() })
@@ -2383,7 +2389,7 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   await click('redo')
   assert.equal(draft(), 'check concurrency safety')
 
-  // Switch to active conversation and verify recording hides sibling chips & ContextMeter, then inserts with word spacing.
+  // Only toolbar controls are replaced during dictation. The dock stays mounted and follows session updates.
   nextTranscriptResult = plainTranscript
   await act(async () => { page.tree.root.findByProps({ 'aria-label': 'Switch ACP session' }).props.onClick() })
   await act(async () => { page.tree.root.findByProps({ 'data-menu-item': conv.id }).props.onClick() })
@@ -2391,15 +2397,78 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   await act(async () => {
     page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Please' } })
   })
-  assert.equal(page.tree.root.findAllByProps({ 'data-acp-context-meter': '' }).length, 1)
+  const dock = page.tree.root.findByProps({ className: 'acp-composer-dock' })
+  const assertDock = (runtime: string, usage?: string) => {
+    assert.equal(page.tree.root.findByProps({ className: 'acp-composer-dock' }), dock)
+    assert.equal(dock.findByProps({ className: 'acp-runtime-status' }).props['data-acp-runtime'], runtime)
+    const meters = dock.findAllByProps({ className: 'acp-context-trigger' })
+    assert.deepEqual(meters.map(node => textContent(node).trim()), usage ? [usage] : [])
+  }
+  assertDock('live', '10%')
 
-  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'start' }).props.onClick() })
-  assert.equal(page.tree.root.findAllByProps({ 'data-acp-context-meter': '' }).length, 0)
+  await click('start')
+  assert.equal(page.tree.root.findByProps({ className: 'acp-voice-capture' }).props['data-voice-activity'], 'recording')
+  assertDock('live', '10%')
   assert.equal(page.tree.root.findAll(node => node.props.className === 'acp-chip-btn').length, 0)
-  await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 2, conversation: { ...conv, revision: 2, canLoadSession: false, usage: undefined },
+    })
+  })
+  assertDock('memory')
+  await act(async () => {
+    h.emitSse('conversation', {
+      revision: 3, conversation: { ...conv, revision: 3, usage: { used: 2500, size: 10_000 } },
+    })
+  })
+  assertDock('live', '25%')
+  await click('stop')
   assert.equal(page.tree.root.findByType('textarea').props.value, 'Please check concurrency safety')
   noAction()
-  assert.equal(page.tree.root.findAllByProps({ 'data-acp-context-meter': '' }).length, 1)
+  assertDock('live', '25%')
+
+  await t.test('dictation preserves a wrapped toolbar and Escape dismisses usage before cancelling recording', async () => {
+    const { JSDOM } = await import('jsdom')
+    const { window } = new JSDOM()
+    const previousWindow = globals.window
+    const previousDocument = globals.document
+    globals.window = window
+    globals.document = window.document
+    const escape = () => act(async () => {
+      window.document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    try {
+      toolbar.offsetHeight = 84
+      const permission = Promise.withResolvers<void>()
+      microphonePermission = permission.promise
+      await click('start')
+      const row = page.tree.root.findByProps({ className: 'acp-composer-row acp-composer-row-voice' })
+      const phase = () => row.findByProps({ className: 'acp-voice-capture' }).props['data-voice-activity']
+      assert.equal(phase(), 'requesting')
+      assert.equal(row.props.style.minHeight, toolbar.offsetHeight)
+      assertDock('live', '25%')
+      await act(async () => { permission.resolve() })
+      assert.equal(phase(), 'recording')
+      const trigger = dock.findByProps({ className: 'acp-context-trigger' })
+      await act(async () => { trigger.props.onClick() })
+      assert.equal(trigger.props['aria-expanded'], true)
+      await escape()
+      assert.equal(trigger.props['aria-expanded'], false)
+      assert.equal(phase(), 'recording')
+      assert.equal(row.props.style.minHeight, toolbar.offsetHeight)
+      await escape()
+      noAction()
+      assert.equal(row.props.style?.minHeight, undefined)
+      assertDock('live', '25%')
+    } finally {
+      microphonePermission = undefined
+      toolbar.offsetHeight = 44
+      globals.document = previousDocument
+      if (previousWindow === undefined) delete globals.window
+      else globals.window = previousWindow
+      window.close()
+    }
+  })
 
   // Draft modified during transcription enters conflict feedback instead of overwriting; clicking Insert merges it.
   let resolveSlowTx!: (res: unknown) => void
@@ -2409,6 +2478,8 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
     void page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick()
   })
   await stopPromise
+  assert.equal(page.tree.root.findByProps({ className: 'acp-voice-capture' }).props['data-voice-activity'], 'transcribing')
+  assertDock('live', '25%')
   await act(async () => {
     page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Edited manually' } })
   })
@@ -2417,6 +2488,7 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   })
   assert.equal(page.tree.root.findByType('textarea').props.value, 'Edited manually')
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Draft changed while transcribing/)
+  assertDock('live', '25%')
   // A failed send of typed text must keep the pending transcript and its undo metadata.
   await act(async () => { page.tree.root.findByProps({ className: 'acp-send' }).props.onClick() })
   assert.equal(h.actionCalls.length, 1)

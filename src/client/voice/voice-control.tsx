@@ -279,9 +279,9 @@ export function useVoiceInput({
     return () => { document.removeEventListener('visibilitychange', onVisibility) }
   }, [action, phase, resetToIdle])
 
-  // Intercept Escape while voice row is expanded so Escape cancels voice first.
+  // Let popovers consume Escape at window capture before cancelling dictation.
   useEffect(() => {
-    if (phase === 'idle' || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    if (phase === 'idle' || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return undefined
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -290,8 +290,9 @@ export function useVoiceInput({
       event.stopPropagation()
       resetToIdle(true)
     }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => { window.removeEventListener('keydown', onKeyDown, true) }
+    const target = textareaRef.current?.ownerDocument ?? document
+    target.addEventListener('keydown', onKeyDown, { capture: true })
+    return () => { target.removeEventListener('keydown', onKeyDown, { capture: true }) }
   }, [phase, resetToIdle])
 
   const commitTranscript = useCallback((
@@ -692,10 +693,12 @@ function DictationIcon({ kind, warning }: DictationAction) {
 /** Compact microphone and latest dictation controls beside the primary send button. */
 export function AcpVoiceTrigger({
   voice,
+  onStart,
   disabled,
   t,
 }: {
   readonly voice: VoiceInputController
+  readonly onStart: () => void
   readonly disabled: boolean
   readonly t: SessionT
 }) {
@@ -721,7 +724,7 @@ export function AcpVoiceTrigger({
         disabled={disabled}
         aria-label={t('voiceStart')}
         onMouseDown={event => { event.preventDefault() }}
-        onClick={() => { void voice.start() }}
+        onClick={onStart}
       >
         <IconMicrophoneOutlineRegular size={18} />
       </button>

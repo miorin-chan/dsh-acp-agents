@@ -440,6 +440,15 @@ export class AcpSessionManager {
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
     const runtime = this.runtimes.get(record.id)
     const canLoadSession = runtime?.canLoadSession ?? record.canLoadSession
+    const pendingPermissions: Pick<PermissionEntry, 'requestId' | 'title' | 'at'>[] = []
+    for (const entry of record.entries) {
+      if (entry.kind !== 'permission' || entry.status !== 'pending') continue
+      // The catalog goes to every session subscriber. Never spread transcript entries here.
+      const heading = entry.title.trim().split(/[\r\n]/u, 1)[0] ?? ''
+      const command = entry.command?.trim().split(/[\r\n]/u, 1)[0]
+      const title = command && heading.includes(command) ? '' : truncateSafe(heading, TITLE_LIMIT - 1).replace('\n', '')
+      pendingPermissions.push({ requestId: entry.requestId, title, at: entry.at })
+    }
     return {
       id: record.id,
       title: record.title,
@@ -451,7 +460,8 @@ export class AcpSessionManager {
       hasSession: record.acpSessionId !== undefined,
       ...record.acpSessionId === undefined ? {} : { acpSessionId: record.acpSessionId },
       ...canLoadSession === undefined ? {} : { canLoadSession },
-      pendingPermission: record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending'),
+      pendingPermission: pendingPermissions.length > 0,
+      ...pendingPermissions.length === 0 ? {} : { pendingPermissions },
       cancelling: this.cancelling.has(record.id),
       updatedAt: record.updatedAt,
       revision: record.revision,

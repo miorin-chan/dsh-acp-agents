@@ -942,6 +942,65 @@ test('HTTP and SSE routes serve initial events, coalesce streams, return 204 for
   await pump
 })
 
+test('SSE reports only pending permission summaries for an unselected conversation and withdraws each one', { timeout: 5_000 }, async t => {
+  const { manager, routes, ready } = makeHarness(t, {
+    async onPrompt(params, api) {
+      if ((params.prompt as { text: string }[])[0]?.text !== 'background') return 'end_turn'
+      const options = [{ optionId: 'reject', name: 'Private option', kind: 'reject_once' }]
+      await Promise.all([
+        api.requestPermission({ options, toolCall: {
+          title: 'Edit file\nPrivate explanation', kind: 'edit',
+          content: [{ type: 'diff', path: 'private.ts', oldText: 'old', newText: 'new' }],
+        } }),
+        api.requestPermission({ options, toolCall: {
+          title: 'Run echo private', kind: 'execute', rawInput: { command: 'echo private' },
+        } }),
+      ])
+      await api.cancelled
+      return 'cancelled'
+    },
+  }, { sessionPermission: 'ask' })
+  await ready
+  const create = (initialPrompt: string) => manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt })
+  const selected = (await create('selected'))!
+  await waitUntil(() => manager.conversation(selected)?.status === 'idle')
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const path = `${SESSION_API_PREFIX}/events`
+  const response = await routes.get(path)!.fetch(new Request(`http://localhost${path}?id=${selected}`, { signal: abort.signal }))
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  const nextSummary = async (id: string, count: number) => {
+    while (true) {
+      const { done, value } = await reader.read()
+      assert.ok(!done)
+      if (!value.startsWith('event: state\n')) continue
+      const state = JSON.parse(value.slice(value.indexOf('data: ') + 6)) as ReturnType<typeof manager.state>
+      const summary = state.conversations.find(row => row.id === id)
+      if (summary && (summary.pendingPermissions?.length ?? 0) === count) return summary
+    }
+  }
+  assert.equal('pendingPermissions' in await nextSummary(selected, 0), false)
+  const id = (await create('background'))!
+  const both = await nextSummary(id, 2)
+  const [first, second] = manager.conversation(id)!.entries.filter(entry => entry.kind === 'permission')
+  assert.ok(first && second)
+  assert.equal(first.diffs?.[0]?.path, 'private.ts')
+  assert.equal(second.command, 'echo private')
+  assert.equal(both.pendingPermission, true)
+  assert.deepEqual(both.pendingPermissions, [
+    { requestId: first.requestId, at: first.at, title: 'Edit file' },
+    { requestId: second.requestId, at: second.at, title: '' },
+  ])
+  await manager.act({ action: 'permission', id, requestId: first.requestId, optionId: 'reject' })
+  const one = await nextSummary(id, 1)
+  assert.equal(one.pendingPermission, true)
+  assert.deepEqual(one.pendingPermissions, both.pendingPermissions.slice(1))
+  await manager.act({ action: 'cancel', id })
+  const none = await nextSummary(id, 0)
+  assert.equal(none.pendingPermission, false)
+  assert.equal('pendingPermissions' in none, false)
+})
+
 test('SSE separates catalogRevision from streaming deltas and emits incremental entries frames', async t => {
   let step: (() => void) | undefined
   const gate = () => new Promise<void>(resolve => { step = resolve })

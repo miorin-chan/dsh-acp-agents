@@ -210,6 +210,8 @@ export interface AcpConversationSummary {
   /** Whether the agent advertised `agentCapabilities.loadSession: true` (undefined until known). */
   readonly canLoadSession?: boolean
   readonly pendingPermission: boolean
+  /** Pending requests in transcript order. Full permission details stay in the conversation. */
+  readonly pendingPermissions?: readonly Pick<AcpPermissionEntry, 'requestId' | 'title' | 'at'>[]
   readonly cancelling: boolean
   readonly updatedAt: number
   readonly revision: number

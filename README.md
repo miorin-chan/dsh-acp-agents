@@ -268,9 +268,9 @@ Each session opens in a single tab.
 Select **×** to close a tab while keeping its conversation, draft and background work.
 With a tab focused, use the arrow keys to switch, `Home` or `End` to jump to either end and `Delete` to close it.
 
-Activity hub lists all ACP sessions and shows the total beside ACP.
-Selecting a session opens its tab.
-History follows live work in order of most recent update and does not increase the live count.
+Activity hub counts ACP entries alongside other items, including idle and sleeping sessions.
+Pending approvals take the place of the running session in the list.
+Each request counts once. Select a session to open its tab.
 Right-click or press `Shift+F10` to rename it, start another with the same settings,
 wake or disconnect its process, or confirm deletion.
 

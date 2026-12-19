@@ -5,7 +5,7 @@
 Unifies external [ACP](https://agentclientprotocol.com) agents under two complementary workflows:
 
 1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
-2. **Interactive multi-turn ACP sessions** with navigation in Activity hub and a full-stage panel (`acp-sessions`).
+2. **Interactive multi-turn ACP sessions** in a tabbed global panel (`acp-sessions`) with navigation in Activity hub.
 
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
@@ -90,8 +90,7 @@ Open **Plugins → ACP agent profiles** to change these host settings without re
 or editing `cordis.patch.yml`.
 
 - Toggle interactive multi-turn ACP sessions (`sessions`) on or off live.
-- Show or hide the collapsed-sidebar **New ACP session** button
-  when hub navigation is unavailable (`collapsedNewButton`).
+- Show or hide the **New ACP session** shortcut when the sidebar is collapsed (`collapsedNewButton`).
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
   or override idle hibernation per profile (including `0` to keep one profile connected while others hibernate).
 - Adjust per-profile delegation permission (`reject` / `allow`)
@@ -263,20 +262,23 @@ Slash command rules and limits:
 
 ### Interactive ACP sessions (native shell panel)
 
-Select **ACP +** in the Activity hub heading to start a session.
-The number beside ACP counts all ACP sessions.
-The same control appears in the hub popover when the sidebar is collapsed.
+Open **ACP** in the upper left. Select **+** on the tab bar to start a conversation or press `Esc` to return.
+The history menu in the upper right opens previous sessions.
+Each session opens in a single tab.
+Select **×** to close a tab while keeping its conversation, draft and background work.
+With a tab focused, use the arrow keys to switch, `Home` or `End` to jump to either end and `Delete` to close it.
+
+Activity hub lists all ACP sessions and shows the total beside ACP.
+Selecting a session opens its tab.
 History follows live work in order of most recent update and does not increase the live count.
-Select a session to open it. Right-click or press `Shift+F10` to rename it, start another
-with the same settings, wake or disconnect its process, or confirm deletion.
-When hub navigation is unavailable, open **ACP** and switch sessions from the panel header.
-The separate ACP list has been removed.
+Right-click or press `Shift+F10` to rename it, start another with the same settings,
+wake or disconnect its process, or confirm deletion.
 
 - **Launch on first message**: Starts from the single-column Hero view keeping DSH's native headline
   and preview badge, reusing the native `workspace.picker` Factory (reading only the chosen `workspace.path`)
   alongside the agent profile switcher; **New ACP session** actions return to Hero without starting an ACP client,
   and sending your first prompt creates the conversation and launches the agent;
-  double-click any active conversation title to rename it inline via `InlineEditor`.
+  double-click the selected tab to rename the conversation inline.
 - **ACP approval**. With Activity hub enabled, select a running session to open it
   or a pending request to review its command, changes and available options in place.
   The source link takes you to the conversation.

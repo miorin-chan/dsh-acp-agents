@@ -257,7 +257,13 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
   原生 `Toast` 错误提示、带 `PermissionIcon*` 语义图标的模式选择器、合并带搜索的两级 `Model + 推理档位` 选择器、
   输入卡片下方的上下文占用环（`AcpContextMeter`）、复用 DSH `remote.speech` 的可选原位波形语音输入、
   失败不丢失的按会话草稿保存，以及对 DSH 通用设置中会话细节偏好（`ui-chat` 的 `transcriptView`、`collapseTiming`、
-  `foldedReplies`）与对话列宽的实时遵循。
+  `foldedReplies`）、繁忙发送行为（`ui-conversation` 的 `busyEnter`）与对话列宽的实时遵循。
+- **运行中插话发送（`_session/steering`）**：当外部 ACP agent 在 `initialize` 顶层声明
+  `_meta.steering.supported: true`（如支持 steering 的 `codex-acp` 与 `claude-agent-acp`）时，
+  运行中支持按 DSH 原生 `busyEnter` 设置与 `Cmd/Ctrl+Enter` 在「排队发送」与「插话发送」之间互补切换，
+  也支持在追问队列中单条插话或空输入框按 `Cmd/Ctrl+Enter` 顺序插话全部排队消息；
+  请求携带 `idleBehavior: 'promptRequired'`，遇回合刚好结束的竞态由 Host 自动无缝回退为标准 `session/prompt`，
+  未声明该能力或等待权限审批时自动保持纯排队。
 - **上下文恢复与全新重开**：关闭或重启会话时，
   若 agent 广告 `loadSession` 则优先发送 `session/load` 接续上下文并过滤回放重复历史，
   被拒绝时自动回退到 `session/new`；也可在右上角或只读提示区主动选择**全新开始**。

@@ -294,7 +294,14 @@ wake or disconnect its process, or confirm deletion.
   with model search, a docked context-occupancy ring (`AcpContextMeter`),
   optional click-to-record voice dictation via DSH's `remote.speech` bundle, and live synchronization
   with DSH's General Settings session-detail preferences (`ui-chat` `transcriptView`, `collapseTiming`,
-  and `foldedReplies`) and conversation column width.
+  and `foldedReplies`), busy-Enter submission behavior (`ui-conversation` `busyEnter`), and conversation column width.
+- **Mid-turn steering (`_session/steering`)**: When the ACP agent advertises top-level `_meta.steering.supported: true`
+  in `initialize` (such as steering-enabled `codex-acp` and `claude-agent-acp`),
+  running turns follow DSH's `busyEnter` setting with `Cmd/Ctrl+Enter` switching between queueing and steering,
+  offer per-item Steer controls in the queue dock, and steer all queued prompts
+  in FIFO order on empty-draft `Cmd/Ctrl+Enter`.
+  Requests opt into `idleBehavior: 'promptRequired'` so an idle race falls back cleanly
+  to a Host-owned `session/prompt`, while agents without steering capability or turns awaiting approval stay queue-only.
 - **Resume & restart**: Closing or restarting a conversation resumes prior ACP context
   via `session/load` when the agent advertises `loadSession`, suppresses duplicate replay notifications,
   and falls back to `session/new` when rejected; use **Start fresh** when you want a clean slate.

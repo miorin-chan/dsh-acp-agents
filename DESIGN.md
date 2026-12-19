@@ -102,7 +102,19 @@ ACP 不再注册独立列表或占用右侧栏标签页。
   每轮尾部提供悬停/末轮常显的 `MessageIconActions`（复制与时间戳）和点开展示精确 token、
   模型与费用的 `TurnUsagePanel`，运行中以每秒刷新的 `AcpRunningStatus` 显示耗时。
   最近计划（默认收起，对齐原生 `TodoPanel`）与运行期追问队列分别停靠在输入区上方（`AcpPlanDock`、`AcpQueueDock`）。
-  运行中允许继续输入并入队追问（支持编辑、移除、立即发送，正常结束自动发出，主动停止保留队列不自动发出），
+  运行中允许继续输入并入队追问（支持编辑、移除、空闲后立即发送，正常结束自动发出，主动停止保留队列不自动发出）；
+  当 agent 在 `initialize` 响应的顶层 `_meta.steering.supported: true` 声明支持运行中插话时，
+  进一步按能力开启基于 `_session/steering`（始终携带 `_meta.steering.idleBehavior: 'promptRequired'`）的原生插话发送：
+  经 `configForms.get('ui-conversation')` 实时跟随 DSH 通用设置中的「繁忙时的发送行为」（`busyEnter`:
+  `queue`/`steer`），运行中非空草稿支持 `Enter`/主按钮与 `Cmd/Ctrl+Enter` 在排队与插话之间互补切换，
+  草稿为空且队列非空时展示原生 `placeholder.steerQueue` 提示并支持 `Cmd/Ctrl+Enter` 按 FIFO 顺序逐条插话发送队列，
+  `AcpQueueDock` 运行中为每条队列项提供「插话发送」（`queue.steer`）按钮；存在待审批权限、正在启动或取消、
+  或 agent 未在顶层声明 steering 能力时仅允许排队，不将中断伪装成无损插话。
+  Host 按会话串行化插话请求：返回 `injected` 时先封口在途流式回复并追加 `kind: 'user', steered: true` 条目，
+  前端在原 turn 时间线内以内联 `UserMessageBubble` 渲染插话消息并保持含中途插话的轮次始终展开不可折叠，
+  整轮耗时与用量仍锚定开轮用户条目；返回 `promptRequired` 且原回合已收敛回 `idle`（或请
+  求到达时已处于 `idle`）时由 Host 自动无缝回退为标准 `session/prompt`，
+  原回合仍阻塞无法注入（如等待审批）则返回 HTTP `409` 并保留草稿/队列项与错误 `Toast`。
   停止按钮沿用原生主色圆底与圆角方块图标，已结算权限以折叠回执保留在对话流中；瞬时错误通过原生 `Toast` 气泡提示；
   按会话保留输入草稿，仅在发送被 Host 受理后清空。
 - **诚实的 ACP 进程生命周期与无阻力续聊（`session/load`）**：将「持久对话」与「ACP 子进程」分层并诚实暴露实际执行方式，
@@ -265,7 +277,7 @@ ACP 不再注册独立列表或占用右侧栏标签页。
 | 在 ACP 工作区选择器明确选中一项，再刷新并打开新建会话 | 从当前原生工作区列表按记住的 ID 恢复选中项和路径。列表尚未确定时不启动，选中项已移除时回到 ACP 默认目录。「以此配置新建对话」只在当前页面预填，不覆盖记忆，也不改变原生会话的选择。 |
 | 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 下两处入口按来源会话和请求标识提交，重复点击只发送一次，撤回后失效，失败可重试。独立使用时保留原审批卡和非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝。已结算请求在对话流显示可展开回执。`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`，取消或关闭时挂起请求结算为 `cancelled`。 |
 | 多轮复杂过程、会话细节偏好、用量与列宽设置 | 实时遵循 DSH `ui-chat` 会话细节设置（`transcriptView`: `compact`/`standard`/`detailed`/`verbose` 及旧值 `normal`/`expanded`，Desktop 默认 `standard`、Web 默认 `detailed`；`collapseTiming`: `completion`/`next-input`；`foldedReplies`: `all`/`final`）：`compact`/`standard`/`detailed` 在 `TurnProcessBar` 下支持整轮收起（`next-input` 保持最新已完成轮次展开至下次输入），`verbose` 始终平铺展开且不可收起；`StepProcessGroup` 组头显隐、实时详情与已结算推理首行预览随模式切换并保留手动展开状态；工具行展示内联 diff 统计与非零 `ExitCodeBadge`，轮末显示复制、时间与 `TurnUsagePanel`；同步遵循原生 `dsh.conversation.contentWidth` 列宽设置 |
-| 运行中继续输入追问与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast` |
+| 运行中继续输入追问、插话发送与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast`。当 agent 在 `initialize` 顶层声明 `_meta.steering.supported: true` 时（不误读 `agentCapabilities._meta`），运行中按 `ui-conversation.busyEnter` 与 `Cmd/Ctrl+Enter` 互补切换排队/插话，空草稿 `Cmd/Ctrl+Enter` 与队列项插话按钮可经 `_session/steering`（带 `idleBehavior: 'promptRequired'`）直接注入当前轮；成功注入封口前序流式回复、内联渲染插话气泡且该轮不可折叠，竞态收敛回 `idle` 自动回退标准 `session/prompt`，阻塞拒绝返回 `409` 并保留草稿/队列项与 `Toast` |
 | 交互式输入草稿遇到发送失败 | 保留当前对话输入框文本并弹出原生 `Toast` 错误提示（不因后台列表刷新而提前消失）；切走再切回同一对话仍保留原草稿 |
 | 合并模型与推理档位选择及上下文占用环 | 输入栏以单个带 `IconDataOutlineRegular` 的按钮呈现当前模型与 caption 推理档位，点开支持两级钻取与超 4 项模型搜索；`usage.used` 与 `usage.size` 有效时在卡片下方展示环形百分比 `AcpContextMeter` 并可点开精确用量与费用详情 |
 | 交互式输入栏语音输入（可选 `remote.speech`） | 未挂载 `remote.speech` 时不渲染麦克风；已挂载时在 Hero 与活跃对话输入栏提供麦克风按钮，未就绪可跳转语音 Bundle 详情页，就绪点击原位展开波形录音条（隐藏同排其它工具芯片与底部占用环），转写完成后草稿未变则按智能空格规则直接插入光标处，录音期间草稿被编辑则转为手动点击「插入」防覆盖，转写瞬时失败保留内存录音支持一键重试 |

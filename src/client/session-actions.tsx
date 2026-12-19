@@ -3,7 +3,7 @@
  * for interactive ACP conversations.
  *
  * Mirrors DSH's `MessageIconActions`, `TurnUsagePanel`, and `RunningStatus`
- * using `useClipboardCopy`, `Tooltip`, `FishLogo`, `TextShimmer`, and
+ * using `useClipboardCopy`, `Tooltip`, `TextShimmer`, and
  * `useDismissOnOutsidePointer` from `@deepseek-ai/dsh-client-ui-primitives`
  * together with DSH's `'chat'` and `'conversation'` locale dictionaries.
  *
@@ -12,7 +12,6 @@
 
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  FishLogo,
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
   IconDatabaseOutlineRegular,
@@ -189,7 +188,7 @@ export const TurnUsagePanel = memo(function TurnUsagePanel({
   )
 })
 
-/** Live ticking running indicator with animated FishLogo and elapsed turn clock. */
+/** Keep the live region stable while the visible turn clock ticks. */
 export const AcpRunningStatus = memo(function AcpRunningStatus({
   starting,
   resuming,
@@ -214,21 +213,20 @@ export const AcpRunningStatus = memo(function AcpRunningStatus({
     return () => { clearInterval(timer) }
   }, [starting, startTime])
 
-  const label = starting
-    ? (resuming ? t('resuming') : t('creating'))
-    : startTime === undefined
-      ? tChat('chat.deepDiving')
-      : tChat('chat.deepDivingFor', {
-          duration: formatRunDuration(Math.max(1000, now - startTime), tChat).map(part => part.text).join(''),
-        })
+  const status = starting ? (resuming ? t('resuming') : t('creating')) : tChat('chat.deepDiving')
+  const label = starting || startTime === undefined ? status : tChat('chat.deepDivingFor', {
+    duration: formatRunDuration(Math.max(1000, now - startTime), tChat).map(part => part.text).join(''),
+  })
 
   return (
-    <div className="acp-running" data-flow-part="running" role="status">
+    <div className="acp-running" data-flow-part="running">
+      <span className="acp-running-status" role="status" aria-atomic="true">{status}</span>
       {showDivider ? <div className="acp-running-divider" aria-hidden="true" /> : null}
-      <div className="acp-running-content">
-        <span className="acp-running-whale-wrap" aria-hidden="true">
-          <FishLogo size={14} className="acp-running-whale" />
-        </span>
+      <div className="acp-running-content" aria-hidden="true">
+        <svg className="acp-running-whale" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 17Q10 13 8 10C4 10 2 7 1 3Q7 3 10 7Q13 3 19 3C18 7 16 10 12 10Q10 13 13 17" />
+        </svg>
         <TextShimmer active className="acp-running-text">{label}</TextShimmer>
       </div>
     </div>

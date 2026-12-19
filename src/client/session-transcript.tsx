@@ -16,7 +16,7 @@
  * @module @miorin/dsh-acp-agents/client/session-transcript
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   CodeBlock,
   CommandText,
@@ -769,6 +769,42 @@ interface StepProcessGroupProps {
   readonly labels: LabelBundle
 }
 
+/** Follow a live group until the reader scrolls away. Historical groups open at the start. */
+function StepBody({ id, active, children }: { id: string; active: boolean; children: ReactNode }) {
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const following = useRef(active)
+  const updateEdges = useCallback((body: HTMLDivElement) => {
+    const remaining = body.scrollHeight - body.clientHeight - body.scrollTop
+    body.toggleAttribute('data-scroll-up', body.scrollTop > 1)
+    body.toggleAttribute('data-scroll-down', remaining > 1)
+    return remaining <= 1
+  }, [])
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    const content = contentRef.current
+    if (!body || !content) return
+    const sync = () => {
+      if (active && following.current) body.scrollTop = Math.max(0, body.scrollHeight - body.clientHeight)
+      updateEdges(body)
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') return
+    const resize = new ResizeObserver(sync)
+    resize.observe(body)
+    resize.observe(content)
+    return () => resize.disconnect()
+  }, [active, updateEdges])
+
+  return (
+    <div id={id} ref={bodyRef} className="acp-step-body" data-step-process-body=""
+      onScroll={event => { following.current = updateEdges(event.currentTarget) }}>
+      <div ref={contentRef} className="acp-step-content">{children}</div>
+    </div>
+  )
+}
+
 /** Native `ChatGroupSeat`-style collapsible step-process summary and member list. */
 const StepProcessGroup = memo(function StepProcessGroup({
   id,
@@ -787,6 +823,8 @@ const StepProcessGroup = memo(function StepProcessGroup({
   renderFactorySlot,
   labels,
 }: StepProcessGroupProps) {
+  const bodyId = useId()
+  const headerRef = useRef<HTMLButtonElement>(null)
   const title = formatProcessGroupTitle(summary, tChat, liveProcessDetail)
   const activity = summary.active ? summary.runningActivity : (summary.counts[0]?.kind ?? 'thinking')
 
@@ -803,8 +841,13 @@ const StepProcessGroup = memo(function StepProcessGroup({
         type="button"
         className="acp-step-header"
         data-step-process-toggle="true"
+        ref={headerRef}
         aria-expanded={open}
-        onClick={onToggle}
+        aria-controls={open ? bodyId : undefined}
+        onClick={() => {
+          headerRef.current?.focus({ preventScroll: true })
+          onToggle()
+        }}
       >
         <span className="acp-step-leading" aria-hidden="true">
           <span className="acp-step-icon">{activityIcon(activity)}</span>
@@ -818,7 +861,7 @@ const StepProcessGroup = memo(function StepProcessGroup({
       </button>
 
       {open ? (
-        <div className="acp-step-body" data-step-process-body="">
+        <StepBody id={bodyId} active={summary.active}>
           {entries.map(entry => (
             <TranscriptEntryRow
               key={entry.id}
@@ -834,7 +877,7 @@ const StepProcessGroup = memo(function StepProcessGroup({
               labels={labels}
             />
           ))}
-        </div>
+        </StepBody>
       ) : null}
     </div>
   )

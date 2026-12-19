@@ -487,6 +487,7 @@ function harness(t: TestContext, options: {
                   : ''
                 const node = {
                   inert: false,
+                  focus() {},
                   style: {},
                   scrollHeight: 0,
                   scrollTop: 0,
@@ -1189,7 +1190,9 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
     h.emitSse('conversation', { revision: 6, conversation: convNoPending })
   })
   const runningTail = page.tree.root.findByProps({ className: 'acp-running' })
-  assert.ok(runningTail.findByType(primitives.FishLogo as ComponentType))
+  assert.equal(runningTail.findByProps({ className: 'acp-running-whale' }).type, 'svg')
+  assert.equal(textContent(runningTail.findByProps({ role: 'status' })), 'Deep diving')
+  assert.equal(runningTail.findByProps({ className: 'acp-running-content' }).props['aria-hidden'], 'true')
   assert.match(textContent(runningTail.findByType(primitives.TextShimmer as ComponentType)), /Deep diving for/)
 
   liveConv = { ...convNoPending, revision: 7, status: 'idle' }
@@ -1919,8 +1922,38 @@ test('merges Model + Effort into a single two-level selector, renders native ico
     initialStorage: { 'dsh-acp-agents.session.active': conv.id },
   })
 
-  const page = h.mount('main')
+  const observers = installFakeObservers(t)
+  let compact = false
+  let expandedWidth = 300
+  const controls = {
+    clientWidth: 428,
+    ownerDocument: { defaultView: {
+      getComputedStyle: () => ({ paddingLeft: '8px', paddingRight: '8px', columnGap: '12px' }),
+    } },
+    children: [
+      { getBoundingClientRect: () => ({ width: 100 }) },
+      { getBoundingClientRect: () => ({ width: compact ? 80 : expandedWidth }) },
+    ],
+    querySelector: (selector: string) => selector === '[data-acp-model-trigger]',
+    removeAttribute() { compact = false },
+    toggleAttribute(key: string, enabled: boolean) {
+      assert.equal(key, 'data-model-compact')
+      compact = enabled
+    },
+  }
+  const page = h.mount('main', {}, {
+    createNodeMock: ({ props }) => props.className === 'acp-composer-row' ? controls : undefined,
+  })
   await page.render()
+  assert.equal(compact, false, 'exact fit keeps model and effort visible')
+  expandedWidth++
+  observers.notifyMutation(controls, [])
+  assert.equal(compact, true, 'a longer model name collapses before wrapping')
+  observers.notifyMutation(controls, [])
+  assert.equal(compact, true, 'measuring an already compact button does not oscillate')
+  controls.clientWidth++
+  observers.notifyMutation(controls, [])
+  assert.equal(compact, false, 'recover full labels when space returns')
 
   // Transcript notice and error entries carry leading icons.
   const noticeNode = page.tree.root.findByProps({ 'data-acp-entry': 'n-1' })
@@ -3322,7 +3355,24 @@ test('respects DSH ui-chat transcriptView modes (compact, standard, detailed, ve
     initialStorage: { 'dsh-acp-agents.session.active': conv.id },
   })
 
-  const page = h.mount('main')
+  const observers = installFakeObservers(t)
+  let focused = 0
+  const makeBody = () => ({
+    scrollHeight: 600, clientHeight: 200, scrollTop: 0,
+    edges: new Set<string>(),
+    toggleAttribute(key: string, enabled: boolean) {
+      if (enabled) this.edges.add(key)
+      else this.edges.delete(key)
+    },
+  })
+  const bodies = new Map<string, ReturnType<typeof makeBody>>()
+  const page = h.mount('main', {}, { createNodeMock({ props }) {
+    if (props.className === 'acp-step-header') return { focus() { focused++ } }
+    if (props.className !== 'acp-step-body') return undefined
+    const body = makeBody()
+    bodies.set(String(props.id), body)
+    return body
+  } })
   await page.render()
 
   // 1. Default non-Desktop Web mode is `detailed`:
@@ -3354,12 +3404,29 @@ test('respects DSH ui-chat transcriptView modes (compact, standard, detailed, ve
     .findAll(n => n.props['data-step-process-toggle'] === 'true')
   assert.equal(turn1GroupToggles.length, 2)
   await act(async () => { turn1GroupToggles[0]!.props.onClick() })
+  const historical = bodies.get(turn1GroupToggles[0]!.props['aria-controls'])!
+  assert.equal(historical.scrollTop, 0)
+  assert.deepEqual([...historical.edges], ['data-scroll-down'])
   const settledThoughtCompact = page.tree.root.findByProps({ 'data-acp-entry': 'th-1' })
   assert.equal(settledThoughtCompact.props['data-preview'], undefined)
   assert.equal(settledThoughtCompact.findAllByProps({ className: 'acp-reasoning-summary' }).length, 0)
 
   // Streaming thought in Turn 2 STILL shows its preview even in `compact` mode once its group is opened.
   await act(async () => { turn2CompactToggle.props.onClick() })
+  assert.equal(focused, 2)
+  const live = bodies.get(turn2CompactToggle.props['aria-controls'])!
+  assert.equal(live.scrollTop, 400)
+  assert.deepEqual([...live.edges], ['data-scroll-up'])
+  const observer = observers.resizeObservers.find(item => item.targets.has(live))!
+  live.scrollHeight += 50
+  observer.callback()
+  assert.equal(live.scrollTop, 450)
+  live.scrollTop = 120
+  turn2Node.findByProps({ className: 'acp-step-body' }).props.onScroll({ currentTarget: live })
+  live.scrollHeight += 50
+  observer.callback()
+  assert.equal(live.scrollTop, 120)
+  assert.deepEqual([...live.edges], ['data-scroll-up', 'data-scroll-down'])
   const streamingThoughtCompact = page.tree.root.findByProps({ 'data-acp-entry': 'th-2' })
   assert.equal(streamingThoughtCompact.props['data-preview'], '')
   assert.match(textContent(streamingThoughtCompact), /Streaming live thought/)
@@ -3390,6 +3457,7 @@ test('respects DSH ui-chat transcriptView modes (compact, standard, detailed, ve
   //    - Removes all StepProcessGroup headers on both historical and running turns.
   //    - Completed Turn 1's TurnProcessBar becomes non-collapsible (`disabled: true`, no chevron) and keeps `tc-1` open.
   await act(async () => { h.setChatSettings({ transcriptView: 'verbose' }) })
+  assert.equal(observer.disconnected, true)
   assert.equal(page.tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'verbose')
   assert.equal(page.tree.root.findAll(n => n.props['data-step-process-toggle'] === 'true').length, 0)
   const turn1VerboseBar = page.tree.root.findByProps({ 'data-acp-turn-process': 'u-1' })

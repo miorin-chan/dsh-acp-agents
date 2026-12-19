@@ -223,12 +223,7 @@ export const SESSION_STYLES = `
 }
 
 .acp-turn > :not([hidden]) ~ :not([hidden]) {
-  margin-top: var(--acp-flow-gap, 8px);
-}
-
-.acp-turn > [data-flow-part='turn-process'],
-.acp-turn > [data-flow-part='turn-process'] + :not([hidden]) {
-  --acp-flow-gap: 14px;
+  margin-top: var(--acp-flow-gap, 4px);
 }
 
 .acp-turn > [data-flow-part='response'],
@@ -236,8 +231,10 @@ export const SESSION_STYLES = `
   --acp-flow-gap: 12px;
 }
 
+.acp-turn > [data-flow-part='turn-process'],
+.acp-turn > [data-flow-part='turn-process'] + :not([hidden]),
 .acp-turn > [data-flow-part='turn-tail'] {
-  --acp-flow-gap: 6px;
+  --acp-flow-gap: 16px;
 }
 
 .acp-entry {
@@ -391,6 +388,7 @@ export const SESSION_STYLES = `
 
 .acp-step-header {
   display: flex;
+  align-self: flex-start;
   max-width: 100%;
   align-items: center;
   gap: 6px;
@@ -429,6 +427,15 @@ export const SESSION_STYLES = `
   justify-content: center;
 }
 
+.acp-step-leading svg {
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
+}
+
+.acp-step-header[aria-expanded='true'] {
+  padding-bottom: 8px;
+}
+
 .acp-step-chevron {
   position: absolute;
   inset: 0;
@@ -440,21 +447,21 @@ export const SESSION_STYLES = `
   transition: opacity 100ms ease;
 }
 
+.acp-step-header:focus-visible .acp-step-icon,
 .acp-step-header[aria-expanded='true'] .acp-step-icon {
   opacity: 0;
 }
 
+.acp-step-header:focus-visible .acp-step-chevron,
 .acp-step-header[aria-expanded='true'] .acp-step-chevron {
   opacity: 1;
 }
 
 @media (hover: hover) {
-  .acp-step-header:hover .acp-step-icon,
-  .acp-step-header:focus-visible .acp-step-icon {
+  .acp-step-header:hover .acp-step-icon {
     opacity: 0;
   }
-  .acp-step-header:hover .acp-step-chevron,
-  .acp-step-header:focus-visible .acp-step-chevron {
+  .acp-step-header:hover .acp-step-chevron {
     opacity: 1;
   }
 }
@@ -467,15 +474,33 @@ export const SESSION_STYLES = `
 }
 
 .acp-step-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   min-width: 0;
   max-height: min(400px, 50vh);
   overflow-y: auto;
   overscroll-behavior-y: auto;
   scrollbar-gutter: stable;
-  padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
+  overflow-anchor: none;
+}
+
+.acp-step-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.acp-step-body[data-scroll-up] {
+  --acp-fade-top: 24px;
+}
+
+.acp-step-body[data-scroll-down] {
+  --acp-fade-bottom: 24px;
+}
+
+@media (forced-colors: none) {
+  .acp-step-body:is([data-scroll-up], [data-scroll-down]) {
+    mask-image: linear-gradient(transparent, currentColor var(--acp-fade-top, 0px),
+      currentColor calc(100% - var(--acp-fade-bottom, 0px)), transparent);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -883,6 +908,16 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-label-deep-diving);
   font-size: calc(var(--dsh-content-font-size, 14px) - 2px);
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
+  user-select: none;
+}
+
+.acp-running-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .acp-running-divider {
@@ -904,35 +939,21 @@ export const SESSION_STYLES = `
   height: calc(28px + var(--dsh-content-font-delta, 0px));
 }
 
-.acp-running-whale-wrap {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: calc(14px + var(--dsh-content-font-delta, 0px));
-  height: calc(14px + var(--dsh-content-font-delta, 0px));
-}
-
 .acp-running-whale {
   display: block;
-  overflow: visible;
-  transform-origin: 50% 60%;
+  flex: none;
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
+  transform-origin: 50% 80%;
 }
 
 @keyframes acp-running-whale-swim {
-  0%,
-  100% {
-    transform: rotate(0deg) translateY(0px);
-  }
-  35% {
-    transform: rotate(-7deg) translate(-0.3px, -0.7px);
-  }
-  70% {
-    transform: rotate(4deg) translate(0.2px, 0.4px);
-  }
+  0%, 100% { transform: rotate(-12deg) scaleY(0.84); }
+  35% { transform: translateY(-1px) rotate(6deg); }
+  65% { transform: rotate(14deg) scaleY(0.78); }
 }
 
-@media (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .acp-running-whale {
     animation: acp-running-whale-swim 1.5s ease-in-out infinite;
   }
@@ -2206,7 +2227,7 @@ export const SESSION_STYLES = `
   min-width: 0;
   align-items: center;
   gap: 4px;
-  max-width: min(100%, 340px);
+  max-width: min(100%, 360px);
   min-height: 28px;
   padding: 0 8px;
   border: none;

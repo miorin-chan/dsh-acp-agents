@@ -11,7 +11,7 @@
  * @module @miorin/dsh-acp-agents/client/session-page
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type Ref } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type Ref } from 'react'
 import {
   Button,
   FishLogo,
@@ -56,6 +56,7 @@ import { createPresentationRuntime, type PresentationRuntime } from './presentat
 import { AcpComposer, AcpModeExtraControls, AcpModelEffortControls } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import { PermissionNotice } from './permission-review.js'
+import { SessionTabs, type SessionTab } from './session-tabs.js'
 import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
@@ -199,6 +200,7 @@ export function AcpMainPage({
   const fallbackPresentation = useMemo(() => createPresentationRuntime(), [])
   const activePresentation = presentationRuntime ?? fallbackPresentation
   const presentationPolicy = useSyncExternalStore(activePresentation.subscribe, activePresentation.getSnapshot)
+  const panelId = useId()
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -211,6 +213,7 @@ export function AcpMainPage({
   const scrollRef = useRef<HTMLDivElement>(null)
   const composerCardRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
+  const scrollPositions = useRef(new Map<string, number>())
   const titleEditDoneRef = useRef(false)
 
   useEffect(() => store.start(true), [store])
@@ -268,16 +271,18 @@ export function AcpMainPage({
   useEffect(() => {
     setEditingTitle(false)
     setActionsOpen(false)
+    setConfirmDelete(false)
     setSwitcherOpen(false)
     setWidthPref(readWidthPreference())
   }, [snapshot.activeId])
 
-  useEffect(() => {
-    stickRef.current = true
-    setAtBottom(true)
+  useLayoutEffect(() => {
+    const position = active && scrollPositions.current.get(active.id)
+    stickRef.current = position === undefined
+    setAtBottom(stickRef.current)
     const element = scrollRef.current
     if (element !== null && active !== undefined) {
-      element.scrollTop = element.scrollHeight
+      element.scrollTop = position ?? element.scrollHeight
     }
   }, [active?.id])
 
@@ -304,22 +309,24 @@ export function AcpMainPage({
     return undefined
   }, [active])
 
-  const switcherItems = useMemo<MenuEntry[]>(() => {
-    const items: MenuEntry[] = conversations.map(conv => ({
-      id: conv.id,
-      label: `${titleOf(conv, t)} · ${conv.profileLabel}`,
-      icon: <StateDot state={summaryDotState(conv)} />,
-    }))
-    if (phase === 'active') {
-      if (items.length > 0) items.push({ type: 'separator', id: 'sep-switch-new' })
-      items.push({
-        id: '__new__',
-        label: t('newConversation'),
-        icon: <IconNewChatOutlineRegular size={14} />,
-      })
-    }
-    return items
-  }, [conversations, phase, t])
+  const switcherItems = useMemo<MenuEntry[]>(() => conversations.map(conv => ({
+    id: conv.id,
+    label: `${titleOf(conv, t)} · ${conv.profileLabel}`,
+    icon: <StateDot state={summaryDotState(conv)} />,
+  })), [conversations, t])
+
+  const tabs = useMemo(() => {
+    const catalog = new Map(conversations.map(conv => [conv.id, conv]))
+    const entries: SessionTab[] = snapshot.tabs.map(id => {
+      const conv = active?.id === id ? active : catalog.get(id)
+      if (!conv) return { id, title: t('title') }
+      return { id, title: titleOf(conv, t), description: `${conv.profileLabel} · ${conv.cwd}`,
+        icon: <StateDot state={summaryDotState(conv)} /> }
+    })
+    if (entries.length && !snapshot.activeId) entries.push({ id: undefined, title: t('newConversation') })
+    return entries
+  }, [snapshot.tabs, snapshot.activeId, conversations, active, t])
+  const selected = tabs.findIndex(tab => tab.id === snapshot.activeId)
 
   const actionItems: MenuEntry[] = active === undefined
     ? []
@@ -357,6 +364,7 @@ export function AcpMainPage({
     const element = scrollRef.current
     if (element === null) return
     stickRef.current = true
+    if (active) scrollPositions.current.delete(active.id)
     setAtBottom(true)
     element.scrollTop = element.scrollHeight
   }
@@ -376,146 +384,67 @@ export function AcpMainPage({
   )
 
   return (
-    <div className="acp-main" data-phase={phase}>
-      <header
-        className={phase === 'hero' || phase === 'unavailable' ? 'acp-main-header acp-main-header-blank' : 'acp-main-header'}
-        data-window-drag=""
-      >
-        <div className="acp-title-row">
-          {phase === 'active' && active !== undefined ? (
-            <>
-              <div className="acp-title-cluster">
-                <nav className="acp-crumbs" aria-label={tConv('session.hierarchy')}>
-                  <Menu
-                    open={switcherOpen}
-                    onClose={() => setSwitcherOpen(false)}
-                    portal
-                    align="start"
-                    selectedId={active.id}
-                    items={switcherItems}
-                    onSelect={next => {
-                      setSwitcherOpen(false)
-                      void store.select(next === '__new__' ? undefined : next)
-                    }}
-                    anchor={(
-                      <button
-                        type="button"
-                        className="acp-crumb acp-crumb-btn"
-                        aria-haspopup="menu"
-                        aria-expanded={switcherOpen}
-                        onClick={() => setSwitcherOpen(open => !open)}
-                      >
-                        <IconAgentPresetOutlineRegular size={14} className="acp-crumb-icon" />
-                        <span className="acp-crumb-label">{active.profileLabel}</span>
-                        <IconChevronDownOutlineRegular
-                          size={12}
-                          className={switcherOpen ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'}
-                        />
-                      </button>
-                    )}
-                  />
-                  <span className="acp-crumb-sep" aria-hidden="true">/</span>
-                  {editingTitle ? (
-                    <div className="acp-title-editor" onBlur={commitTitle}>
-                      <InlineEditor
-                        value={titleDraft}
-                        label={t('rename')}
-                        onChange={setTitleDraft}
-                        onSave={commitTitle}
-                        onCancel={cancelRename}
-                      />
-                    </div>
-                  ) : (
-                    <span
-                      className="acp-crumb acp-crumb-current acp-main-title"
-                      title={`${titleOf(active, t)} · ${active.cwd}`}
-                      onDoubleClick={beginRename}
-                    >
-                      <StateDot state={summaryDotState(active)} />
-                      <span className="acp-main-title-text">{titleOf(active, t)}</span>
-                    </span>
-                  )}
-                </nav>
+    <div className="acp-main" data-phase={phase} onKeyDown={event => {
+      if (phase !== 'hero' || !tabs.length || event.key !== 'Escape' || event.defaultPrevented
+        || event.nativeEvent.isComposing || switcherOpen || event.repeat) return
+      event.preventDefault()
+      event.stopPropagation()
+      store.closeTab(undefined)
+    }}>
+      <header className="acp-main-header" data-window-drag="">
+        {snapshot.loaded && !snapshot.unavailable && <>
+          <SessionTabs store={store} tabs={tabs} selected={selected} panelId={panelId} t={t} tConv={tConv}
+            rename={beginRename} editor={editingTitle && active && (
+              <div className="acp-title-editor" id={`${panelId}-${selected}`} onBlur={commitTitle}>
+                <InlineEditor value={titleDraft} label={t('rename')} onChange={setTitleDraft}
+                  onSave={commitTitle} onCancel={cancelRename} />
               </div>
-
-              <div className="acp-header-utilities">
-                <Tooltip label={t('newConversation')} side="bottom" portal>
+            )} />
+          <div className="acp-header-utilities">
+            {switcherItems.length > 0 && <Menu open={switcherOpen} onClose={() => setSwitcherOpen(false)}
+              portal align="end" items={switcherItems} selectedId={snapshot.activeId}
+              onSelect={next => { setSwitcherOpen(false); void store.select(next) }}
+              anchor={<Button variant="ghost" size="sm" className="acp-header-menu-btn"
+                aria-label={t('switchSession')} title={t('switchSession')} aria-haspopup="menu" aria-expanded={switcherOpen}
+                icon={<IconFlatListOutlineRegular size={15} />} onClick={() => setSwitcherOpen(open => !open)} />} />}
+            {active && (
+              <Menu
+                open={actionsOpen}
+                onClose={() => setActionsOpen(false)}
+                portal
+                align="end"
+                items={actionItems}
+                onSelect={id => {
+                  setActionsOpen(false)
+                  if (id === 'rename') {
+                    beginRename()
+                  } else if (id === 'newSame') {
+                    void store.openHeroWith(active.profileId, active.cwd)
+                  } else if (id === 'wake') {
+                    void store.restart(false)
+                  } else if (id === 'disconnect') {
+                    void store.disconnect()
+                  } else if (id === 'delete') {
+                    setConfirmDelete(true)
+                  }
+                }}
+                anchor={(
                   <Button
                     variant="ghost"
                     size="sm"
                     className="acp-header-menu-btn"
-                    aria-label={t('newConversation')}
-                    icon={<IconNewChatOutlineRegular size={15} />}
-                    onClick={() => { void store.select(undefined) }}
+                    aria-label={tConv('header.more')}
+                    title={tConv('header.more')}
+                    aria-haspopup="menu"
+                    aria-expanded={actionsOpen}
+                    icon={<IconEllipsisOutlineRegular size={15} />}
+                    onClick={() => setActionsOpen(open => !open)}
                   />
-                </Tooltip>
-                <Menu
-                  open={actionsOpen}
-                  onClose={() => setActionsOpen(false)}
-                  portal
-                  align="end"
-                  items={actionItems}
-                  onSelect={id => {
-                    setActionsOpen(false)
-                    if (id === 'rename') {
-                      beginRename()
-                    } else if (id === 'newSame') {
-                      void store.openHeroWith(active.profileId, active.cwd)
-                    } else if (id === 'wake') {
-                      void store.restart(false)
-                    } else if (id === 'disconnect') {
-                      void store.disconnect()
-                    } else if (id === 'delete') {
-                      setConfirmDelete(true)
-                    }
-                  }}
-                  anchor={(
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="acp-header-menu-btn"
-                      aria-label={tConv('header.more')}
-                      title={tConv('header.more')}
-                      aria-haspopup="menu"
-                      aria-expanded={actionsOpen}
-                      icon={<IconEllipsisOutlineRegular size={15} />}
-                      onClick={() => setActionsOpen(open => !open)}
-                    />
-                  )}
-                />
-              </div>
-            </>
-          ) : (
-            <div className="acp-header-utilities acp-header-corner-only">
-              {phase === 'hero' && switcherItems.length > 0 ? (
-                <Menu
-                  open={switcherOpen}
-                  onClose={() => setSwitcherOpen(false)}
-                  portal
-                  align="end"
-                  items={switcherItems}
-                  onSelect={next => {
-                    setSwitcherOpen(false)
-                    void store.select(next)
-                  }}
-                  anchor={(
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="acp-header-menu-btn"
-                      aria-label={t('switchSession')}
-                      title={t('switchSession')}
-                      aria-haspopup="menu"
-                      aria-expanded={switcherOpen}
-                      icon={<IconFlatListOutlineRegular size={15} />}
-                      onClick={() => setSwitcherOpen(open => !open)}
-                    />
-                  )}
-                />
-              ) : null}
-            </div>
-          )}
-        </div>
+                )}
+              />
+            )}
+          </div>
+        </>}
       </header>
 
       {snapshot.error !== undefined && snapshot.error !== '' ? (
@@ -536,7 +465,9 @@ export function AcpMainPage({
         />
       ) : null}
 
-      <div className="acp-body" ref={bodyRef} style={bodyStyle}>
+      <div className="acp-body" ref={bodyRef} style={bodyStyle} id={panelId}
+        role={selected >= 0 && !snapshot.unavailable ? 'tabpanel' : undefined}
+        aria-labelledby={selected >= 0 && !snapshot.unavailable ? `${panelId}-${selected}` : undefined}>
         <div
           className="acp-scroll-body"
           ref={scrollRef}
@@ -544,6 +475,10 @@ export function AcpMainPage({
             const element = scrollRef.current
             if (element === null || phase !== 'active') return
             const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 80
+            if (active) {
+              if (nearBottom) scrollPositions.current.delete(active.id)
+              else scrollPositions.current.set(active.id, element.scrollTop)
+            }
             stickRef.current = nearBottom
             setAtBottom(nearBottom)
           }}
@@ -873,7 +808,9 @@ function HeroNewSession({
   }
 
   return (
-    <div className="acp-hero">
+    <div className="acp-hero" onKeyDown={event => {
+      if (event.key === 'Escape' && (workspacePickerOpen || profileMenuOpen || voice.expanded)) event.stopPropagation()
+    }}>
       <div className="acp-composer-hero-stack">
         <div className="acp-hero-headline">
           <span className="acp-fish-hitbox">

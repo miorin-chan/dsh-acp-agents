@@ -1,5 +1,4 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
-import { IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConversationSummary } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { PermissionReview } from './permission-review.js'
@@ -53,7 +52,7 @@ interface ActivityHub {
 
 export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t: SessionT, tConv: ConversationT,
   openPanel: () => void, onLocale: (listener: () => void) => (() => void) | undefined,
-  setNavigation: (connected: boolean) => void, dismissMenus: () => void) {
+  dismissMenus: () => void) {
   const hub = candidate as Partial<ActivityHub> | undefined
   if (hub?.version !== 1 || typeof hub.registerSource !== 'function') return () => {}
 
@@ -68,12 +67,10 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
   let rows: Row[] = []
   let selected: { conversation: AcpConversationSummary; requestId: string; anchor: HTMLButtonElement; trigger: MouseEvent } | undefined
   let catalog = store.getSnapshot().state
-  let unavailable = store.getSnapshot().unavailable
   const owners = new Map<string, AcpConversationSummary>()
   function publish() {
     if (disposed) return
     catalog = store.getSnapshot().state
-    unavailable = store.getSnapshot().unavailable
     rows = []
     owners.clear()
     const activeId = store.activeSessionService.getSnapshot().conversationId
@@ -103,16 +100,15 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     }
     for (const listener of listeners) listener()
   }
-  function navigate(id: string | undefined, overlay: Pick<Overlay, 'closePopover'>) {
-    if (disposed || store.getSnapshot().unavailable || (id && !store.getSnapshot().state?.conversations.some(item => item.id === id))) return
+  function navigate(id: string, overlay: Pick<Overlay, 'closePopover'>) {
+    if (disposed || !store.getSnapshot().state?.conversations.some(item => item.id === id)) return
     overlay.closePopover()
     void store.select(id)
     openPanel()
   }
   const stop = store.start(false)
   const unsubscribe = store.subscribe(() => {
-    const snapshot = store.getSnapshot()
-    if (catalog !== snapshot.state || unavailable !== snapshot.unavailable) publish()
+    if (catalog !== store.getSnapshot().state) publish()
   })
   const unwatchActive = store.activeSessionService.subscribe(publish)
   const unbind = onLocale(publish)
@@ -132,7 +128,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     if (typeof unregister === 'function') {
       store.setActivityHub(false)
       unregister()
-      if (navigation) setNavigation(false)
     }
   }
   try {
@@ -140,16 +135,12 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     unregister = hub.registerSource({
       id: 'acp-sessions',
       items: { subscribe, getSnapshot: () => rows },
-      keepMounted: { subscribe, getSnapshot: () => !!selected || !!menu || (navigation && !unavailable) },
-      renderHeaderAction(overlay) {
-        const count = useSyncExternalStore(subscribe, () => unavailable ? null : catalog?.conversations.length)
-        if (!navigation || count === null) return null
-        return <button type="button" className="acp-hub-new" title={t('newConversation')}
-          aria-label={t('newConversation')} onClick={() => navigate(undefined, overlay)}>
-          <span>{t('navLabel')}</span>
-          {count !== undefined && <span className="acp-hub-count" title={t('sidebarHeading')}>{count}</span>}
-          <IconPlusOutlineRegular size={14} />
-        </button>
+      keepMounted: { subscribe, getSnapshot: () => !!selected || !!menu },
+      renderHeaderAction() {
+        const count = useSyncExternalStore(subscribe, () => catalog?.conversations.length)
+        return navigation && count ? <span className="acp-hub-count" title={t('sidebarHeading')}>
+          {t('navLabel')} {count}
+        </span> : null
       },
       onContextMenu(id, { rowElement, event, closePopover, focusHeading }) {
         const conversation = owners.get(id)
@@ -187,7 +178,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     })
     if (typeof unregister !== 'function') throw new Error('Invalid activity hub subscription')
     store.setActivityHub(true)
-    if (navigation) setNavigation(true)
     return dispose
   } catch {
     dispose()

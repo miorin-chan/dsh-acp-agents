@@ -491,6 +491,7 @@ function harness(t: TestContext, options: {
                   scrollHeight: 0,
                   scrollTop: 0,
                   clientHeight: 0,
+                  toggleAttribute() {},
                   closest: () => null,
                   querySelector: () => null,
                 }
@@ -616,7 +617,7 @@ test('standalone launcher renders the icon primitive directly without a wrapper 
   assert.equal(json.props['data-primitive'], 'IconAgentPresetOutlineRegular')
 })
 
-test('hub navigation replaces every standalone shortcut and tracks the mounted page', async t => {
+test('hub navigation coexists with the global launchers and tracks the mounted page', async t => {
   const summary = {
     id: 'conv-1',
     title: 'Fix CSS tokens',
@@ -650,7 +651,8 @@ test('hub navigation replaces every standalone shortcut and tracks the mounted p
     },
   })
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(h.slots.some(({ meta }) => ['sidebar.footer.action', 'sidebar.panellist', 'shell.overlay'].includes(meta.name)), false)
+  assert.equal(h.slots.some(({ meta }) => meta.name === 'sidebar.footer.action'), false)
+  for (const name of ['sidebar.panellist', 'shell.overlay']) assert.equal(h.slots.filter(s => s.meta.name === name).length, 1)
   assert.equal(hub.rows().length, 1)
   assert.equal(hub.rows()[0].subtitle, 'Codex')
   assert.equal(hub.rows()[0].current, false)
@@ -664,24 +666,141 @@ test('hub navigation replaces every standalone shortcut and tracks the mounted p
   assert.equal(hub.rows()[0].current, false)
 })
 
-test('wide and rail creation work without any sessions or preselected conversation', async t => {
+function tabTitle(tab: ReactTestInstance) {
+  return textContent(tab.findByProps({ className: 'acp-main-title-text' }))
+}
+
+function tabFixture(t, initialStorage = {}, onAction?) {
+  const hub = navigationHub()
+  const conversations = ['a', 'b', 'c'].map(id => ({ id, title: `Tab ${id}`, cwd: '/repo',
+    profileId: 'codex', profileLabel: 'Codex', status: 'idle', live: true, createdAt: 1, updatedAt: 2,
+    revision: 1, pendingPermission: false, cancelling: false, entries: [], configOptions: [] }))
+  const state = { revision: 1, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations }
+  const h = harness(t, { initialStorage, activityHub: hub, initialState: state, onAction,
+    conversations: Object.fromEntries(conversations.map(c => [c.id, c])) })
+  const page = h.mount('main')
+  const tabs = () => page.tree.root.findAllByProps({ role: 'tab' })
+  const selected = () => page.tree.root.findByProps({ role: 'tab', 'aria-selected': true })
+  const press = (key, repeat = false) => act(async () => selected().props.onKeyDown({
+    key, repeat, nativeEvent: {}, preventDefault() {}, stopPropagation() {},
+  }))
+  const click = className => act(async () => page.tree.root.findByProps({ className }).props.onClick())
+  return { h, page, hub, state, tabs, selected, press, click }
+}
+
+test('hub and tabs share a stable order, preserve drafts and close right then left without host actions', async t => {
+  const { h, page, hub, state, tabs, selected, press } = tabFixture(t)
+  await page.render()
+  assert.equal(tabs().length, 0)
+  await hub.open('a')
+  const scroll = page.mockOf('acp-scroll-body')
+  Object.assign(scroll, { scrollHeight: 900, scrollTop: 125, clientHeight: 250 })
+  await act(async () => page.tree.root.findByProps({ className: 'acp-scroll-body' }).props.onScroll())
+  await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'draft A' } }))
+  await hub.open('b')
+  await hub.open('c')
+  await hub.open('b')
+  await act(async () => h.emitSse('state', { ...state, revision: 2, conversations: state.conversations.toReversed() }))
+  assert.deepEqual(tabs().map(tabTitle), ['Tab a', 'Tab b', 'Tab c'])
+  assert.equal(tabTitle(selected()), 'Tab b')
+  await press('Delete', true)
+  assert.equal(tabs().length, 3)
+  await press('Delete')
+  assert.equal(tabTitle(selected()), 'Tab c')
+  await press('Delete')
+  assert.equal(tabTitle(selected()), 'Tab a')
+  assert.equal(scroll.scrollTop, 125)
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'draft A')
+  await press('Delete')
+  assert.equal(tabs().length, 0)
+  assert.equal(hub.rows().length, 3)
+  await hub.open('a')
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'draft A')
+  assert.deepEqual(h.actionCalls, [])
+})
+
+test('tab restore removes unknown and duplicate IDs and tracks catalog deletion without reordering', async t => {
+  const { h, page, tabs, state, press, selected } = tabFixture(t, {
+    'dsh-acp-agents.session.tabs': '["c", "a", "missing", "b", "a", 4]',
+    'dsh-acp-agents.session.active': 'a',
+  })
+  await page.render()
+  assert.deepEqual(tabs().map(tabTitle), ['Tab c', 'Tab a', 'Tab b'])
+  assert.equal(tabTitle(selected()), 'Tab a')
+  await press('Home')
+  assert.equal(tabTitle(selected()), 'Tab c')
+  await press('ArrowLeft')
+  assert.equal(tabTitle(selected()), 'Tab b')
+  await press('ArrowRight')
+  assert.equal(tabTitle(selected()), 'Tab c')
+  await press('End')
+  assert.equal(tabTitle(selected()), 'Tab b')
+  await act(async () => h.emitSse('state', { ...state, revision: 2, conversations: state.conversations.slice(0, 1) }))
+  assert.deepEqual(tabs().map(tabTitle), ['Tab a'])
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.tabs'), '["a"]')
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'a')
+})
+
+test('repeated plus reuses a temporary tab, closing it returns to the prior tab and keeps the draft', async t => {
+  const { h, page, hub, tabs, selected, click, press } = tabFixture(t)
+  await page.render()
+  await hub.open('a')
+  await hub.open('b')
+  await hub.open('a')
+  await click('acp-tab-add')
+  await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'next' } }))
+  await click('acp-tab-add')
+  assert.deepEqual(tabs().map(tabTitle), ['Tab a', 'Tab b', h.labels.newConversation])
+  await press('Delete')
+  assert.equal(tabTitle(selected()), 'Tab a')
+  await click('acp-tab-add')
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'next')
+  await act(async () => page.tree.root.findAllByProps({ className: 'acp-tab-close' })[0].props.onClick())
+  await press('Delete')
+  assert.equal(tabTitle(selected()), 'Tab b')
+  assert.deepEqual(h.actionCalls, [])
+})
+
+test('failed deletion leaves the selected tab and its draft intact', async t => {
+  const { h, page, hub, selected } = tabFixture(t, {}, () => Response.json({ error: 'Delete failed' }, { status: 409 }))
+  await page.render()
+  await hub.open('b')
+  await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'unfinished' } }))
+  await act(async () => page.tree.root.findByProps({ 'aria-label': 'More actions' }).props.onClick())
+  await act(async () => page.tree.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick())
+  await act(async () => page.tree.root.findByProps({ 'data-primitive': 'Modal' })
+    .findAllByProps({ 'data-primitive': 'Button' })[1].props.onClick())
+  assert.deepEqual(h.actionCalls, [{ action: 'delete', id: 'b' }])
+  assert.equal(tabTitle(selected()), 'Tab b')
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'unfinished')
+})
+
+test('a late first prompt opens its own tab without interrupting another session', async t => {
+  let finish
+  const { page, hub, tabs, selected, click } = tabFixture(t, {}, () => new Promise(resolve => { finish = resolve }))
+  await page.render()
+  await hub.open('b')
+  await click('acp-tab-add')
+  await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'new work' } }))
+  await click('acp-send')
+  await hub.open('b')
+  await act(async () => finish(Response.json({ ok: true, id: 'c' })))
+  assert.deepEqual(tabs().map(tabTitle), ['Tab b', 'Tab c'])
+  assert.equal(tabTitle(selected()), 'Tab b')
+})
+
+test('an empty ACP catalog does not pin the hub or show a creation button', async t => {
   const hub = navigationHub()
   const h = harness(t, { activityHub: hub, initialState: { revision: 1, profiles: [], conversations: [] } })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(hub.rows(), [])
-  assert.equal(hub.source.keepMounted.getSnapshot(), true)
-  let closed = 0
+  assert.equal(hub.source.keepMounted.getSnapshot(), false)
   for (const wide of [true, false]) {
     let tree
-    await act(async () => { tree = create(createElement(hub.source.renderHeaderAction, {
-      wide, closePopover() { closed++ }, focusHeading() {},
-    })) })
-    const button = tree.root.findByType('button')
-    assert.equal(button.props['aria-label'], h.labels.newConversation)
-    await act(async () => { button.props.onClick(); tree.unmount() })
+    await act(async () => { tree = create(createElement(hub.source.renderHeaderAction, { wide })) })
+    assert.equal(tree.toJSON(), null)
+    await act(async () => tree.unmount())
   }
-  assert.equal(closed, 2)
-  assert.deepEqual(h.selectedPanels, ['acp-sessions', 'acp-sessions'])
   assert.deepEqual(h.actionCalls, [])
 })
 
@@ -711,7 +830,7 @@ test('Hero keeps native headline/preview copy and reuses workspace.picker path o
 
   // Single-column stage with native Hero headline + badge and no inner drawer.
   assert.equal(page.tree.root.findAllByProps({ className: 'acp-drawer' }).length, 0)
-  assert.ok(page.tree.root.findByProps({ className: 'acp-main-header acp-main-header-blank' }))
+  assert.ok(page.tree.root.findByProps({ className: 'acp-main-header' }))
   const headline = page.tree.root.findByProps({ className: 'acp-hero-headline' })
   assert.match(textContent(headline), /Into the Unknown/)
   assert.match(textContent(headline), /Preview/)
@@ -1092,10 +1211,10 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   assert.match(pageText, new RegExp(h.labels.noticeClosed))
   assert.match(pageText, new RegExp(h.labels.noticeInterrupted))
 
-  // Header title is a drag-safe span (not a button) that opens InlineEditor on double-click: Escape cancels, Enter saves.
-  const titleSpan = page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' })
-  assert.equal(titleSpan.type, 'span')
-  await act(async () => { titleSpan.props.onDoubleClick() })
+  // Double-click the selected tab to rename. Escape cancels, Enter saves.
+  const titleTab = page.tree.root.findByProps({ role: 'tab', 'aria-selected': true })
+  assert.equal(titleTab.type, 'button')
+  await act(async () => { titleTab.props.onDoubleClick() })
   let editor = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
   await act(async () => { editor.props.onChange('Cancelled Draft') })
   await act(async () => {
@@ -1104,7 +1223,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   })
   assert.equal(h.actionCalls.some(c => c.action === 'rename'), false)
 
-  await act(async () => { page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-current acp-main-title' }).props.onDoubleClick() })
+  await act(async () => { page.tree.root.findByProps({ role: 'tab', 'aria-selected': true }).props.onDoubleClick() })
   editor = page.tree.root.findByType(primitives.InlineEditor as ComponentType<Record<string, unknown>>)
   await act(async () => { editor.props.onChange('Renamed In Header') })
   await act(async () => { editor.props.onSave() })
@@ -1813,15 +1932,14 @@ test('merges Model + Effort into a single two-level selector, renders native ico
   const errorNode = page.tree.root.findByProps({ 'data-acp-entry': 'err-1' })
   assert.equal(errorNode.findAllByProps({ 'data-primitive': 'IconWarningOutlineRegular' }).length, 1)
 
-  // Breadcrumb button renders agent preset icon + chevron; switcher items render StateDot + NewChat icon.
-  const crumbBtn = page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-btn' })
-  assert.equal(crumbBtn.findAllByProps({ 'data-primitive': 'IconAgentPresetOutlineRegular' }).length, 1)
-  await act(async () => { crumbBtn.props.onClick() })
+  // Both the tab strip and history menu display session status. Creation lives in the strip.
+  assert.equal(page.tree.root.findByProps({ role: 'tab' }).findAllByProps({ 'data-primitive': 'StateDot' }).length, 1)
+  const switchButton = page.tree.root.findByProps({ 'aria-label': h.labels.switchSession })
+  await act(async () => { switchButton.props.onClick() })
   const switcherSessionItem = page.tree.root.findByProps({ 'data-menu-item': conv.id })
   assert.equal(switcherSessionItem.findAllByProps({ 'data-primitive': 'StateDot' }).length, 1)
-  const switcherNewItem = page.tree.root.findByProps({ 'data-menu-item': '__new__' })
-  assert.equal(switcherNewItem.findAllByProps({ 'data-primitive': 'IconNewChatOutlineRegular' }).length, 1)
-  await act(async () => { crumbBtn.props.onClick() })
+  assert.equal(page.tree.root.findAllByProps({ 'data-menu-item': '__new__' }).length, 0)
+  await act(async () => { switchButton.props.onClick() })
 
   // Header "..." actions menu renders honest runtime metadata and icons on all live action items.
   const moreBtn = page.tree.root.findByProps({ 'aria-label': 'More actions' })
@@ -2785,7 +2903,7 @@ test('New conversation actions only navigate to Hero without starting an ACP cli
     configOptions: [],
   }
 
-  // 1. Empty catalog on Hero: no switcher button and no new-conversation button in Hero.
+  // 1. An empty strip keeps the add button and hides history.
   const emptyHarness = harness(t, {
     initialState: {
       revision: 1,
@@ -2797,7 +2915,7 @@ test('New conversation actions only navigate to Hero without starting an ACP cli
   const emptyPage = emptyHarness.mount('main')
   await emptyPage.render()
   assert.equal(emptyPage.tree.root.findAllByProps({ 'aria-label': emptyHarness.labels.switchSession }).length, 0)
-  assert.equal(emptyPage.tree.root.findAllByProps({ 'aria-label': emptyHarness.labels.newConversation }).length, 0)
+  assert.ok(emptyPage.tree.root.findByProps({ className: 'acp-tab-add' }))
 
   const emptyArea = emptyPage.tree.root.findByType('textarea')
   await act(async () => { emptyArea.props.onChange({ target: { value: '   ' } }) })
@@ -2847,7 +2965,7 @@ test('New conversation actions only navigate to Hero without starting an ACP cli
   await act(async () => { headerNewBtn.props.onClick() })
   assert.ok(page.tree.root.findByProps({ className: 'acp-hero' }))
   assert.deepEqual(h.actionCalls, [])
-  assert.equal(page.tree.root.findAllByProps({ 'aria-label': h.labels.newConversation }).length, 0)
+  assert.ok(page.tree.root.findByProps({ className: 'acp-tab-add' }))
 
   // Hero top-right switcher lists only existing conversations (no __new__, no __blank__).
   const heroSwitchBtn = page.tree.root.findByProps({ 'aria-label': h.labels.switchSession })
@@ -2855,11 +2973,10 @@ test('New conversation actions only navigate to Hero without starting an ACP cli
   const menuItems = page.tree.root.findAll(node => typeof node.props['data-menu-item'] === 'string')
   assert.deepEqual(menuItems.map(node => node.props['data-menu-item']), ['conv-existing'])
 
-  // Switch back to existing conversation, then navigate via breadcrumb `__new__` -> still zero Host calls.
+  // Switch back to existing conversation, then reopen the temporary tab -> still zero Host calls.
   await act(async () => { menuItems[0]!.props.onClick() })
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'conv-existing')
-  await act(async () => { page.tree.root.findByProps({ className: 'acp-crumb acp-crumb-btn' }).props.onClick() })
-  await act(async () => { page.tree.root.findByProps({ 'data-menu-item': '__new__' }).props.onClick() })
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-tab-add' }).props.onClick() })
   assert.ok(page.tree.root.findByProps({ className: 'acp-hero' }))
   assert.deepEqual(h.actionCalls, [])
 
@@ -4715,13 +4832,13 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   await act(async () => { picker.props.onPick('ws-custom') })
   assert.equal(activeService.getSnapshot().cwd, '/repo/custom')
 
-  // A hub arriving after the ACP panel takes over navigation without interrupting the mounted page.
+  // A late hub leaves the launcher and mounted page in place.
   const hub = navigationHub()
-  const hasStandalone = () => slots.some(entry => entry.meta.name === 'sidebar.panellist')
-  assert.equal(hasStandalone(), true)
+  const hasLauncher = () => slots.some(entry => entry.meta.name === 'sidebar.panellist')
+  assert.equal(hasLauncher(), true)
   const release = root.provide('sidebarActivityHub', hub)
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(hasStandalone(), false)
+  assert.equal(hasLauncher(), true)
   await hub.open(conv1.id)
   assert.deepEqual(activeService.getSnapshot(), {
     panelActive: true,
@@ -4768,7 +4885,7 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   assert.equal(hub.rows().some(row => row.current), false)
   release()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(hasStandalone(), true)
+  assert.equal(hasLauncher(), true)
   assert.equal(slots.some(entry => entry.meta.name === 'sidebar.footer.action'), false)
 
   // Disposing the plugin fiber removes acpActiveSession cleanly.

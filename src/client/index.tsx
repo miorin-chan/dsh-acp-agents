@@ -7,11 +7,11 @@
  *    `conversation.session.panel.activity.item.content`) for the Session island
  *    and native expandable run-details drawer.
  * 2. Scheme B interactive ACP sessions inside DSH's native shell:
- *    - session navigation, creation, menus and permissions in the activity hub
+ *    - session navigation, menus and permissions in the activity hub
  *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale,
  *      `workspace.picker` Component Factory (reading only `workspace.path`),
  *      and optional `remote.speech` / `pluginNavigation` voice dictation
- *    - standalone launch shortcuts when hub navigation is unavailable
+ *    - global ACP panel launcher and collapsed-sidebar new session shortcut
  *
  * @module @miorin/dsh-acp-agents/client
  */
@@ -355,34 +355,21 @@ export function apply(ctx: Context): void {
       />
     ))), 'acp-agents: main session panel')
 
-    // The main panel remains registered when the hub takes over navigation.
-    let setNavigation: (connected: boolean) => void = () => {}
-    scope.effect(() => {
-      let release: (() => void) | undefined
-      setNavigation = connected => {
-        if (connected) {
-          release?.()
-          release = undefined
-        } else if (!release) {
-          const nav = scope.slots.inject('sidebar.panellist', () => scope.slots.register({
-            name: 'sidebar.panellist', id: ACP_PANEL_ID, order: 25, locale: SESSION_NS,
-            label: () => tSession ? tSession('navLabel') : 'ACP',
-          }, ({ size }) => <IconAgentPresetOutlineRegular size={size} />))
-          const quick = scope.slots.inject('shell.overlay', () => scope.slots.register({
-            name: 'shell.overlay', id: `${ACP_PANEL_ID}-collapsed-new`, locale: SESSION_NS,
-          }, ({ t }) => <AcpCollapsedNewButton store={store} t={t} onOpenPanel={openMainPanel} />))
-          release = () => { quick(); nav() }
-        }
-      }
-      setNavigation(false)
-      return () => { setNavigation = () => {}; release?.() }
-    }, 'acp-agents: standalone launch shortcuts')
+    scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({
+      name: 'sidebar.panellist', id: ACP_PANEL_ID, order: 25, locale: SESSION_NS,
+      label: () => tSession ? tSession('navLabel') : 'ACP',
+    }, ({ size }) => <IconAgentPresetOutlineRegular size={size} />)), 'acp-agents: global session panel')
+
+    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
+      name: 'shell.overlay', id: `${ACP_PANEL_ID}-collapsed-new`, locale: SESSION_NS,
+    }, ({ t }) => <AcpCollapsedNewButton store={store} t={t} onOpenPanel={openMainPanel} />)),
+    'acp-agents: collapsed sidebar new session')
 
     injectOptional(['sidebarActivityHub'], hubScope => {
       const typed = hubScope as unknown as OptionalServiceScope
       if (!tSession) return
       typed.effect(() => attachActivityHub(typed.get?.('sidebarActivityHub'), store, tSession, tConv,
-        openMainPanel, listener => ctx.locale.subscribe?.(listener), connected => setNavigation(connected),
+        openMainPanel, listener => ctx.locale.subscribe?.(listener),
         () => closeNativeContextMenu?.()), 'acp-agents: interactive session activities')
     })
   })

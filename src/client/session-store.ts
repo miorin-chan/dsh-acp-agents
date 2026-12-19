@@ -31,6 +31,7 @@ import {
 } from './session-api.js'
 
 const ACTIVE_KEY = 'dsh-acp-agents.session.active'
+const TABS_KEY = 'dsh-acp-agents.session.tabs'
 const WORKSPACE_KEY = 'dsh-acp-agents.session.last-workspace'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
@@ -49,6 +50,7 @@ export interface SessionStoreSnapshot {
   readonly state: AcpStateView | undefined
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
+  readonly tabs: readonly string[]
   readonly drafts: Readonly<Record<string, string>>
   readonly queues: Readonly<Record<string, readonly QueuedPrompt[]>>
   readonly heroDraft: string
@@ -73,6 +75,7 @@ const EMPTY: SessionStoreSnapshot = {
   state: undefined,
   active: undefined,
   activeId: undefined,
+  tabs: [],
   drafts: {},
   queues: {},
   heroDraft: '',
@@ -107,6 +110,18 @@ function storeActiveId(id: string | undefined): void {
   } catch {
     // Ignore storage errors in restricted environments.
   }
+}
+
+function readTabs(activeId: string | undefined): string[] {
+  const tabs = new Set<string>()
+  try {
+    const saved: unknown = JSON.parse(readStoredId(TABS_KEY) ?? '[]')
+    if (Array.isArray(saved)) {
+      for (const id of saved) if (typeof id === 'string' && id) tabs.add(id)
+    }
+  } catch { /* A corrupt entry must not hide the last active conversation. */ }
+  if (activeId) tabs.add(activeId)
+  return [...tabs]
 }
 
 function messageOf(error: unknown): string {
@@ -156,11 +171,14 @@ export class AcpSessionStore {
   private readonly suppressedAutoFlush = new Set<string>()
   private readonly flushingIds = new Set<string>()
   private readonly lastStatuses = new Map<string, AcpConversationStatus>()
+  private returnTab: string | undefined
 
   constructor() {
+    const activeId = readStoredId(ACTIVE_KEY)
     this.snapshot = {
       ...EMPTY,
-      activeId: readStoredId(ACTIVE_KEY),
+      activeId,
+      tabs: readTabs(activeId),
       lastWorkspaceId: readStoredId(WORKSPACE_KEY),
     }
   }
@@ -277,8 +295,36 @@ export class AcpSessionStore {
     }
   }
 
-  /** Select a conversation (`undefined` opens the Hero / New Session view). */
-  async select(id: string | undefined): Promise<void> {
+  /** All entry points share one ordered set, independent of catalog activity order. */
+  select(id: string | undefined): Promise<void> {
+    const { tabs, activeId } = this.snapshot
+    if (!id && activeId) this.returnTab = activeId
+    return this.activate(id, id && !tabs.includes(id) ? [...tabs, id] : tabs)
+  }
+
+  /** Closing a tab never changes the conversation, its process, or its draft. */
+  closeTab(id: string | undefined): void {
+    const { tabs, activeId } = this.snapshot
+    if (id === undefined) {
+      if (!activeId) void this.select(this.returnTab ?? tabs.at(-1))
+    } else if (tabs.includes(id)) {
+      this.retainTabs(tabs.filter(tab => tab !== id))
+    }
+  }
+
+  private retainTabs(remaining: readonly string[]): void {
+    const { tabs, activeId } = this.snapshot
+    if (remaining.length === tabs.length) return
+    const neighbor = (id: string) => {
+      const index = tabs.indexOf(id)
+      return tabs.slice(index + 1).find(tab => remaining.includes(tab)) ?? remaining.at(-1)
+    }
+    if (this.returnTab && !remaining.includes(this.returnTab)) this.returnTab = neighbor(this.returnTab)
+    if (activeId && !remaining.includes(activeId)) void this.activate(neighbor(activeId), remaining)
+    else this.update({ tabs: remaining })
+  }
+
+  private async activate(id: string | undefined, tabs: readonly string[]): Promise<void> {
     const changed = id !== this.snapshot.activeId
     if (!changed && (id === undefined || this.snapshot.active?.id === id)) return
     this.conversationRequest?.abort()
@@ -286,6 +332,7 @@ export class AcpSessionStore {
     storeActiveId(id)
     this.update({
       activeId: id,
+      tabs,
       active: changed ? undefined : this.snapshot.active,
       error: undefined,
     })
@@ -534,9 +581,14 @@ export class AcpSessionStore {
       }, new AbortController().signal)
       if (id !== undefined) {
         this.setHeroDraft('')
-        storeActiveId(id)
-        this.update({ activeId: id, active: undefined })
-        this.syncStream()
+        const { tabs, activeId } = this.snapshot
+        const next = tabs.includes(id) ? tabs : [...tabs, id]
+        // A slow create response must not steal focus from another tab.
+        if (activeId === undefined) {
+          storeActiveId(id)
+          this.update({ activeId: id, active: undefined, tabs: next })
+          this.syncStream()
+        } else this.update({ tabs: next })
         await this.refresh()
       }
       return id
@@ -595,20 +647,15 @@ export class AcpSessionStore {
 
   async remove(id = this.snapshot.activeId): Promise<void> {
     if (id === undefined) return
-    await this.act({ action: 'delete', id })
+    if (!await this.act({ action: 'delete', id })) return
     this.suppressedAutoFlush.delete(id)
     this.lastStatuses.delete(id)
     const nextDrafts = { ...this.snapshot.drafts }
     delete nextDrafts[id]
     const nextQueues = { ...this.snapshot.queues }
     delete nextQueues[id]
-    if (this.snapshot.activeId === id) {
-      storeActiveId(undefined)
-      this.update({ activeId: undefined, active: undefined, drafts: nextDrafts, queues: nextQueues })
-      this.syncStream()
-    } else {
-      this.update({ drafts: nextDrafts, queues: nextQueues })
-    }
+    this.closeTab(id)
+    this.update({ drafts: nextDrafts, queues: nextQueues })
     if (!this.hasLiveStream) await this.refreshState(true)
   }
 
@@ -678,13 +725,15 @@ export class AcpSessionStore {
     return this.streamKey === expectedKey
   }
 
-  private async act(request: Parameters<typeof runAction>[0]): Promise<void> {
+  private async act(request: Parameters<typeof runAction>[0]): Promise<boolean> {
     this.update({ error: undefined })
     try {
       await runAction(request, new AbortController().signal)
       if (!this.hasLiveStream) await this.refresh()
+      return true
     } catch (error) {
       this.update({ error: messageOf(error) })
+      return false
     }
   }
 
@@ -787,13 +836,8 @@ export class AcpSessionStore {
           const nextQueues = { ...this.snapshot.queues }
           const hadQueue = payload.id in nextQueues
           if (hadQueue) delete nextQueues[payload.id]
-          if (payload.id === this.snapshot.activeId) {
-            storeActiveId(undefined)
-            this.update({ activeId: undefined, active: undefined, ...hadQueue ? { queues: nextQueues } : {} })
-            this.syncStream()
-          } else if (hadQueue) {
-            this.update({ queues: nextQueues })
-          }
+          this.closeTab(payload.id)
+          if (hadQueue) this.update({ queues: nextQueues })
         }
       } catch {
         // Ignore malformed frame.
@@ -835,10 +879,8 @@ export class AcpSessionStore {
 
   private applyState(state: AcpStateView): void {
     const activeId = this.snapshot.activeId
-    const staleActive = activeId !== undefined && !state.conversations.some(conv => conv.id === activeId)
-    if (staleActive) storeActiveId(undefined)
-
     const presentIds = new Set(state.conversations.map(conv => conv.id))
+    this.retainTabs(this.snapshot.tabs.filter(id => presentIds.has(id)))
     for (const tracked of [...this.lastStatuses.keys()]) {
       if (!presentIds.has(tracked)) this.lastStatuses.delete(tracked)
     }
@@ -869,7 +911,7 @@ export class AcpSessionStore {
     )
     const clearingInitialError = !this.snapshot.loaded && this.snapshot.error !== undefined
 
-    if (shouldUpdateState || this.snapshot.unavailable || staleActive || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
+    if (shouldUpdateState || this.snapshot.unavailable || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
       const answeringPermissions = this.snapshot.answeringPermissions.filter(requestId => state.conversations.some(conv =>
         conv.pendingPermission && (conv.pendingPermissions?.some(p => p.requestId === requestId) ?? conv.id === activeId),
       ))
@@ -880,9 +922,7 @@ export class AcpSessionStore {
         answeringPermissions,
         ...clearingInitialError ? { error: undefined } : {},
         cancellingIds,
-        ...staleActive ? { activeId: undefined, active: undefined } : {},
       })
-      if (staleActive) this.syncStream()
     }
     for (const id of toFlush) {
       void this.flushNextQueued(id)
@@ -1020,14 +1060,12 @@ export class AcpSessionStore {
     try {
       const since = !force && this.snapshot.active?.id === id ? this.snapshot.active.revision : undefined
       const conversation = await loadConversation(id, controller.signal, since)
-      if (this.snapshot.activeId !== id) return
+      if (controller.signal.aborted || this.snapshot.activeId !== id) return
       if (conversation !== undefined) this.applyConversation(conversation)
     } catch (error) {
       if (controller.signal.aborted) return
       if (error instanceof AcpApiError && error.status === 404) {
-        storeActiveId(undefined)
-        this.update({ activeId: undefined, active: undefined })
-        this.syncStream()
+        this.closeTab(id)
         return
       }
       this.update({ error: messageOf(error) })
@@ -1104,6 +1142,9 @@ export class AcpSessionStore {
 
   private update(patch: Partial<SessionStoreSnapshot>): void {
     if (this.disposed) return
+    if (patch.tabs && patch.tabs !== this.snapshot.tabs) {
+      try { localStorage.setItem(TABS_KEY, JSON.stringify(patch.tabs)) } catch { /* In-memory tabs still work. */ }
+    }
     const bumpErrorSeq = patch.error !== undefined && patch.error !== ''
     this.snapshot = {
       ...this.snapshot,

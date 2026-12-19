@@ -32,141 +32,116 @@ export const SESSION_STYLES = `
   isolation: isolate;
 }
 
-/* --- Native Header (mirrors ConversationRoot .header / .headerBlank) --- */
+/* Single-row panel tabs, aligned with the Repo Atelier workbench. */
 .acp-main-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  flex: none;
   box-sizing: border-box;
-  min-height: 0;
-  padding: 10px 28px 10px 20px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
-}
-
-.acp-main-header-blank {
-  padding-bottom: 0;
-  border-bottom: none;
-}
-
-[data-platform='darwin'] .acp-main-header {
-  -webkit-app-region: drag;
-}
-
-[data-platform='darwin'] .acp-crumb-btn,
-[data-platform='darwin'] .acp-title-editor,
-[data-platform='darwin'] .acp-header-utilities {
-  -webkit-app-region: no-drag;
-}
-
-.acp-title-row {
-  container-type: inline-size;
-  display: flex;
-  align-items: center;
-  gap: 0;
-  min-height: 30px;
-  padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
-}
-
-.acp-title-cluster {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  --title-cluster-fade: 20px;
-  margin: -4px calc(-1 * var(--title-cluster-fade)) -4px -4px;
-  padding: 4px var(--title-cluster-fade) 4px 4px;
-  overflow: clip;
-  mask-image: linear-gradient(to left, transparent calc(0.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade));
-}
-
-.acp-crumbs {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.acp-crumb-sep {
-  color: var(--dsw-alias-label-caption);
-  font-size: 14px;
-  line-height: 20px;
   flex: none;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px 0 max(10px, var(--dsh-frame-leading-clearance, 0px));
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  user-select: none;
 }
-
-.acp-crumb {
+[data-platform='darwin'] .acp-main-header {
+  height: var(--dsh-frame-top-clearance, 48px);
+  padding-top: 3px;
+  -webkit-app-region: drag;
+}
+.acp-tabs, .acp-tab-add, .acp-header-utilities { -webkit-app-region: no-drag; }
+.acp-tabs {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 20px;
+  scrollbar-width: none;
+}
+.acp-tabs[data-left] { --acp-left: 20px; }
+.acp-tabs[data-right] { --acp-right: 20px; }
+.acp-tabs:is([data-left], [data-right]) {
+  mask-image: linear-gradient(to right, transparent, black var(--acp-left, 0px),
+    black calc(100% - var(--acp-right, 0px)), transparent);
+}
+.acp-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 100%;
+  color: var(--dsw-alias-label-secondary);
+  border-radius: var(--dsw-radius-sm, 8px);
+}
+.acp-tab:not([data-selected]) + .acp-tab:not([data-selected])::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -4px;
+  height: 14px;
+  border-inline-start: 0.5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l3));
+}
+.acp-tab[data-selected] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-markdown-tag, var(--dsw-alias-interactive-bg-active));
+  font-weight: 500;
+}
+.acp-tab [role='tab'], .acp-tab-close, .acp-tab-add {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 240px;
-  overflow: hidden;
-  padding: 4px 8px;
-  border: none;
-  border-radius: var(--dsw-radius-md);
+  justify-content: center;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0;
   background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  color: inherit;
   font: inherit;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-tertiary);
-  white-space: nowrap;
-}
-
-.acp-crumb-btn {
   cursor: pointer;
 }
-
-.acp-crumb-icon {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.acp-crumb-label {
+.acp-tab [role='tab'] {
   min-width: 0;
+  max-width: 192px;
+  gap: 5px;
+  padding-inline: 10px 28px;
+}
+.acp-main-title-text {
+  min-width: 0;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
+.acp-tab-close {
+  position: absolute;
+  inset-inline-end: 4px;
+  width: 20px;
+  height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  visibility: hidden;
+}
+.acp-tab:is([data-selected], :hover, :focus-within) .acp-tab-close { visibility: visible; }
 @media (hover: hover) {
-  .acp-crumb-btn:hover {
+  .acp-tab:not([data-selected]):hover, .acp-tab-close:hover, .acp-tab-add:hover {
+    color: var(--dsw-alias-label-primary);
     background: var(--dsw-alias-interactive-bg-hover);
   }
 }
-
-.acp-crumb-current {
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-  max-width: 420px;
-  user-select: none;
+.acp-tab button:focus-visible, .acp-tab-add:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
-
-.acp-main-title-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.acp-title-editor {
-  min-width: 180px;
-  max-width: 340px;
-  flex: 0 1 280px;
-}
-
+.acp-title-editor { width: 240px; max-width: 100%; }
 .acp-header-utilities {
   display: flex;
-  flex: none;
   align-items: center;
-  gap: 8px;
-  margin-left: 20px;
+  flex: none;
+  margin-inline-start: auto;
+  gap: 4px;
 }
-
-.acp-header-corner-only {
-  margin-left: auto;
-}
-
-.acp-header-menu-btn {
+.acp-tab-add, .acp-header-menu-btn {
   flex: none;
   width: 28px;
   padding: 0;
@@ -2326,27 +2301,11 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* New session and catalog count share the activity hub heading. */
-button.acp-hub-new {
-  display: inline-flex;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  align-items: center;
-  gap: 4px;
-  min-height: 26px;
-  padding: 0 5px;
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
-  white-space: nowrap;
-}
 .acp-hub-count {
-  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
-}
-@media (hover: hover) {
-  button.acp-hub-new:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* --- Collapsed-Sidebar Top-Left New ACP Session Action --- */

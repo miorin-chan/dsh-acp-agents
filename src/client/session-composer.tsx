@@ -951,13 +951,16 @@ export function AcpComposer({
       const mode = resolveBusySubmitMode(busyEnter, running, accelerated, canSteerNow)
       if (mode === 'steer' && onSteer !== undefined) {
         if (sending || steering) return
+        voice.clearAction()
         onSteer(draft)
         return
       }
+      voice.clearAction()
       onQueue(draft)
       return
     }
     if (sending) return
+    voice.clearAction()
     onSend(draft)
   }
 

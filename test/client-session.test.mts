@@ -214,6 +214,7 @@ function harness(t: TestContext, options: {
   readonly conversationSettings?: Readonly<Record<string, unknown>>
   readonly withConfigForms?: boolean
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
+  readonly onRefine?: (request: RequestInit) => Response | Promise<Response>
   readonly speechRemote?: unknown
   readonly onOpenBundle?: (packageName: string) => void
   readonly onCloseContextMenus?: () => void
@@ -292,6 +293,7 @@ function harness(t: TestContext, options: {
   let convFetchCount = 0
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://host.invalid/harness/')
+    if (url.pathname.endsWith('/api/dictation-refine/retry') && options.onRefine) return options.onRefine(init!)
     if (url.pathname.endsWith('/api/acp-agents/sessions/state')) {
       stateFetchCount += 1
       if (options.stateStatus !== undefined && options.stateStatus !== 200) {
@@ -2238,10 +2240,17 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   let maxAudioBytes = 4 * 1024 * 1024
   let transcribeCalls = 0
   let pendingTranscribe: ((res: unknown) => void) | undefined
-  let nextTranscriptResult: unknown = {
+  const plainTranscript = {
     ok: true,
     value: { text: 'check concurrency safety', audioSeconds: 1.2, inferenceSeconds: 0.2 },
   }
+  const advisories = [{ before: 'race', after: 'concurrency' }]
+  let nextTranscriptResult: unknown = {
+    ok: true,
+    value: { ...plainTranscript.value, dictationOriginal: 'check race safety', dictationAdvisories: advisories },
+  }
+  const refinements: RequestInit[] = []
+  let finishRefinement!: (result: Response) => void
   const openedBundles: string[] = []
 
   const speechRemote = {
@@ -2321,11 +2330,31 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
     },
     conversations: { [conv.id]: conv },
     speechRemote,
+    onRefine(request) {
+      refinements.push(request)
+      return new Promise(resolve => { finishRefinement = resolve })
+    },
+    onAction: () => new Response(null, { status: 409 }),
     onOpenBundle: pkg => { openedBundles.push(pkg) },
   })
 
-  const page = h.mount('main')
+  const carets: number[][] = []
+  const area = {
+    style: {}, scrollHeight: 0, focus() {},
+    setSelectionRange(start: number, end: number) { carets.push([start, end]) },
+    selectionStart: undefined as number | undefined,
+    selectionEnd: undefined as number | undefined,
+  }
+  const page = h.mount('main', {}, { createNodeMock: ({ type }) => type === 'textarea' ? area : undefined })
   await page.render()
+  const action = (name: string) => page.tree.root.findByProps({ 'data-voice-action': name })
+  const click = (name: string) => act(async () => { action(name).props.onClick() })
+  const draft = () => page.tree.root.findByType('textarea').props.value
+  const edit = (value: string) => act(async () => {
+    page.tree.root.findByType('textarea').props.onChange({ target: { value } })
+  })
+  const noAction = () => assert.deepEqual(page.tree.root.findAll(node => node.type === 'button'
+    && node.props['data-voice-action']).map(node => node.props['data-voice-action']), ['start'])
 
   // Hero stage shows mic button; unprepared provider displays Prepare guidance and opens Voice bundle settings.
   const heroMic = page.tree.root.findByProps({ 'data-voice-action': 'start' })
@@ -2345,10 +2374,20 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
   assert.equal(page.tree.root.findByType('textarea').props.value, 'check concurrency safety')
   assert.ok(stoppedTracks >= 1)
+  assert.equal(action('undo').props['aria-label'], 'Undo refinement · Check dictation changes')
+  assert.equal(action('undo').findAllByType('circle').length, 1)
+  await click('undo')
+  assert.equal(draft(), 'check race safety')
+  assert.deepEqual(carets.at(-1), [17, 17])
+  assert.equal(action('redo').findAllByType('circle').length, 0)
+  await click('redo')
+  assert.equal(draft(), 'check concurrency safety')
 
   // Switch to active conversation and verify recording hides sibling chips & ContextMeter, then inserts with word spacing.
+  nextTranscriptResult = plainTranscript
   await act(async () => { page.tree.root.findByProps({ 'aria-label': 'Switch ACP session' }).props.onClick() })
   await act(async () => { page.tree.root.findByProps({ 'data-menu-item': conv.id }).props.onClick() })
+  noAction()
   await act(async () => {
     page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Please' } })
   })
@@ -2359,6 +2398,7 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   assert.equal(page.tree.root.findAll(node => node.props.className === 'acp-chip-btn').length, 0)
   await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
   assert.equal(page.tree.root.findByType('textarea').props.value, 'Please check concurrency safety')
+  noAction()
   assert.equal(page.tree.root.findAllByProps({ 'data-acp-context-meter': '' }).length, 1)
 
   // Draft modified during transcription enters conflict feedback instead of overwriting; clicking Insert merges it.
@@ -2373,15 +2413,29 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
     page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Edited manually' } })
   })
   await act(async () => {
-    resolveSlowTx({ ok: true, value: { text: 'with spoken note', audioSeconds: 1, inferenceSeconds: 0.1 } })
+    resolveSlowTx({ ok: true, value: { ...plainTranscript.value, text: ' with spoken note ', dictationOriginal: 'raw' } })
   })
   assert.equal(page.tree.root.findByType('textarea').props.value, 'Edited manually')
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Draft changed while transcribing/)
+  // A failed send of typed text must keep the pending transcript and its undo metadata.
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-send' }).props.onClick() })
+  assert.equal(h.actionCalls.length, 1)
+  assert.equal(draft(), 'Edited manually')
+  await edit('Edited manually today')
+  area.selectionStart = area.selectionEnd = 'Edited manually'.length
   const insertBtn = page.tree.root.find(node =>
     node.props['data-primitive'] === 'Button' && textContent(node).trim() === 'Insert',
   )
   await act(async () => { insertBtn.props.onClick() })
-  assert.equal(page.tree.root.findByType('textarea').props.value, 'Edited manually with spoken note')
+  area.selectionStart = area.selectionEnd = undefined
+  assert.equal(draft(), 'Edited manually with spoken note today')
+  await click('undo')
+  assert.equal(draft(), 'Edited manually raw today')
+  assert.deepEqual(carets.at(-1), [19, 19])
+  await click('redo')
+  assert.equal(draft(), 'Edited manually with spoken note today')
+  await edit('Edited again')
+  noAction()
 
   // Rejection 1: Microphone permission denied surfaces blocked message + retry button.
   denyMic = true
@@ -2407,6 +2461,11 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Transcription failed/)
 
+  await edit('Please')
+  await act(async () => { page.tree.root.findByProps({ className: 'acp-send' }).props.onClick() })
+  assert.equal(h.actionCalls.length, 2)
+  assert.equal(draft(), 'Please')
+  await edit('')
   const gumBeforeRetry = getUserMediaCalls
   nextTranscriptResult = { ok: true, value: { text: 'recovered on retry', audioSeconds: 1, inferenceSeconds: 0.1 } }
   await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'retry' }).props.onClick() })
@@ -2419,6 +2478,83 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
   await act(async () => { await page.tree.root.findByProps({ 'data-voice-action': 'stop' }).props.onClick() })
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-voice-capture' })), /Nothing was recognized/)
   assert.equal(page.tree.root.findByType('textarea').props.value, 'recovered on retry')
+  await click('cancel')
+
+  await t.test('standalone warnings expose each change on tap and expire on the next recording', async () => {
+    const changes = [...advisories, { before: '', after: 'safety' }, { before: 'um', after: '' }]
+    nextTranscriptResult = { ok: true, value: { ...plainTranscript.value, dictationAdvisories: changes } }
+    await click('start')
+    await click('stop')
+    const hint = 'Check dictation changes\nrace → concurrency\n∅ → safety\num → ∅'
+    assert.equal(page.tree.root.findByProps({ label: hint }).props.openOnClick, true)
+    assert.equal(action('warning').props['aria-label'],
+      'Check dictation changes · Original race · Refined concurrency · Original ∅ · Refined safety · Original um · Refined ∅')
+    assert.equal(action('warning').props.disabled, false)
+    assert.equal(action('warning').props.onClick, undefined)
+    await click('start')
+    await click('cancel')
+    noAction()
+  })
+
+  const ticket = 'b'.repeat(64)
+  const startRefinement = async () => {
+    nextTranscriptResult = { ok: true, value: { ...plainTranscript.value, text: 'race', dictationRetry: ticket } }
+    await edit('Check')
+    await click('start')
+    await click('stop')
+    assert.equal(draft(), 'Check race')
+    await click('refine')
+    assert.equal(action('busy').props['aria-busy'], true)
+    assert.equal(action('busy').props.onClick, undefined)
+    assert.deepEqual(JSON.parse(String(refinements.at(-1)?.body)), { text: 'race', ticket })
+  }
+
+  await t.test('retry after a failed refinement replaces only the insertion without recording again', async () => {
+    await startRefinement()
+    const recordings = getUserMediaCalls
+    const transcripts = transcribeCalls
+    await act(async () => { finishRefinement(new Response(null, { status: 503 })) })
+    assert.equal(draft(), 'Check race')
+    assert.match(action('failed').props['aria-label'], /Original kept/)
+    await click('failed')
+    await act(async () => { finishRefinement(Response.json({ text: 'concurrency', dictationAdvisories: advisories })) })
+    assert.equal(draft(), 'Check concurrency')
+    await click('undo')
+    assert.equal(draft(), 'Check race')
+    assert.equal(getUserMediaCalls, recordings)
+    assert.equal(transcribeCalls, transcripts)
+  })
+
+  await t.test('editing, leaving the page or sending cancels a pending refinement even if sending fails', async () => {
+    for (const cancel of ['edit', 'hide', 'send']) {
+      await startRefinement()
+      await act(async () => {
+        if (cancel === 'edit') page.tree.root.findByType('textarea').props.onChange({ target: { value: 'Keep this' } })
+        else if (cancel === 'hide') {
+          h.doc.hidden = true
+          h.doc.dispatchEvent(new Event('visibilitychange'))
+          h.doc.hidden = false
+        } else page.tree.root.findByProps({ className: 'acp-send' }).props.onClick()
+      })
+      assert.equal(refinements.at(-1)?.signal?.aborted, true, cancel)
+      await act(async () => { finishRefinement(Response.json({ text: 'late' })) })
+      assert.equal(draft(), cancel === 'edit' ? 'Keep this' : 'Check race')
+      noAction()
+    }
+  })
+
+  await t.test('switching to Hero aborts the old refinement and preserves both drafts', async () => {
+    await startRefinement()
+    await act(async () => { page.tree.root.findByProps({ className: 'acp-tab-add' }).props.onClick() })
+    assert.equal(refinements.at(-1)?.signal?.aborted, true)
+    await act(async () => { finishRefinement(Response.json({ text: 'late' })) })
+    assert.equal(draft(), 'check concurrency safety')
+    noAction()
+    await act(async () => { page.tree.root.findByProps({ 'aria-label': 'Switch ACP session' }).props.onClick() })
+    await act(async () => { page.tree.root.findByProps({ 'data-menu-item': conv.id }).props.onClick() })
+    assert.equal(draft(), 'Check race')
+    noAction()
+  })
 })
 
 test('mounts and withdraws remote.speech and pluginNavigation on a real Cordis Context without uninjected remote reads', async t => {

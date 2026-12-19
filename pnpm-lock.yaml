@@ -97,8 +97,8 @@ importers:
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
       '@miorin/dsh-voice-dictation':
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: link:../../packages/dsh-voice-dictation
+        version: link:../../packages/dsh-voice-dictation
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -933,10 +933,6 @@ packages:
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
-
-  '@miorin/dsh-voice-dictation@0.1.0':
-    resolution: {integrity: sha512-5Fq4GNeUgSV9C5cs0CH8eA27btUWO4gkQEVYFZgIo9oLtqVA28vpFiQb7748BZ6YLpTtV+3neCgfhDxJV2HpbA==}
-    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -2041,8 +2037,6 @@ snapshots:
   '@miorin/dsh-sidebar-anchors@0.1.0(react@19.3.1)':
     dependencies:
       react: 19.3.1
-
-  '@miorin/dsh-voice-dictation@0.1.0': {}
 
   '@standard-schema/spec@1.1.0': {}
 

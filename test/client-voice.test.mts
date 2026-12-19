@@ -5,7 +5,7 @@ import {
   createVoiceRuntime,
   encodeAudioBase64,
   encodeWave,
-  insertVoiceTranscript,
+  insertTranscript,
 } from '@miorin/dsh-voice-dictation'
 
 test('clampSelectionRange orders reversed bounds and clamps invalid offsets', () => {
@@ -14,71 +14,71 @@ test('clampSelectionRange orders reversed bounds and clamps invalid offsets', ()
   assert.deepEqual(clampSelectionRange({ start: Number.NaN, end: 4 }, 0), { start: 0, end: 0 })
 })
 
-test('insertVoiceTranscript handles empty text, Latin word spacing, CJK adjacency, punctuation, and emoji boundaries', () => {
-  assert.deepEqual(insertVoiceTranscript('hello', '   \n\t  ', { start: 5, end: 5 }), { kind: 'empty' })
+test('insertTranscript handles empty text, Latin word spacing, CJK adjacency, punctuation, and emoji boundaries', () => {
+  assert.deepEqual(insertTranscript('hello', '   \n\t  ', { start: 5, end: 5 }), { kind: 'empty' })
 
-  assert.deepEqual(insertVoiceTranscript('', '  inspect race conditions  ', { start: 0, end: 0 }), {
+  assert.deepEqual(insertTranscript('', '  inspect race conditions  ', { start: 0, end: 0 }), {
     kind: 'inserted',
     text: 'inspect race conditions',
     inserted: 'inspect race conditions',
-    caret: 23,
+    start: 0, end: 23, truncated: 0,
   })
 
   // Adjacent Latin words gain single boundary spaces without doubling existing whitespace.
-  assert.deepEqual(insertVoiceTranscript('fix bug', 'now', { start: 7, end: 7 }), {
+  assert.deepEqual(insertTranscript('fix bug', 'now', { start: 7, end: 7 }), {
     kind: 'inserted',
     text: 'fix bug now',
     inserted: ' now',
-    caret: 11,
+    start: 7, end: 11, truncated: 0,
   })
-  assert.deepEqual(insertVoiceTranscript('fix ', 'bug', { start: 4, end: 4 }), {
+  assert.deepEqual(insertTranscript('fix ', 'bug', { start: 4, end: 4 }), {
     kind: 'inserted',
     text: 'fix bug',
     inserted: 'bug',
-    caret: 7,
+    start: 4, end: 7, truncated: 0,
   })
-  assert.deepEqual(insertVoiceTranscript('hello world', 'dear', { start: 5, end: 5 }), {
+  assert.deepEqual(insertTranscript('hello world', 'dear', { start: 5, end: 5 }), {
     kind: 'inserted',
     text: 'hello dear world',
     inserted: ' dear',
-    caret: 10,
+    start: 5, end: 10, truncated: 0,
   })
 
   // Replacing a selection range preserves surrounding text cleanly.
-  assert.deepEqual(insertVoiceTranscript('hello old world', 'new', { start: 6, end: 9 }), {
+  assert.deepEqual(insertTranscript('hello old world', 'new', { start: 6, end: 9 }), {
     kind: 'inserted',
     text: 'hello new world',
     inserted: 'new',
-    caret: 9,
+    start: 6, end: 9, truncated: 0,
   })
 
   // CJK characters and leading punctuation sit flush without extra spaces.
-  assert.deepEqual(insertVoiceTranscript('检查', '构建脚本', { start: 2, end: 2 }), {
+  assert.deepEqual(insertTranscript('检查', '构建脚本', { start: 2, end: 2 }), {
     kind: 'inserted',
     text: '检查构建脚本',
     inserted: '构建脚本',
-    caret: 6,
+    start: 2, end: 6, truncated: 0,
   })
-  assert.deepEqual(insertVoiceTranscript('检查', 'ACP', { start: 2, end: 2 }), {
+  assert.deepEqual(insertTranscript('检查', 'ACP', { start: 2, end: 2 }), {
     kind: 'inserted',
     text: '检查ACP',
     inserted: 'ACP',
-    caret: 5,
+    start: 2, end: 5, truncated: 0,
   })
-  assert.deepEqual(insertVoiceTranscript('hello', ', world', { start: 5, end: 5 }), {
+  assert.deepEqual(insertTranscript('hello', ', world', { start: 5, end: 5 }), {
     kind: 'inserted',
     text: 'hello, world',
     inserted: ', world',
-    caret: 12,
+    start: 5, end: 12, truncated: 0,
   })
 
   // Surrogate pair before insertion offset stays intact.
   const draftWithEmoji = 'Ship 🚀'
-  assert.deepEqual(insertVoiceTranscript(draftWithEmoji, 'today', { start: draftWithEmoji.length, end: draftWithEmoji.length }), {
+  assert.deepEqual(insertTranscript(draftWithEmoji, 'today', { start: draftWithEmoji.length, end: draftWithEmoji.length }), {
     kind: 'inserted',
     text: 'Ship 🚀 today',
     inserted: ' today',
-    caret: 'Ship 🚀 today'.length,
+    start: draftWithEmoji.length, end: 'Ship 🚀 today'.length, truncated: 0,
   })
 })
 

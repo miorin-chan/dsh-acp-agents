@@ -12,21 +12,26 @@
  * @module @miorin/dsh-acp-agents/client/voice/voice-control
  */
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import {
   Button,
   IconCloseOutlineRegular,
   IconMicrophoneOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconSparkleRegular,
   IconStopFillRegular,
+  IconWarningTriangleOutlineRegular,
   StateDot,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionT } from '../locale.js'
 import {
   RecordingError,
+  createVoiceDictation,
   encodeAudioBase64,
-  insertVoiceTranscript,
-  type DraftSelectionRange,
+  insertTranscript,
+  type DictationAction,
+  type DraftRange,
   type RecordingFailure,
   type SpeechSelection,
   type VoiceRecordingHandle,
@@ -52,7 +57,7 @@ interface ActiveVoiceOp {
   readonly abort: AbortController
   readonly generation: number
   readonly snapshotDraft: string
-  readonly range: DraftSelectionRange
+  readonly range: DraftRange
   readonly selection: SpeechSelection
   readonly providerPhase: string
   readonly maxDurationSeconds: number
@@ -65,7 +70,7 @@ interface SavedAudio {
   readonly audioBase64: string
   readonly selection: SpeechSelection
   readonly snapshotDraft: string
-  readonly range: DraftSelectionRange
+  readonly range: DraftRange
 }
 
 export interface VoiceInputController {
@@ -79,6 +84,9 @@ export interface VoiceInputController {
   readonly pendingText: string | undefined
   readonly showPrepare: boolean
   readonly canOpenSettings: boolean
+  readonly action: DictationAction | undefined
+  readonly apply: () => void
+  readonly clearAction: () => void
   readonly start: () => Promise<void>
   readonly stop: () => Promise<void>
   readonly cancel: () => void
@@ -94,7 +102,7 @@ function formatVoiceElapsed(ms: number): string {
   return `${String(minutes)}:${String(seconds).padStart(2, '0')}`
 }
 
-function readTextareaSelection(element: HTMLTextAreaElement | null, textLength: number): DraftSelectionRange {
+function readTextareaSelection(element: HTMLTextAreaElement | null, textLength: number): DraftRange {
   if (element !== null
     && typeof element.selectionStart === 'number'
     && typeof element.selectionEnd === 'number') {
@@ -182,6 +190,25 @@ export function useVoiceInput({
   lockedRef.current = locked
   tRef.current = t
 
+  const caretRef = useRef<{ text: string; end: number } | undefined>(undefined)
+  const [dictation] = useState(() => createVoiceDictation({
+    getDraft: () => draftRef.current,
+    insertText(text, { range }) {
+      if (!mountedRef.current || lockedRef.current) return { kind: 'blocked' }
+      const current = draftRef.current
+      const inserted = insertTranscript(current, text, range ?? readTextareaSelection(textareaRef.current, current.length))
+      if (inserted.kind === 'inserted') {
+        draftRef.current = inserted.text
+        // Wait for React to update the controlled textarea before restoring its caret.
+        if (inserted.text === current) focusTextareaAt(textareaRef.current, inserted.end)
+        else caretRef.current = inserted
+        onDraftChangeRef.current(inserted.text)
+      }
+      return inserted
+    },
+  }))
+  const action = useSyncExternalStore(dictation.subscribe, dictation.getSnapshot, () => undefined)
+
   const releaseOp = useCallback((op: ActiveVoiceOp | undefined): void => {
     if (op === undefined) return
     clearOpTimers(op)
@@ -189,7 +216,7 @@ export function useVoiceInput({
     void op.recording.dispose().catch(() => undefined)
   }, [])
 
-  const resetToIdle = useCallback((restoreFocus = false): void => {
+  const finishCapture = useCallback((): void => {
     generationRef.current += 1
     const current = opRef.current
     opRef.current = undefined
@@ -202,41 +229,47 @@ export function useVoiceInput({
     setShowPrepare(false)
     setWaking(false)
     setPhase('idle')
-    if (restoreFocus) {
-      focusTextareaAt(textareaRef.current)
-    }
-  }, [releaseOp, textareaRef])
+  }, [releaseOp])
 
-  useEffect(() => {
+  const resetToIdle = useCallback((restoreFocus = false): void => {
+    dictation.clear()
+    caretRef.current = undefined
+    finishCapture()
+    if (restoreFocus) focusTextareaAt(textareaRef.current)
+  }, [dictation, finishCapture, textareaRef])
+
+  useLayoutEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      dictation.clear()
       generationRef.current += 1
       const current = opRef.current
       opRef.current = undefined
       savedAudioRef.current = undefined
       releaseOp(current)
     }
-  }, [releaseOp])
+  }, [dictation, releaseOp])
 
   // Cancel any in-flight voice operation when switching conversations or losing speech service.
   const prevSessionKeyRef = useRef(sessionKey)
-  useEffect(() => {
-    if (prevSessionKeyRef.current !== sessionKey) {
+  useLayoutEffect(() => {
+    if (prevSessionKeyRef.current !== sessionKey || !runtimeState.available) {
       prevSessionKeyRef.current = sessionKey
-      if (phase !== 'idle') resetToIdle(false)
+      resetToIdle()
     }
-  }, [phase, resetToIdle, sessionKey])
+  }, [resetToIdle, runtimeState.available, sessionKey])
 
-  useEffect(() => {
-    if (!runtimeState.available && phase !== 'idle') {
-      resetToIdle(false)
-    }
-  }, [phase, resetToIdle, runtimeState.available])
+  useLayoutEffect(() => {
+    dictation.sync()
+    const caret = caretRef.current
+    caretRef.current = undefined
+    if (caret?.text === draft) focusTextareaAt(textareaRef.current, caret.end)
+  }, [dictation, draft, textareaRef])
 
-  // Release microphone if the page becomes hidden while capturing.
+  // Release the microphone and any refinement request when the page is hidden.
   useEffect(() => {
-    if (phase === 'idle' || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    if ((phase === 'idle' && !action) || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return undefined
     }
     const onVisibility = (): void => {
@@ -244,7 +277,7 @@ export function useVoiceInput({
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => { document.removeEventListener('visibilitychange', onVisibility) }
-  }, [phase, resetToIdle])
+  }, [action, phase, resetToIdle])
 
   // Intercept Escape while voice row is expanded so Escape cancels voice first.
   useEffect(() => {
@@ -264,7 +297,7 @@ export function useVoiceInput({
   const commitTranscript = useCallback((
     rawText: string,
     snapshotDraft: string,
-    range: DraftSelectionRange,
+    range: DraftRange,
   ): void => {
     const trimmed = rawText.trim()
     if (trimmed === '') {
@@ -276,22 +309,16 @@ export function useVoiceInput({
       return
     }
     savedAudioRef.current = undefined
-    const currentDraft = draftRef.current
-    if (currentDraft === snapshotDraft) {
-      const inserted = insertVoiceTranscript(currentDraft, trimmed, range)
-      if (inserted.kind === 'inserted') {
-        onDraftChangeRef.current(inserted.text)
-        resetToIdle(false)
-        focusTextareaAt(textareaRef.current, inserted.caret)
-        return
-      }
+    if (draftRef.current === snapshotDraft && dictation.insert(trimmed, { range }).kind === 'inserted') {
+      finishCapture()
+      return
     }
     const codePointCount = Array.from(trimmed).length
     setShowPrepare(false)
     setPendingText(trimmed)
     setMessage(tRef.current('voiceReview', { count: codePointCount }))
     setPhase('feedback')
-  }, [resetToIdle, textareaRef])
+  }, [dictation, finishCapture])
 
   const runTranscribe = useCallback(async (
     audio: SavedAudio,
@@ -304,7 +331,7 @@ export function useVoiceInput({
     setPhase('transcribing')
 
     try {
-      const response = await runtime.transcribe({
+      const response = await dictation.transcribe(runtime, {
         audioBase64: audio.audioBase64,
         providerId: audio.selection.providerId,
         language: audio.selection.language,
@@ -328,7 +355,7 @@ export function useVoiceInput({
       setMessage(tRef.current('voiceFailed'))
       setPhase('feedback')
     }
-  }, [commitTranscript, runtime])
+  }, [commitTranscript, dictation, runtime])
 
   const stop = useCallback(async (): Promise<void> => {
     const current = opRef.current
@@ -379,6 +406,7 @@ export function useVoiceInput({
 
   const start = useCallback(async (): Promise<void> => {
     if (runtime === undefined || !runtimeState.available || lockedRef.current) return
+    dictation.clear()
     const prev = opRef.current
     opRef.current = undefined
     savedAudioRef.current = undefined
@@ -490,7 +518,7 @@ export function useVoiceInput({
 
     setRecording(handle)
     setPhase('recording')
-  }, [releaseOp, resetToIdle, runtime, runtimeState.available, stop, textareaRef])
+  }, [dictation, releaseOp, resetToIdle, runtime, runtimeState.available, stop, textareaRef])
 
   const retry = useCallback(async (): Promise<void> => {
     const saved = savedAudioRef.current
@@ -522,17 +550,9 @@ export function useVoiceInput({
 
   const insertPending = useCallback((): void => {
     if (pendingText === undefined) return
-    const currentDraft = draftRef.current
-    const range = readTextareaSelection(textareaRef.current, currentDraft.length)
-    const inserted = insertVoiceTranscript(currentDraft, pendingText, range)
-    if (inserted.kind === 'inserted') {
-      onDraftChangeRef.current(inserted.text)
-      resetToIdle(false)
-      focusTextareaAt(textareaRef.current, inserted.caret)
-    } else {
-      resetToIdle(true)
-    }
-  }, [pendingText, resetToIdle, textareaRef])
+    const range = readTextareaSelection(textareaRef.current, draftRef.current.length)
+    if (dictation.insert(pendingText, { range }).kind === 'inserted') finishCapture()
+  }, [dictation, finishCapture, pendingText, textareaRef])
 
   const openPrepare = useCallback((): void => {
     runtime?.openSettings()
@@ -558,6 +578,10 @@ export function useVoiceInput({
     pendingText,
     showPrepare,
     canOpenSettings: runtimeState.canOpenSettings,
+    action,
+    apply: () => { void dictation.apply() },
+    // Submitting the typed draft must not discard a separate pending transcript or retry audio.
+    clearAction: () => { if (dictation.getSnapshot()) dictation.clear() },
     start,
     stop,
     cancel: () => resetToIdle(true),
@@ -640,7 +664,32 @@ function VoiceWaveform({
   )
 }
 
-/** Compact idle microphone trigger rendered beside the primary send button. */
+const actionLabels = {
+  refine: 'voiceRefine', busy: 'voiceRefining', failed: 'voiceRefineFailed',
+  undo: 'voiceUndo', redo: 'voiceRedo', warning: 'voiceWarning',
+} as const
+
+function DictationIcon({ kind, warning }: DictationAction) {
+  switch (kind) {
+    case 'refine': return <IconSparkleRegular size={18} />
+    case 'busy': return <StateDot state="ongoing" size={16} />
+    case 'failed': return <IconRefreshOutlineRegular size={18} />
+    case 'warning': return <IconWarningTriangleOutlineRegular size={18} />
+    case 'undo':
+    case 'redo':
+      // Match the mirrored arrows in Dictation Refinement. DSH has no undo/redo icon pair.
+      return (
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none">
+          <path d="M7.5 3 3 7.5 7.5 12 M3 7.5h9a5 5 0 0 1 0 10H8"
+            transform={kind === 'redo' ? 'translate(20 0) scale(-1 1)' : undefined}
+            stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+          {warning && <circle cx="16" cy="3.25" r="3" fill="var(--dsw-alias-state-warn-primary)" />}
+        </svg>
+      )
+  }
+}
+
+/** Compact microphone and latest dictation controls beside the primary send button. */
 export function AcpVoiceTrigger({
   voice,
   disabled,
@@ -651,7 +700,19 @@ export function AcpVoiceTrigger({
   readonly t: SessionT
 }) {
   if (!voice.available || voice.expanded) return null
-  return (
+  const { action } = voice
+  const passive = action?.kind === 'warning'
+  const inactive = !passive && (disabled || action?.kind === 'busy')
+  const label = action ? t(actionLabels[action.kind]) : ''
+  let hint = label
+  let accessibleLabel = action?.kind === 'undo' && action.warning ? `${label} · ${t('voiceWarning')}` : label
+  if (passive) {
+    for (const { before, after } of action.items ?? []) {
+      hint += `\n${before || '∅'} → ${after || '∅'}`
+      accessibleLabel += ` · ${t('voiceBefore')} ${before || '∅'} · ${t('voiceAfter')} ${after || '∅'}`
+    }
+  }
+  return <>
     <Tooltip label={t('voiceDictate')} side="top" portal>
       <button
         type="button"
@@ -665,7 +726,24 @@ export function AcpVoiceTrigger({
         <IconMicrophoneOutlineRegular size={18} />
       </button>
     </Tooltip>
-  )
+    {action && (
+      <Tooltip label={hint} side="top" align="end" portal openOnClick={passive} maxWidth={360}>
+        <button
+          type="button"
+          className="acp-voice-trigger"
+          data-voice-action={action.kind}
+          disabled={!passive && disabled}
+          aria-disabled={inactive}
+          aria-busy={action.kind === 'busy'}
+          aria-label={accessibleLabel}
+          onMouseDown={event => { event.preventDefault() }}
+          onClick={passive || inactive ? undefined : voice.apply}
+        >
+          <DictationIcon {...action} />
+        </button>
+      </Tooltip>
+    )}
+  </>
 }
 
 /** Expanded in-place capture, transcription, and conflict/error feedback row. */
@@ -726,6 +804,7 @@ export function AcpVoiceCaptureRow({
               <Button
                 size="sm"
                 variant="outline"
+                disabled={disabled}
                 onClick={voice.insertPending}
               >
                 {t('voiceInsert')}

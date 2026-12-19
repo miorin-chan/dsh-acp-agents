@@ -31,12 +31,14 @@ DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`
 
 ## 安装
 
-从源码安装时，在插件目录先构建共享交互组件，再安装插件依赖。
+从源码安装时，在插件目录先构建共享交互组件和听写库，再安装插件依赖。
 打包后的插件已包含这些组件。
 
 ```sh
 pnpm --dir ../../packages/dsh-interaction-ui install --frozen-lockfile
 pnpm --dir ../../packages/dsh-interaction-ui run build
+pnpm --dir ../../packages/dsh-voice-dictation install --frozen-lockfile
+pnpm --dir ../../packages/dsh-voice-dictation run build
 pnpm install --frozen-lockfile
 ```
 
@@ -255,9 +257,14 @@ DSH 0.2.2-rc.5 在根会话的菜单中展示该会话直接委派的任务。
   `MarkdownText`、`DisclosureRow`、`ReadBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、`CodeBlock`、
   `FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方的计划进度条与运行期追问队列、
   原生 `Toast` 错误提示、带 `PermissionIcon*` 语义图标的模式选择器、合并带搜索的两级 `Model + 推理档位` 选择器、
-  输入卡片下方的上下文占用环（`AcpContextMeter`）、复用 DSH `remote.speech` 的可选原位波形语音输入、
-  失败不丢失的按会话草稿保存，以及对 DSH 通用设置中会话细节偏好（`ui-chat` 的 `transcriptView`、`collapseTiming`、
-  `foldedReplies`）、繁忙发送行为（`ui-conversation` 的 `busyEnter`）与对话列宽的实时遵循。
+  输入卡片下方的上下文占用环（`AcpContextMeter`）、失败不丢失的按会话草稿保存，
+  以及对 DSH 通用设置中会话细节偏好（`ui-chat` 的 `transcriptView`、`collapseTiming`、`foldedReplies`）、
+  繁忙发送行为（`ui-conversation` 的 `busyEnter`）与对话列宽的实时遵循。
+- **语音输入**。启用 DSH 语音输入后，新建页和已有会话都能点麦克风听写。
+  转写期间改过草稿时，点「插入」将结果放到当前光标处。
+  「口述整理」提供润色功能时，点麦克风旁的按钮可单独润色这次听写、失败后重试，或撤销和重做本次润色。
+  警告角标提示需要核对的变化。单独显示警告三角时，点按可对照变化前后的片段。
+  编辑草稿、发送、切换会话或开始新录音后，这些操作会消失。
 - **运行中插话发送（`_session/steering`）**：当外部 ACP agent 在 `initialize` 顶层声明
   `_meta.steering.supported: true`（如支持 steering 的 `codex-acp` 与 `claude-agent-acp`）时，
   运行中支持按 DSH 原生 `busyEnter` 设置与 `Cmd/Ctrl+Enter` 在「排队发送」与「插话发送」之间互补切换，

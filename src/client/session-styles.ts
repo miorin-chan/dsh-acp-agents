@@ -1787,7 +1787,7 @@ export const SESSION_STYLES = `
 }
 
 @media (hover: hover) {
-  .acp-voice-trigger:hover:not(:disabled) {
+  .acp-voice-trigger:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--dsw-alias-interactive-bg-hover);
     color: var(--dsw-alias-label-primary);
   }
@@ -1796,6 +1796,14 @@ export const SESSION_STYLES = `
 .acp-voice-trigger:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.acp-voice-trigger[aria-disabled="true"] {
+  cursor: default;
+}
+
+.acp-voice-trigger[data-voice-action="warning"] svg {
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .acp-voice-capture {

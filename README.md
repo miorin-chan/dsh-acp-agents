@@ -36,12 +36,14 @@ It is not sandboxed by this plugin, and DSH's permission preset does not apply t
 
 ## Install
 
-For a source checkout, build the shared interaction components before installing the plugin dependencies.
+For a source checkout, build the shared interaction and dictation libraries before installing the plugin dependencies.
 The packaged plugin includes the components.
 
 ```sh
 pnpm --dir ../../packages/dsh-interaction-ui install --frozen-lockfile
 pnpm --dir ../../packages/dsh-interaction-ui run build
+pnpm --dir ../../packages/dsh-voice-dictation install --frozen-lockfile
+pnpm --dir ../../packages/dsh-voice-dictation run build
 pnpm install --frozen-lockfile
 ```
 
@@ -291,10 +293,16 @@ wake or disconnect its process, or confirm deletion.
   along with a `TextShimmer` tail running indicator, native `Toast` error notifications,
   plan and follow-up queue panels above the composer, per-session drafts preserved across failed sends,
   semantic `PermissionIcon*` mode glyphs, a combined two-level `Model + Reasoning effort` selector
-  with model search, a docked context-occupancy ring (`AcpContextMeter`),
-  optional click-to-record voice dictation via DSH's `remote.speech` bundle, and live synchronization
+  with model search, a docked context-occupancy ring (`AcpContextMeter`), and live synchronization
   with DSH's General Settings session-detail preferences (`ui-chat` `transcriptView`, `collapseTiming`,
   and `foldedReplies`), busy-Enter submission behavior (`ui-conversation` `busyEnter`), and conversation column width.
+- **Voice input**. With DSH speech enabled, use the microphone in a new or existing session.
+  If you edit the draft during transcription, choose **Insert** to place the result at the current cursor.
+  When **Dictation refine** offers a refinement, use the button beside the microphone
+  to refine just that insertion, retry after a failure, or undo and redo the change.
+  A warning dot marks changes worth checking.
+  Tap a standalone warning triangle to compare the affected phrases.
+  Editing the draft, sending it, switching sessions or starting a new recording dismisses these controls.
 - **Mid-turn steering (`_session/steering`)**: When the ACP agent advertises top-level `_meta.steering.supported: true`
   in `initialize` (such as steering-enabled `codex-acp` and `claude-agent-acp`),
   running turns follow DSH's `busyEnter` setting with `Cmd/Ctrl+Enter` switching between queueing and steering,

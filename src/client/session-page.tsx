@@ -824,13 +824,14 @@ function HeroNewSession({
     onDraftChange,
     textareaRef: areaRef,
     locked: creating || selectedProfile === undefined,
-    sessionKey: '__hero__',
+    sessionKey: `${selectedProfile?.id ?? ''}:${effectiveCwd}`,
     t,
   })
 
   const launch = (): void => {
     const prompt = draft.trim()
     if (!canSubmit || selectedProfile === undefined || voice.busy || prompt === '') return
+    voice.clearAction()
     onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id)
   }
 

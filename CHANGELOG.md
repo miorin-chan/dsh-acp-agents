@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 — 2026-12-19
+
+- Add a setting to choose whether the ACP sidebar session list expands by default.
+- Repin DSH type dependencies for `0.3.0-rc.4`.
+
 ## 0.2.1 — 2026-12-15
 
 - Show ACP activity in the native session panel on DSH 0.3.0.

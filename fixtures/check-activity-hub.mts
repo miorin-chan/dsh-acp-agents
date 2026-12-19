@@ -83,9 +83,24 @@ for (const first of [hub, acp]) {
   for (const wide of [true, false]) {
     await act(async () => { root.render(h('div', {}, h(footer, { wide, t: key => key }),
       h(main, { t: ctx.locale.bind('acpSessions'), renderFactorySlot: () => null }))) })
-    assert.equal(element('.acp-hub-count').textContent, 'ACP 3')
-    assert.equal(element('.dah-header-actions button'), null)
-    assert.equal(element('.dah-count').textContent, '2')
+    const checkCount = total => {
+      assert.equal(document.querySelectorAll('.dah-count').length, 1)
+      assert.equal(element('.dah-count').textContent, String(total))
+      assert.equal(element('.dah-header-actions'), null)
+      assert.equal(document.querySelectorAll('.dah-row').length, total)
+      if (!wide) assert.equal(element('.dah-badge').getAttribute('aria-label'), `heading ${total}`)
+    }
+    checkCount(3)
+    let unregister
+    await act(async () => {
+      const items = [{ id: 'task', title: 'Task', kindLabel: 'Other', urgency: 'info', timestamp: 3 }]
+      unregister = ctx.get('sidebarActivityHub').registerSource({
+        id: 'other', items: { getSnapshot: () => items, subscribe: () => () => {} },
+      })
+    })
+    checkCount(4)
+    await act(async () => { unregister() })
+    checkCount(3)
     const rows = [...document.querySelectorAll('.dah-row')]
     assert.deepEqual(rows.map(row => row.querySelector('.dah-row-title').textContent), ['Review', 'Running', 'Sleeping'])
     await act(async () => { rows[2].click() })
@@ -107,7 +122,7 @@ for (const first of [hub, acp]) {
     assert.equal(selected().textContent, 'Pending')
     await act(async () => { element('.acp-tab-close').click() })
     assert.equal(tabs().length, 0)
-    assert.equal(document.querySelectorAll('.dah-row').length, 3)
+    checkCount(3)
   }
   assert.deepEqual(panels, Array(4).fill('acp-sessions'))
   await act(async () => root.unmount())

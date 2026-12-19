@@ -15,7 +15,7 @@ function navigationHub() {
   let source
   const context = { wide: true, closePopover() {}, focusHeading() {} }
   return {
-    version: 1, supportsNavigation: true,
+    version: 1,
     registerSource(feed) { source = feed; return () => { source = undefined } },
     get source() { return source },
     rows: () => source.items.getSnapshot(),
@@ -583,7 +583,7 @@ test('failed activity registration releases the feed and retains the standalone 
   }
   let registered = false
   const h = harness(t, {
-    activityHub: { version: 1, supportsNavigation: true, registerSource() { registered = true; throw new Error('registration failed') } },
+    activityHub: { version: 1, registerSource() { registered = true; throw new Error('registration failed') } },
     initialStorage: { 'dsh-acp-agents.session.active': conv.id },
     initialState: { revision: 1, defaultCwd: '/work', profiles: [], conversations: [conv] },
     conversations: { [conv.id]: { ...conv, createdAt: 1, configOptions: [], entries: [
@@ -654,6 +654,7 @@ test('hub navigation coexists with the global launchers and tracks the mounted p
   assert.equal(h.slots.some(({ meta }) => meta.name === 'sidebar.footer.action'), false)
   for (const name of ['sidebar.panellist', 'shell.overlay']) assert.equal(h.slots.filter(s => s.meta.name === name).length, 1)
   assert.equal(hub.rows().length, 1)
+  assert.equal('renderHeaderAction' in hub.source, false)
   assert.equal(hub.rows()[0].subtitle, 'Codex')
   assert.equal(hub.rows()[0].current, false)
   await hub.open('conv-1')
@@ -789,18 +790,13 @@ test('a late first prompt opens its own tab without interrupting another session
   assert.equal(tabTitle(selected()), 'Tab b')
 })
 
-test('an empty ACP catalog does not pin the hub or show a creation button', async t => {
+test('an empty ACP catalog leaves the hub unpinned and its heading untouched', async t => {
   const hub = navigationHub()
   const h = harness(t, { activityHub: hub, initialState: { revision: 1, profiles: [], conversations: [] } })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(hub.rows(), [])
   assert.equal(hub.source.keepMounted.getSnapshot(), false)
-  for (const wide of [true, false]) {
-    let tree
-    await act(async () => { tree = create(createElement(hub.source.renderHeaderAction, { wide })) })
-    assert.equal(tree.toJSON(), null)
-    await act(async () => tree.unmount())
-  }
+  assert.equal('renderHeaderAction' in hub.source, false)
   assert.deepEqual(h.actionCalls, [])
 })
 
@@ -2683,7 +2679,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
 
   const liveRow = hub.rows().find(row => row.title === 'Live Idle')
   assert.equal(liveRow.urgency, 'info')
-  assert.equal(liveRow.navigation, true)
+  assert.equal('navigation' in liveRow, false)
   assert.equal(hub.rows().find(row => row.current).id, `session-${sleepingConv.id}`)
 
   // 2. Sleeping resumable session renders the full AcpComposer (NO read-only wall) + honest sleeping runtime badge.
@@ -3803,7 +3799,7 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
     hub.source.onContextMenu(`session-${id}`, { ...hub.context, rowElement: row, event: { clientX: x, clientY: y } })
   })
   assert.equal(hub.rows().length, 3)
-  assert.ok(hub.rows().every(item => item.navigation))
+  assert.ok(hub.rows().every(item => item.urgency === 'info' && !('navigation' in item)))
   await menu('c-sleep')
   assert.equal(nativeClosed, 1)
 

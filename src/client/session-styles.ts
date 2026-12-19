@@ -2301,13 +2301,6 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-state-error-primary);
 }
 
-.acp-hub-count {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 /* --- Collapsed-Sidebar Top-Left New ACP Session Action --- */
 [data-dsh-acp-collapsed-new-mount] {
   display: inline-flex;

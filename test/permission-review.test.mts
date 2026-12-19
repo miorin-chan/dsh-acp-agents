@@ -78,7 +78,7 @@ async function mount(t) {
     constructor() { super(); events = this }
     close() { this.closed = true }
   }
-  const hub = { version: 1, supportsNavigation: true, registerSource(feed) {
+  const hub = { version: 1, registerSource(feed) {
     source = feed
     registered = true
     return () => { registered = false }

@@ -14,7 +14,6 @@ interface Row {
   meta: string
   timestamp: number
   urgency: 'attention' | 'active' | 'warning' | 'info'
-  navigation?: boolean
   current?: boolean
   tone?: 'error'
   interactive: true
@@ -23,29 +22,24 @@ interface Row {
 }
 
 interface Overlay {
-  wide: boolean
   closePopover(): void
   focusHeading(): void
 }
 
-interface Trigger {
+interface Trigger extends Overlay {
   rowElement: HTMLButtonElement
   event: MouseEvent
-  closePopover(): void
-  focusHeading(): void
 }
 
 /** The optional v1 contract is structural, so standalone installations have no dependency on the hub. */
 interface ActivityHub {
   version: 1
-  supportsNavigation?: true
   registerSource(source: {
     id: string
     items: { getSnapshot(): readonly Row[]; subscribe(listener: () => void): () => void }
     keepMounted: { getSnapshot(): boolean; subscribe(listener: () => void): () => void }
     onActivate(id: string, context: Trigger): void
     onContextMenu(id: string, context: Trigger): void
-    renderHeaderAction(context: Overlay): ReactNode
     renderOverlay(context: Overlay): ReactNode
   }): () => void
 }
@@ -62,7 +56,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     return () => { listeners.delete(listener) }
   }
   let disposed = false
-  const navigation = hub.supportsNavigation === true
   let menu: SessionMenuTarget | undefined
   let rows: Row[] = []
   let selected: { conversation: AcpConversationSummary; requestId: string; anchor: HTMLButtonElement; trigger: MouseEvent } | undefined
@@ -87,7 +80,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
       } else {
         const active = conv.status === 'running' || conv.status === 'starting' || conv.cancelling
         const pending = conv.live && conv.pendingPermission && !conv.cancelling
-        if (!navigation && !active && !pending) continue
         const id = `session-${conv.id}`
         owners.set(id, conv)
         rows.push({ id, title, kindLabel: pending ? t('permissionTag') : t('navLabel'),
@@ -95,7 +87,7 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
             : conv.status === 'running' ? t('working') : runtimeSummaryText(conv, t),
           timestamp: conv.updatedAt, urgency: conv.cancelling ? 'warning' : pending ? 'attention' : active ? 'active' : 'info',
           tone: !active && conv.status === 'error' ? 'error' : undefined,
-          current, navigation: !active && !pending, interactive: true })
+          current, interactive: true })
       }
     }
     for (const listener of listeners) listener()
@@ -136,15 +128,9 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
       id: 'acp-sessions',
       items: { subscribe, getSnapshot: () => rows },
       keepMounted: { subscribe, getSnapshot: () => !!selected || !!menu },
-      renderHeaderAction() {
-        const count = useSyncExternalStore(subscribe, () => catalog?.conversations.length)
-        return navigation && count ? <span className="acp-hub-count" title={t('sidebarHeading')}>
-          {t('navLabel')} {count}
-        </span> : null
-      },
       onContextMenu(id, { rowElement, event, closePopover, focusHeading }) {
         const conversation = owners.get(id)
-        if (!navigation || disposed || selected || !conversation) return
+        if (disposed || selected || !conversation) return
         const rect = !event.clientX && !event.clientY ? rowElement.getBoundingClientRect() : undefined
         const x = rect?.left ?? event.clientX
         const y = rect?.bottom ?? event.clientY

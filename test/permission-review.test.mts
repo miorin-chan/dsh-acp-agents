@@ -129,7 +129,7 @@ test('both surfaces use a warning dialog, preserve active selection and close wi
   await click('.diu-notice button')
   assert.equal(element('dialog h2').textContent, f.labels.permissionTag)
   assert.equal(element('dialog code').textContent, 'echo a1')
-  assert.equal(element('dialog > .diu-actions button').textContent, 'reject_once')
+  assert.equal(element('dialog[data-drawer="warn"] .diu-panel > .diu-actions button').textContent, 'reject_once')
   await click('.diu-actions button')
   assert.deepEqual(f.actions, [])
   await escape()

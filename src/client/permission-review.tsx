@@ -28,7 +28,7 @@ export function PermissionNotice({ pending, ...props }: Props & { pending: reado
   const first = current[0]
   const label = current.length > 1 ? `${t('permissionTag')} · ${t('approvalQueue', { current: 1, total: current.length })}` : t('permissionTag')
   return <>
-    {first && <ComposerNotice label={label} summary={first.title} expanded={selected?.requestId === first.requestId}
+    {first && <ComposerNotice key={first.requestId} label={label} summary={first.title} expanded={selected?.requestId === first.requestId}
       onToggle={(open, anchor) => {
         if (open && store.isPending(conversation.id, first.requestId)) select({ requestId: first.requestId, anchor, entry: first })
       }} />}

@@ -732,16 +732,10 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const findInputs = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Input')
   const findSegments = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'SegmentedControl')
 
-  assert.equal(findSwitches().length, 3)
+  assert.equal(findSwitches().length, 2)
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
   assert.equal(findSwitches()[1]!.props['aria-checked'], true)
-  const defaultExpanded = findSwitches()[2]!
-  assert.equal(defaultExpanded.props['aria-label'], 'Expand ACP sessions by default')
-  const description = root.findByProps({ id: defaultExpanded.props['aria-describedby'] })
-  assert.equal(description.children.join(''), 'Takes effect the next time you open or reload the page.')
-  await act(async () => { defaultExpanded.props.onClick() })
-  assert.equal(defaultExpanded.props['aria-checked'], false)
-  assert.equal(local.get('dsh.acp-agents.default-expanded.v1'), 'false')
+  assert.equal(root.findAllByProps({ 'data-dsh-default-view': '' }).length, 0)
   assert.equal(postedPatches.length, 0)
   assert.equal(findInputs().length, 2)
   assert.equal(findInputs()[0]!.props.value, '15')
@@ -830,8 +824,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.deepEqual(postedPatches.at(-1), { reset: true })
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
   assert.equal(findSwitches()[1]!.props['aria-checked'], true)
-  assert.equal(defaultExpanded.props['aria-checked'], false)
-  assert.equal(local.get('dsh.acp-agents.default-expanded.v1'), 'false')
+  assert.equal(local.has('dsh.acp-agents.default-expanded.v1'), false)
   assert.equal(findInputs()[0]!.props.value, '15')
 
   await act(async () => { tree!.unmount() })

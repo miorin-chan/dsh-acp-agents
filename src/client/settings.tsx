@@ -2,7 +2,7 @@
  * Detail-page settings panel (`plugins.bundle.config`) for `@miorin/dsh-acp-agents`.
  *
  * Built with `@miorin/dsh-plugin-knobs-ui` and `@deepseek-ai/dsh-client-ui-primitives`,
- * with a browser-local sidebar preference and live Host overrides backed by
+ * with live Host overrides backed by
  * `GET` / `POST /api/acp-agents/settings` in the `acp_settings` domain.
  *
  * @module @miorin/dsh-acp-agents/client/settings
@@ -13,7 +13,6 @@ import {
   Button,
   IconAlarmClockOutlineMedium,
   IconNewChatOutlineRegular,
-  IconPanelLeftOutlineMedium,
   IconShieldOutlineMedium,
   IconWindowOutlineMedium,
   Input,
@@ -47,51 +46,6 @@ import {
 import type { SETTINGS_NS } from './settings-locales.js'
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
-const DEFAULT_EXPANDED_KEY = 'dsh.acp-agents.default-expanded.v1'
-
-export function readDefaultExpanded(): boolean {
-  try {
-    return localStorage.getItem(DEFAULT_EXPANDED_KEY) !== 'false'
-  } catch {
-    return true
-  }
-}
-
-function DefaultExpandedSetting({ t }: PropsLocale<typeof SETTINGS_NS>) {
-  const id = useId()
-  const [expanded, setExpanded] = useState(readDefaultExpanded)
-  const [failed, setFailed] = useState(false)
-  const save = (next: boolean): void => {
-    try {
-      localStorage.setItem(DEFAULT_EXPANDED_KEY, String(next))
-    } catch {
-      setFailed(true)
-      return
-    }
-    setExpanded(next)
-    setFailed(false)
-  }
-
-  return (
-    <KnobRow
-      data-dsh-default-view=""
-      icon={<IconPanelLeftOutlineMedium size={16} />}
-      title={t('defaultExpandedTitle')}
-      onTitleClick={() => save(!expanded)}
-      description={t('defaultExpandedDesc')}
-      descriptionId={`${id}-help`}
-      feedback={failed ? { id: `${id}-status`, text: t('saveFailed'), tone: 'alert' } : undefined}
-      control={
-        <Switch
-          checked={expanded}
-          label={t('defaultExpandedTitle')}
-          describedBy={`${id}-help`}
-          onChange={save}
-        />
-      }
-    />
-  )
-}
 
 export interface AcpSettingsApi {
   readonly fetchSettings: (signal?: AbortSignal) => Promise<AcpSettingsResponse>
@@ -520,8 +474,6 @@ function AcpSettingsPanelBody({
           />
         }
       />
-
-      <DefaultExpandedSetting t={t} />
 
       <KnobRow
         aria-busy={saveIdleTimeout.pending !== undefined || status === 'loading' || undefined}

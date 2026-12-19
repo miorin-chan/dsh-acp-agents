@@ -11,7 +11,18 @@ import { ACP_ACTIVE_SESSION_SERVICE, type AcpActiveSessionService, type AcpActiv
 const appRequire = createRequire(import.meta.url)
 const globals = globalThis as Record<string, unknown>
 const { plugin, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
-const DEFAULT_EXPANDED_KEY = 'dsh.acp-agents.default-expanded.v1'
+function navigationHub() {
+  let source
+  const context = { wide: true, closePopover() {}, focusHeading() {} }
+  return {
+    version: 1, supportsNavigation: true,
+    registerSource(feed) { source = feed; return () => { source = undefined } },
+    get source() { return source },
+    rows: () => source.items.getSnapshot(),
+    open: (id: string) => act(async () => { source.onActivate(`session-${id}`, context) }),
+    context,
+  }
+}
 
 type Labels = Record<string, string>
 
@@ -535,7 +546,7 @@ function harness(t: TestContext, options: {
   }
 }
 
-test('registers Scheme B slots without sidebar.right.pane.tab and disposes cleanly', t => {
+test('standalone mode registers launch shortcuts without a dedicated session list and disposes cleanly', t => {
   const h = harness(t)
   const names = h.slots.map(s => String(s.meta.name))
   assert.equal(names.includes('conversation.session.panel.activity.item.content'), true)
@@ -544,18 +555,16 @@ test('registers Scheme B slots without sidebar.right.pane.tab and disposes clean
   assert.equal(names.includes('conversation.session.header.actions.subagent.footer'), false)
   assert.equal(names.includes('main'), true)
   assert.equal(names.includes('sidebar.panellist'), true)
-  assert.equal(names.includes('sidebar.footer.action'), true)
+  assert.equal(names.includes('sidebar.footer.action'), false)
   assert.equal(names.includes('shell.overlay'), true)
   assert.equal(names.includes('sidebar.right.pane.tab'), false)
   assert.equal(names.includes('sidebar.right.pane.tab.title'), false)
 
   const mainSlot = h.slots.find(s => s.meta.name === 'main')!
   const navSlot = h.slots.find(s => s.meta.name === 'sidebar.panellist')!
-  const footerSlot = h.slots.find(s => s.meta.name === 'sidebar.footer.action')!
   const overlaySlot = h.slots.find(s => s.meta.name === 'shell.overlay')!
   assert.equal(mainSlot.meta.key, 'acp-sessions')
   assert.equal(navSlot.meta.id, 'acp-sessions')
-  assert.equal(footerSlot.meta.id, 'acp-sessions-sidebar')
   assert.equal(overlaySlot.meta.id, 'acp-sessions-collapsed-new')
 
   assert.equal(h.styles.length, 1)
@@ -573,7 +582,7 @@ test('failed activity registration releases the feed and retains the standalone 
   }
   let registered = false
   const h = harness(t, {
-    activityHub: { version: 1, registerSource() { registered = true; throw new Error('registration failed') } },
+    activityHub: { version: 1, supportsNavigation: true, registerSource() { registered = true; throw new Error('registration failed') } },
     initialStorage: { 'dsh-acp-agents.session.active': conv.id },
     initialState: { revision: 1, defaultCwd: '/work', profiles: [], conversations: [conv] },
     conversations: { [conv.id]: { ...conv, createdAt: 1, configOptions: [], entries: [
@@ -581,6 +590,8 @@ test('failed activity registration releases the feed and retains the standalone 
     ] } },
   })
   assert.ok(registered)
+  assert.ok(h.slots.some(entry => entry.meta.name === 'sidebar.panellist'))
+  assert.ok(!h.slots.some(entry => entry.meta.name === 'sidebar.footer.action'))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(h.eventSources.length, 0)
   const page = h.mount('main')
@@ -589,7 +600,7 @@ test('failed activity registration releases the feed and retains the standalone 
   assert.deepEqual(h.actionCalls, [])
 })
 
-test('AcpPanelIcon renders the icon primitive directly without a wrapper span', t => {
+test('standalone launcher renders the icon primitive directly without a wrapper span', t => {
   const h = harness(t)
   const navSlot = h.slots.find(s => s.meta.name === 'sidebar.panellist')!
   let tree!: ReactTestRenderer
@@ -605,7 +616,7 @@ test('AcpPanelIcon renders the icon primitive directly without a wrapper span', 
   assert.equal(json.props['data-primitive'], 'IconAgentPresetOutlineRegular')
 })
 
-test('AcpSidebarSection aligns with native sidebar sections, panel selection, collapse, and creation', async t => {
+test('hub navigation replaces every standalone shortcut and tracks the mounted page', async t => {
   const summary = {
     id: 'conv-1',
     title: 'Fix CSS tokens',
@@ -625,7 +636,9 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [summary],
   }
+  const hub = navigationHub()
   const h = harness(t, {
+    activityHub: hub,
     initialState,
     conversations: {
       'conv-1': {
@@ -636,163 +649,40 @@ test('AcpSidebarSection aligns with native sidebar sections, panel selection, co
       },
     },
   })
-  let activePanelId: string | null = null
-  const usePanelInfo = <T,>(selector: (info: { activePanelId: string | null }) => T) => selector({ activePanelId })
-
-  const sidebar = h.mount('sidebar.footer.action', { wide: false, usePanelInfo })
-  await sidebar.render({ wide: false, usePanelInfo })
-  assert.equal(sidebar.tree.toJSON(), null)
-
-  await sidebar.render({ wide: true, usePanelInfo })
-
-  const h2 = sidebar.tree.root.findByType('h2')
-  const headingBtn = h2.findByProps({ className: 'acp-sidebar-heading' })
-  assert.equal(headingBtn.props['aria-expanded'], true)
-  const labelGroup = headingBtn.findByProps({ className: 'acp-sidebar-label-group' })
-  const countNode = labelGroup.findByProps({ className: 'acp-sidebar-count' })
-  assert.equal(textContent(countNode).trim(), '1')
-  assert.equal(countNode.props['data-active'], '')
-  assert.ok(headingBtn.findByProps({ className: 'acp-sidebar-arrow' }).findByType(primitives.IconTriangleRightFillRegular as ComponentType))
-
-  const rowBtn = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
-  assert.ok(rowBtn.findByProps({ className: 'acp-sidebar-slot' }))
-  assert.match(textContent(rowBtn.findByProps({ className: 'acp-sidebar-row-title' })), /Fix CSS tokens/)
-  assert.match(textContent(rowBtn.findByProps({ className: 'acp-sidebar-row-badge' })), /Codex/)
-  assert.equal(rowBtn.props['data-active'], undefined)
-  assert.equal(rowBtn.props['aria-current'], undefined)
-
-  await act(async () => { rowBtn.props.onClick() })
-  assert.deepEqual(h.selectedPanels, ['acp-sessions'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.slots.some(({ meta }) => ['sidebar.footer.action', 'sidebar.panellist', 'shell.overlay'].includes(meta.name)), false)
+  assert.equal(hub.rows().length, 1)
+  assert.equal(hub.rows()[0].subtitle, 'Codex')
+  assert.equal(hub.rows()[0].current, false)
+  await hub.open('conv-1')
+  assert.equal(h.selectedPanels.at(-1), 'acp-sessions')
+  const page = h.mount('main')
+  await page.render()
+  assert.equal(hub.rows()[0].current, true)
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'conv-1')
-  activePanelId = 'acp-sessions'
-  await sidebar.render({ wide: true, usePanelInfo })
-  const activeRow = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
-  assert.equal(activeRow.props['data-active'], 'true')
-  assert.equal(activeRow.props['aria-current'], 'page')
+  await act(async () => { page.tree.unmount() })
+  assert.equal(hub.rows()[0].current, false)
+})
 
-  activePanelId = null
-  await sidebar.render({ wide: true, usePanelInfo })
-  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' }).props['data-active'], undefined)
-
-  await act(async () => { headingBtn.props.onClick() })
-  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
-  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, true)
-  await sidebar.render({ wide: false, usePanelInfo })
-  await sidebar.render({ wide: true, usePanelInfo })
-  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
-  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), null)
-  await act(async () => { sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props.onClick() })
-  assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], true)
-  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, false)
-
-  const newBtn = sidebar.tree.root.find(node => node.type === 'button' && node.props.className === 'acp-sidebar-action')
-  await act(async () => { newBtn.props.onClick() })
+test('wide and rail creation work without any sessions or preselected conversation', async t => {
+  const hub = navigationHub()
+  const h = harness(t, { activityHub: hub, initialState: { revision: 1, profiles: [], conversations: [] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(hub.rows(), [])
+  assert.equal(hub.source.keepMounted.getSnapshot(), true)
+  let closed = 0
+  for (const wide of [true, false]) {
+    let tree
+    await act(async () => { tree = create(createElement(hub.source.renderHeaderAction, {
+      wide, closePopover() { closed++ }, focusHeading() {},
+    })) })
+    const button = tree.root.findByType('button')
+    assert.equal(button.props['aria-label'], h.labels.newConversation)
+    await act(async () => { button.props.onClick(); tree.unmount() })
+  }
+  assert.equal(closed, 2)
   assert.deepEqual(h.selectedPanels, ['acp-sessions', 'acp-sessions'])
-  assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), null)
-})
-
-test('the ACP footer keeps its page state across remounts and saves only the next page default', async t => {
-  const otherKey = 'dsh.other.default-expanded.v1'
-  const h = harness(t, { initialStorage: { [DEFAULT_EXPANDED_KEY]: 'false', [otherKey]: 'false' } })
-  const settings = h.mount('plugins.bundle.config', { view: 'page' })
-  await settings.render()
-  const row = settings.tree.root.findByProps({ 'data-dsh-default-view': '' })
-  const control = row.findByProps({ role: 'switch' })
-  assert.equal(control.props['aria-checked'], false)
-  await act(async () => { row.findByProps({ 'data-knobs-toggle': '' }).props.onClick() })
-  assert.equal(control.props['aria-checked'], true)
-  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'true')
-  assert.equal(h.storage.getItem(otherKey), 'false')
-
-  // The page default was sampled at apply, before the first wide sidebar mount.
-  const sidebar = h.mount('sidebar.footer.action', { wide: true })
-  const heading = () => sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' })
-  await sidebar.render()
-  assert.equal(heading().props['aria-expanded'], false)
-  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, true)
-  await act(async () => { control.props.onClick() })
-  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'false')
-  await act(async () => { heading().props.onClick() })
-  assert.equal(heading().props['aria-expanded'], true)
-  await sidebar.render({ wide: false })
-  await sidebar.render({ wide: true })
-  assert.equal(heading().props['aria-expanded'], true)
-  assert.equal(sidebar.mockOf('acp-sidebar-pane')?.inert, false)
-  assert.equal(control.props['aria-checked'], false)
-  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'false')
-  assert.equal(h.storage.getItem(otherKey), 'false')
-  assert.deepEqual(h.selectedPanels, [])
   assert.deepEqual(h.actionCalls, [])
-
-  await t.test('a new page starts with the saved choice', async page => {
-    const nextPage = harness(page, { storage: h.storage })
-    const nextSidebar = nextPage.mount('sidebar.footer.action', { wide: true })
-    await nextSidebar.render()
-    assert.equal(nextSidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], false)
-  })
-})
-
-for (const value of ['true', 'FALSE', ' false ', '0', 'unreadable']) {
-  test(`the ACP footer starts expanded with ${JSON.stringify(value)} storage`, async t => {
-    const storage = createStorageStub()
-    storage.setItem(DEFAULT_EXPANDED_KEY, value)
-    if (value === 'unreadable') {
-      t.mock.method(storage, 'getItem', () => { throw new Error('blocked') })
-    }
-    const h = harness(t, { storage })
-    const sidebar = h.mount('sidebar.footer.action', { wide: true })
-    await sidebar.render()
-    assert.equal(sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props['aria-expanded'], true)
-  })
-}
-
-test('a failed ACP footer preference write keeps the switch unchanged and can be retried', async t => {
-  const h = harness(t)
-  const settings = h.mount('plugins.bundle.config', { view: 'page' })
-  await settings.render()
-  const row = settings.tree.root.findByProps({ 'data-dsh-default-view': '' })
-  const control = row.findByProps({ role: 'switch' })
-  const errors = () => row.findAllByProps({ role: 'alert' }).map(textContent)
-  t.mock.method(h.storage, 'setItem', () => { throw new Error('quota') }, { times: 1 })
-  await act(async () => { control.props.onClick() })
-  assert.equal(control.props['aria-checked'], true)
-  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), null)
-  assert.deepEqual(errors(), ['Couldn’t save the setting.'])
-  await act(async () => { control.props.onClick() })
-  assert.equal(control.props['aria-checked'], false)
-  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'false')
-  assert.deepEqual(errors(), [])
-})
-
-test('a clipped ACP footer ignores clicks and restores the page choice when space returns', async t => {
-  const h = harness(t, { initialStorage: { [DEFAULT_EXPANDED_KEY]: 'true' } })
-  const observers = installFakeObservers(t)
-  const { makeNode } = createFakeCollapsedDom()
-  const column = Object.assign(makeNode('div'), { clientTop: 0, clientHeight: 48 })
-  column.appendChild(makeNode('div', { 'data-sidebar-scrollport': '' }))
-  const foot = column.appendChild(makeNode('div'))
-  const outlet = foot.appendChild(makeNode('div')).appendChild(makeNode('div'))
-  const section = outlet.appendChild(makeNode('section'))
-  section.closest = () => outlet
-  section.appendChild(makeNode('header', { class: 'acp-sidebar-header' }, { height: 36 }))
-  const { getComputedStyle, requestAnimationFrame } = globals
-  globals.getComputedStyle = () => ({ paddingBlockEnd: '0', borderBlockEndWidth: '0' })
-  globals.requestAnimationFrame = (fn: () => void) => fn()
-  t.after(() => { Object.assign(globals, { getComputedStyle, requestAnimationFrame }) })
-
-  const sidebar = h.mount('sidebar.footer.action', { wide: true }, {
-    createNodeMock: element => element.props.className === 'acp-sidebar-section' ? section : undefined,
-  })
-  await sidebar.render()
-  const heading = sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' })
-  assert.equal(heading.props['aria-disabled'], true)
-  assert.equal(heading.props['aria-expanded'], false)
-  await act(async () => { heading.props.onClick() })
-  column.clientHeight = 300
-  await act(async () => { observers.notifyResize() })
-  assert.equal(heading.props['aria-disabled'], undefined)
-  assert.equal(heading.props['aria-expanded'], true)
-  assert.equal(h.storage.getItem(DEFAULT_EXPANDED_KEY), 'true')
 })
 
 test('Hero keeps native headline/preview copy and reuses workspace.picker path only', async t => {
@@ -1059,6 +949,7 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
   let failNextPrompt = true
   let liveConv: AcpConversationView = conv
   const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': conv.id },
     initialState: {
       revision: 5,
       defaultCwd: '/repo',
@@ -1099,11 +990,6 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
     }
     return origFetch(input, init)
   })
-
-  const sidebar = h.mount('sidebar.footer.action', { wide: true })
-  await sidebar.render({ wide: true })
-  const sidebarRow = sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' })
-  await act(async () => { sidebarRow.props.onClick() })
 
   const page = h.mount('main')
   await page.render()
@@ -1304,10 +1190,11 @@ test('AcpMainPage renders docked approvals, docked plan, inline rename, native p
 })
 
 test('handles Host sessions:false (404) without SSE reconnect loop or error Toast, and isolates per-mount stores', async t => {
-  const disabled = harness(t, { stateStatus: 404 })
-  const sidebar = disabled.mount('sidebar.footer.action', { wide: true })
-  await sidebar.render({ wide: true })
-  assert.equal(sidebar.tree.toJSON(), null)
+  const hub = navigationHub()
+  const disabled = harness(t, { stateStatus: 404, activityHub: hub })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(hub.rows(), [])
+  assert.equal(hub.source.keepMounted.getSnapshot(), false)
   assert.equal(disabled.eventSources.length, 0)
 
   const page = disabled.mount('main')
@@ -1365,6 +1252,7 @@ test('applies SSE entries deltas cleanly and skips redundant HTTP refreshes whil
     ],
   }
   const h = harness(t, {
+    initialStorage: { 'dsh-acp-agents.session.active': conv.id },
     initialState: {
       revision: 3,
       defaultCwd: '/repo',
@@ -1385,10 +1273,6 @@ test('applies SSE entries deltas cleanly and skips redundant HTTP refreshes whil
     },
     conversations: { [conv.id]: conv },
   })
-  const sidebar = h.mount('sidebar.footer.action', { wide: true })
-  await sidebar.render({ wide: true })
-  await act(async () => { sidebar.tree.root.findByProps({ className: 'acp-sidebar-row' }).props.onClick() })
-
   const page = h.mount('main')
   await page.render()
 
@@ -2621,7 +2505,9 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
 
   let rejectNextPrompt = true
   let releasePendingPrompt: (() => void) | undefined
+  const hub = navigationHub()
   const h = harness(t, {
+    activityHub: hub,
     workspaces: [
       { workspaceId: 'ws-a', title: 'Alpha', path: '/repo/alpha' },
       { workspaceId: 'ws-b', title: 'Beta', path: '/repo/beta' },
@@ -2674,14 +2560,13 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
     },
   })
 
-  const sidebar = h.mount('sidebar.footer.action', { wide: true })
   const page = h.mount('main')
-  await sidebar.render()
   await page.render()
 
-  // 1. Sidebar StateDot reflects conversation activity (idle, NOT green done) even when live.
-  const liveRow = sidebar.tree.root.findByProps({ title: 'Live Idle' })
-  assert.equal(liveRow.findByProps({ 'data-primitive': 'StateDot' }).props['data-state'], 'idle')
+  const liveRow = hub.rows().find(row => row.title === 'Live Idle')
+  assert.equal(liveRow.urgency, 'info')
+  assert.equal(liveRow.navigation, true)
+  assert.equal(hub.rows().find(row => row.current).id, `session-${sleepingConv.id}`)
 
   // 2. Sleeping resumable session renders the full AcpComposer (NO read-only wall) + honest sleeping runtime badge.
   assert.equal(page.tree.root.findAllByProps({ className: 'acp-readonly-banner' }).length, 0)
@@ -2709,8 +2594,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
     await Promise.resolve()
   })
   await inFlightSend
-  const liveSidebarBtn = sidebar.tree.root.findByProps({ title: 'Live Idle' })
-  await act(async () => { await liveSidebarBtn.props.onClick() })
+  await hub.open(liveIdleConv.id)
   // Live memory-only conversation shows honest memory-only badge and its composer is NOT locked by conv-sleep!
   assert.ok(page.tree.root.findByProps({ 'data-acp-runtime': 'memory' }))
   const liveTextarea = page.tree.root.findByType('textarea')
@@ -2721,8 +2605,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
   await act(async () => { await Promise.resolve() })
 
   // 4. Non-resumable ended session renders honest noLoadSessionHint banner + "New session here" pre-filling Hero.
-  const endedSidebarBtn = sidebar.tree.root.findByProps({ title: 'Memory-only Ended' })
-  await act(async () => { await endedSidebarBtn.props.onClick() })
+  await hub.open(endedMemoryConv.id)
   const banner = page.tree.root.findByProps({ className: 'acp-readonly-banner' })
   assert.match(textContent(banner), /does not support session\/load/)
   const newSameBtn = banner.find(node => node.props['data-primitive'] === 'Button' && textContent(node).includes('New session here'))
@@ -2733,7 +2616,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
   assert.equal(page.tree.root.findByProps({ className: 'acp-main' }).props['data-phase'], 'hero')
   assert.match(textContent(page.tree.root.findByProps({ 'aria-label': 'Agent' })), /Claude/)
   assert.match(textContent(page.tree.root.findByProps({ 'aria-label': 'Choose workspace' })), /Beta/)
-  await act(async () => { await liveSidebarBtn.props.onClick() })
+  await hub.open(liveIdleConv.id)
   const newBtn = page.tree.root.findByProps({ 'aria-label': 'New ACP session' })
   await act(async () => { await newBtn.props.onClick() })
   assert.match(textContent(page.tree.root.findByProps({ 'aria-label': 'Agent' })), /Claude/)
@@ -2778,7 +2661,9 @@ test('supports two-stage force stop while cancelling and auto-flushes background
     configOptions: [],
   }
 
+  const hub = navigationHub()
   const h = harness(t, {
+    activityHub: hub,
     initialState: {
       revision: 1,
       defaultCwd: '/repo',
@@ -2803,9 +2688,7 @@ test('supports two-stage force stop while cancelling and auto-flushes background
     initialStorage: { 'dsh-acp-agents.session.active': convA.id },
   })
 
-  const sidebar = h.mount('sidebar.footer.action', { wide: true })
   const page = h.mount('main')
-  await sidebar.render()
   await page.render()
 
   // 1. While cancelling && running, Stop button remains enabled as two-stage Force Stop sending force: true.
@@ -2835,8 +2718,7 @@ test('supports two-stage force stop while cancelling and auto-flushes background
     })
   })
   // Switch to convB before convA finishes.
-  const convBBtn = sidebar.tree.root.findByProps({ title: 'Conv B' })
-  await act(async () => { await convBBtn.props.onClick() })
+  await hub.open(convB.id)
   const sseAfterSwitch = MockEventSource.instances.at(-1)!
 
   // Clear suppressed flag by simulating a normal non-cancelled running -> idle transition on convA via SSE state.
@@ -2859,8 +2741,7 @@ test('supports two-stage force stop while cancelling and auto-flushes background
     })
   })
   // Switch back to convA while convB is still running with a queued follow-up!
-  const convABtn = sidebar.tree.root.findByProps({ title: 'Conv A' })
-  await act(async () => { await convABtn.props.onClick() })
+  await hub.open(convA.id)
   const sseOnA = MockEventSource.instances.at(-1)!
 
   // Now convB finishes running -> idle in the background (only `state` SSE frame arrives).
@@ -3733,7 +3614,7 @@ test('attaches to real Cordis configForms Service via scope.get without uninject
   assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
 })
 
-test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and executes rename, newSame, wake, disconnect, and delete', async t => {
+test('hub context menu targets live, sleeping and ended sessions without switching the active session', async t => {
   let nativeClosed = 0
   const state: AcpStateView = {
     revision: 1,
@@ -3790,43 +3671,26 @@ test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and e
       },
     ],
   }
+  const hub = navigationHub()
   const h = harness(t, {
+    activityHub: hub,
     initialState: state,
     onCloseContextMenus: () => { nativeClosed += 1 },
   })
-  const sidebar = h.mount('sidebar.footer.action', { wide: true })
-  await sidebar.render()
-  await act(async () => { await Promise.resolve() })
-
-  const rows = () => sidebar.tree.root.findAllByProps({ className: 'acp-sidebar-row' })
-  assert.equal(rows().length, 3)
-
-  // 1. Right-clicking the sleeping row prevents default, closes native contextMenus, and opens contextual Menu at pointer.
-  let prevented = false
-  let stopped = false
-  let focused = false
-  const fakeRowEl = {
-    focus() { focused = true },
-    getBoundingClientRect() { return { left: 16, bottom: 240 } },
-  }
-  await act(async () => {
-    rows()[1]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 120,
-      clientY: 260,
-      currentTarget: fakeRowEl,
-      preventDefault() { prevented = true },
-      stopPropagation() { stopped = true },
-    })
+  await new Promise(resolve => setImmediate(resolve))
+  let overlay
+  await act(async () => { overlay = create(createElement(hub.source.renderOverlay, hub.context)) })
+  t.after(() => act(() => overlay.unmount()))
+  const row = { focus() {}, getBoundingClientRect() { return { left: 16, bottom: 240 } } }
+  const menu = (id: string, x = 120, y = 260) => act(async () => {
+    hub.source.onContextMenu(`session-${id}`, { ...hub.context, rowElement: row, event: { clientX: x, clientY: y } })
   })
-  assert.equal(prevented, true)
-  assert.equal(stopped, true)
-  assert.equal(focused, true)
+  assert.equal(hub.rows().length, 3)
+  assert.ok(hub.rows().every(item => item.navigation))
+  await menu('c-sleep')
   assert.equal(nativeClosed, 1)
-  assert.equal(rows()[1]!.props['data-menu-open'], 'true')
-  assert.equal(rows()[0]!.props['data-menu-open'], undefined)
 
-  const ctxMenu = sidebar.tree.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+  const ctxMenu = overlay.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
   assert.equal(ctxMenu.props['data-open'], true)
   assert.equal(ctxMenu.props['data-anchor-x'], '120')
   assert.equal(ctxMenu.props['data-anchor-y'], '260')
@@ -3840,36 +3704,12 @@ test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and e
   assert.equal(ctxMenu.findAllByProps({ 'data-menu-item': 'disconnect' }).length, 0)
 
   // 2. Repeated right-click within 4px on the same row toggles the menu closed (native DSH behavior).
-  await act(async () => {
-    rows()[1]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 122,
-      clientY: 261,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
-  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
-  assert.equal(rows()[1]!.props['data-menu-open'], undefined)
+  await menu('c-sleep', 122, 261)
+  assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
 
   // 3. Keyboard Shift+F10 on the live row opens contextual Menu at row bottom-left with disconnect (no wake).
-  await act(async () => {
-    rows()[0]!.props.onKeyDown({
-      key: 'F10',
-      shiftKey: true,
-      ctrlKey: false,
-      altKey: false,
-      metaKey: false,
-      repeat: false,
-      defaultPrevented: false,
-      nativeEvent: { isComposing: false },
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
-  const liveMenu = sidebar.tree.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+  await menu('c-live', 0, 0)
+  const liveMenu = overlay.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
   assert.equal(liveMenu.props['data-anchor-x'], '16')
   assert.equal(liveMenu.props['data-anchor-y'], '240')
   assert.ok(liveMenu.findByProps({ 'data-menu-item': 'disconnect' }))
@@ -3883,17 +3723,8 @@ test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and e
   assert.equal(h.selectedPanels.length, 0)
 
   // 4. Non-resumable ended row shows neither wake nor disconnect and has only one separator (no double separator).
-  await act(async () => {
-    rows()[2]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 80,
-      clientY: 300,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
-  const endedMenu = sidebar.tree.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+  await menu('c-ended')
+  const endedMenu = overlay.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
   assert.equal(endedMenu.findAllByProps({ 'data-menu-item': 'wake' }).length, 0)
   assert.equal(endedMenu.findAllByProps({ 'data-menu-item': 'disconnect' }).length, 0)
   assert.equal(endedMenu.findAllByType('hr').length, 1)
@@ -3902,40 +3733,22 @@ test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and e
   await act(async () => {
     h.doc.dispatchEvent(new Event('contextmenu'))
   })
-  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
+  assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
 
   // 5. Wake action on sleeping row dispatches restart(fresh: false) without switching panel.
+  await menu('c-sleep')
   await act(async () => {
-    rows()[1]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 120,
-      clientY: 260,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
-  await act(async () => {
-    sidebar.tree.root.findByProps({ 'data-menu-item': 'wake' }).props.onClick()
+    overlay.root.findByProps({ 'data-menu-item': 'wake' }).props.onClick()
   })
   assert.deepEqual(h.actionCalls.at(-1), { action: 'restart', id: 'c-sleep' })
   assert.equal(h.selectedPanels.length, 0)
 
   // 6. Rename opens Modal, rejects blank title, cancels on Escape, and commits valid title via Enter.
+  await menu('c-sleep')
   await act(async () => {
-    rows()[1]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 120,
-      clientY: 260,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
+    overlay.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
   })
-  await act(async () => {
-    sidebar.tree.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
-  })
-  const renameModal = () => sidebar.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': 'Rename' })
+  const renameModal = () => overlay.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': 'Rename' })
   assert.equal(renameModal().findByProps({ 'data-primitive': 'Input' }).props.value, 'Sleeping session')
 
   // Blank input disables Save and Enter does not send rename.
@@ -3954,22 +3767,16 @@ test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and e
   })
   assert.equal(h.actionCalls.length, actionCountBeforeBlank)
 
-  // Valid new title + Enter dispatches rename for c-sleep.
   await act(async () => {
-    rows()[1]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 120,
-      clientY: 260,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
+    renameModal().findByProps({ 'data-primitive': 'Input' }).props.onKeyDown({ key: 'Escape', preventDefault() {} })
+  })
+  assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
+  await menu('c-sleep')
+  await act(async () => {
+    overlay.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
   })
   await act(async () => {
-    sidebar.tree.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
-  })
-  await act(async () => {
-    renameModal().findByProps({ 'data-primitive': 'Input' }).props.onChange({ target: { value: 'Renamed from sidebar' } })
+    renameModal().findByProps({ 'data-primitive': 'Input' }).props.onChange({ target: { value: 'Renamed from hub' } })
   })
   await act(async () => {
     renameModal().findByProps({ 'data-primitive': 'Input' }).props.onKeyDown({
@@ -3978,80 +3785,41 @@ test('AcpSidebarSection opens contextual menu on right-click and Shift+F10 and e
       preventDefault() {},
     })
   })
-  assert.deepEqual(h.actionCalls.at(-1), { action: 'rename', id: 'c-sleep', title: 'Renamed from sidebar' })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'rename', id: 'c-sleep', title: 'Renamed from hub' })
 
   // 7. New session with same config opens ACP panel on Hero with that row's profile and cwd.
+  await menu('c-sleep')
   await act(async () => {
-    rows()[1]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 120,
-      clientY: 260,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
-  await act(async () => {
-    sidebar.tree.root.findByProps({ 'data-menu-item': 'newSame' }).props.onClick()
+    overlay.root.findByProps({ 'data-menu-item': 'newSame' }).props.onClick()
   })
   assert.equal(h.selectedPanels.at(-1), 'acp-sessions')
 
   // 8. Delete opens confirmation Modal; Cancel leaves conversation intact, Confirm deletes target id.
+  await menu('c-ended')
   await act(async () => {
-    rows()[2]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 80,
-      clientY: 300,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
+    overlay.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
   })
-  await act(async () => {
-    sidebar.tree.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
-  })
-  const deleteModal = () => sidebar.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': 'Delete session' })
+  const deleteModal = () => overlay.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': 'Delete session' })
   const countBeforeCancel = h.actionCalls.length
   await act(async () => {
     deleteModal().findAllByProps({ 'data-primitive': 'Button' })[0]!.props.onClick()
   })
   assert.equal(h.actionCalls.length, countBeforeCancel)
-  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
+  assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
 
+  await menu('c-ended')
   await act(async () => {
-    rows()[2]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 80,
-      clientY: 300,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
-  await act(async () => {
-    sidebar.tree.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
+    overlay.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
   })
   await act(async () => {
     deleteModal().findAllByProps({ 'data-primitive': 'Button' })[1]!.props.onClick()
   })
   assert.deepEqual(h.actionCalls.at(-1), { action: 'delete', id: 'c-ended' })
 
-  // 9. Collapsing the sidebar section closes any open context menu.
-  await act(async () => {
-    rows()[0]!.props.onContextMenu({
-      defaultPrevented: false,
-      clientX: 50,
-      clientY: 120,
-      currentTarget: fakeRowEl,
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
-  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 1)
-  await act(async () => {
-    sidebar.tree.root.findByProps({ className: 'acp-sidebar-heading' }).props.onClick()
-  })
-  assert.equal(sidebar.tree.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
+  // A removed conversation must not leave a working menu behind.
+  await menu('c-live', 50, 120)
+  await act(async () => { h.emitSse('state', { ...state, revision: 3, conversations: [] }) })
+  assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Menu' }).length, 0)
 })
 
 interface FakeRect {
@@ -4879,11 +4647,9 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   await pluginFiber
 
   let mainTree: ReactTestRenderer | undefined
-  let sidebarTree: ReactTestRenderer | undefined
   t.after(async () => {
     await act(async () => {
       mainTree?.unmount()
-      sidebarTree?.unmount()
     })
     await root.fiber.dispose()
     storage.clear()
@@ -4899,8 +4665,8 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   assert.equal(activeService.getSnapshot(), initialSnap)
 
   const mainSlot = slots.find(entry => entry.meta.name === 'main')
-  const sidebarSlot = slots.find(entry => entry.meta.name === 'sidebar.footer.action')
-  assert.ok(mainSlot && sidebarSlot)
+  assert.ok(mainSlot)
+  assert.ok(!slots.some(entry => entry.meta.name === 'sidebar.footer.action'))
   const tSession = createTranslator(translationsByNs.acpSessions!.en, COMMON_EN)
   const workspaces: readonly TestWorkspaceItem[] = [
     { workspaceId: 'ws-default', title: 'Default', path: '/repo' },
@@ -4949,17 +4715,14 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   await act(async () => { picker.props.onPick('ws-custom') })
   assert.equal(activeService.getSnapshot().cwd, '/repo/custom')
 
-  // Mount sidebar and click conversation item -> immediate transition to conversation view with acpSessionId/status/live.
-  await act(async () => {
-    sidebarTree = create(createElement(sidebarSlot.component, {
-      t: tSession,
-      wide: true,
-      usePanelInfo: () => ({ activePanel: 'acp-sessions', collapsed: false }),
-    }))
-  })
-  const convBtn = sidebarTree!.root.findByProps({ className: 'acp-sidebar-row' })
-  await act(async () => { convBtn.props.onClick() })
-  await act(async () => { await Promise.resolve() })
+  // A hub arriving after the ACP panel takes over navigation without interrupting the mounted page.
+  const hub = navigationHub()
+  const hasStandalone = () => slots.some(entry => entry.meta.name === 'sidebar.panellist')
+  assert.equal(hasStandalone(), true)
+  const release = root.provide('sidebarActivityHub', hub)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(hasStandalone(), false)
+  await hub.open(conv1.id)
   assert.deepEqual(activeService.getSnapshot(), {
     panelActive: true,
     view: 'conversation',
@@ -5002,6 +4765,11 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
     mainTree = undefined
   })
   assert.deepEqual(activeService.getSnapshot(), { panelActive: false, view: 'none' })
+  assert.equal(hub.rows().some(row => row.current), false)
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(hasStandalone(), true)
+  assert.equal(slots.some(entry => entry.meta.name === 'sidebar.footer.action'), false)
 
   // Disposing the plugin fiber removes acpActiveSession cleanly.
   await pluginFiber.dispose()

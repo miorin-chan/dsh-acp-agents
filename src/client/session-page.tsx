@@ -130,7 +130,7 @@ export interface ConversationActionMenuOptions {
   readonly t: SessionT
 }
 
-/** Shared action menu entries for both the conversation header "More" menu and sidebar context menu. */
+/** Shared action menu entries for the conversation header and the activity hub. */
 export function buildConversationActionItems({
   conversation,
   profileMissing,

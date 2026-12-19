@@ -78,7 +78,7 @@ async function mount(t) {
     constructor() { super(); events = this }
     close() { this.closed = true }
   }
-  const hub = { version: 1, registerSource(feed) {
+  const hub = { version: 1, supportsNavigation: true, registerSource(feed) {
     source = feed
     registered = true
     return () => { registered = false }
@@ -121,7 +121,7 @@ async function mount(t) {
 test('both surfaces use a warning dialog, preserve active selection and close without answering', async t => {
   const f = await mount(t)
   assert.deepEqual(f.source.items.getSnapshot().map(row => [row.id, row.urgency]), [
-    ['a1', 'attention'], ['b1', 'attention'], ['b2', 'attention'], ['session-c', 'active'],
+    ['a1', 'attention'], ['b1', 'attention'], ['b2', 'attention'], ['session-c', 'active'], ['session-d', 'info'],
   ])
   assert.deepEqual(f.details, ['a'])
   assert.equal(element('.acp-approval-card'), null)

@@ -1,5 +1,5 @@
 /**
- * Shared reactive store for interactive ACP sessions (main page + left sidebar footer).
+ * Shared reactive store for interactive ACP sessions (main page and activity hub).
  *
  * Uses Server-Sent Events (`/api/acp-agents/sessions/events`) for real-time
  * streaming and catalog updates, falling back to revision-checked HTTP fetches
@@ -132,7 +132,7 @@ function sameActiveSessionSnapshot(
     && left.live === right.live
 }
 
-/** Shared store backing both the main ACP Sessions panel and sidebar section. */
+/** Shared store backing the main ACP Sessions panel and activity hub. */
 export class AcpSessionStore {
   private snapshot: SessionStoreSnapshot
   private activeSessionSnapshot: AcpActiveSessionSnapshot = INACTIVE_SESSION_SNAPSHOT

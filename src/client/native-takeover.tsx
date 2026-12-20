@@ -97,6 +97,24 @@ function readSessionsStatusHost(scope: Context): NativeSessionsStatusHost | unde
   return undefined
 }
 
+interface PendingInteractionHost {
+  registerPendingInteraction(
+    precedence: (interaction: { readonly key: string; readonly kind: string; readonly sessionId: SessionId }) => number,
+  ): (
+    interaction: { readonly key: string; readonly kind: string; readonly sessionId: SessionId },
+    delegate: () => Promise<void>,
+  ) => () => void
+}
+
+function readPendingInteractionHost(scope: Context): PendingInteractionHost | undefined {
+  const candidate = (scope as { get?(name: string): unknown }).get?.('uiSession') as
+    | { registerPendingInteraction?: unknown }
+    | undefined
+  return typeof candidate?.registerPendingInteraction === 'function'
+    ? candidate as unknown as PendingInteractionHost
+    : undefined
+}
+
 interface DynamicSlotHost {
   inject(slot: string, callback: () => () => void): () => void
   register(
@@ -486,7 +504,7 @@ export function attachNativeTakeover(
       if (registrations.has(id)) continue
       const stop = slots.register({
         name: 'conversation.composer',
-        priority: 10,
+        priority: -10,
         select: owner => (owner.sessionId === id ? id : null),
       }, AcpNativeComposer)
       registrations.set(id, stop)
@@ -524,6 +542,45 @@ export function attachNativeTakeover(
   const stopRunningStore = sessionsHost === undefined ? undefined : store.subscribe(syncRunning)
   const stopRunningList = sessionsHost === undefined ? undefined : sessionsHost.list.subscribe(syncRunning)
 
+  const pendingHost = readPendingInteractionHost(scope)
+  const publishPending = pendingHost?.registerPendingInteraction(() => 0)
+  const publishedApprovals = new Map<string, { readonly key: string; readonly stop: () => void }>()
+  const clearApprovals = (): void => {
+    for (const entry of publishedApprovals.values()) entry.stop()
+    publishedApprovals.clear()
+  }
+  const syncApprovals = (): void => {
+    if (disposed || publishPending === undefined) return
+    const snapshot = store.getSnapshot()
+    const desired = new Map<string, string>()
+    for (const raw of snapshot.state?.conversations ?? []) {
+      const conv = currentConversation(snapshot, raw.id) ?? raw
+      if (conv.released || conv.cancelling || snapshot.cancellingIds.includes(conv.id)) continue
+      const pendingList = 'pendingPermissionRequests' in conv
+        ? (conv as AcpConversationView).pendingPermissionRequests
+        : conv.pendingPermissions
+      const token = pendingList !== undefined
+        ? pendingList[0]?.requestId
+        : (conv.pendingPermission ? 'pending' : undefined)
+      if (token !== undefined && token !== '') {
+        desired.set(conv.id, `acp-permission:${conv.id}:${token}`)
+      }
+    }
+    for (const [id, entry] of [...publishedApprovals]) {
+      if (desired.get(id) !== entry.key) {
+        publishedApprovals.delete(id)
+        entry.stop()
+      }
+    }
+    for (const [id, key] of desired) {
+      if (publishedApprovals.has(id)) continue
+      const stop = publishPending({ key, kind: 'approval', sessionId: id as SessionId }, async () => {})
+      publishedApprovals.set(id, { key, stop })
+    }
+  }
+  syncApprovals()
+  const stopApprovalStore = publishPending === undefined ? undefined : store.subscribe(syncApprovals)
+
   const stopComposerSlot = slots.inject('conversation.composer', () => {
     syncComposers()
     const unsubscribe = store.subscribe(syncComposers)
@@ -541,7 +598,7 @@ export function attachNativeTakeover(
 
   const stopWakeSlot = slots.inject('conversation.chat.user.before', () => slots.register({
     name: 'conversation.chat.user.before',
-    priority: 10,
+    priority: -10,
     select: owner => {
       const source = owner.source as Record<string, unknown> | undefined
       return isWakeMeta(source?.acpWake) ? source.acpWake : null
@@ -559,6 +616,8 @@ export function attachNativeTakeover(
     disposed = true
     stopRunningStore?.()
     stopRunningList?.()
+    stopApprovalStore?.()
+    clearApprovals()
     if (sessionsHost !== undefined) {
       const { byId } = sessionsHost.list.getSnapshot()
       for (const id of assertedRunning) {

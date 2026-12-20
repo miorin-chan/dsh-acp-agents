@@ -26,6 +26,7 @@ function mountClient(t, initialState, opts = {}) {
   const openedSessions = []
   const statusCalls = []
   const sessionListListeners = new Set()
+  const publishedInteractions = new Map()
   let sessionById = { ...(opts.byId ?? {}) }
   let nativeRefreshCalls = 0
   let seq = 0
@@ -119,7 +120,7 @@ function mountClient(t, initialState, opts = {}) {
       register(meta, component) {
         if (meta.name === 'conversation.composer') {
           const token = ++seq
-          composerRegs.set(token, { select: meta.select, component })
+          composerRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
           return () => { composerRegs.delete(token) }
         }
         slots.set(meta.name, { meta, component })
@@ -130,6 +131,17 @@ function mountClient(t, initialState, opts = {}) {
     get(name) {
       if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
       if (name === 'sessions') return sessionsService
+      if (name === 'uiSession') {
+        return {
+          registerPendingInteraction() {
+            return interaction => {
+              assert.equal(publishedInteractions.has(interaction.key), false, `duplicate key ${interaction.key}`)
+              publishedInteractions.set(interaction.key, interaction)
+              return () => { publishedInteractions.delete(interaction.key) }
+            }
+          },
+        }
+      }
       return undefined
     },
     effect: install => effects.push(install()),
@@ -184,6 +196,7 @@ function mountClient(t, initialState, opts = {}) {
     panels,
     openedSessions,
     statusCalls,
+    publishedInteractions,
     nativeRefreshCalls: () => nativeRefreshCalls,
     getSessionRow: id => sessionById[id],
     setSessionById: next => act(async () => {
@@ -532,4 +545,134 @@ test('reconciles active ACP running status across sessions.list refreshes and cl
   for (const stop of f2.effects.splice(0).reverse()) stop()
   assert.equal(f2.getSessionRow(acpId).running, false)
   assert.equal(f2.getSessionRow(otherId).running, true)
+})
+
+test('publishes pending ACP approvals to uiSession and elects AcpNativeComposer ahead of priority-0 approval composers', async t => {
+  const id = 'session-66666666-6666-4666-8666-666666666666'
+  const baseConv = {
+    id,
+    title: 'Approval ACP',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'running',
+    live: true,
+    hasSession: true,
+    pendingPermission: true,
+    pendingPermissions: [
+      { requestId: 'req-1', title: 'Run shell', at: 1 },
+      { requestId: 'req-2', title: 'Write file', at: 2 },
+    ],
+    cancelling: false,
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [baseConv],
+    processes: [],
+  })
+
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+
+  // Ascending chain priority puts AcpNativeComposer (-10) before approval-inbox (0) and native approval (1).
+  const acpReg = [...f.composerRegs.values()][0]
+  assert.equal(acpReg.priority, -10)
+  const competitors = [
+    { name: 'approval-inbox', priority: 0, select: owner => (owner.pendingInteraction?.kind === 'approval' ? 'inbox' : null) },
+    { name: 'acp', priority: acpReg.priority, select: acpReg.select },
+  ].sort((a, b) => a.priority - b.priority)
+  const elected = competitors.find(entry => entry.select({ sessionId: id, pendingInteraction: { kind: 'approval' } }) !== null)
+  assert.equal(elected.name, 'acp')
+  assert.equal(f.slots.get('conversation.chat.user.before').meta.priority, -10)
+
+  // Published approval has kind 'approval' without answerable or PendingApproval prototype.
+  const firstKey = `acp-permission:${id}:req-1`
+  assert.deepEqual([...f.publishedInteractions.keys()], [firstKey])
+  const published = f.publishedInteractions.get(firstKey)
+  assert.equal(published.kind, 'approval')
+  assert.equal(published.sessionId, id)
+  assert.equal('answerable' in published, false)
+  assert.equal(Object.getPrototypeOf(published), Object.prototype)
+
+  // Rotating the head requestId replaces the published key cleanly.
+  await f.pushState({
+    revision: 2,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{
+      ...baseConv,
+      pendingPermissions: [{ requestId: 'req-2', title: 'Write file', at: 2 }],
+      revision: 2,
+    }],
+    processes: [],
+  })
+  assert.deepEqual([...f.publishedInteractions.keys()], [`acp-permission:${id}:req-2`])
+
+  // Cancelling withdraws the approval.
+  await f.pushState({
+    revision: 3,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, cancelling: true, revision: 3 }],
+    processes: [],
+  })
+  assert.equal(f.publishedInteractions.size, 0)
+
+  // Released withdraws an active approval.
+  await f.pushState({
+    revision: 4,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, cancelling: false, revision: 4 }],
+    processes: [],
+  })
+  assert.equal(f.publishedInteractions.size, 1)
+  await f.pushState({
+    revision: 5,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, released: true, status: 'released', live: false, revision: 5 }],
+    processes: [],
+  })
+  assert.equal(f.publishedInteractions.size, 0)
+
+  // Settled permission or conversation deletion stays empty, and teardown withdraws live approvals.
+  await f.pushState({
+    revision: 6,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, pendingPermission: false, pendingPermissions: [], revision: 6 }],
+    processes: [],
+  })
+  assert.equal(f.publishedInteractions.size, 0)
+  await f.pushState({
+    revision: 7,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, revision: 7 }],
+    processes: [],
+  })
+  assert.equal(f.publishedInteractions.size, 1)
+  await f.pushState({
+    revision: 8,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [],
+    processes: [],
+  })
+  assert.equal(f.publishedInteractions.size, 0)
+  await f.pushState({
+    revision: 9,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, revision: 9 }],
+    processes: [],
+  })
+  assert.equal(f.publishedInteractions.size, 1)
+  for (const stop of f.effects.splice(0).reverse()) stop()
+  assert.equal(f.publishedInteractions.size, 0)
 })

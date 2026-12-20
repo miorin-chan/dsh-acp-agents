@@ -165,7 +165,10 @@ export class AcpSessionStore {
   private readonly flushingIds = new Set<string>()
   private readonly lastStatuses = new Map<string, AcpConversationStatus>()
 
-  constructor(private readonly refreshNativeSessions?: () => Promise<void>) {
+  constructor(
+    private readonly refreshNativeSessions?: () => Promise<void>,
+    private readonly syncNativeDraft?: (id: string, text: string) => void,
+  ) {
     this.snapshot = {
       ...EMPTY,
       lastWorkspaceId: readStoredId(WORKSPACE_KEY),
@@ -324,12 +327,13 @@ export class AcpSessionStore {
     }
   }
 
-  setDraft(id: string, text: string): void {
-    if (this.snapshot.drafts[id] === text) return
+  setDraft(id: string, text: string, syncNative = true): void {
+    if ((this.snapshot.drafts[id] ?? '') === text) return
     const next = { ...this.snapshot.drafts }
     if (text === '') delete next[id]
     else next[id] = text
     this.update({ drafts: next })
+    if (syncNative) this.syncNativeDraft?.(id, text)
   }
 
   setHeroDraft(text: string): void {
@@ -473,12 +477,14 @@ export class AcpSessionStore {
       createdAt: Date.now(),
     }
     const existing = this.snapshot.queues[id] ?? []
+    const hadDraft = id in this.snapshot.drafts
     const nextDrafts = { ...this.snapshot.drafts }
     delete nextDrafts[id]
     this.update({
       drafts: nextDrafts,
       queues: { ...this.snapshot.queues, [id]: [...existing, item] },
     })
+    if (hadDraft) this.syncNativeDraft?.(id, '')
     return true
   }
 
@@ -706,6 +712,7 @@ export class AcpSessionStore {
       queues: nextQueues,
       ...this.snapshot.activeId === id ? { active: undefined } : {},
     })
+    this.syncNativeDraft?.(id, '')
     if (!this.hasLiveStream) await this.refreshState(true)
   }
 
@@ -904,6 +911,7 @@ export class AcpSessionStore {
               ...this.snapshot.active?.id === payload.id ? { active: undefined } : {},
             })
           }
+          this.syncNativeDraft?.(payload.id, '')
         }
       } catch {
         // Ignore malformed frame.

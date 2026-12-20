@@ -27,6 +27,9 @@ function mountClient(t, initialState, opts = {}) {
   const statusCalls = []
   const sessionListListeners = new Set()
   const publishedInteractions = new Map()
+  const sessionInputs = new Map()
+  const nativeDraftWrites = []
+  let failNextAction = undefined
   let sessionById = { ...(opts.byId ?? {}) }
   let nativeRefreshCalls = 0
   let seq = 0
@@ -52,9 +55,46 @@ function mountClient(t, initialState, opts = {}) {
       sessionById = { ...sessionById, [sessionId]: { ...row, running } }
       emitSessionsList()
     },
+    scope(sessionId) {
+      return sessionInputs.has(sessionId) ? { sessionId } : undefined
+    },
+    binding(sessionId) {
+      return sessionInputs.has(sessionId) ? { ctx: { sessionId } } : undefined
+    },
     async refresh() {
       nativeRefreshCalls += 1
     },
+  }
+  const ensureSessionInput = (sessionId, initialDraft = '') => {
+    let record = sessionInputs.get(sessionId)
+    if (record) return record
+    let draft = initialDraft
+    const listeners = new Set()
+    record = {
+      getDraft: () => draft,
+      setDraft(next) {
+        nativeDraftWrites.push({ sessionId, text: next })
+        if (draft === next) return
+        draft = next
+        for (const listener of [...listeners]) listener()
+      },
+      setExternal(next) {
+        if (draft === next) return
+        draft = next
+        for (const listener of [...listeners]) listener()
+      },
+      useInput(selector) {
+        const snap = { draft }
+        return selector(snap)
+      },
+      subscribe(listener) {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      state: { getSnapshot: () => ({ draft }) },
+    }
+    sessionInputs.set(sessionId, record)
+    return record
   }
 
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -67,6 +107,10 @@ function mountClient(t, initialState, opts = {}) {
     if (url.pathname.endsWith('/action')) {
       const body = JSON.parse(init.body)
       actions.push(body)
+      if (failNextAction !== undefined && body.action === failNextAction) {
+        failNextAction = undefined
+        return Response.json({ ok: false, error: 'send failed' }, { status: 500 })
+      }
       if (body.action === 'create') {
         const createdId = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
         const conv = {
@@ -131,6 +175,15 @@ function mountClient(t, initialState, opts = {}) {
     get(name) {
       if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
       if (name === 'sessions') return sessionsService
+      if (name === 'conversation') {
+        return {
+          input: {
+            for(actx) {
+              return sessionInputs.get(actx.sessionId)
+            },
+          },
+        }
+      }
       if (name === 'uiSession') {
         return {
           registerPendingInteraction() {
@@ -160,7 +213,10 @@ function mountClient(t, initialState, opts = {}) {
   const renderComposer = sessionId => {
     for (const reg of composerRegs.values()) {
       const matched = reg.select({ sessionId })
-      if (matched !== null) return h(reg.component, { matched })
+      if (matched !== null) {
+        const input = sessionInputs.get(sessionId)
+        return h(reg.component, input ? { matched, useInput: input.useInput } : { matched })
+      }
     }
     return null
   }
@@ -197,6 +253,9 @@ function mountClient(t, initialState, opts = {}) {
     openedSessions,
     statusCalls,
     publishedInteractions,
+    nativeDraftWrites,
+    ensureSessionInput,
+    failNextAction: action => { failNextAction = action },
     nativeRefreshCalls: () => nativeRefreshCalls,
     getSessionRow: id => sessionById[id],
     setSessionById: next => act(async () => {
@@ -675,4 +734,134 @@ test('publishes pending ACP approvals to uiSession and elects AcpNativeComposer 
   assert.equal(f.publishedInteractions.size, 1)
   for (const stop of f.effects.splice(0).reverse()) stop()
   assert.equal(f.publishedInteractions.size, 0)
+})
+
+test('syncs ACP composer drafts bidirectionally with native SessionInput across hydration, send, failure, enqueue, remove, and release', async t => {
+  const id = 'session-77777777-7777-4777-8777-777777777777'
+  const conv = {
+    id,
+    title: 'Draft ACP',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv],
+    processes: [],
+  })
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  const input = f.ensureSessionInput(id, 'Restored draft')
+  const rerender = () => f.root.render(h('div', {}, f.renderComposer(id)))
+  const typeText = async text => {
+    const textarea = document.querySelector('textarea')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(textarea, text)
+      textarea.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    await act(async () => { rerender() })
+  }
+
+  // Hydration reads the persisted native SessionInput draft without echoing a redundant write back.
+  await act(async () => {
+    plugin.apply(f.scope)
+    rerender()
+  })
+  await act(async () => {
+    f.events().dispatchEvent(new Event('open'))
+    rerender()
+  })
+  assert.equal(document.querySelector('textarea').value, 'Restored draft')
+  assert.deepEqual(f.nativeDraftWrites, [])
+
+  // Typing updates native SessionInput directly.
+  await typeText('Edited in ACP')
+  assert.equal(input.getDraft(), 'Edited in ACP')
+  assert.equal(document.querySelector('textarea').value, 'Edited in ACP')
+
+  // Failed send keeps both ACP and native SessionInput drafts intact.
+  f.failNextAction('prompt')
+  await act(async () => { document.querySelector('.acp-send').click() })
+  await act(async () => { rerender() })
+  assert.equal(input.getDraft(), 'Edited in ACP')
+  assert.equal(document.querySelector('textarea').value, 'Edited in ACP')
+
+  // Successful send clears native SessionInput.
+  await act(async () => { document.querySelector('.acp-send').click() })
+  await act(async () => { rerender() })
+  assert.equal(input.getDraft(), '')
+  assert.equal(document.querySelector('textarea').value, '')
+
+  // Running turn enqueue clears native SessionInput.
+  await f.pushState({
+    revision: 2,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...conv, status: 'running', revision: 2 }],
+    processes: [],
+  })
+  await act(async () => { rerender() })
+  await typeText('Follow-up queued')
+  assert.equal(input.getDraft(), 'Follow-up queued')
+  await act(async () => { document.querySelector('.acp-send').click() })
+  await act(async () => { rerender() })
+  assert.equal(input.getDraft(), '')
+
+  // Unsent draft survives release ("由 DSH 接管") inside native SessionInput.
+  await f.pushState({
+    revision: 3,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...conv, status: 'idle', revision: 3 }],
+    processes: [],
+  })
+  await act(async () => { rerender() })
+  await typeText('Carry to DSH')
+  assert.equal(input.getDraft(), 'Carry to DSH')
+  await act(async () => { document.querySelector('[data-acp-release]').click() })
+  await act(async () => { rerender() })
+  assert.equal(input.getDraft(), 'Carry to DSH')
+  assert.equal(document.querySelector(`[data-acp-native-composer="${id}"]`), null)
+
+  // Deleting an unretained conversation clears its persisted localStorage key.
+  const orphanId = 'session-88888888-8888-4888-8888-888888888888'
+  const orphanConv = { ...conv, id: orphanId, revision: 4 }
+  const f2 = mountClient(t, {
+    revision: 4,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [orphanConv],
+    processes: [],
+  })
+  f2.details[orphanId] = { ...orphanConv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  localStorage.setItem(`dsh.conversation.${orphanId}`, JSON.stringify({ draft: 'stale' }))
+  const rerender2 = () => f2.root.render(h('div', {}, f2.renderHeader(orphanId), f2.renderComposer(orphanId)))
+  await act(async () => {
+    plugin.apply(f2.scope)
+    rerender2()
+  })
+  await act(async () => {
+    f2.events().dispatchEvent(new Event('open'))
+    rerender2()
+  })
+  const orphanTextarea = document.querySelector('textarea')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(orphanTextarea, 'Delete me')
+    orphanTextarea.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
+  await act(async () => { document.querySelector('[data-menu-item="delete"]').click() })
+  const confirmBtn = document.querySelectorAll('[data-primitive="Modal"] .acp-modal-footer button')[1]
+  assert.ok(confirmBtn)
+  await act(async () => { confirmBtn.click() })
+  assert.equal(localStorage.getItem(`dsh.conversation.${orphanId}`), null)
 })

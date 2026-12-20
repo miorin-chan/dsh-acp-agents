@@ -1,5 +1,27 @@
 # 实现与验证
 
+## 2026-12-20 侧栏连续性补齐（运行态、待批准、草稿）
+
+- **问题**：路线二迁入原生 `Session` 后，宿主列表刷新或冷打开可能覆盖 ACP `running` 状态；
+  待批准权限未写入 `uiSession.registerPendingInteraction`，
+  且 `conversation.composer` 注册优先级为 `10`（`SlotCore` 按升序选举，会输给 `0`/`1` 的审批输入栏）；
+  草稿仅保存在 `AcpSessionStore` 内存字典中，`dsh-session-draft` 看不到、刷新会丢失，「由 DSH 接管」后不保留。
+- **修正**：
+  - 移除 `AcpSessionStore.create()` 中多余的 `refreshNativeSessions()` 调用，
+    并在 [native-takeover.tsx](../src/client/native-takeover.tsx) 订阅 `store` 与 `sessions.list`，
+    通过 `sessions.handleSessionStatus` 持续对齐未交接 ACP 会话的 `running` / `starting` 状态，在结束、
+    交接或卸载时仅撤回本插件声明过的断言。
+  - 在 `package.json` 的 `dsh.client.inject` 显式声明 `@deepseek-ai/dsh-client-ui-session`，
+    将 `conversation.composer` 与 `conversation.chat.user.before` 的链优先级从 `10` 改为 `-10`，
+    并向 `uiSession.registerPendingInteraction` 发布 `{ key, kind: 'approval', sessionId }`（不含 `answerable` 与
+    `PendingApproval` 原型，避免与中控台重复列出或误入原生审批面板）。
+  - 在 [session-store.ts](../src/client/session-store.ts)、
+    [index.tsx](../src/client/index.tsx) 与 [native-takeover.tsx](../src/client/native-takeover.tsx)
+    将 ACP 草稿与原生 `SessionInput`（`useInput` / `conversation.input.for`）双向同步；
+    未保留绑定且清空草稿时回退清除 `dsh.conversation.<id>`。
+- **验证**：详见下文运行日志与[客户端会话测试](../test/client-session.test.mts)；
+  自动置顶断层由 `dsh-auto-pin-session` 同步补齐（覆盖无宿主 `Agent` 的新建原生 `Session`）。
+
 ## 2026-12-20 并发与嵌套工具批次屏障修复
 
 - 问题：当外部 ACP agent 并发或嵌套调用工具（如父 `Task` 未结束时子工具提前完成并继续发起新工具），
@@ -37,7 +59,7 @@
 
 同一环境下，原生会话运行中的侧栏行显示「进行中」，ACP 会话行没有显示。
 宿主列表和状态采样只按原生 Agent 的状态给出 `running`，插件发出的 `api-session/status` 会被随后的列表刷新覆盖。
-用户在桌面版确认该状态显示正确，本轮未改动。
+（注：已于同日「侧栏连续性补齐」一节在客户端经 `sessions.handleSessionStatus` 持续对齐解决。）
 
 ## 2026-12-20 路线二：原生会话实时写入与零拷贝原位接管
 

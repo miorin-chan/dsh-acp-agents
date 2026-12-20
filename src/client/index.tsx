@@ -292,7 +292,38 @@ export function apply(ctx: Context): void {
 
   ctx.inject(['layout'], scope => {
     const nativeSessions = () => scope.get('sessions') as unknown as ISessions | undefined
-    const store = new AcpSessionStore(async () => { await nativeSessions()?.refresh() })
+    const syncNativeDraft = (id: string, text: string): void => {
+      const sessions = nativeSessions() as
+        | (ISessions & {
+          scope?(sessionId: SessionId): Context | undefined
+          binding?(sessionId: SessionId): { readonly ctx: Context } | undefined
+        })
+        | undefined
+      const actx = sessions?.scope?.(id as SessionId) ?? sessions?.binding?.(id as SessionId)?.ctx
+      const conversation = (scope as unknown as OptionalServiceScope).get?.('conversation') as
+        | {
+          readonly input?: {
+            for?(ctx: Context): {
+              readonly state: { getSnapshot(): { readonly draft: string } }
+              setDraft(next: string): void
+            }
+          }
+        }
+        | undefined
+      if (actx !== undefined && typeof conversation?.input?.for === 'function') {
+        const input = conversation.input.for(actx)
+        if (input.state.getSnapshot().draft !== text) input.setDraft(text)
+        return
+      }
+      if (text === '' && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(`dsh.conversation.${id}`)
+        } catch {
+          // Ignore blocked browser storage.
+        }
+      }
+    }
+    const store = new AcpSessionStore(async () => { await nativeSessions()?.refresh() }, syncNativeDraft)
     activeStore = store
     const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide
     if (typeof provide === 'function') {

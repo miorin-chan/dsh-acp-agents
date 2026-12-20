@@ -148,12 +148,20 @@ export function attachNativeTakeover(
 
   function AcpNativeComposer(props: Record<string, unknown>) {
     const sessionId = props.matched as string
+    const useInput = props.useInput as (<T>(selector: (state: { readonly draft: string }) => T) => T) | undefined
+    const nativeDraft = typeof useInput === 'function' ? useInput(s => s.draft) : undefined
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const busyEnter = useSyncExternalStore(activeSubmission.subscribe, activeSubmission.getSnapshot)
     const [toastSeq, setToastSeq] = useState(0)
     const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
 
     useEffect(() => store.watchConversation(sessionId), [sessionId])
+
+    useEffect(() => {
+      if (nativeDraft !== undefined && (store.getSnapshot().drafts[sessionId] ?? '') !== nativeDraft) {
+        store.setDraft(sessionId, nativeDraft, false)
+      }
+    }, [nativeDraft, sessionId])
 
     useEffect(() => {
       if (snapshot.errorSeq > 0 && snapshot.error !== undefined && snapshot.error !== '') {
@@ -289,7 +297,7 @@ export function attachNativeTakeover(
           ) : (
             <AcpComposer
               conversation={view}
-              draft={snapshot.drafts[sessionId] ?? ''}
+              draft={nativeDraft ?? snapshot.drafts[sessionId] ?? ''}
               onDraftChange={text => store.setDraft(sessionId, text)}
               sending={sending || convBusy}
               steering={steering}

@@ -823,13 +823,21 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
   }
   const dialog = () => page.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': h.labels.handoffTitle })
   const preview = () => dialog().findByType('textarea').props.value
-  const footer = () => dialog().findAllByProps({ 'data-primitive': 'Button' })
+  const toggle = () => act(async () => dialog().findByProps({ className: 'acp-handoff-toggle' }).props.onClick())
+  const footer = () => dialog().findByProps({ className: 'acp-modal-footer acp-handoff-footer' })
+    .findAllByProps({ 'data-primitive': 'Button' })
   const choose = (level: string) => act(async () => dialog().findByProps({ 'data-segment': level }).props.onClick())
   await page.render()
   await hub.open('a')
   await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'private draft' } }))
   await act(async () => h.emitSse('conversation', { revision: 2, conversation: { ...state.conversations[0], revision: 2, entries } }))
   await open()
+  const structure = () => dialog().findByProps({ className: 'acp-handoff-structure' })
+  assert.equal(structure().findAllByType('section').length, 1)
+  assert.equal(structure().findByType('time').props.dateTime, new Date(1).toISOString())
+  assert.match(textContent(structure()), /original request.*final answer.*proof.ts/s)
+  assert.doesNotMatch(textContent(structure()), /private draft|progress update/)
+  await toggle()
   assert.equal(dialog().findByType('textarea').props.readOnly, true)
   assert.equal(dialog().findByProps({ 'data-segment': 'summary' }).props['data-selected'], true)
   assert.match(preview(), /original request.*proof.ts/s)
@@ -843,8 +851,11 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
   await choose('detailed')
   assert.match(preview(), /progress update.*proof.ts.*final answer/s)
   const exact = preview()
+  await toggle()
+  assert.match(textContent(structure()), /progress update.*proof.ts.*final answer/s)
   assert.deepEqual(writes, [])
   await act(async () => footer()[1].props.onClick())
+  assert.equal(preview(), exact)
   assert.equal(textContent(dialog().findByProps({ role: 'alert' })), h.labels.handoffCopyFailed)
   await act(async () => footer()[1].props.onClick())
   assert.equal(textContent(footer()[1]), 'Copied')
@@ -926,8 +937,11 @@ test('native handoff needs an explicit registered target and confirmation and se
   await click(h.labels.handoffCreate)
   await pick()
   await act(async () => dialog().findByProps({ 'data-segment': 'detailed' }).props.onClick())
+  await click(h.labels.handoffPlain)
   const text = dialog().findByType('textarea').props.value
   assert.match(text, /Request a.*Saved answer/s)
+  await click(h.labels.handoffStructure)
+  assert.ok(textContent(dialog()).includes('/moved'))
   assert.equal(confirm().props.disabled, false)
   assert.deepEqual(h.handoffCalls, [])
   const submit = confirm().props.onClick
@@ -962,7 +976,7 @@ test('a late handoff receipt stays with its source and retries opening without a
   await hub.open('b')
   await open()
   await act(async () => pending.resolve(Response.json({ ok: true, id: 'stored', attached: false })))
-  assert.match(dialog().findByType('textarea').props.value, /Request b/)
+  assert.match(textContent(dialog().findByType('section')), /Request b/)
   assert.deepEqual(opened, [])
   await hub.open('a')
   await open()
@@ -995,6 +1009,7 @@ test('handoff failures keep the preview and draft and explain how to recover', a
   const responses = [reject('invalid-workspace'), reject('internal'), Response.json({ ok: true, id: '' }),
     reject('handoff-unavailable'), reject('stale-preview')]
   const { h, page, dialog, button, click, open, pick } = await nativeHandoffFixture(t, { onHandoff: () => responses.shift()! })
+  await click(h.labels.handoffPlain)
   const text = dialog().findByType('textarea').props.value
   const failure = async (message: string, disabled: boolean) => {
     await click(h.labels.handoffConfirm)
@@ -1010,6 +1025,7 @@ test('handoff failures keep the preview and draft and explain how to recover', a
   await failure(h.labels.handoffUnavailable, true)
   await click('Close')
   await open()
+  await click(h.labels.handoffPlain)
   await click(h.labels.handoffCreate)
   await pick()
   await failure(h.labels.handoffStale, true)

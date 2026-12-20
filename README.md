@@ -330,8 +330,12 @@ wake or disconnect its process, or confirm deletion.
   Choose **Outline** for requests, corrections, replies and open items (up to 2,000 characters),
   **Summary** (default) for tool counts, exit codes and file references as well (6,000 characters),
   or **Details** for progress messages and individual tool reports in recorded order (16,000 characters).
-  Check omissions, excerpts and paths before sharing.
-  Select **Copy handoff** to copy exactly the preview.
+  The preview groups requests, corrections, replies, background wakes and tool results by turn.
+  Totals count included turns, tool calls and items needing attention (unfinished or failed calls,
+  nonzero exits, errors and pending approvals).
+  Totals and turn times appear only in this view.
+  Select **View handoff text** to inspect the exact text used by **Copy handoff** and the new session.
+  Select **View by turn** to return. Check omissions, excerpts and paths before sharing.
   Reopen it to include later updates.
   The read-only preview uses local rules on the current context, skips reasoning and raw tool payloads,
   and never calls a model, sends a message or creates a session.

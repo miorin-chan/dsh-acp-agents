@@ -768,6 +768,36 @@ function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactory
   </>
 }
 
+function HandoffStructure({ preview, t }: { preview: ReturnType<typeof buildHandoff>; t: SessionT }) {
+  const clock = new Intl.DateTimeFormat(typeof document === 'undefined' ? undefined : document.documentElement?.lang || undefined,
+    { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+  return <div className="acp-handoff-structure" role="region" tabIndex={0} aria-label={t('handoffStructure')}>
+    <div className="acp-handoff-overview">
+      {t('handoffOverview', { turns: preview.turns.length, tools: preview.tools, problems: preview.problems })}
+      <span>{t('handoffDisplayOnly')}</span>
+    </div>
+    <div className="acp-handoff-notice">{preview.notice}</div>
+    {preview.turns.map(({ heading, at, endedAt, rows }, index) => {
+      const start = new Date(at)
+      const end = endedAt === undefined ? undefined : new Date(endedAt)
+      return <section key={index}>
+        <div className="acp-handoff-heading">
+          <h3>{heading}</h3>
+          {Number.isFinite(start.getTime()) && <time dateTime={start.toISOString()}>
+            {end && end > start ? clock.formatRange(start, end) : clock.format(start)}
+          </time>}
+        </div>
+        <div>{rows.map(({ role, label, text, tool }, i) => (
+          <div className="acp-handoff-row" key={i} data-role={role} data-tool={tool}>
+            <span>{label}</span>
+            {text && <div>{text}</div>}
+          </div>
+        ))}</div>
+      </section>
+    })}
+  </div>
+}
+
 function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
   useWorkspaces, renderFactorySlot, t, tConv, close }: Pick<PageProps,
     'store' | 'openNativeSession' | 'useWorkspaces' | 'renderFactorySlot' | 't' | 'tConv'> & {
@@ -778,6 +808,7 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
 }) {
   const id = useId()
   const [level, setLevel] = useState<HandoffLevel>('summary')
+  const [plain, setPlain] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [target, setTarget] = useState<{ id: WorkspacePickId; path?: string }>()
@@ -822,10 +853,10 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
     if (!preview.text || copy === 'writing') return
     setCopy('writing')
     try {
-      setCopy(await writeClipboard(preview.text) ? 'copied' : 'failed')
-    } catch {
-      setCopy('failed')
-    }
+      if (await writeClipboard(preview.text)) return setCopy('copied')
+    } catch { /* Offer manual selection below. */ }
+    setPlain(true)
+    setCopy('failed')
   }
   if (submission && submission.phase !== 'failed') {
     const receipt = submission.phase === 'saved' ? submission.receipt : undefined
@@ -887,12 +918,17 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
         <SegmentedControl id={id} value={level} label={t('handoffTitle')} options={options}
           disabled={copy === 'writing'} onChange={next => { setCopy('idle'); setLevel(next) }} />
         <div role="tabpanel" id={`${id}-${level}-panel`} aria-labelledby={`${id}-${level}`}>
-          <div className="acp-handoff-meta" role="status">
+          <div className="acp-handoff-meta">
             <span>{current.title}</span>
-            <span>{t('handoffSize', { count: preview.count, limit: preview.limit })}</span>
+            <span role="status">{t('handoffSize', { count: preview.count, limit: preview.limit })}</span>
+            {preview.text && <Button className="acp-handoff-toggle" variant="ghost" size="sm"
+              onClick={() => { setPlain(!plain); setCopy('idle') }} disabled={copy === 'writing'}>
+              {plain ? t('handoffStructure') : t('handoffPlain')}
+            </Button>}
           </div>
-          {preview.text ? <textarea key={level} ref={field} readOnly aria-label={t('handoffTitle')} value={preview.text} />
-            : <div>{t('handoffEmpty')}</div>}
+          {!preview.text ? <div>{t('handoffEmpty')}</div> : plain
+            ? <textarea key={level} ref={field} readOnly aria-label={t('handoffPlain')} value={preview.text} />
+            : <HandoffStructure key={level} preview={preview} t={t} />}
         </div>
         {copy === 'failed' && <div role="alert" className="acp-danger">{t('handoffCopyFailed')}</div>}
         {!confirming && <div>{t('handoffScope')}</div>}

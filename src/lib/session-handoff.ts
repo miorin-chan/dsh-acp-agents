@@ -30,6 +30,24 @@ interface Row {
   label: string
   text: string
   weight: number // Number of source entries represented, including aggregated tools.
+  tool?: boolean
+}
+
+interface PreviewTurn {
+  heading: string
+  at: number
+  endedAt?: number
+  rows: Row[]
+}
+
+interface HandoffPreview {
+  text: string
+  count: number
+  limit: number
+  notice: string
+  turns: PreviewTurn[]
+  tools: number
+  problems: number
 }
 
 function needsAttention(tool: AcpToolEntry) {
@@ -62,7 +80,7 @@ function toolRows(tools: readonly AcpToolEntry[], level: HandoffLevel, t: Sessio
     const count = level === 'summary' || group.length > 1 ? ` ×${group.length}` : ''
     const clipped = group.some(tool => tool.truncated) ? ` · ${t('handoffTruncated')}` : ''
     return { role: problem ? 'problem' : paths.size ? 'file' : 'other', label: `${t('handoffTool')}${count} ${label}${clipped}`,
-      text: [...paths].join(' · '), weight: group.length }
+      text: [...paths].join(' · '), weight: group.length, tool: true }
   })
 }
 
@@ -132,7 +150,7 @@ function excerpt(value: string, limit: number) {
 function length(text: string) { return Array.from(text).length }
 
 /** Select evidence under a whole-document code-point budget, then restore transcript order. */
-export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT) {
+export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): HandoffPreview {
   const limit = handoffLimits[level]
   let from = view.entries.length
   while (from > 0) {
@@ -148,7 +166,7 @@ export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT) {
     else turns.at(-1)?.body.push(entry)
     if (entry.kind === 'plan') plan = entry
   }
-  if (!turns.length) return { text: '', count: 0, limit }
+  if (!turns.length) return { text: '', count: 0, limit, notice: '', turns: [], tools: 0, problems: 0 }
 
   const active = view.status === 'running' || view.status === 'starting'
   const groups = turns.map((turn, i) => turnRows(turn, i, active && i === turns.length - 1, plan, level, t))
@@ -161,11 +179,11 @@ export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT) {
       latest.set(row.role, row)
     }
   }
-  const first = rows.find(row => row.role === 'user')
-  const priority = [groups.at(-1)![0], latest.get('user'), latest.get('steer'), first, latest.get('todo'),
+  const firstUser = rows.find(row => row.role === 'user')
+  const priority = [groups.at(-1)![0], latest.get('user'), latest.get('steer'), firstUser, latest.get('todo'),
     latest.get('problem'), latest.get('reply'), latest.get('file')]
-  const selected = new Map<Row, string>()
-  const expandable = new Map<Row, { prefix: string; body: string }>()
+  const selected = new Map<Row, Row>()
+  const expandable = new Map<Row, string>()
   const source = t('handoffSource') + (from ? `\n${t('handoffReset')}` : '')
   let omitted = view.entries.length - from
   let skipped = groups.length
@@ -189,25 +207,48 @@ export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT) {
     const line = prefix + text
     const cost = length(line)
     if (cost > available) return
-    selected.set(row, line)
+    selected.set(row, { ...row, label, text })
     available -= cost
     omitted -= row.weight
     if (header === row) skipped--
-    if (text !== body) expandable.set(row, { prefix, body })
+    if (text !== body) expandable.set(row, body)
     if (text !== body || label !== row.label) shortened++
   }
   const cap = Math.floor(limit / 16)
   for (const row of priority) if (row) take(row, cap)
   for (let i = rows.length - 1; i >= 0 && available > 0; i--) take(rows[i]!, cap)
   // The first pass protects a range of evidence. Give spare space back in selection order.
-  for (const [row, { prefix, body }] of expandable) {
+  for (const [row, body] of expandable) {
     if (available <= 0) break
-    const before = length(selected.get(row)!)
-    const text = excerpt(body, before - length(prefix) + available)
-    selected.set(row, prefix + text)
-    available -= length(prefix + text) - before
-    if (text === body && length(row.label) <= 160) shortened--
+    const item = selected.get(row)!
+    const before = length(item.text)
+    item.text = excerpt(body, before + available)
+    available -= length(item.text) - before
+    if (item.text === body && length(row.label) <= 160) shortened--
   }
-  const text = `${source}\n${omissions()}` + rows.map(row => selected.get(row)).join('')
-  return { text, count: length(text), limit }
+  // Use only budgeted rows in both views. Never interpret message text as a turn boundary.
+  const included: PreviewTurn[] = []
+  let tools = 0
+  let problems = 0
+  for (const [index, group] of groups.entries()) {
+    const first = selected.get(group[0]!)
+    if (!first) continue
+    // The header label contains one fixed separator after the whitespace-normalized stop reason.
+    const [heading = '', label = ''] = first.label.split('\n')
+    const items = [{ ...first, label }]
+    for (let i = 1; i < group.length; i++) {
+      const row = group[i]!
+      const item = selected.get(row)
+      if (!item) continue
+      items.push(item)
+      if (item.tool) tools += item.weight
+      if (item.role === 'problem') problems += item.weight
+    }
+    const { at, endedAt } = turns[index]!.anchor
+    included.push({ heading, at, endedAt, rows: items })
+  }
+  const notice = `${source}\n${omissions()}`
+  const text = notice + included.map(turn => `\n\n${turn.heading}` + turn.rows.map(row =>
+    `\n${row.label}${row.text ? `  ${row.text}` : ''}`).join('')).join('')
+  return { text, count: length(text), limit, notice, turns: included, tools, problems }
 }

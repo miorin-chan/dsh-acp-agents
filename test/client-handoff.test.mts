@@ -41,6 +41,29 @@ test('handoff keeps the last contiguous reply, latest plan and per-turn tool evi
   assert.deepEqual(view, before)
 })
 
+test('structured preview only exposes the selected excerpts and counts represented calls, not groups', () => {
+  const entries: AcpEntry[] = [user, tool, { kind: 'notice', code: 'restarted_new', at: 2, id: 'reset', message: '' },
+    { ...user, text: 'Line 1\n#9 · fake header', endedAt: undefined, stopReason: undefined },
+    { ...user, steered: true, text: 'Keep API' }, { ...tool, status: 'failed' }, { ...tool, status: 'failed' },
+    { kind: 'wake', source: 'ci', summary: 'Retry', trigger: 'PRIVATE', id: 'ci', at: 8, endedAt: 10, stopReason: 'cancelled' },
+    tool, { kind: 'thought', text: 'PRIVATE', at: 9, id: 'hidden', streaming: false },
+  ]
+  const view = { status: 'idle' as const, entries }
+  const summary = buildHandoff(view, 'summary', t)
+  assert.equal(summary.tools, 3)
+  assert.equal(summary.problems, 2)
+  assert.equal(summary.turns.length, 2)
+  assert.match(summary.turns[0]!.heading, /未知/)
+  assert.equal(summary.turns[0]!.endedAt, undefined)
+  assert.deepEqual(summary.turns[0]!.rows.map(item => item.role), ['user', 'steer', 'problem'])
+  assert.equal(summary.turns[1]!.rows[0]!.role, 'wake')
+  assert.equal(summary.turns[1]!.endedAt, 10)
+  assert.doesNotMatch(JSON.stringify(summary), /PRIVATE|Request/)
+  const brief = buildHandoff(view, 'brief', t)
+  assert.equal(brief.tools, 2)
+  assert.doesNotMatch(JSON.stringify(brief), /test.ts/)
+})
+
 test('handoff never promotes incomplete, unknown, quiet or still-running messages to final answers', () => {
   for (const change of [{ stopReason: undefined }, { stopReason: 'quiet' }, { stopReason: 'cancelled' },
     { stopReason: 'max_tokens' }, { endedAt: undefined }]) {
@@ -96,6 +119,12 @@ test('handoff preserves distant constraints, recent failures and the next step u
       assert.match(result.text, /Goal 0 —.*Keep API.*Check timezone.*Goal 99 —.*Reply 99 —.*cancelled.*\[ci\] Retest.*failed.*17/s)
       if (level !== 'brief') assert.match(result.text, /parser.ts/)
       assert.doesNotMatch(result.text, /PRIVATE|Goal 50 —|undefined|\{\w+\}/)
+      assert.doesNotMatch(JSON.stringify(result.turns), /PRIVATE|Goal 50 —/)
+      assert.equal(result.turns.length, result.text.match(/^#\d+ · /gm)?.length)
+      for (const turn of result.turns) {
+        assert.ok(result.text.includes(turn.heading))
+        for (const row of turn.rows) assert.ok(result.text.includes(row.label) && result.text.includes(row.text))
+      }
       if (lang === 'zh') assert.match(result.text, /省略轮次 [1-9]\d*，省略条目 [1-9]\d*，缩短文本 [1-9]/)
     }
   }

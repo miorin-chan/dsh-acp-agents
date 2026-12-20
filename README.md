@@ -353,6 +353,8 @@ The row disappears on exit and the sidebar keeps the conversation.
   and never calls a model, sends a message or creates a session.
 - **Let DSH take over**. Finish active work and resolve approvals, then select **Review handoff options…**.
   Check the original workspace, selected turns and omissions.
+  Both the original workspace ID and directory must match.
+  If either is missing or has changed, choose **Copy to DSH** to select a destination.
   **Confirm DSH takeover** switches the sidebar entry to DSH permanently.
   The ACP original stays read-only.
   Use **View ACP original** in the native session header to compare the two.
@@ -364,8 +366,8 @@ The row disappears on exit and the sidebar keeps the conversation.
   A partial or conflicting log blocks a retry.
 - **Copy to DSH** creates a separate session in the workspace you choose and leaves ACP in charge of the original.
   Use this option to change workspaces.
-  **Branch from this turn** selects history through a completed turn in the current context.
-  You can branch while a later turn is still running.
+  Takeover and copy require an end record for every turn in the current context.
+  **Branch from this turn** can select history up to any completed turn before the first open turn.
   Select the destination and confirm.
   If workspace linking fails after saving an independent session, open the saved session from the receipt.
 - **Imported history**. Each included turn becomes a native turn.

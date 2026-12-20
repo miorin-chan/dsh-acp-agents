@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { byLabel, bySel, byText, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
-import { click, menuItem, openSessionMenu } from '../../../tools/dsh-plugin-shots/lib/sidebar-fixtures.mts'
+import { click, menuItem, openSessionMenu } from '../../../packages/dsh-plugin-shots/dist/index.js'
 import type { AcpConversationView } from '../src/lib/session-protocol.ts'
 
 const hub = '[data-hub-source="acp-sessions"]'

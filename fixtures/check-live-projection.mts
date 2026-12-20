@@ -11,9 +11,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { byLabel, bySel, byText, open, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
-import { click, composer, fixtureReply, sendDraft } from '../../../tools/dsh-plugin-shots/lib/conversation-fixtures.mts'
-import { prepare, redact, withEnvironment } from '../../../tools/dsh-plugin-shots/lib/environment.mts'
-import ordinarySession from '../../../tools/dsh-plugin-shots/scenes/session-title-history.mts'
+import { click, composer, fixtureReply, loadTarget, prepare, redact, sendDraft, withEnvironment } from '../../../packages/dsh-plugin-shots/dist/index.js'
 import type { AcpConversationView, AcpStateView } from '../src/lib/session-protocol.ts'
 import { checkArchive, checkBrowser, checkPermissions, checkProcess, prepareCombined } from './projection-combined.mts'
 
@@ -486,7 +484,9 @@ async function run(theme: Theme) {
         assert.ok(modelConfig)
         localModel = /baseURL: (http:\/\/127\.0\.0\.1:\d+\/v1)$/m.exec(modelConfig)?.[1]
         assert.ok(localModel)
-        await ordinarySession.seed!(fixture, locale)
+        const loadedOrdinary = await loadTarget(fileURLToPath(new URL('../../dsh-session-title-history/scripts/shots.mts', import.meta.url)))
+        assert.equal(loadedOrdinary.kind, 'pilot')
+        await loadedOrdinary.pilot.seed!(fixture, locale)
         await seed(fixture, modelConfig.replace(localModel, `http://127.0.0.1:${address.port}/v1`))
       },
     }, theme, 'zh', async url => {

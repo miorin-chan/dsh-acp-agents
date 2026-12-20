@@ -67,9 +67,10 @@ export function buildConversationActionItems({
     && conversation.canLoadSession !== false
   const canDisconnect = !!process || conversation.live || starting
 
+  // The runtime label speaks for the conversation, like the composer dock; process rows keep their own wording.
   const metadata: MenuEntry[] = [
     { type: 'label', id: 'meta-cwd', text: conversation.cwd },
-    { type: 'label', id: 'meta-runtime', text: process ? processStatusText(process, t) : runtimeSummaryText(conversation, t) },
+    { type: 'label', id: 'meta-runtime', text: runtimeSummaryText(conversation, t) },
   ]
   if (conversation.released) return metadata
   return [

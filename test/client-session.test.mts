@@ -267,3 +267,47 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
   assert.equal(document.querySelector(`[data-acp-native-composer="${id}"]`), null)
   assert.ok(document.querySelector('[data-acp-provenance="codex"]'))
 })
+
+test('header menu reports the conversation runtime like the composer dock, not the process row wording', async t => {
+  const id = 'session-22222222-2222-4222-8222-222222222222'
+  const conv = {
+    id,
+    title: 'Idle ACP',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv],
+    processes: [{ id: 'proc-1', conversationId: id, profileId: 'codex', profileLabel: 'Codex', cwd: '/work', startedAt: 1, status: 'idle' }],
+  })
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id)))
+  await act(async () => {
+    plugin.apply(f.scope)
+    rerender()
+  })
+  await act(async () => {
+    f.events().dispatchEvent(new Event('open'))
+    rerender()
+  })
+  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
+
+  const dock = document.querySelector('[data-acp-runtime]')
+  assert.equal(dock.getAttribute('data-acp-runtime'), 'live')
+  const runtime = document.querySelector('[data-menu-label]:not([data-menu-label="/work"])')
+  assert.equal(runtime.textContent, dock.textContent)
+  assert.notEqual(runtime.textContent, '空闲保活')
+  assert.ok(document.querySelector('[data-menu-item="disconnect"]'), 'the live process still offers disconnect')
+})

@@ -233,11 +233,6 @@ function mountClient(t, initialState, opts = {}) {
     return matched !== null ? h(entry.component, { matched }) : null
   }
 
-  const renderHeroLauncher = () => {
-    const entry = slots.get('conversation.hero.options')
-    return entry ? h(entry.component, {}) : null
-  }
-
   const renderHero = () => {
     const entry = slots.get('main')
     return entry ? h(entry.component, { t: bind('acpSessions'), renderFactorySlot: () => null }) : null
@@ -269,7 +264,6 @@ function mountClient(t, initialState, opts = {}) {
     renderComposer,
     renderHeader,
     renderWake,
-    renderHeroLauncher,
     renderHero,
     pushState: next => act(async () => {
       currentState = next
@@ -348,7 +342,6 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
   }
 
   const rerender = () => f.root.render(h('div', {},
-    f.renderHeroLauncher(),
     f.renderHeader(id),
     f.renderWake({ kind: 'user', acpWake: { source: 'ci-bot', summary: 'CI finished' } }),
     f.renderComposer(id),
@@ -363,7 +356,7 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
     rerender()
   })
 
-  assert.ok(document.querySelector('[data-acp-hero-open]'))
+  assert.equal(f.slots.has('conversation.hero.options'), false)
   assert.ok(document.querySelector('[data-acp-header-menu]'))
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector(`[data-acp-native-composer="${id}"]`))

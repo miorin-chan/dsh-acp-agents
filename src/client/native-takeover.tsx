@@ -1,7 +1,7 @@
 /**
  * Native DSH conversation takeover registrations for interactive ACP sessions.
  *
- * Contributes four lightweight slot integrations directly inside DSH's native
+ * Contributes three lightweight slot integrations directly inside DSH's native
  * `main.conversation` view:
  * 1. Dynamic per-session `conversation.composer` chain entries replacing only
  *    ACP-owned sessions with the ACP composer stack (approval, plan, queue,
@@ -10,8 +10,6 @@
  *    action menu while owned and a subtle provenance badge after release.
  * 3. `conversation.chat.user.before` chain entry rendering autonomous wake
  *    banners from `source.acpWake`.
- * 4. `conversation.hero.options` entry adding a compact `ACP` launcher button
- *    on DSH's blank-session Hero.
  *
  * @module @miorin/dsh-acp-agents/client/native-takeover
  */
@@ -508,25 +506,6 @@ export function attachNativeTakeover(
     )
   }
 
-  function AcpHeroLauncher() {
-    const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
-    if (snapshot.unavailable) return null
-    return (
-      <button
-        type="button"
-        className="acp-hero-launcher-btn"
-        data-acp-hero-open=""
-        onClick={() => {
-          store.openHeroWith(undefined, undefined, undefined)
-          openMainPanel()
-        }}
-      >
-        <IconAgentPresetOutlineRegular size={14} />
-        <span>{t('navLabel')}</span>
-      </button>
-    )
-  }
-
   const registrations = new Map<string, () => void>()
   const clearComposers = (): void => {
     for (const stop of registrations.values()) stop()
@@ -654,12 +633,6 @@ export function attachNativeTakeover(
     },
   }, AcpWakeBanner))
 
-  const stopHeroOptionSlot = slots.inject('conversation.hero.options', () => slots.register({
-    name: 'conversation.hero.options',
-    id: 'acp-hero-launcher',
-    order: 20,
-  }, AcpHeroLauncher))
-
   return () => {
     if (disposed) return
     disposed = true
@@ -676,7 +649,6 @@ export function attachNativeTakeover(
     stopComposerSlot()
     stopHeaderSlot()
     stopWakeSlot()
-    stopHeroOptionSlot()
     clearComposers()
     stopStore()
   }

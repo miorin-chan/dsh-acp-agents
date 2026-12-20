@@ -11,7 +11,6 @@
  *      queue, notices, voice dictation, and zero-copy `"由 DSH 接管"` release
  *    - `conversation.session.header.actions` menu/provenance badge
  *    - `conversation.chat.user.before` autonomous wake banner
- *    - `conversation.hero.options` compact launcher button
  *    - pure ACP Hero launcher (`main`) opening straight into native conversations
  *    - live child processes in the activity hub and collapsed-sidebar shortcut
  *

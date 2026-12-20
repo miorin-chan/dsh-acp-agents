@@ -11,7 +11,7 @@
     and record `todo/write`, `acpSteer`, `acpWake`, and `session/title` directly in the native log.
   - Replace the dedicated ACP chat panel and `acp_session` v1 transcript copy
     with thin v2 binding metadata plus per-session `conversation.composer`, header menu/provenance badge,
-    wake banner, and hero launcher slots.
+    and wake banner slots.
   - Hand ownership back to DSH in place with zero copy via `action: 'release'` (`agent/pre-step` guard opens
     and `sessionController.resolveAgent` mounts the native composer with zero LLM calls).
   - Retire Route 1 batch handoff (`/transfer`, `native-handoff.ts`, `session-handoff.ts`,

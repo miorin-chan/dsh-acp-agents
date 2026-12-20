@@ -1,5 +1,16 @@
 # 实现与验证
 
+## 2026-12-20 移动端/Web 抽屉隐藏收起态新建 ACP 按钮
+
+- [session-styles.ts](../src/client/session-styles.ts) 新增
+  `html:not([data-platform]) [data-dsh-acp-collapsed-new-mount]` `display: none` 规则，
+  与原生 `HeaderLeadingControls` 的 Desktop-only 条件对齐；Web 56px 窄栏（rail）与 Windows 标题栏使用其他挂载标记，
+  不受影响。
+- 验证：[hero-style-parity.test.mts](../test/hero-style-parity.test.mts) 固定该规则；
+  `npm test` 252/252 通过，`npm run check` 通过（单测、类型、构建产物一致性与 DSH 类型钉住）。
+  另在一次性 DSH `0.3.0-rc.4` Web profile 的无头 Chrome 中确认：390×844 触屏抽屉内挂载为 `display: none`、
+  侧栏展开按钮正常显示且 `--dsh-frame-leading-clearance` 保持原生 `48px`；1366×860 桌面 Web 收起窄栏仍显示该按钮。
+
 ## 2026-12-20 ACP 新会话页原生 Hero 样式对齐与双层回归防线
 
 - **对齐改动**：

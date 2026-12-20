@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hide the collapsed-sidebar **New ACP session** shortcut in Web/mobile drawers,
+  matching DSH's Desktop-only native New Session control there.
 - Run interactive ACP sessions directly inside live DSH native v4 `Session`s (`session-<uuid>`):
   - Create and attach the native `Session` immediately on the first message via `sessionData.create`,
     `sessions.prepare`/`enter`/`announce`, and `workspace.attachSession`.

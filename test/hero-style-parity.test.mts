@@ -144,6 +144,7 @@ test('ACP SESSION_STYLES matches derived Hero geometry and rejects simulated dri
   const acp = parseTopLevelCss(SESSION_STYLES)
   assertDeclarations('SESSION_STYLES', acp, {
     '.acp-hero-header': { height: '40px' },
+    'html:not([data-platform]) [data-dsh-acp-collapsed-new-mount]': { display: 'none' },
     '[data-sidebar-drawer] [data-global-panel] .acp-main': {
       'margin-top': 'calc(-1 * max(0px, calc(48px - var(--dsh-frame-top-clearance, 0px))))',
     },

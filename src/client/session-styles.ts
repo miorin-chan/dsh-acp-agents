@@ -1469,6 +1469,12 @@ export const SESSION_STYLES = `
 }
 
 /* --- Collapsed-Sidebar Top-Left New ACP Session Action --- */
+/* Plain Web (including mobile) keeps only the sidebar opener in the leading
+   seat; match the native New Session control, which is Desktop-only there. */
+html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
+  display: none;
+}
+
 [data-dsh-acp-collapsed-new-mount] {
   display: inline-flex;
   align-items: center;

@@ -216,6 +216,7 @@ function harness(t: TestContext, options: {
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
   readonly onHandoff?: () => Response | Promise<Response>
   readonly onOpenSession?: (id: string) => void
+  readonly nativeSessions?: { list: { getSnapshot(): { byId: Record<string, unknown> } }; refresh(): Promise<void> }
   readonly onRefine?: (request: RequestInit) => Response | Promise<Response>
   readonly speechRemote?: unknown
   readonly onOpenBundle?: (packageName: string) => void
@@ -375,6 +376,7 @@ function harness(t: TestContext, options: {
           effect: runEffect,
           slots: slotRegistry,
           get(name: string) {
+            if (name === 'sessions') return options.nativeSessions
             if (name === 'uiWorkspace' && options.onOpenSession) return { openSession: options.onOpenSession }
           },
           layout: {
@@ -835,7 +837,7 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
   const structure = () => dialog().findByProps({ className: 'acp-handoff-structure' })
   assert.equal(structure().findAllByType('section').length, 1)
   assert.equal(structure().findByType('time').props.dateTime, new Date(1).toISOString())
-  assert.match(textContent(structure()), /original request.*final answer.*proof.ts/s)
+  assert.match(textContent(structure()), /original request.*proof.ts.*final answer/s)
   assert.doesNotMatch(textContent(structure()), /private draft|progress update/)
   await toggle()
   assert.equal(dialog().findByType('textarea').props.readOnly, true)
@@ -876,7 +878,7 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
 })
 
 async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Parameters<typeof harness>[1]>,
-  'onHandoff' | 'onOpenSession'> = {}) {
+  'onHandoff' | 'onOpenSession' | 'nativeSessions'> = {}) {
   const hub = navigationHub()
   const conversations = ['a', 'b'].map(id => ({ id, title: `Source ${id}`, cwd: '/unregistered',
     profileId: 'codex', profileLabel: 'Codex', status: 'idle' as const, live: true, hasSession: true,
@@ -884,7 +886,12 @@ async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Pa
     entries: [{ id: 'u', kind: 'user' as const, at: 1, text: `Request ${id}`, endedAt: 3, stopReason: 'end_turn' },
       { id: 'a', kind: 'assistant' as const, at: 2, text: 'Saved answer', streaming: false }] }))
   const workspaces = [{ workspaceId: 'ws', title: 'Target', path: '/registered/target' }]
-  const h = harness(t, { ...options, activityHub: hub, workspaces,
+  const byId: Record<string, unknown> = {}
+  const nativeSessions = options.nativeSessions ?? {
+    list: { getSnapshot: () => ({ byId }) },
+    async refresh() { byId.native = {}; byId.stored = {} },
+  }
+  const h = harness(t, { ...options, nativeSessions, activityHub: hub, workspaces,
     initialState: { revision: 10, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations },
     conversations: Object.fromEntries(conversations.map(c => [c.id, c])) })
   const page = h.mount('main')
@@ -946,7 +953,11 @@ test('native handoff needs an explicit registered target and confirmation and se
   assert.deepEqual(h.handoffCalls, [])
   const submit = confirm().props.onClick
   await act(async () => { submit(); submit() })
-  assert.deepEqual(h.handoffCalls, [{ id: 'a', revision: 7, level: 'detailed', text,
+  const { turns, notice } = h.handoffCalls[0]!
+  assert.ok(Array.isArray(turns) && turns.length === 1)
+  assert.deepEqual(turns[0].rows.map(row => row.text), ['Request a', 'Saved answer'])
+  assert.ok(typeof notice === 'string' && text.startsWith(notice))
+  assert.deepEqual(h.handoffCalls, [{ id: 'a', revision: 7, level: 'detailed', turns, notice,
     workspaceId: 'ws', workspacePath: '/moved', confirmed: true }])
   assert.deepEqual(h.actionCalls, [])
   assert.deepEqual(opened, [])
@@ -955,6 +966,72 @@ test('native handoff needs an explicit registered target and confirmation and se
   assert.deepEqual(opened, ['native'])
   assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
   assert.equal(h.storage.getItem('dsh-acp-agents.session.last-workspace'), null)
+})
+
+test('opening a handoff awaits a known native identity even when the initial catalog pull predates creation', async t => {
+  const pending = Promise.withResolvers<void>()
+  const byId: Record<string, unknown> = {}
+  const opened: string[] = []
+  let pulls = 0
+  const { h, button, click, pick, page } = await nativeHandoffFixture(t, {
+    nativeSessions: {
+      list: { getSnapshot: () => ({ byId }) },
+      refresh() {
+        if (pulls++ < 2) return pending.promise
+        byId.native = {}
+        return Promise.resolve()
+      },
+    },
+    onOpenSession(id) { opened.push(id) },
+  })
+  await pick()
+  await click(h.labels.handoffConfirm)
+  assert.equal(pulls, 1)
+  await act(async () => { void button(h.labels.handoffOpen).props.onClick() })
+  assert.equal(button(h.labels.handoffOpen).props.disabled, true)
+  assert.deepEqual(opened, [])
+  await act(async () => pending.resolve())
+  assert.deepEqual(opened, ['native'])
+  assert.equal(h.handoffCalls.length, 1)
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+})
+
+test('closing a handoff while catalog refresh is pending cancels navigation but leaves the import intact', async t => {
+  const pending = Promise.withResolvers<void>()
+  const byId: Record<string, unknown> = {}
+  const opened: string[] = []
+  const { h, button, click, pick, page } = await nativeHandoffFixture(t, {
+    nativeSessions: { list: { getSnapshot: () => ({ byId }) }, refresh: () => pending.promise },
+    onOpenSession(id) { opened.push(id) },
+  })
+  await pick()
+  await click(h.labels.handoffConfirm)
+  await act(async () => { void button(h.labels.handoffOpen).props.onClick() })
+  await click('Close')
+  byId.native = {}
+  await act(async () => pending.resolve())
+  assert.deepEqual(opened, [])
+  assert.equal(h.handoffCalls.length, 1)
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+})
+
+test('catalog failure keeps the saved receipt and prevents navigation to an unknown session', async t => {
+  const byId: Record<string, unknown> = {}
+  const opened: string[] = []
+  const { h, click, pick, dialog } = await nativeHandoffFixture(t, {
+    nativeSessions: { list: { getSnapshot: () => ({ byId }) }, async refresh() { throw new Error('offline') } },
+    onOpenSession(id) { opened.push(id) },
+  })
+  await pick()
+  await click(h.labels.handoffConfirm)
+  await click(h.labels.handoffOpen)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffOpenFailed))
+  assert.equal(dialog().findByType('code').children[0], 'native')
+  assert.deepEqual(opened, [])
+  byId.native = {}
+  await click(h.labels.handoffOpen)
+  assert.deepEqual(opened, ['native'])
+  assert.equal(h.handoffCalls.length, 1)
 })
 
 test('a late handoff receipt stays with its source and retries opening without a second import', async t => {

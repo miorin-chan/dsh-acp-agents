@@ -333,8 +333,7 @@ wake or disconnect its process, or confirm deletion.
   The preview groups requests, corrections, replies, background wakes and tool results by turn.
   Totals count included turns, tool calls and items needing attention (unfinished or failed calls,
   nonzero exits, errors and pending approvals).
-  Totals and turn times appear only in this view.
-  Select **View handoff text** to inspect the exact text used by **Copy handoff** and the new session.
+  Select **View clipboard text** to inspect the text used by **Copy handoff**.
   Select **View by turn** to return. Check omissions, excerpts and paths before sharing.
   Reopen it to include later updates.
   The read-only preview uses local rules on the current context, skips reasoning and raw tool payloads,
@@ -342,8 +341,12 @@ wake or disconnect its process, or confirm deletion.
 - **Continue in DSH**.
   In the preview, select **New DSH session…**, choose a workspace and check its path, the source and the excerpt.
   Select **Confirm and create session**, then **Open DSH session**.
-  Reopen a stale preview to review new activity. The original ACP conversation stays intact.
-  The independent session stores the ACP reference and reviewed text as history.
+  Reopen a stale preview to review new activity.
+  The original ACP conversation stays intact. Each included turn becomes a native turn.
+  User and assistant messages keep their roles, and corrections stay in their turn.
+  Historical tool calls are paired with results, grouped in Summary.
+  Background wakes, approvals and open items are marked as historical context.
+  DSH reconstructs steps from selected activity and cannot recover omitted content.
   It waits for your next message and uses its own model, tools and permissions.
   It never replays past tool calls or carries over approvals.
   If workspace linking fails after saving, open the saved session from the receipt.

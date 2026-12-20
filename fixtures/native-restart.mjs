@@ -37,6 +37,54 @@ if (!phase) {
   await run(DSH_HOME)
 }
 
+function messageText(message) {
+  return message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+}
+
+function checkHistory(events) {
+  const starts = events.filter(e => e.type === 'turn/start')
+  const ends = events.filter(e => e.type === 'turn/end')
+  const turns = phase === 'reopen' ? [1, 2, 3, 4, 5] : [1, 2, 3]
+  assert.deepEqual(starts.map(e => e.data.turn), turns)
+  assert.deepEqual(ends.map(e => e.data.turn), turns)
+  assert.deepEqual(ends.map(e => e.data.reason.kind), turns.map(n => n === 2 ? 'aborted' : 'completed'))
+  // The next live followup queues inbox events before turn four starts.
+  const imported = events.slice(0, events.indexOf(ends[2]) + 1)
+  assert.ok(!imported.some(e => /^(request|model|agent\/inbox|permission|approval)\//.test(e.type)))
+  const messages = imported.flatMap(e => {
+    if (e.type === 'user/message') return [e.data]
+    if (e.type === 'assistant/message' || e.type === 'tool/result') return [e.data.message]
+    return []
+  })
+  const humans = starts.slice(0, 3).map((start, i) => events.slice(events.indexOf(start), events.indexOf(ends[i]))
+    .filter(e => e.type === 'user/message' && e.data.source.kind === 'user').map(e => messageText(e.data)))
+  assert.deepEqual(humans, [['Fix export', 'Keep API'], [], ['Recheck']])
+  const activity = kind => messages.find(m => m.role === 'user' && m.source.kind === 'acp-handoff' && m.source.activity === kind)
+  assert.match(JSON.stringify(activity('origin')), /acp-source/)
+  assert.match(messageText(activity('wake')), /Check export/)
+  assert.match(messageText(activity('permission')), /allow_always/)
+  assert.match(messageText(activity('plan')), /Check timezone case/)
+  const reply = messages.find(m => m.role === 'assistant' && messageText(m).includes('Handled empty dates'))
+  assert.ok(reply)
+
+  // All three ACP calls reused the same vendor id. Native history must pair each result independently.
+  const calls = imported.filter(e => e.type === 'tool/call').map(e => e.data)
+  const results = imported.filter(e => e.type === 'tool/result').map(e => e.data)
+  assert.deepEqual(calls.map(c => c.turn), [1, 2, 3])
+  assert.equal(new Set(calls.map(c => c.callId)).size, 3)
+  assert.deepEqual(results.map(r => !!r.message.isError), [false, true, true])
+  for (const [i, call] of calls.entries()) {
+    assert.equal(call.name, 'acp_history')
+    const { turn, step, message } = results[i]
+    assert.deepEqual([turn, step, message.toolCallId], [call.turn, call.step, call.callId])
+    const previous = messages[messages.indexOf(message) - 1]
+    assert.equal(previous.role, 'assistant')
+    assert.ok(previous.content.some(b => b.type === 'tool-call' && b.id === call.callId && b.name === call.name))
+  }
+  assert.ok(messages.indexOf(results[0].message) < messages.indexOf(reply))
+  return messages
+}
+
 async function run(root) {
   const require = createRequire(join(DSH_INSTALL_DIR, 'package.json'))
   const { Context } = require('@deepseek-ai/cordis')
@@ -72,8 +120,13 @@ async function run(root) {
   class LocalAdapter extends LlmAdapter {
     async *stream(options) {
       calls.push(options)
-      const history = options.messages.find(m => m.role === 'assistant').content[0].text
-      const reply = [/Keep API/, /Check timezone case/, /parser\.ts/].map(re => history.match(re)?.[0]).join(' | ')
+      const recalled = [
+        [m => m.role === 'user' && m.source.kind === 'user', /Keep API/],
+        [m => m.source.activity === 'plan', /Check timezone case/],
+        [m => m.role === 'tool', /parser\.ts/],
+      ]
+      const reply = recalled.map(([matches, re]) => options.messages.filter(matches).map(messageText)
+        .join('\n').match(re)?.[0]).join(' | ')
       const block = calls.length === 2
         ? { type: 'tool-call', id: 'new', name: 'execute', arguments: '{}' }
         : { type: 'text', text: calls.length === 1 ? reply : 'Denied by target' }
@@ -117,15 +170,16 @@ async function run(root) {
     await manager.open()
     const view = manager.conversation(record.id)
     assert.deepEqual(view.entries, record.entries)
-    const { text } = buildHandoff(view, 'summary', (key, params) =>
+    const preview = buildHandoff(view, 'summary', (key, params) =>
       en.session[key].replace(/\{(\w+)\}/g, (_, name) => String(params?.[name])))
-    assert.match(text, /#1 .*Keep API.*parser\.ts.*#2 .*cancelled.*allow_always.*Check timezone case.*#3 .*Recheck.*failed/s)
+    assert.equal(preview.turns.length, 3)
     if (phase === 'import') {
       registerSessionRoutes(ctx, manager, Promise.resolve())
       const route = ctx.connection.createSharedFetchHandler('/api')
       const request = new Request(`http://fixture.local${SESSION_API_PREFIX}/handoff`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: record.id, revision: view.revision, text, level: 'summary', confirmed: true,
+        body: JSON.stringify({ id: record.id, revision: view.revision, turns: preview.turns, notice: preview.notice,
+          level: 'summary', confirmed: true,
           workspaceId: workspace.id, workspacePath: workspace.path }),
       })
       const post = kind => route.fetch(request.clone(), ctx.connection.createPeer({ principal: { kind } }))
@@ -152,16 +206,15 @@ async function run(root) {
     assert.equal(data.header.parentSession, undefined)
     assert.equal(data.header.isSeeded, false)
     const events = data.snapshotEvents()
-    assert.doesNotMatch(JSON.stringify(events), /PRIVATE/)
-    assert.match(events.find(e => e.type === 'user/message').data.content[0].text, /acp-source/)
-    assert.equal(events.find(e => e.type === 'assistant/message').data.message.content[0].text, '```text\n' + text + '\n```')
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATE|Inspecting dates|Retrying/)
+    const history = checkHistory(events)
     if (phase === 'reopen') {
-      assert.deepEqual(events.filter(e => e.type === 'tool/call').map(e => e.data.callId), ['new'])
-      assert.equal(events.find(e => e.type === 'tool/result').data.message.isError, true)
-      assert.deepEqual(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind), Array(3).fill('completed'))
+      const fresh = events.filter(e => e.type === 'tool/call' && e.data.turn > 3)
+      assert.deepEqual(fresh.map(e => [e.data.turn, e.data.callId, e.data.name]), [[5, 'new', 'execute']])
+      const denied = events.find(e => e.type === 'tool/result' && e.data.message.toolCallId === 'new')
+      assert.equal(denied.data.message.isError, true)
+      assert.match(messageText(denied.data.message), /target policy denies execution/)
       assert.ok(events.some(e => e.type === 'assistant/message' && e.data.message.content[0].text === expected))
-    } else {
-      assert.ok(!events.some(e => /^(tool|request|model|agent\/inbox|permission)\//.test(e.type)))
     }
     if (phase === 'continue') {
       // The ACP manager is no longer available when the new conversation runs.
@@ -183,6 +236,9 @@ async function run(root) {
         assert.deepEqual([calls.length, guarded, executed], [1, 0, 0])
         assert.equal(calls[0].model, 'native')
         assert.deepEqual(calls[0].tools.map(t => t.name), ['execute'])
+        const replay = calls[0].messages.filter(m => m.role !== 'system' && m.role !== 'developer')
+        assert.deepEqual(replay.slice(0, -1), history)
+        assert.equal(messageText(replay.at(-1)), 'Which constraint, pending item and file?')
         assert.equal(await ask('Request a fresh test probe'), 'Denied by target')
         assert.match(JSON.stringify(calls[2].messages.at(-1)), /target policy denies execution/)
         assert.deepEqual([calls.length, guarded, executed], [3, 1, 0])

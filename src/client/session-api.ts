@@ -5,7 +5,7 @@
  */
 
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { HandoffLevel } from '../lib/session-handoff.js'
+import type { HandoffLevel, PreviewTurn } from '../lib/session-handoff.js'
 import type {
   AcpActionRequest,
   AcpActionResult,
@@ -118,7 +118,8 @@ export interface HandoffRequest {
   readonly id: string
   readonly revision: number
   readonly level: HandoffLevel
-  readonly text: string
+  readonly turns: readonly PreviewTurn[]
+  readonly notice: string
   readonly workspaceId: string
   readonly workspacePath: string
   readonly confirmed: true

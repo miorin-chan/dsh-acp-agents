@@ -49,7 +49,8 @@ export interface QueuedPrompt {
 /** Keep a receipt across tab changes until the user dismisses it. */
 export type HandoffState =
   | { readonly phase: 'saving'; readonly path: string }
-  | { readonly phase: 'saved'; readonly path: string; readonly receipt: HandoffReceipt }
+  | { readonly phase: 'saved'; readonly path: string; readonly receipt: HandoffReceipt
+      readonly overview: { turns: number; tools: number; problems: number } }
   | { readonly phase: 'failed'; readonly code: string }
 
 /** Observable UI snapshot for all interactive session surfaces. */
@@ -186,7 +187,7 @@ export class AcpSessionStore {
   private readonly lastStatuses = new Map<string, AcpConversationStatus>()
   private returnTab: string | undefined
 
-  constructor() {
+  constructor(private readonly refreshNativeSessions?: () => Promise<void>) {
     const activeId = readStoredId(ACTIVE_KEY)
     this.snapshot = {
       ...EMPTY,
@@ -270,7 +271,7 @@ export class AcpSessionStore {
     this.activeSessionListeners.clear()
   }
 
-  async handoff(request: HandoffRequest): Promise<void> {
+  async handoff(request: HandoffRequest, tools: number, problems: number): Promise<void> {
     const { id, workspacePath: path } = request
     const previous = this.snapshot.handoffs.get(id)
     if (this.disposed || this.snapshot.unavailable || this.snapshot.active?.id !== id
@@ -282,7 +283,10 @@ export class AcpSessionStore {
     this.setHandoff(id, { phase: 'saving', path })
     try {
       const receipt = await createHandoff(request)
-      this.setHandoff(id, { phase: 'saved', path, receipt })
+      // Refresh even if the user dismissed the dialog while saving. A list failure must
+      // never turn a successful import into an invitation to create another Session.
+      if (!this.disposed) void this.refreshNativeSessions?.().catch(() => {})
+      this.setHandoff(id, { phase: 'saved', path, receipt, overview: { turns: request.turns.length, tools, problems } })
     } catch (error) {
       this.setHandoff(id, { phase: 'failed', code: error instanceof AcpApiError ? error.code : 'handoff' })
     }

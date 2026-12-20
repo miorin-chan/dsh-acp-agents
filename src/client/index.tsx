@@ -17,6 +17,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -283,7 +284,10 @@ export function apply(ctx: Context): void {
     : ((key: string) => key) as ChatT
 
   ctx.inject(['layout'], scope => {
-    const store = new AcpSessionStore()
+    // Host and Client augment the same Cordis key with different service types.
+    const nativeSessions = () => scope.get('sessions') as unknown as ISessions | undefined
+    // ACP creates the Session on the Host, bypassing the Client's create/fork list updates.
+    const store = new AcpSessionStore(async () => { await nativeSessions()?.refresh() })
     activeStore = store
     const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide
     if (typeof provide === 'function') {
@@ -343,7 +347,15 @@ export function apply(ctx: Context): void {
       }, 'acp-agents: context menu coordination')
     })
 
-    const openNativeSession = (id: SessionId): boolean => {
+    const openNativeSession = async (id: SessionId, signal: AbortSignal): Promise<boolean> => {
+      const sessions = nativeSessions()
+      if (!sessions) return false
+      // refresh() can join a pull started before the import. Retry that stale baseline once.
+      if (!sessions.list.getSnapshot().byId[id]) {
+        await sessions.refresh()
+        if (!signal.aborted && !sessions.list.getSnapshot().byId[id]) await sessions.refresh()
+      }
+      if (signal.aborted || !sessions.list.getSnapshot().byId[id]) return false
       const workspace = (scope as unknown as OptionalServiceScope).get?.('uiWorkspace') as
         { openSession?(target: SessionId): void } | undefined
       if (!workspace?.openSession) return false

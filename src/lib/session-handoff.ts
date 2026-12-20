@@ -25,24 +25,32 @@ function replyRange({ anchor, body }: Turn) {
 }
 
 type Role = 'user' | 'wake' | 'steer' | 'reply' | 'todo' | 'problem' | 'file' | 'other'
-interface Row {
+type ToolSummary = { action: string; status: AcpToolEntry['status']; exitCode: number | null }
+type Row = {
+  at: number
   role: Role
   label: string
   text: string
   weight: number // Number of source entries represented, including aggregated tools.
-  tool?: boolean
-}
+  files?: { kind: 'diff' | 'location'; path: string; line?: number }[]
+  plan?: { status: string; content: string }[]
+  shortened?: boolean
+} & (
+  | { kind: 'tool'; tool: ToolSummary }
+  | { kind: 'user' | 'wake' | 'steer' | 'reply' | 'fragment' | 'plan' | 'error' | 'permission'; tool?: never }
+)
 
-interface PreviewTurn {
+export interface PreviewTurn {
+  ordinal: number
   heading: string
   at: number
   endedAt?: number
+  stopReason?: string
+  usage?: AcpUserEntry['turnUsage']
   rows: Row[]
 }
 
-interface HandoffPreview {
-  text: string
-  count: number
+export interface HandoffSelection {
   limit: number
   notice: string
   turns: PreviewTurn[]
@@ -54,7 +62,7 @@ function needsAttention(tool: AcpToolEntry) {
   return tool.status !== 'completed' || (tool.exitCode ?? 0) !== 0
 }
 
-function toolRows(tools: readonly AcpToolEntry[], level: HandoffLevel, t: SessionT): Row[] {
+function toolRows(tools: readonly AcpToolEntry[], level: HandoffLevel, t: SessionT) {
   const groups = new Map<string, AcpToolEntry[]>()
   for (const tool of tools) {
     if (level === 'brief' && !needsAttention(tool)) continue
@@ -66,26 +74,32 @@ function toolRows(tools: readonly AcpToolEntry[], level: HandoffLevel, t: Sessio
     if (group) group.push(tool)
     else groups.set(label, [tool])
   }
-  return Array.from(groups, ([label, group]) => {
-    const paths = new Set<string>()
+  const rows = new Map<AcpToolEntry, Row>()
+  for (const [label, group] of groups) {
+    const paths = new Map<string, NonNullable<Row['files']>[number]>()
     if (level !== 'brief') {
       for (const tool of group) {
-        for (const { path } of tool.diffs ?? []) paths.add(`${t('handoffDiff')} ${path}`)
+        for (const { path } of tool.diffs ?? []) paths.set(`${t('handoffDiff')} ${path}`, { kind: 'diff', path })
         for (const { path, line } of tool.locations ?? []) {
-          paths.add(`${t('handoffLocation')} ${path}${line === undefined ? '' : `:${line}`}`)
+          paths.set(`${t('handoffLocation')} ${path}${line === undefined ? '' : `:${line}`}`,
+            { kind: 'location', path, ...(line === undefined ? {} : { line }) })
         }
       }
     }
-    const problem = needsAttention(group[0]!)
+    const first = group[0]!
+    const problem = needsAttention(first)
     const count = level === 'summary' || group.length > 1 ? ` ×${group.length}` : ''
     const clipped = group.some(tool => tool.truncated) ? ` · ${t('handoffTruncated')}` : ''
-    return { role: problem ? 'problem' : paths.size ? 'file' : 'other', label: `${t('handoffTool')}${count} ${label}${clipped}`,
-      text: [...paths].join(' · '), weight: group.length, tool: true }
-  })
+    const action = first.toolKind?.replace(/\s+/g, ' ').trim() || t('handoffUnknown')
+    rows.set(first, { kind: 'tool', at: first.at, role: problem ? 'problem' : paths.size ? 'file' : 'other',
+      label: `${t('handoffTool')}${count} ${label}${clipped}`, text: [...paths.keys()].join(' · '), weight: group.length,
+      tool: { action: excerpt(action, 64), status: first.status, exitCode: first.exitCode ?? null }, files: [...paths.values()] })
+  }
+  return rows
 }
 
 function turnRows(turn: Turn, index: number, running: boolean, plan: AcpEntry | undefined,
-  level: HandoffLevel, t: SessionT): Row[] {
+  level: HandoffLevel, t: SessionT) {
   const { anchor, body } = turn
   const reply = replyRange(turn)
   const reason = running && anchor.endedAt === undefined ? t('handoffRunning')
@@ -93,22 +107,23 @@ function turnRows(turn: Turn, index: number, running: boolean, plan: AcpEntry | 
   const outcome = `${t('handoffReason')} ${reason}${reply ? '' : ` · ${t('handoffNoReply')}`}`
   const clipped = level !== 'detailed' && body.some(e => e.kind === 'assistant' && e.truncated)
     ? ` · ${t('handoffTruncated')}` : ''
+  const heading = `#${index + 1} · ${outcome}${clipped}`
   const rows: Row[] = [{
-    role: anchor.kind, weight: 1,
-    label: `#${index + 1} · ${outcome}${clipped}\n${anchor.kind === 'user' ? t('handoffUser') : t('handoffWake')}`,
+    kind: anchor.kind, at: anchor.at, role: anchor.kind, weight: 1,
+    label: anchor.kind === 'user' ? t('handoffUser') : t('handoffWake'),
     text: anchor.kind === 'user' ? anchor.text : `[${anchor.source}] ${anchor.summary}`,
   }]
-  const tools: AcpToolEntry[] = []
+  const tools = level === 'detailed' ? undefined : toolRows(body.filter(e => e.kind === 'tool'), level, t)
   for (const [i, entry] of body.entries()) {
     switch (entry.kind) {
       case 'user':
-        rows.push({ role: 'steer', label: t('handoffSteer'), text: entry.text, weight: 1 })
+        rows.push({ kind: 'steer', at: entry.at, role: 'steer', label: t('handoffSteer'), text: entry.text, weight: 1 })
         break
       case 'assistant': {
         const final = reply && i >= reply.start && i < reply.end
         if (final || level === 'detailed') {
           const label = final ? t('handoffReply') : t('handoffFragment')
-          rows.push({ role: final ? 'reply' : 'other', text: entry.text, weight: 1,
+          rows.push({ kind: final ? 'reply' : 'fragment', at: entry.at, role: final ? 'reply' : 'other', text: entry.text, weight: 1,
             label: entry.truncated ? `${label} · ${t('handoffTruncated')}` : label })
         }
         break
@@ -116,26 +131,28 @@ function turnRows(turn: Turn, index: number, running: boolean, plan: AcpEntry | 
       case 'plan': {
         if (entry !== plan) break
         const pending = entry.entries.filter(item => item.status !== 'completed')
-        if (pending.length) rows.push({ role: 'todo', label: t('handoffTodo'), weight: 1,
+        if (pending.length) rows.push({ kind: 'plan', at: entry.at, role: 'todo', label: t('handoffTodo'), weight: 1,
+          plan: pending.map(({ content, status }) => ({ content, status })),
           text: pending.map(item => `[${item.status}] ${item.content}`).join('\n') })
         break
       }
       case 'error':
-        rows.push({ role: 'problem', label: t('handoffError'), text: entry.message, weight: 1 })
+        rows.push({ kind: 'error', at: entry.at, role: 'problem', label: t('handoffError'), text: entry.message, weight: 1 })
         break
       case 'permission': {
         const choice = entry.options.find(option => option.optionId === entry.selectedOptionId)
-        rows.push({ role: entry.status === 'pending' ? 'problem' : 'other', label: t('handoffPermission'),
+        rows.push({ kind: 'permission', at: entry.at, role: entry.status === 'pending' ? 'problem' : 'other', label: t('handoffPermission'),
           text: entry.status === 'selected' && choice ? choice.kind : entry.status, weight: 1 })
         break
       }
-      case 'tool':
-        if (level === 'detailed') rows.push(...toolRows([entry], level, t))
-        else tools.push(entry)
+      case 'tool': {
+        const item = (tools ?? toolRows([entry], level, t)).get(entry)
+        if (item) rows.push(item)
         break
+      }
     }
   }
-  return rows.concat(toolRows(tools, level, t))
+  return { heading, rows }
 }
 
 // Keep both ends, including late corrections. Bound work on 400k-character messages.
@@ -149,8 +166,28 @@ function excerpt(value: string, limit: number) {
 
 function length(text: string) { return Array.from(text).length }
 
+// Keep original message content in the selection. Only the clipboard format indents continuation lines.
+function indented(text: string) { return text.replace(/\n/g, '\n  ') }
+
+function excerptBody(text: string, budget: number) {
+  if (!text.includes('\n')) return excerpt(text, budget)
+  if (text.length <= budget * 2 && length(indented(text)) <= budget) return text
+  function fit(chars: string[], remaining: number) {
+    let n = 0
+    for (const point of chars) {
+      remaining -= point === '\n' ? 3 : 1
+      if (remaining < 0) break
+      n++
+    }
+    return chars.slice(0, n)
+  }
+  const tail = fit(Array.from(text.slice(-budget * 2)).reverse(), Math.floor(budget / 3)).reverse().join('')
+  const head = fit(Array.from(text.slice(0, budget * 2)), budget - length(indented(tail)) - 3).join('')
+  return `${head} … ${tail}`
+}
+
 /** Select evidence under a whole-document code-point budget, then restore transcript order. */
-export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): HandoffPreview {
+export function selectHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): HandoffSelection {
   const limit = handoffLimits[level]
   let from = view.entries.length
   while (from > 0) {
@@ -166,21 +203,23 @@ export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): 
     else turns.at(-1)?.body.push(entry)
     if (entry.kind === 'plan') plan = entry
   }
-  if (!turns.length) return { text: '', count: 0, limit, notice: '', turns: [], tools: 0, problems: 0 }
+  if (!turns.length) return { limit, notice: '', turns: [], tools: 0, problems: 0 }
 
   const active = view.status === 'running' || view.status === 'starting'
   const groups = turns.map((turn, i) => turnRows(turn, i, active && i === turns.length - 1, plan, level, t))
-  const rows = groups.flat()
+  const rows = groups.flatMap(group => group.rows)
   const headers = new Map<Row, Row>()
+  const headings = new Map<Row, string>()
   const latest = new Map<Role, Row>()
   for (const group of groups) {
-    for (const row of group) {
-      headers.set(row, group[0]!)
+    headings.set(group.rows[0]!, group.heading)
+    for (const row of group.rows) {
+      headers.set(row, group.rows[0]!)
       latest.set(row.role, row)
     }
   }
   const firstUser = rows.find(row => row.role === 'user')
-  const priority = [groups.at(-1)![0], latest.get('user'), latest.get('steer'), firstUser, latest.get('todo'),
+  const priority = [groups.at(-1)!.rows[0], latest.get('user'), latest.get('steer'), firstUser, latest.get('todo'),
     latest.get('problem'), latest.get('reply'), latest.get('file')]
   const selected = new Map<Row, Row>()
   const expandable = new Map<Row, string>()
@@ -200,11 +239,11 @@ export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): 
       if (!selected.has(header)) return
     }
     const label = excerpt(row.label, 160)
-    const prefix = (header === row ? '\n\n' : '\n') + label + (row.text ? '  ' : '')
+    const prefix = (header === row ? `\n\n${excerpt(headings.get(row)!, 160)}\n` : '\n') + label + (row.text ? '  ' : '')
     if (length(prefix) > available) return
-    const body = row.text.replace(/\r\n?|\n|\u2028|\u2029/g, '\n  ')
-    const text = excerpt(body, cap)
-    const line = prefix + text
+    const body = row.text.replace(/\r\n?|\u2028|\u2029/g, '\n')
+    const text = excerptBody(body, cap)
+    const line = prefix + indented(text)
     const cost = length(line)
     if (cost > available) return
     selected.set(row, { ...row, label, text })
@@ -213,6 +252,7 @@ export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): 
     if (header === row) skipped--
     if (text !== body) expandable.set(row, body)
     if (text !== body || label !== row.label) shortened++
+    if (header === row && length(headings.get(row)!) > 160) shortened++
   }
   const cap = Math.floor(limit / 16)
   for (const row of priority) if (row) take(row, cap)
@@ -221,34 +261,46 @@ export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): 
   for (const [row, body] of expandable) {
     if (available <= 0) break
     const item = selected.get(row)!
-    const before = length(item.text)
-    item.text = excerpt(body, before + available)
-    available -= length(item.text) - before
+    const before = length(indented(item.text))
+    item.text = excerptBody(body, before + available)
+    available -= length(indented(item.text)) - before
     if (item.text === body && length(row.label) <= 160) shortened--
   }
   // Use only budgeted rows in both views. Never interpret message text as a turn boundary.
   const included: PreviewTurn[] = []
   let tools = 0
   let problems = 0
-  for (const [index, group] of groups.entries()) {
-    const first = selected.get(group[0]!)
-    if (!first) continue
-    // The header label contains one fixed separator after the whitespace-normalized stop reason.
-    const [heading = '', label = ''] = first.label.split('\n')
-    const items = [{ ...first, label }]
-    for (let i = 1; i < group.length; i++) {
-      const row = group[i]!
+  for (const [index, { heading, rows: group }] of groups.entries()) {
+    if (!selected.has(group[0]!)) continue
+    const items: Row[] = []
+    for (const row of group) {
       const item = selected.get(row)
       if (!item) continue
+      // Do not retain unreviewed tails in metadata.
+      if (item.text !== row.text.replace(/\r\n?|\u2028|\u2029/g, '\n') || item.label !== row.label) {
+        item.shortened = true
+        delete item.files
+        delete item.plan
+      }
       items.push(item)
       if (item.tool) tools += item.weight
       if (item.role === 'problem') problems += item.weight
     }
-    const { at, endedAt } = turns[index]!.anchor
-    included.push({ heading, at, endedAt, rows: items })
+    const { at, endedAt, stopReason, turnUsage } = turns[index]!.anchor
+    const usage = turnUsage?.used === undefined ? undefined : { used: turnUsage.used,
+      ...(turnUsage.size === undefined ? {} : { size: turnUsage.size }),
+      ...(turnUsage.cost ? { cost: { amount: turnUsage.cost.amount, currency: excerpt(turnUsage.cost.currency, 24) } } : {}) }
+    included.push({ ordinal: index + 1, heading: excerpt(heading, 160), at,
+      ...(endedAt === undefined ? {} : { endedAt }), ...(usage ? { usage } : {}),
+      ...(stopReason ? { stopReason: excerpt(stopReason.replace(/\s+/g, ' ').trim(), 64) } : {}), rows: items })
   }
-  const notice = `${source}\n${omissions()}`
-  const text = notice + included.map(turn => `\n\n${turn.heading}` + turn.rows.map(row =>
-    `\n${row.label}${row.text ? `  ${row.text}` : ''}`).join('')).join('')
-  return { text, count: length(text), limit, notice, turns: included, tools, problems }
+  return { limit, notice: `${source}\n${omissions()}`, turns: included, tools, problems }
+}
+
+/** The clipboard is the only consumer of the flattened transcript. */
+export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT) {
+  const selection = selectHandoff(view, level, t)
+  const text = selection.notice + selection.turns.map(turn => `\n\n${turn.heading}` + turn.rows.map(row =>
+    `\n${row.label}${row.text ? `  ${indented(row.text)}` : ''}`).join('')).join('')
+  return { ...selection, text, count: length(text) }
 }

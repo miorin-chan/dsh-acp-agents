@@ -110,7 +110,7 @@ function readWidthPreference(): number | null {
 
 interface PageProps {
   readonly store: AcpSessionStore
-  readonly openNativeSession: (id: SessionId) => boolean
+  readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
   readonly presentationRuntime?: PresentationRuntime | undefined
   readonly submissionRuntime?: SubmissionRuntime | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -223,6 +223,7 @@ export function AcpMainPage({
   const panelId = useId()
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
+  const actionsButton = useRef<HTMLButtonElement>(null)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -450,6 +451,8 @@ export function AcpMainPage({
                   if (id === 'rename') {
                     beginRename()
                   } else if (id === 'handoff') {
+                    // Give the native modal a stable return target before the menu row unmounts.
+                    actionsButton.current?.focus({ preventScroll: true })
                     setHandoff(active)
                   } else if (id === 'newSame') {
                     void store.openHeroWith(active.profileId, active.cwd)
@@ -463,6 +466,7 @@ export function AcpMainPage({
                 }}
                 anchor={(
                   <Button
+                    ref={actionsButton}
                     variant="ghost"
                     size="sm"
                     className="acp-header-menu-btn"
@@ -777,18 +781,20 @@ function HandoffStructure({ preview, t }: { preview: ReturnType<typeof buildHand
       <span>{t('handoffDisplayOnly')}</span>
     </div>
     <div className="acp-handoff-notice">{preview.notice}</div>
-    {preview.turns.map(({ heading, at, endedAt, rows }, index) => {
+    {preview.turns.map(({ heading, at, endedAt, rows, usage }, index) => {
       const start = new Date(at)
       const end = endedAt === undefined ? undefined : new Date(endedAt)
       return <section key={index}>
         <div className="acp-handoff-heading">
-          <h3>{heading}</h3>
+          <h3>{heading}{usage?.used !== undefined && ` · ${usage.size === undefined
+            ? t('tokens', { used: usage.used }) : t('tokensLimit', { used: usage.used, size: usage.size })}`}
+            {usage?.cost && ` · ${usage.cost.amount} ${usage.cost.currency}`}</h3>
           {Number.isFinite(start.getTime()) && <time dateTime={start.toISOString()}>
             {end && end > start ? clock.formatRange(start, end) : clock.format(start)}
           </time>}
         </div>
         <div>{rows.map(({ role, label, text, tool }, i) => (
-          <div className="acp-handoff-row" key={i} data-role={role} data-tool={tool}>
+          <div className="acp-handoff-row" key={i} data-role={role} data-tool={tool ? true : undefined}>
             <span>{label}</span>
             {text && <div>{text}</div>}
           </div>
@@ -813,6 +819,9 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
   const [pickerOpen, setPickerOpen] = useState(false)
   const [target, setTarget] = useState<{ id: WorkspacePickId; path?: string }>()
   const [openFailed, setOpenFailed] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const navigation = useRef<AbortController | null>(null)
+  useLayoutEffect(() => () => navigation.current?.abort(), [])
   const { items, phase } = (useWorkspaces ?? fallbackWorkspaces)(state => state as unknown as WorkspaceListSnapshot)
   const workspace = phase === 'ready' && target
     ? items.find(item => item.workspaceId === target.id && item.path.trim()
@@ -864,15 +873,24 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
       className="acp-handoff" contentClassName="acp-handoff-content"
       footer={<div className="acp-modal-footer acp-handoff-footer">
         <Button variant="outline" size="sm" onClick={close}>{tConv('close')}</Button>
-        {receipt && <Button variant="primary" size="sm" onClick={() => {
+        {receipt && <Button variant="primary" size="sm" disabled={opening} aria-busy={opening} onClick={async () => {
+          if (navigation.current) return
+          const controller = new AbortController()
+          navigation.current = controller
+          setOpening(true)
+          setOpenFailed(false)
           try {
-            if (openNativeSession(receipt.id)) return close()
-          } catch { /* The native workspace service may have been unloaded. */ }
+            if (await openNativeSession(receipt.id, controller.signal)) return close()
+          } catch { /* The native session list or workspace service may be unavailable. */ }
+          if (controller.signal.aborted) return
+          navigation.current = null
+          setOpening(false)
           setOpenFailed(true)
         }}>{t('handoffOpen')}</Button>}
       </div>}>
       <div className="acp-handoff-body">
         <div ref={status} tabIndex={-1} role="status">{receipt ? t('handoffSaved') : t('handoffSaving')}</div>
+        {submission.phase === 'saved' && <div>{t('handoffOverview', submission.overview)}</div>}
         {!receipt && <progress aria-label={t('handoffSaving')} />}
         {receipt && !receipt.attached && <div role="alert" className="acp-danger">{t('handoffDetached')}</div>}
         <div className="acp-handoff-path">{submission.path}</div>
@@ -881,7 +899,7 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
       </div>
     </Modal>
   }
-  const canCreate = Boolean(preview.text && workspace && !expired && !invalid && !unavailable)
+  const canCreate = Boolean(preview.turns.length && workspace && !expired && !invalid && !unavailable)
   return (
     <Modal open title={t('handoffTitle')} closeLabel={tConv('close')} onClose={close}
       className="acp-handoff" contentClassName="acp-handoff-content"
@@ -892,10 +910,10 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
         </Button>
         {confirming ? <Button variant="primary" size="sm" disabled={!canCreate} onClick={() => {
           if (!canCreate || !workspace) return
-          void store.handoff({ id: snapshot.id, revision: snapshot.revision, level, text: preview.text,
-            workspaceId: workspace.workspaceId, workspacePath: workspace.path, confirmed: true })
+          void store.handoff({ id: snapshot.id, revision: snapshot.revision, level, turns: preview.turns, notice: preview.notice,
+            workspaceId: workspace.workspaceId, workspacePath: workspace.path, confirmed: true }, preview.tools, preview.problems)
         }}>{t('handoffConfirm')}</Button> : <Button variant="primary" size="sm"
-          disabled={!preview.text || expired || unavailable} onClick={() => setConfirming(true)}>
+          disabled={!preview.turns.length || expired || unavailable} onClick={() => setConfirming(true)}>
           {t('handoffCreate')}
         </Button>}
       </div>}>

@@ -81,6 +81,82 @@ export function assertV4ToolInvariants(events: readonly RecordedNativeEvent[]): 
   }
 }
 
+export function assertDeepSeekMessagesInvariants(events: readonly RecordedNativeEvent[]): void {
+  type WireBlock =
+    | { readonly type: 'text'; readonly text: string }
+    | { readonly type: 'thinking' }
+    | { readonly type: 'tool_use'; readonly id: string }
+    | { readonly type: 'tool_result'; readonly tool_use_id: string }
+  const messages: { role: 'user' | 'assistant'; content: WireBlock[] }[] = []
+
+  for (const event of events) {
+    if (event.surfaceOp !== 'append') continue
+    if (event.type === 'system/message') continue
+
+    let wireRole: 'user' | 'assistant'
+    let content: WireBlock[]
+    if (event.type === 'assistant/message') {
+      const message = event.data.message as { content?: readonly Record<string, unknown>[] }
+      content = (message.content ?? []).flatMap((block): WireBlock[] => {
+        if (block.type === 'text') {
+          const text = typeof block.text === 'string' ? block.text : ''
+          return text.length === 0 ? [] : [{ type: 'text', text }]
+        }
+        if (block.type === 'reasoning') return [{ type: 'thinking' }]
+        if (block.type === 'tool-call') return [{ type: 'tool_use', id: String(block.id) }]
+        return []
+      })
+      if (content.length === 0) continue
+      wireRole = 'assistant'
+    } else if (event.type === 'tool/result') {
+      const message = event.data.message as { toolCallId?: string }
+      content = [{ type: 'tool_result', tool_use_id: String(message.toolCallId) }]
+      wireRole = 'user'
+    } else if (event.type === 'user/message') {
+      const raw = (event.data.content as readonly Record<string, unknown>[] | undefined) ?? []
+      content = raw.flatMap((block): WireBlock[] => {
+        if (block.type === 'text') {
+          const text = typeof block.text === 'string' ? block.text : ''
+          return text.length === 0 ? [] : [{ type: 'text', text }]
+        }
+        return []
+      })
+      if (content.length === 0) continue
+      wireRole = 'user'
+    } else {
+      continue
+    }
+
+    const previous = messages.at(-1)
+    if (previous?.role === wireRole) previous.content.push(...content)
+    else messages.push({ role: wireRole, content })
+  }
+
+  let pending = new Set<string>()
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      const calls = message.content.filter(block => block.type === 'tool_use')
+      pending = new Set(calls.map(block => block.id))
+      if (pending.size !== calls.length) {
+        throw new Error('DeepSeek Messages duplicate tool call id')
+      }
+    } else {
+      const results = message.content.filter(block => block.type === 'tool_result')
+      for (const result of results) {
+        if (!pending.delete(result.tool_use_id)) {
+          throw new Error('DeepSeek Messages tool result has no matching call')
+        }
+      }
+      if (pending.size > 0) {
+        throw new Error('DeepSeek Messages tool calls need immediate results')
+      }
+    }
+  }
+  if (pending.size > 0) {
+    throw new Error('DeepSeek Messages history ends with unresolved tools')
+  }
+}
+
 export function createMemoryNativeSessions(ctx: Context) {
   const stored = new Map<string, MemoryNativeSession>()
   const live = new Map<string, MemoryNativeSession>()

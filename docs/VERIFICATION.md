@@ -1,5 +1,25 @@
 # 实现与验证
 
+## 2026-12-20 并发与嵌套工具批次屏障修复
+
+- 问题：当外部 ACP agent 并发或嵌套调用工具（如父 `Task` 未结束时子工具提前完成并继续发起新工具），
+  或工具运行中插入 `steer` / 取消回合时，
+  [原生会话桥](../src/lib/native-session-bridge.ts)会在同一 step 内交错写入 `assistant/message` 与 `tool/result`。
+  交回 DSH 后启动 DeepSeek Messages 模型会报错 `INVALID_REQUEST: DeepSeek Messages tool calls need immediate results`。
+- 修正：在 `NativeSessionBridge` 中按 `openToolIds` 增加工具批次屏障，
+  暂存先完成的 `tool/result` 与中途 `steer` 的 `user/message`，并屏蔽迟到的非终态状态回退；
+  待同批工具全部结清或 `settleTurn` 收尾时，先提交缓冲的 `assistant/message`，再连续写出全部 `tool/result`，
+  最后在新 step 推进后续 `steer` 或回复。
+- 验证：
+  - 工作树 `npm test` 与 `npm run check`（`DSH_INSTALL_DIR` 指向已安装的 DSH `0.3.0-rc.4`）通过，
+    `241/241` 项测试、`tsc` 类型检查、构建产物校验与类型钉住检查（`DSH 0.3.0-rc.4 / cordis 4.2.1`）全部通过。
+  - `node tools/check-md-links.mts plugins/.acp-batch-barrier` 通过（11 个 Markdown 文件，0 个断链）；
+    `node tools/new-dsh-plugin/cli.mts --check` 仅因临时工作树目录名与包名不同报错，其余检查均无问题。
+  - 直接用已安装的 `@deepseek-ai/dsh-session-format-v3-to-v4` `assertReleasedV4Relationships`（35 个
+    事件）与 `@deepseek-ai/dsh-llm-deepseek` `DeepSeekAdapter`（`DeepSeek-V4.1-Flash`，
+    mock `fetch`）验证：重叠子代理工具、中途 `steer` 与中途取消两轮历史序列化为 7 条 wire messages 并通过校验，
+    而修复前的交错历史样本仍被 `DeepSeekAdapter` 以 `DeepSeek Messages tool calls need immediate results` 拒绝。
+
 ## 2026-12-20 原生接管界面修正
 
 环境：DSH `0.3.0-rc.4` Web、一次性 `DSH_HOME`、无头 Chrome 1366×860，深浅主题各一轮。

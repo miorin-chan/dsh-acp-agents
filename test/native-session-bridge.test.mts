@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { NativeSessionBridge } from '../lib/native-session-bridge.js'
-import { assertV4ToolInvariants, createMemoryNativeSessions } from '../fixtures/session-harness.mts'
+import {
+  assertDeepSeekMessagesInvariants,
+  assertV4ToolInvariants,
+  createMemoryNativeSessions,
+} from '../fixtures/session-harness.mts'
 
 test('NativeSessionBridge creates a V4-valid live session, streams deltas, and settles tools', async () => {
   const ctx = new Context()
@@ -66,6 +70,7 @@ test('NativeSessionBridge creates a V4-valid live session, streams deltas, and s
 
   const session = native.stored.get(sessionId)!
   assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
 
   const editCall = session.events.find(ev => ev.type === 'tool/call' && ev.data.name === 'edit')
   assert.ok(editCall)
@@ -145,6 +150,7 @@ test('NativeSessionBridge repairs unsettled tools on cancel and buffers synchron
 
   const session = native.stored.get(sessionId)!
   assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
   const wakeAssistant = session.events.find(ev =>
     ev.type === 'assistant/message'
     && ((ev.data.message as { content: { type: string; text?: string }[] }).content.some(b => b.text === 'Wake reply buffered')),
@@ -185,4 +191,211 @@ test('NativeSessionBridge borrows promoted live sessions and releases ownership 
   assert.equal(session.detachedCount, detachBefore)
   assert.deepEqual(native.resolvedAgents, [sessionId])
   assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+})
+
+test('assertDeepSeekMessagesInvariants rejects pre-fix interleaved tool calls and results', () => {
+  const interleaved = [
+    {
+      seq: 0,
+      type: 'user/message',
+      surfaceOp: 'append',
+      data: { role: 'user', content: [{ type: 'text', text: 'Run tools' }] },
+    },
+    {
+      seq: 1,
+      type: 'assistant/message',
+      surfaceOp: 'append',
+      data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'A', name: 'bash', arguments: '{}' }] } },
+    },
+    {
+      seq: 2,
+      type: 'assistant/message',
+      surfaceOp: 'append',
+      data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'B', name: 'bash', arguments: '{}' }] } },
+    },
+    {
+      seq: 3,
+      type: 'tool/result',
+      surfaceOp: 'append',
+      data: { message: { role: 'tool', toolCallId: 'A', content: [{ type: 'text', text: 'ok' }] } },
+    },
+    {
+      seq: 4,
+      type: 'assistant/message',
+      surfaceOp: 'append',
+      data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'C', name: 'read', arguments: '{}' }] } },
+    },
+    {
+      seq: 5,
+      type: 'tool/result',
+      surfaceOp: 'append',
+      data: { message: { role: 'tool', toolCallId: 'C', content: [{ type: 'text', text: 'ok' }] } },
+    },
+    {
+      seq: 6,
+      type: 'tool/result',
+      surfaceOp: 'append',
+      data: { message: { role: 'tool', toolCallId: 'B', content: [{ type: 'text', text: 'ok' }] } },
+    },
+  ]
+  assert.throws(
+    () => assertDeepSeekMessagesInvariants(interleaved),
+    /DeepSeek Messages tool calls need immediate results/,
+  )
+})
+
+test('NativeSessionBridge batches overlapping parallel and nested tools until all open calls drain', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-44444444-4444-4444-8444-444444444444'
+  const cwd = process.cwd()
+  await bridge.createSession({
+    sessionId,
+    cwd,
+    title: 'Parallel tools',
+    prompt: 'Inspect codebase with subagent',
+    profileId: 'claude',
+  })
+
+  bridge.upsertTool(sessionId, 'task-1', { title: 'Run subagent', toolKind: 'other' }, 'in_progress')
+  bridge.upsertTool(sessionId, 'child-1', {
+    title: 'Read a.ts',
+    toolKind: 'read',
+    locations: [{ path: `${cwd}/a.ts` }],
+  }, 'in_progress')
+  // child-1 finishes while parent task-1 is still running: tool/result must wait for the batch barrier.
+  bridge.upsertTool(sessionId, 'child-1', { detail: 'export const a = 1' }, 'completed')
+  // Out-of-order stale in_progress must not revert a completed tool.
+  bridge.upsertTool(sessionId, 'child-1', {}, 'in_progress')
+
+  const session = native.stored.get(sessionId)!
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, 2)
+  assert.equal(session.events.filter(ev => ev.type === 'tool/result').length, 0)
+
+  // Mid-batch thoughts and text stay on the assistant side of the barrier.
+  bridge.pushThoughtDelta(sessionId, 'Reviewing child-1 output ')
+  bridge.pushMessageDelta(sessionId, 'Checking b.ts next. ', 'm1')
+
+  bridge.upsertTool(sessionId, 'child-2', {
+    title: 'Read b.ts',
+    toolKind: 'read',
+    locations: [{ path: `${cwd}/b.ts` }],
+  }, 'in_progress')
+  bridge.upsertTool(sessionId, 'child-2', { detail: 'export const b = 2' }, 'completed')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/result').length, 0)
+
+  bridge.upsertTool(sessionId, 'task-1', { output: 'subagent done' }, 'completed')
+  const flushedResults = session.events.filter(ev => ev.type === 'tool/result')
+  assert.equal(flushedResults.length, 3)
+
+  // All 3 flushed tool/results must be contiguous with no interleaved assistant/message.
+  const firstResultIdx = session.events.indexOf(flushedResults[0]!)
+  const lastResultIdx = session.events.indexOf(flushedResults[2]!)
+  const between = session.events.slice(firstResultIdx, lastResultIdx + 1)
+  assert.deepEqual(between.map(ev => ev.type), ['tool/result', 'tool/result', 'tool/result'])
+  assert.equal((flushedResults[0]!.data.message as { isError: boolean }).isError, false)
+
+  // Post-tool reply must advance into a new step so it does not overwrite the tool batch's step.
+  const batchStep = flushedResults[0]!.data.step as number
+  bridge.pushMessageDelta(sessionId, 'All checks finished.', 'm2')
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+
+  const closingAssistant = session.events.find(ev =>
+    ev.type === 'assistant/message'
+    && ((ev.data.message as { content: { type: string; text?: string }[] }).content.some(b => b.text === 'All checks finished.')),
+  )
+  assert.ok(closingAssistant)
+  assert.ok((closingAssistant.data.step as number) > batchStep)
+
+  const streamStartSteps = native.streams
+    .filter(s => s.sessionId === sessionId && s.frame.type === 'start')
+    .map(s => s.frame.step)
+  assert.deepEqual(streamStartSteps, [batchStep, closingAssistant.data.step])
+})
+
+test('NativeSessionBridge defers mid-batch steers and settles cancelled partial batches cleanly', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-55555555-5555-4555-8555-555555555555'
+  const cwd = process.cwd()
+  await bridge.createSession({
+    sessionId,
+    cwd,
+    title: 'Steer and cancel barrier',
+    prompt: 'Turn 1',
+    profileId: 'claude',
+  })
+
+  // Turn 1: steer arrives while tools are open and flushes in the next step after all tool/results.
+  bridge.upsertTool(sessionId, 'tool-a', { title: 'Tool A', toolKind: 'other' }, 'in_progress')
+  bridge.appendSteer(sessionId, 'focus on toolview')
+  const session = native.stored.get(sessionId)!
+  assert.equal(
+    session.events.some(ev => ev.type === 'user/message' && (ev.data.source as { acpSteer?: boolean })?.acpSteer === true),
+    false,
+  )
+
+  bridge.upsertTool(sessionId, 'tool-b', { title: 'Tool B', toolKind: 'other' }, 'in_progress')
+  bridge.upsertTool(sessionId, 'tool-a', { output: 'A ok' }, 'completed')
+  bridge.upsertTool(sessionId, 'tool-b', { output: 'B ok' }, 'completed')
+
+  const turn1Results = session.events.filter(ev => ev.type === 'tool/result')
+  const turn1Steer = session.events.find(ev =>
+    ev.type === 'user/message' && (ev.data.source as { acpSteer?: boolean })?.acpSteer === true,
+  )
+  assert.equal(turn1Results.length, 2)
+  assert.ok(turn1Steer)
+  assert.ok(turn1Steer.seq > turn1Results[1]!.seq)
+  const turn1SteerStepStart = session.events
+    .slice(turn1Results[1]!.seq, turn1Steer.seq)
+    .find(ev => ev.type === 'step/start')
+  assert.ok(turn1SteerStepStart)
+
+  bridge.pushMessageDelta(sessionId, 'Turn 1 done.', 'm1')
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+
+  // Turn 2: cancelled mid-batch with one ready result, one open tool, buffered thought, and queued steer.
+  await bridge.openTurn({ sessionId, cwd, profileId: 'claude', prompt: 'Turn 2' })
+  const turn2StartIdx = session.events.length
+  bridge.upsertTool(sessionId, 'tool-c', { title: 'Tool C', toolKind: 'other' }, 'in_progress')
+  bridge.upsertTool(sessionId, 'tool-d', { title: 'Tool D', toolKind: 'other' }, 'in_progress')
+  bridge.upsertTool(sessionId, 'tool-c', { output: 'C completed before cancel' }, 'completed')
+  bridge.pushThoughtDelta(sessionId, 'still running tool-d')
+  bridge.appendSteer(sessionId, 'abort now')
+  await bridge.settleTurn(sessionId, { kind: 'cancelled' })
+
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+
+  const turn2Events = session.events.slice(turn2StartIdx)
+  const thoughtEvent = turn2Events.find(ev =>
+    ev.type === 'assistant/message'
+    && ((ev.data.message as { content: { type: string; text?: string }[] }).content.some(b => b.text === 'still running tool-d')),
+  )
+  const turn2Results = turn2Events.filter(ev => ev.type === 'tool/result')
+  const turn2Steer = turn2Events.find(ev =>
+    ev.type === 'user/message' && (ev.data.source as { acpSteer?: boolean })?.acpSteer === true,
+  )
+  assert.ok(thoughtEvent)
+  assert.equal(turn2Results.length, 2)
+  assert.ok(turn2Steer)
+  assert.ok(thoughtEvent.seq < turn2Results[0]!.seq)
+  assert.ok(turn2Results[1]!.seq < turn2Steer.seq)
+
+  const resultC = turn2Results[0]!.data.message as { isError: boolean; content: { text: string }[] }
+  assert.equal(resultC.isError, false)
+  assert.equal(resultC.content[0]!.text, 'C completed before cancel')
+
+  const resultDError = turn2Results[1]!.data.error as { name: string }
+  const resultDMsg = turn2Results[1]!.data.message as { isError: boolean }
+  assert.equal(resultDError.name, 'AcpToolInterrupted')
+  assert.equal(resultDMsg.isError, true)
 })

@@ -6,8 +6,9 @@
   - Create and attach the native `Session` immediately on the first message via `sessionData.create`,
     `sessions.prepare`/`enter`/`announce`, and `workspace.attachSession`.
   - Stream reasoning and assistant text live over `agent/assistant-stream`,
-    emit strictly V4-valid tool lifecycles mapped to native Read/Diff/Terminal cards, and record `todo/write`,
-    `acpSteer`, `acpWake`, and `session/title` directly in the native log.
+    emit strictly V4-valid tool lifecycles mapped to native Read/Diff/Terminal cards (batching overlapping tool results
+    and mid-batch steers until open step calls drain so DeepSeek Messages serialization succeeds after release),
+    and record `todo/write`, `acpSteer`, `acpWake`, and `session/title` directly in the native log.
   - Replace the dedicated ACP chat panel and `acp_session` v1 transcript copy
     with thin v2 binding metadata plus per-session `conversation.composer`, header menu/provenance badge,
     wake banner, and hero launcher slots.

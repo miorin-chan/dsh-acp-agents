@@ -125,6 +125,7 @@ interface ToolState {
   detail?: string
   status: AcpToolStatus
   advertised: boolean
+  resultReady: boolean
   settled: boolean
   filePath?: string
   offset?: number
@@ -144,8 +145,11 @@ interface TurnState {
   activeBlockIndex: number
   activeBlockType?: 'reasoning' | 'text'
   blocks: BufferedBlock[]
-  stepHadToolAdvertisement: boolean
+  stepSettledTools: boolean
+  stepHasAssistantMessage: boolean
   openToolIds: Set<string>
+  pendingResults: ToolState[]
+  pendingSteers: string[]
   readonly tools: Map<string, ToolState>
   closed: boolean
 }
@@ -351,8 +355,11 @@ export class NativeSessionBridge {
       streamStarted: false,
       activeBlockIndex: -1,
       blocks: [],
-      stepHadToolAdvertisement: false,
+      stepSettledTools: false,
+      stepHasAssistantMessage: false,
       openToolIds: new Set(),
+      pendingResults: [],
+      pendingSteers: [],
       tools: new Map(),
       closed: false,
     }
@@ -485,8 +492,11 @@ export class NativeSessionBridge {
         streamStarted: false,
         activeBlockIndex: -1,
         blocks: [],
-        stepHadToolAdvertisement: false,
+        stepSettledTools: false,
+        stepHasAssistantMessage: false,
         openToolIds: new Set(),
+        pendingResults: [],
+        pendingSteers: [],
         tools: new Map(),
         closed: false,
       }
@@ -640,18 +650,15 @@ export class NativeSessionBridge {
     const turn = this.turns.get(sessionId)
     if (handle === undefined || turn === undefined || turn.closed) return
 
+    if (turn.openToolIds.size > 0) {
+      turn.pendingSteers.push(text)
+      return
+    }
     this.commitAssistantStream(handle.session, turn)
-    if (turn.openToolIds.size === 0) {
+    if (turn.stepSettledTools || turn.stepHasAssistantMessage) {
       this.advanceStep(handle.session, turn)
     }
-    handle.session.append([
-      ['user/message', {
-        id: randomUUID(),
-        role: 'user',
-        source: { kind: 'user', acpProfile: turn.profileId, acpSteer: true },
-        content: [{ type: 'text', text }],
-      }, { surfaceOp: 'append' }],
-    ])
+    this.emitSteerMessage(handle.session, turn, text)
   }
 
   /**
@@ -686,6 +693,7 @@ export class NativeSessionBridge {
         title: fields.title ?? acpToolCallId,
         status: nextStatus ?? 'in_progress',
         advertised: false,
+        resultReady: false,
         settled: false,
         cwd: turn.cwd,
       }
@@ -694,7 +702,7 @@ export class NativeSessionBridge {
     this.mergeToolFields(state, fields, nextStatus)
 
     if (!state.advertised) {
-      if (turn.stepHadToolAdvertisement && turn.openToolIds.size === 0) {
+      if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
         this.commitAssistantStream(handle.session, turn)
         this.advanceStep(handle.session, turn)
       }
@@ -718,12 +726,16 @@ export class NativeSessionBridge {
         }],
       ])
       state.advertised = true
-      turn.stepHadToolAdvertisement = true
       turn.openToolIds.add(state.dshCallId)
     }
 
-    if (state.advertised && !state.settled && (state.status === 'completed' || state.status === 'failed')) {
-      this.appendToolResult(handle.session, turn, state)
+    if (state.advertised && !state.resultReady && (state.status === 'completed' || state.status === 'failed')) {
+      state.resultReady = true
+      turn.openToolIds.delete(state.dshCallId)
+      turn.pendingResults.push(state)
+      if (turn.openToolIds.size === 0) {
+        this.flushSettledToolBatch(handle.session, turn)
+      }
     }
   }
 
@@ -767,9 +779,21 @@ export class NativeSessionBridge {
     const turn = this.turns.get(sessionId)
     if (turn !== undefined && !turn.closed && handle !== undefined) {
       this.commitAssistantStream(handle.session, turn)
+      for (const state of turn.pendingResults.splice(0)) {
+        if (!state.settled) {
+          this.appendToolResult(handle.session, turn, state)
+        }
+      }
       for (const state of turn.tools.values()) {
         if (state.advertised && !state.settled) {
+          state.resultReady = true
           this.appendInterruptedToolResult(handle.session, turn, state, reason)
+        }
+      }
+      if (turn.pendingSteers.length > 0) {
+        this.advanceStep(handle.session, turn)
+        for (const steerText of turn.pendingSteers.splice(0)) {
+          this.emitSteerMessage(handle.session, turn, steerText)
         }
       }
       const turnEndReason = this.toTurnEndReason(reason)
@@ -871,6 +895,9 @@ export class NativeSessionBridge {
 
   private ensureStreamStarted(session: NativeSessionLike, turn: TurnState): void {
     if (turn.streamStarted) return
+    if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
+      this.advanceStep(session, turn)
+    }
     turn.attemptId = `attempt-${randomUUID()}`
     turn.revision = 0
     turn.chunkIndex = 0
@@ -984,6 +1011,7 @@ export class NativeSessionBridge {
         },
       }, { surfaceOp: 'append' }],
     ])
+    turn.stepHasAssistantMessage = true
 
     if (wasStarted && attemptId !== undefined) {
       turn.revision += 1
@@ -1002,13 +1030,43 @@ export class NativeSessionBridge {
     }
   }
 
+  private emitSteerMessage(session: NativeSessionLike, turn: TurnState, text: string): void {
+    session.append([
+      ['user/message', {
+        id: randomUUID(),
+        role: 'user',
+        source: { kind: 'user', acpProfile: turn.profileId, acpSteer: true },
+        content: [{ type: 'text', text }],
+      }, { surfaceOp: 'append' }],
+    ])
+  }
+
+  private flushSettledToolBatch(session: NativeSessionLike, turn: TurnState): void {
+    if (turn.pendingResults.length === 0) return
+    this.commitAssistantStream(session, turn)
+    const ready = turn.pendingResults.splice(0)
+    for (const state of ready) {
+      if (!state.settled) {
+        this.appendToolResult(session, turn, state)
+      }
+    }
+    turn.stepSettledTools = true
+    if (turn.pendingSteers.length > 0) {
+      this.advanceStep(session, turn)
+      for (const steerText of turn.pendingSteers.splice(0)) {
+        this.emitSteerMessage(session, turn, steerText)
+      }
+    }
+  }
+
   private advanceStep(session: NativeSessionLike, turn: TurnState): void {
     session.append([
       ['step/end', { turn: turn.turn, step: turn.step }],
       ['step/start', { turn: turn.turn, step: turn.step + 1 }],
     ])
     turn.step += 1
-    turn.stepHadToolAdvertisement = false
+    turn.stepSettledTools = false
+    turn.stepHasAssistantMessage = false
   }
 
   private mergeToolFields(state: ToolState, fields: ExtractedToolFields, nextStatus: AcpToolStatus | undefined): void {
@@ -1021,7 +1079,7 @@ export class NativeSessionBridge {
     if (fields.locations !== undefined) state.locations = [...fields.locations]
     if (fields.rawInput !== undefined) state.rawInput = fields.rawInput
     if (fields.detail !== undefined) state.detail = fields.detail
-    if (nextStatus !== undefined) state.status = nextStatus
+    if (nextStatus !== undefined && !state.resultReady && !state.settled) state.status = nextStatus
   }
 
   private classifyToolForAdvertisement(state: ToolState): {

@@ -1,115 +1,16 @@
 import assert from 'node:assert/strict'
-import test, { type TestContext } from 'node:test'
+import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
-import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { AcpError } from '../lib/acp-core.js'
 import { AcpSessionProcess, extractToolFields } from '../lib/acp-session.js'
-import { normalizeConfig, type ProfileConfig } from '../lib/config.js'
+import { normalizeConfig } from '../lib/config.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
 import type { AcpConversationView } from '../lib/session-protocol.js'
 import { buildHandoff, type HandoffLevel } from '../src/lib/session-handoff.ts'
 import zh from '../locale/zh.json' with { type: 'json' }
-import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes.js'
-
-function createMemoryStorage(ctx: Context) {
-  const domains = new Map<string, { tables: Record<string, Record<string, unknown>>; global: unknown }>()
-  const kv = {
-    async open(descriptor: { name?: string }) {
-      const name = descriptor?.name ?? 'default'
-      let bucket = domains.get(name)
-      if (bucket === undefined) {
-        bucket = { tables: {}, global: null }
-        domains.set(name, bucket)
-      }
-      return {
-        async loadAll() {
-          return structuredClone(bucket)
-        },
-        async putRecord(table: string, key: string, value: unknown) {
-          bucket.tables[table] ??= {}
-          bucket.tables[table][key] = structuredClone(value)
-        },
-        async deleteRecord(table: string, key: string) {
-          if (bucket.tables[table] !== undefined) delete bucket.tables[table][key]
-        },
-        async close() {},
-      }
-    },
-  }
-  ctx.provide('storage', { backend: { get: () => ({ kv }) } })
-  const facility = new DomainFacility(ctx, { backend: 'memory' })
-  ctx.provide('storageDomain', facility)
-  return { domains, facility }
-}
-
-async function waitUntil(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for condition')
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
-}
-
-function makeHarness(
-  t: TestContext,
-  fakeOptions: FakeAgentOptions | ((count: number) => FakeAgentOptions) = {},
-  profileOverrides: Partial<ProfileConfig> = {},
-  topOverrides: { readonly sessionTimeoutMs?: number; readonly sessionIdleTimeoutMs?: number } = {},
-  existingStorage?: ReturnType<typeof createMemoryStorage>['domains'],
-) {
-  const ctx = new Context()
-  const routes = new Map<string, ConnectionFetchRoute>()
-  ctx.provide('connection', {
-    fetch: {
-      register(route: ConnectionFetchRoute) {
-        routes.set(route.path, route)
-        return () => { routes.delete(route.path) }
-      },
-    },
-  })
-  ctx.provide('workingDirectory', { defaultDirectory: process.cwd() })
-  const store = createMemoryStorage(ctx)
-  if (existingStorage !== undefined) {
-    for (const [key, val] of existingStorage) store.domains.set(key, structuredClone(val))
-  }
-
-  let spawns = 0
-  const acps: ReturnType<typeof createFakeAcp>[] = []
-  const spawn = (spec: Parameters<ReturnType<typeof createFakeAcp>['spawn']>[0]) => {
-    const opts = typeof fakeOptions === 'function' ? fakeOptions(spawns) : fakeOptions
-    spawns += 1
-    const fake = createFakeAcp(opts)
-    acps.push(fake)
-    return fake.spawn(spec)
-  }
-
-  const config = normalizeConfig({
-    profiles: [{
-      id: 'codex',
-      label: 'Codex',
-      command: 'fake-codex',
-      args: ['acp'],
-      ...profileOverrides,
-    }],
-    disposeEofGraceMs: 40,
-    disposeGraceMs: 25,
-    ...topOverrides.sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs: topOverrides.sessionTimeoutMs },
-    ...topOverrides.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: topOverrides.sessionIdleTimeoutMs },
-  })
-
-  const manager = new AcpSessionManager(ctx, config, spawn)
-  const ready = manager.open()
-  registerSessionRoutes(ctx, manager, ready)
-
-  t.after(async () => {
-    await manager.dispose()
-    await ctx.fiber.dispose()
-  })
-
-  return { ctx, manager, ready, routes, acps, domains: store.domains }
-}
+import { SESSION_API_PREFIX } from '../lib/session-routes.js'
+import { createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 
 test('extractToolFields parses diffs, terminal command/output/exitCode, locations, and rawInput', () => {
   const fields = extractToolFields({
@@ -1260,6 +1161,15 @@ test('SSE separates catalogRevision from streaming deltas and emits incremental 
   assert.ok(toolDelta !== undefined)
   const parsedToolDelta = JSON.parse(toolDelta.data) as { entries: { kind: string; streaming?: boolean }[] }
   assert.equal(parsedToolDelta.entries.find(e => e.kind === 'thought')?.streaming, false)
+  let base = -1
+  for (const frame of watchFrames) {
+    const payload = JSON.parse(frame.data)
+    if (frame.event === 'conversation') base = payload.revision
+    if (frame.event !== 'entries') continue
+    assert.equal(payload.baseRevision, base)
+    assert.ok(payload.revision > base)
+    base = payload.revision
+  }
 
   // Finishing the turn bumps catalogRevision and emits full conversation + state.
   step?.()

@@ -1,6 +1,6 @@
-// Run with Node after building. Three fresh processes share only disposable on-disk DSH state.
+// Run with Node after building. Each scenario shares only disposable on-disk state across fresh processes.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -11,25 +11,35 @@ import { normalizeConfig } from '../lib/config.js'
 import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes.js'
 import { conversationDomain } from '../lib/session-schema.js'
 import { buildHandoff } from '../lib/session-handoff.js'
+import { commitTakeover } from '../lib/native-handoff.js'
 import en from '../locale/en.json' with { type: 'json' }
 
 const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_HOME } = process.env
 assert.ok(DSH_INSTALL_DIR && DSH_NODE_EXECUTABLE, 'Run inside DSH with its installation and runtime available')
-const phase = process.argv[2]
+const [phase, scenario] = process.argv.slice(2)
+const mode = scenario === 'interrupted' ? 'takeover' : scenario
+const sourceId = '774c33b6-09d9-473c-9699-f0f6607b8b18'
+const interruptedAfterFlush = 86
 if (!phase) {
   const base = realpathSync(tmpdir())
-  const root = mkdtempSync(join(base, 'acp-handoff-'))
-  try {
-    for (const step of ['import', 'continue', 'reopen']) {
-      execFileSync(DSH_NODE_EXECUTABLE, [fileURLToPath(import.meta.url), step], {
-        timeout: 20000, cwd: root, stdio: 'inherit',
-        env: { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_HOME: root, ELECTRON_RUN_AS_NODE: '1' },
-      })
+  for (const scenario of ['copy', 'takeover', 'interrupted']) {
+    const root = mkdtempSync(join(base, 'acp-handoff-'))
+    try {
+      const steps = scenario === 'interrupted' ? ['import', 'recover', 'continue', 'reopen'] : ['import', 'continue', 'reopen']
+      for (const step of steps) {
+        const child = spawnSync(DSH_NODE_EXECUTABLE, [fileURLToPath(import.meta.url), step, scenario], {
+          timeout: 20000, cwd: root, stdio: 'inherit',
+          env: { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_HOME: root, ELECTRON_RUN_AS_NODE: '1' },
+        })
+        if (child.error) throw child.error
+        const interrupted = scenario === 'interrupted' && step === 'import'
+        assert.equal(child.status, interrupted ? interruptedAfterFlush : 0, `${scenario} ${step}`)
+      }
+    } finally {
+      assert.equal(dirname(realpathSync(root)), base)
+      assert.equal(realpathSync(root), root)
+      rmSync(root, { recursive: true })
     }
-  } finally {
-    assert.equal(dirname(realpathSync(root)), base)
-    assert.equal(realpathSync(root), root)
-    rmSync(root, { recursive: true })
   }
 } else {
   assert.equal(process.cwd(), DSH_HOME)
@@ -41,7 +51,7 @@ function messageText(message) {
   return message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
 }
 
-function checkHistory(events) {
+function checkHistory(events, preview) {
   const starts = events.filter(e => e.type === 'turn/start')
   const ends = events.filter(e => e.type === 'turn/end')
   const turns = phase === 'reopen' ? [1, 2, 3, 4, 5] : [1, 2, 3]
@@ -60,7 +70,12 @@ function checkHistory(events) {
     .filter(e => e.type === 'user/message' && e.data.source.kind === 'user').map(e => messageText(e.data)))
   assert.deepEqual(humans, [['Fix export', 'Keep API'], [], ['Recheck']])
   const activity = kind => messages.find(m => m.role === 'user' && m.source.kind === 'acp-handoff' && m.source.activity === kind)
-  assert.match(JSON.stringify(activity('origin')), /acp-source/)
+  const provenance = activity('origin').source
+  assert.equal(provenance.origin.id, sourceId)
+  assert.equal(provenance.origin.mode, mode)
+  assert.equal(messageText(activity('origin')), `${preview.notice}\nACP · external · ${sourceId}`)
+  assert.deepEqual(provenance.turns, preview.turns.map(({ heading, rows, ...facts }) => facts))
+  assert.deepEqual(provenance.turns.map(turn => turn.anchorId), ['entry-0', 'entry-5', 'entry-10'])
   assert.match(messageText(activity('wake')), /Check export/)
   assert.match(messageText(activity('permission')), /allow_always/)
   assert.match(messageText(activity('plan')), /Check timezone case/)
@@ -72,6 +87,8 @@ function checkHistory(events) {
   const results = imported.filter(e => e.type === 'tool/result').map(e => e.data)
   assert.deepEqual(calls.map(c => c.turn), [1, 2, 3])
   assert.equal(new Set(calls.map(c => c.callId)).size, 3)
+  const selectedTools = preview.turns.flatMap(turn => turn.rows.filter(row => row.kind === 'tool'))
+  assert.deepEqual(results.map(r => r.meta), selectedTools.map(row => ({ ...row.tool, count: row.weight, files: row.files })))
   assert.deepEqual(results.map(r => !!r.message.isError), [false, true, true])
   for (const [i, call] of calls.entries()) {
     assert.equal(call.name, 'acp_history')
@@ -91,9 +108,10 @@ async function run(root) {
   const { LlmAdapter } = require('@deepseek-ai/dsh-llm')
   const ctx = new Context()
   const source = join(root, 'source')
-  const target = join(root, 'target')
+  const other = join(root, 'other')
+  const target = mode === 'copy' ? other : source
   const record = {
-    id: 'acp-source', profileId: 'external', profileLabel: 'External', cwd: source, acpSessionId: 'PRIVATE-vendor',
+    id: sourceId, profileId: 'external', profileLabel: 'External', cwd: source, acpSessionId: 'PRIVATE-vendor',
     status: 'idle', revision: 12, createdAt: 1, updatedAt: 12, title: 'Fix export', configOptions: [],
     entries: [
       { kind: 'user', text: 'Fix export', endedAt: 5, stopReason: 'end_turn' },
@@ -155,9 +173,9 @@ async function run(root) {
     ctx.tools.guard(() => { guarded++; return 'target policy denies execution' })
     if (phase === 'import') {
       mkdirSync(source)
-      mkdirSync(target)
-      await ctx.workspaceRegistry.create(source)
-      await ctx.workspaceRegistry.create(target)
+      mkdirSync(other)
+      record.workspaceId = (await ctx.workspaceRegistry.create(source)).id
+      await ctx.workspaceRegistry.create(other)
       const domain = await ctx.storageDomain.open(conversationDomain)
       await domain.table('conversations').put(record.id, record)
       await domain.close()
@@ -165,50 +183,114 @@ async function run(root) {
     const all = ctx.workspaceRegistry.list()
     const workspace = all.find(w => w.path === target)
     assert.ok(workspace)
-    assert.deepEqual(all.find(w => w.path === source).sessionIds, [])
-    manager = new AcpSessionManager(ctx, normalizeConfig({ profiles: [] }), () => { throw Error('unexpected ACP launch') })
-    await manager.open()
-    const view = manager.conversation(record.id)
-    assert.deepEqual(view.entries, record.entries)
-    const preview = buildHandoff(view, 'summary', (key, params) =>
+    const unused = all.find(w => w.path !== target)
+    assert.deepEqual(unused.sessionIds, [])
+    // The continuation Host has no ACP session manager or routes, even during startup.
+    let view
+    if (phase !== 'continue') {
+      manager = new AcpSessionManager(ctx, normalizeConfig({ profiles: [] }), () => { throw Error('unexpected ACP launch') })
+      await manager.open()
+      view = manager.conversation(record.id)
+      assert.deepEqual(view.entries, record.entries)
+      assert.equal(view.workspaceId, all.find(w => w.path === source).id)
+    }
+    const preview = buildHandoff(record, 'summary', (key, params) =>
       en.session[key].replace(/\{(\w+)\}/g, (_, name) => String(params?.[name])))
     assert.equal(preview.turns.length, 3)
-    if (phase === 'import') {
+    if (phase === 'import' || phase === 'recover') {
       registerSessionRoutes(ctx, manager, Promise.resolve())
       const route = ctx.connection.createSharedFetchHandler('/api')
-      const request = new Request(`http://fixture.local${SESSION_API_PREFIX}/handoff`, {
+      const confirmation = { mode, id: record.id, revision: record.revision, turns: preview.turns, notice: preview.notice,
+        level: 'summary', confirmed: true, workspaceId: workspace.id, workspacePath: workspace.path }
+      const post = (kind, input) => route.fetch(new Request(`http://fixture.local${SESSION_API_PREFIX}/handoff`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: record.id, revision: view.revision, turns: preview.turns, notice: preview.notice,
-          level: 'summary', confirmed: true,
-          workspaceId: workspace.id, workspacePath: workspace.path }),
-      })
-      const post = kind => route.fetch(request.clone(), ctx.connection.createPeer({ principal: { kind } }))
-      assert.equal((await post('guest')).status, 403)
+        body: JSON.stringify(input),
+      }), ctx.connection.createPeer({ principal: { kind } }))
+      assert.equal((await post('guest', confirmation)).status, 403)
       assert.deepEqual(workspace.sessionIds, [])
-      const response = await post('owner')
-      const result = await response.json()
+      let input = confirmation
+      if (phase === 'import') {
+        assert.deepEqual(await ctx.sessionPersistence.list(), [])
+        assert.equal(view.takeover, undefined)
+        if (mode === 'takeover') {
+          const denied = await post('owner', { ...confirmation, workspaceId: unused.id, workspacePath: unused.path })
+          assert.equal((await denied.json()).error.code, 'invalid-workspace')
+          assert.deepEqual(await ctx.sessionPersistence.list(), [])
+        }
+        if (scenario === 'interrupted') {
+          // AgentLoop announces creation synchronously after flushing the constructor seed. Exit the
+          // disposable Host here, before either workspace attachment or completion can be recorded.
+          ctx.on('session/created', session => {
+            const op = manager.conversation(sourceId).takeover
+            assert.equal(op.phase, 'pending')
+            assert.equal(session.id, op.targetId)
+            assert.equal(session.id, `session-${sourceId}`)
+            assert.deepEqual(workspace.sessionIds, [])
+            assert.deepEqual([calls.length, guarded, executed], [0, 0, 0])
+            console.log(mode, 'interrupted after flush', session.id)
+            process.exit(interruptedAfterFlush)
+          })
+        }
+      } else {
+        assert.equal(view.takeover.phase, 'pending')
+        assert.equal(view.takeover.targetId, `session-${sourceId}`)
+        assert.equal((await ctx.sessionPersistence.list()).length, 1)
+        input = { mode: 'retry', id: sourceId, operationId: view.takeover.operationId, confirmed: true }
+        const cancel = await post('owner', { ...input, mode: 'cancel' })
+        assert.equal((await cancel.json()).error.code, 'takeover-conflict')
+      }
+      const result = await (await post('owner', input)).json()
       assert.equal(result.ok && result.attached, true, JSON.stringify(result))
+      if (mode === 'takeover') {
+        assert.equal(result.id, `session-${sourceId}`)
+        assert.deepEqual(await (await post('owner', confirmation)).json(), result)
+        if (phase === 'recover') assert.deepEqual(await (await post('owner', input)).json(), result)
+        view = manager.conversation(sourceId)
+      }
       assert.deepEqual(workspace.sessionIds, [result.id])
       assert.equal(ctx.agents.get(result.id), undefined)
     }
     assert.equal(workspace.sessionIds.length, 1)
     const [id] = workspace.sessionIds
+    assert.deepEqual((await ctx.sessionPersistence.list()).map(item => item.header.id), [id])
+    if (mode === 'takeover' && manager) {
+      assert.equal(view.takeover.phase, 'complete')
+      assert.equal(view.takeover.targetId, id)
+      assert.equal(view.takeover.revision, record.revision)
+      assert.deepEqual(view.entries, record.entries)
+      await assert.rejects(manager.act({ action: 'prompt', id: sourceId, text: 'Stale ACP input' }), /read-only/)
+    } else assert.equal(view?.takeover, undefined)
     // The native Session controller first observes a cold Session with all projections.
     {
       using observation = await ctx.sessionQuery.observeSession(id)
       assert.equal(observation.header.id, id)
       assert.equal(observation.header.cwd, target)
       assert.ok(observation.projections)
-      assert.match(JSON.stringify(observation.projections.values), /ACP · Fix export/)
+      const title = mode === 'copy' ? 'ACP · Fix export' : 'Fix export'
+      assert.ok(JSON.stringify(observation.projections.values).includes(JSON.stringify(title)))
     }
     const data = await ctx.sessionData.open(id, { mode: 'read' })
     assert.equal(data.header.cwd, target)
     assert.equal(data.header.parentSession, undefined)
     assert.equal(data.header.isSeeded, false)
-    const events = data.snapshotEvents()
+    const events = await data.readEvents()
     assert.doesNotMatch(JSON.stringify(events), /PRIVATE|Inspecting dates|Retrying/)
-    const history = checkHistory(events)
+    const history = checkHistory(events, preview)
+    if (mode === 'takeover') {
+      const origin = history.find(m => m.source.activity === 'origin').source.origin
+      if (manager) assert.equal(origin.operationId, view.takeover.operationId)
+      assert.equal(origin.workspaceId, workspace.id)
+      assert.equal(origin.targetId, id)
+    }
     if (phase === 'reopen') {
+      if (mode === 'takeover') {
+        // Even if a receipt was lost, rechecking this operation must leave both later native turns intact.
+        const sourceView = { ...view, revision: view.takeover.revision }
+        const result = await commitTakeover(ctx, sourceView, view.takeover, new AbortController().signal)
+        assert.deepEqual(result, { ok: true, id, attached: true })
+        const reopened = await ctx.sessionData.open(id, { mode: 'read' })
+        assert.deepEqual(await reopened.readEvents(), events)
+      }
       const fresh = events.filter(e => e.type === 'tool/call' && e.data.turn > 3)
       assert.deepEqual(fresh.map(e => [e.data.turn, e.data.callId, e.data.name]), [[5, 'new', 'execute']])
       const denied = events.find(e => e.type === 'tool/result' && e.data.message.toolCallId === 'new')
@@ -217,9 +299,7 @@ async function run(root) {
       assert.ok(events.some(e => e.type === 'assistant/message' && e.data.message.content[0].text === expected))
     }
     if (phase === 'continue') {
-      // The ACP manager is no longer available when the new conversation runs.
-      await manager.dispose()
-      manager = undefined
+      assert.equal(manager, undefined)
       const handle = await ctx.agents.resume({ resumeSessionId: id, agentOptions: { provider: 'local', model: 'native' } })
       try {
         const { agent } = handle
@@ -228,7 +308,7 @@ async function run(root) {
         const ask = async text => {
           agent.followup({ id: crypto.randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
           await agent.whenIdle()
-          const end = agent.session.snapshotEvents().filter(e => e.type === 'turn/end').at(-1)
+          const end = (await agent.session.readEvents()).filter(e => e.type === 'turn/end').at(-1)
           assert.deepEqual(end.data.reason, { kind: 'completed' })
           return agent.session.deriveMessages().at(-1).content[0].text
         }
@@ -245,7 +325,7 @@ async function run(root) {
       } finally { await handle.dispose() }
     } else assert.deepEqual([calls.length, guarded, executed], [0, 0, 0])
     if (manager) assert.deepEqual(manager.conversation(record.id), view)
-    console.log(phase, { id, requests: calls.length, guarded, executed })
+    console.log(scenario, phase, { id, requests: calls.length, guarded, executed })
   } finally {
     await manager?.dispose()
     await ctx.fiber.dispose()

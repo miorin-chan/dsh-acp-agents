@@ -1055,6 +1055,11 @@ export class AcpSessionProcess {
     this.permissions.clear()
   }
 
+  /** Recheck an inconclusive teardown without sending more signals to the process group. */
+  async verifyExit(): Promise<boolean> {
+    return this.child.waitForExit(AbortSignal.timeout(this.disposeGraceMs))
+  }
+
   /** Close the connection using the EOF-first teardown ladder (or detach bridge mode unless `forceKill`). */
   dispose(options?: { readonly forceKill?: boolean }): Promise<void> {
     const forceKill = options?.forceKill === true

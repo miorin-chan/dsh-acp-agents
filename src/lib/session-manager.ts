@@ -32,6 +32,9 @@ import type {
 } from './companion.js'
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
+import {
+  canCancelTakeover, commitTakeover, nativeCandidate, prepareTakeover, type TakeoverInput,
+} from './native-handoff.js'
 import type { AcpRuntimeSettingsStore } from './runtime-settings.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -40,15 +43,23 @@ import {
   type AcpConversationSummary,
   type AcpConversationView,
   type AcpErrorEntry,
+  type AcpProcessView,
   type AcpStagedSessionView,
   type AcpStateView,
+  type AcpTakeover,
   type AcpWakeMeta,
 } from './session-protocol.js'
-import { conversationDomain, type ActionRequest, type ConversationRecord } from './session-schema.js'
+import { conversationDomain, type ActionRequest, type ConversationRecord, type RecoveryRequest } from './session-schema.js'
 
 const TITLE_LIMIT = 80
 const TEXT_LIMIT = 400_000
 const DEFAULT_AUTONOMOUS_QUIET_MS = 1_200
+
+export class AcpOwnershipError extends AcpError {
+  constructor() {
+    super('session', 'This ACP view is read-only. Check the DSH takeover status or refresh the conversation.')
+  }
+}
 
 type PermissionEntry = Extract<ConversationRecord['entries'][number], { kind: 'permission' }>
 
@@ -66,6 +77,21 @@ export interface AcpSessionManagerOptions {
 interface RuntimeStart {
   readonly controller: AbortController
   readonly ready: Promise<AcpSessionProcess>
+}
+
+interface ManagedChild {
+  readonly id: string
+  readonly profileId: string
+  readonly profileLabel: string
+  readonly cwd: string
+  readonly startedAt: number
+  conversationId?: string
+  stopping: boolean
+}
+
+type TransferResult = { ok: true; id: string; attached: true } | { ok: true } | {
+  ok: false
+  code: 'takeover-busy' | 'takeover-pending' | 'takeover-conflict' | 'handoff-unavailable' | 'invalid-workspace' | 'stale-preview'
 }
 
 interface StagedSink {
@@ -177,6 +203,10 @@ function readWorkingDirectory(ctx: Context): string | undefined {
 /** Owns persistent transcripts and the live ACP processes behind them. */
 export class AcpSessionManager {
   private readonly records = new Map<string, ConversationRecord>()
+  private readonly children = new Map<string, ManagedChild>()
+  private readonly unverifiedStops = new Map<AcpSessionProcess, string>()
+  private readonly transfers = new Map<string, Promise<TransferResult>>()
+  private readonly configuring = new Set<string>()
   private readonly runtimes = new Map<string, AcpSessionProcess>()
   private readonly starts = new Map<string, RuntimeStart>()
   private readonly stops = new Map<string, Promise<void>>()
@@ -188,6 +218,7 @@ export class AcpSessionManager {
   private readonly promptSettlements = new Map<string, Promise<void>>()
   private readonly steerQueues = new Map<string, Promise<void>>()
   private readonly writes = new Map<string, Promise<void>>()
+  private readonly checkpoints = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly subscribers = new Set<(change: SessionChange) => void>()
   private readonly extensionListeners = new Map<string, Set<(event: AcpExtensionEvent) => void>>()
   private readonly profiles: ReadonlyMap<string, ProfileConfig>
@@ -259,18 +290,7 @@ export class AcpSessionManager {
       getConversation: (id: string) => {
         const view = this.conversation(id)
         if (view === undefined) return undefined
-        return {
-          ...view,
-          entries: view.entries.map(entry => ({ ...entry })),
-          configOptions: cloneConfigOptions(view.configOptions),
-          ...view.usage === undefined ? {} : {
-            usage: {
-              ...view.usage.used === undefined ? {} : { used: view.usage.used },
-              ...view.usage.size === undefined ? {} : { size: view.usage.size },
-              ...view.usage.cost === undefined ? {} : { cost: { ...view.usage.cost } },
-            },
-          },
-        }
+        return structuredClone(view)
       },
       subscribe: listener => this.subscribe(listener),
       onExtension: (profileId, listener) => this.onExtension(profileId, listener),
@@ -307,7 +327,7 @@ export class AcpSessionManager {
         scope.effect(() => {
           void this.attachStorage(scope.storageDomain)
           return async () => {
-            await Promise.allSettled([...this.writes.values()])
+            await Promise.allSettled([...this.transfers.values(), ...this.writes.values()])
             const current = this.domain
             this.domain = undefined
             this.table = undefined
@@ -331,10 +351,12 @@ export class AcpSessionManager {
       const interrupted: string[] = []
       const preExisting = [...this.records.keys()]
       let loadedAny = false
-      for (const [id, record] of this.table.entries()) {
-        if (this.records.has(id)) continue
+      for (const [id, stored] of this.table.entries()) {
+        if (this.records.has(id) || stored.id !== id) continue
+        // Domain reads are immutable. Mutate a private copy, never the durable snapshot.
+        const record = structuredClone(stored)
         loadedAny = true
-        if (record.status === 'running' || record.status === 'starting') {
+        if (!record.takeover && (record.status === 'running' || record.status === 'starting')) {
           const unfinishedTurn = record.status === 'running' || openTurn(record) !== undefined
           this.cancelPendingPermissions(record)
           this.finishStreaming(record)
@@ -367,6 +389,8 @@ export class AcpSessionManager {
     }
   }
 
+  get stateRevision(): number { return this.catalogRevision }
+
   /** Summaries and static facts for the UI. */
   state(): AcpStateView {
     const conversations: AcpConversationSummary[] = [...this.records.values()]
@@ -379,6 +403,7 @@ export class AcpSessionManager {
       collapsedNewButton: this.runtimeSettings ? this.runtimeSettings.collapsedNewButtonEnabled() : true,
       profiles: this.config.profiles.map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
+      processes: [...this.children.values()].map(child => this.processView(child)),
       ...staged === undefined ? {} : { staged },
     }
   }
@@ -414,16 +439,28 @@ export class AcpSessionManager {
 
   /** Execute one validated panel action. */
   async act(request: ActionRequest): Promise<string | undefined> {
-    this.assertOpen()
+    this.assertSessionsEnabled()
+    if ('id' in request && request.action !== 'stop_process' && request.action !== 'unstage' && request.action !== 'stage_config') {
+      this.assertAcpOwner(request.id)
+      if (request.ownerToken !== this.records.get(request.id)?.ownerToken) throw new AcpOwnershipError()
+    }
     switch (request.action) {
-      case 'create': return this.create(request.profileId, request.cwd, request.title, request.initialPrompt, request.stagedId)
+      case 'create': return this.create(request.profileId, request.cwd, request.title, request.initialPrompt,
+        request.stagedId, request.workspaceId)
       case 'stage': return this.stage(request.profileId, request.cwd)
+      case 'stop_process': await this.stopChild(request.id); return undefined
       case 'unstage': await this.unstage(request.id); return undefined
       case 'stage_config': await this.setStagedConfig(request.id, request.optionId, request.value); return undefined
       case 'prompt': await this.prompt(request.id, request.text); return undefined
       case 'steer': await this.steer(request.id, request.text); return undefined
       case 'cancel': this.cancel(request.id, request.force === true); return undefined
-      case 'config': await this.setConfig(request.id, request.optionId, request.value); return undefined
+      case 'config': {
+        if (this.configuring.has(request.id)) throw new AcpError('session', 'ACP configuration is already changing')
+        this.configuring.add(request.id)
+        try { await this.setConfig(request.id, request.optionId, request.value) }
+        finally { this.configuring.delete(request.id) }
+        return undefined
+      }
       case 'permission': await this.answerPermission(request.id, request.requestId, request.optionId); return undefined
       case 'disconnect': await this.disconnect(request.id); return undefined
       case 'restart': await this.restart(request.id, request.fresh === true); return undefined
@@ -432,8 +469,121 @@ export class AcpSessionManager {
     }
   }
 
+  /** Fence all ACP entry points synchronously, before the first storage or workspace lookup. */
+  async takeover(input: TakeoverInput | RecoveryRequest, signal: AbortSignal): Promise<TransferResult> {
+    this.assertSessionsEnabled()
+    const { id } = input
+    if (this.transfers.has(id)) return { ok: false, code: 'takeover-busy' }
+    const record = this.records.get(id)
+    if (!record) return { ok: false, code: 'stale-preview' }
+    if (!this.table) return { ok: false, code: 'handoff-unavailable' }
+    if (this.isBusy(record)) return { ok: false, code: 'takeover-busy' }
+    const transfer = Promise.resolve().then(() => this.transfer(record, input, signal))
+    this.transfers.set(id, transfer)
+    try {
+      return await transfer
+    } catch (error) {
+      this.ctx.logger.warn(`acp-agents: transfer of ${id} interrupted: ${error instanceof Error ? error.message : String(error)}`)
+      return { ok: false, code: this.records.get(id)?.takeover ? 'takeover-pending' : 'handoff-unavailable' }
+    } finally {
+      this.transfers.delete(id)
+    }
+  }
+
+  private isBusy(record: ConversationRecord): boolean {
+    const { id } = record
+    return record.status === 'starting' || this.isTurnActive(record) || hasPendingPermission(record)
+      || this.starts.has(id) || this.stops.has(id) || this.waking.has(id) || this.cancelling.has(id)
+      || this.steerQueues.has(id) || this.configuring.has(id)
+  }
+
+  private async transfer(record: ConversationRecord, input: TakeoverInput | RecoveryRequest,
+    signal: AbortSignal): Promise<TransferResult> {
+    const { id } = record
+    let op = record.takeover
+    const view = this.conversation(id)!
+    // The operation itself changes the wire revision, never the revision of the reviewed history.
+    const source = { ...view, takeover: undefined, revision: op?.revision ?? view.revision }
+    if (input.mode === 'takeover') {
+      const prepared = await prepareTakeover(this.ctx, source, input, signal)
+      if (!prepared.ok) return prepared
+      if (op) {
+        if (op.previewDigest !== prepared.previewDigest || op.workspaceId !== input.workspaceId
+          || op.workspacePath !== input.workspacePath || op.level !== input.level || op.locale !== prepared.locale) {
+          return { ok: false, code: 'stale-preview' }
+        }
+      } else {
+        const targetId = await nativeCandidate(this.ctx, id)
+        signal.throwIfAborted()
+        this.assertSessionsEnabled()
+        // The idle process can wake itself while the async lookups run. Never discard its new work.
+        if (this.isBusy(record)) return { ok: false, code: 'takeover-busy' }
+        if (record.revision !== input.revision) return { ok: false, code: 'stale-preview' }
+        op = { version: 1, phase: 'pending', operationId: newId(), targetId, createdAt: Date.now(),
+          workspaceId: input.workspaceId, workspacePath: input.workspacePath, revision: input.revision,
+          locale: prepared.locale, previewDigest: prepared.previewDigest, level: input.level }
+        // Revoking the runtime also unbinds its callbacks, including autonomous starts and approvals.
+        await this.stopRuntime(id)
+        try {
+          record = await this.saveOwnership(record, op)
+        } catch (error) {
+          // Nothing has been sent to DSH. Publish the lost process without fabricating a transfer.
+          this.bump(record, { touchTime: false, immediate: true })
+          throw error
+        }
+      }
+    } else if (!op || input.operationId !== op.operationId) {
+      return { ok: false, code: 'stale-preview' }
+    }
+    if (input.mode === 'cancel') {
+      if (op.phase !== 'pending' || !await canCancelTakeover(this.ctx, op)) {
+        return { ok: false, code: 'takeover-conflict' }
+      }
+      await this.saveOwnership(record, undefined)
+      return { ok: true }
+    }
+    if (op.phase === 'complete') return { ok: true, id: op.targetId, attached: true }
+    if ([...this.children.values()].some(child => child.conversationId === id)) {
+      return { ok: false, code: 'takeover-busy' }
+    }
+    // A direct child can exit while a descendant is still working. An inconclusive teardown
+    // must remain a barrier on retries, even though the child row has already disappeared.
+    for (const [process, sourceId] of this.unverifiedStops) {
+      if (sourceId !== id) continue
+      if (!await process.verifyExit().catch(() => false)) return { ok: false, code: 'takeover-busy' }
+      this.unverifiedStops.delete(process)
+    }
+    this.assertSessionsEnabled()
+    // Persist proof before linking. A later deletion can remove both the log and its workspace index.
+    const verified = { ...op, historyVerified: true } as const
+    const result = await commitTakeover(this.ctx, source, op, signal, async () => {
+      record = await this.saveOwnership(record, verified)
+    })
+    if (result.ok) await this.saveOwnership(record, { ...verified, phase: 'complete' })
+    return result
+  }
+
+  /** A durable transition must not go through the best-effort transcript writer. */
+  private async saveOwnership(record: ConversationRecord, takeover: AcpTakeover | undefined): Promise<ConversationRecord> {
+    const { id } = record
+    this.clearCheckpoint(id)
+    await this.writes.get(id)
+    const table = this.table
+    if (!table || this.records.get(id) !== record) throw new Error('ACP storage unavailable')
+    const next = { ...record, revision: record.revision + 1, takeover,
+      ownerToken: takeover ? record.ownerToken : record.takeover?.operationId }
+    await table.put(id, next)
+    this.records.set(id, next)
+    this.catalogRevision++
+    this.emit({ kind: 'conversation', id, immediate: true })
+    return next
+  }
+
   /** Stop every starting or live child and flush pending transcript writes. */
   dispose(): Promise<void> {
+    if (!this.disposal) {
+      for (const id of this.checkpoints.keys()) void this.persist(id)
+    }
     this.disposal ??= Promise.resolve().then(async () => {
       this.settingsUnsub?.()
       this.settingsUnsub = undefined
@@ -444,6 +594,7 @@ export class AcpSessionManager {
       }
       this.autonomousTurns.clear()
       this.extensionListeners.clear()
+      await Promise.allSettled([...this.transfers.values()])
       const staged = this.staged
       const owned = new Set([...this.starts.keys(), ...this.runtimes.keys(), ...this.stops.keys()])
       await Promise.allSettled([
@@ -480,6 +631,9 @@ export class AcpSessionManager {
       profileId: record.profileId,
       profileLabel: record.profileLabel,
       cwd: record.cwd,
+      ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+      ...(record.ownerToken ? { ownerToken: record.ownerToken } : {}),
+      ...(record.takeover ? { takeover: { ...record.takeover } } : {}),
       status: record.status,
       live: runtime !== undefined,
       hasSession: record.acpSessionId !== undefined,
@@ -680,9 +834,54 @@ export class AcpSessionManager {
   }
 
   private recordOf(id: string): ConversationRecord {
+    this.assertAcpOwner(id)
     const record = this.records.get(id)
     if (record === undefined) throw new AcpError('session', 'conversation not found')
     return record
+  }
+
+  private assertAcpOwner(id: string): void {
+    if (this.transfers.has(id) || this.records.get(id)?.takeover) {
+      throw new AcpOwnershipError()
+    }
+  }
+
+  private spawnTracked(spec: SubprocessSpawnSpec, id: string, profile: ProfileConfig, cwd: string,
+    conversationId?: string): SubprocessHandle {
+    const handle = this.spawn(spec)
+    this.children.set(id, { id, profileId: profile.id, profileLabel: profile.label, cwd, conversationId,
+      startedAt: Date.now(), stopping: false })
+    const remove = () => {
+      if (!this.children.delete(id)) return
+      this.catalogRevision++
+      this.emit({ kind: 'state', immediate: true })
+    }
+    void handle.done.then(remove, remove)
+    this.catalogRevision++
+    this.emit({ kind: 'state', immediate: true })
+    return handle
+  }
+
+  private processView(child: ManagedChild): AcpProcessView {
+    const { stopping, ...view } = child
+    const status = view.conversationId === undefined ? this.staged?.status : this.records.get(view.conversationId)?.status
+    return { ...view, status: stopping ? 'stopping' : status === 'running' || status === 'starting' ? status : 'idle' }
+  }
+
+  private markStopping(id: string): void {
+    for (const child of this.children.values()) {
+      if (child.conversationId === id) child.stopping = true
+    }
+    this.catalogRevision++
+    this.emit({ kind: 'state', immediate: true })
+  }
+
+  private async stopChild(id: string): Promise<void> {
+    const child = this.children.get(id)
+    if (!child || child.stopping) throw new AcpError('session', 'this ACP process is no longer active')
+    if (!child.conversationId) return this.unstage(id)
+    this.assertAcpOwner(child.conversationId)
+    return this.disconnect(child.conversationId)
   }
 
   private clearStagedIdleTimer(target: StagedRuntime): void {
@@ -716,6 +915,8 @@ export class AcpSessionManager {
 
   private async disposeStaged(target: StagedRuntime): Promise<void> {
     this.clearStagedIdleTimer(target)
+    const child = this.children.get(target.id)
+    if (child) child.stopping = true
     target.cancelled = true
     if (this.staged === target) {
       this.staged = undefined
@@ -771,7 +972,7 @@ export class AcpSessionManager {
           disposeEofGraceMs: this.config.disposeEofGraceMs,
           disposeGraceMs: this.config.disposeGraceMs,
           ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
-          spawn: this.spawn,
+          spawn: spec => this.spawnTracked(spec, staged.id, profile, cwd, sink.record?.id),
           ...profile.model === undefined ? {} : { model: profile.model },
           ...profile.effort === undefined ? {} : { effort: profile.effort },
           ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
@@ -924,9 +1125,16 @@ export class AcpSessionManager {
     title: string | undefined,
     initialPrompt: string,
     stagedId?: string,
+    workspaceId?: string,
   ): Promise<string> {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
+    if (workspaceId !== undefined) {
+      const registry = this.ctx.get('workspaceRegistry')
+      if (!registry || registry.get(workspaceId as Parameters<typeof registry.get>[0])?.path !== cwd) {
+        throw new AcpError('configuration', 'the selected workspace no longer matches this directory')
+      }
+    }
     const firstPrompt = initialPrompt.trim()
     if (firstPrompt === '') throw new AcpError('prompt', 'the prompt is empty')
 
@@ -958,6 +1166,7 @@ export class AcpSessionManager {
       profileLabel: profile.label,
       title: initialTitle,
       cwd,
+      ...(workspaceId ? { workspaceId } : {}),
       createdAt: now,
       updatedAt: now,
       revision: 1,
@@ -972,6 +1181,8 @@ export class AcpSessionManager {
       claimedStaged.promoted = true
       this.staged = undefined
       claimedStaged.sink.record = record
+      const child = this.children.get(claimedStaged.id)
+      if (child) child.conversationId = record.id
       this.records.set(record.id, record)
       if (claimedStaged.status === 'ready' && claimedStaged.process !== undefined) {
         const process = claimedStaged.process
@@ -1131,7 +1342,7 @@ export class AcpSessionManager {
           disposeEofGraceMs: this.config.disposeEofGraceMs,
           disposeGraceMs: this.config.disposeGraceMs,
           ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
-          spawn: this.spawn,
+          spawn: spec => this.spawnTracked(spec, newId(), profile, record.cwd, id),
           ...resumeSessionId === undefined
             ? {}
             : { resumeSessionId, restoreConfigOptions: cloneConfigOptions(record.configOptions) },
@@ -1245,8 +1456,9 @@ export class AcpSessionManager {
     this.runtimes.delete(id)
     this.cancelling.delete(id)
     if (start === undefined && runtime === undefined) return stopping ?? Promise.resolve()
+    this.markStopping(id)
     start?.controller.abort(new AcpError('session', 'ACP session startup was cancelled'))
-    const stopped = Promise.allSettled([stopping, start?.ready, this.disposeProcess(runtime, options)]).then(() => {
+    const stopped = Promise.allSettled([stopping, start?.ready, this.disposeProcess(runtime, options, id)]).then(() => {
       if (this.stops.get(id) === stopped) this.stops.delete(id)
     })
     this.stops.set(id, stopped)
@@ -1256,10 +1468,12 @@ export class AcpSessionManager {
   private async disposeProcess(
     process: AcpSessionProcess | undefined,
     options?: { readonly forceKill?: boolean },
+    id?: string,
   ): Promise<void> {
     try {
       await process?.dispose(options)
     } catch (error) {
+      if (process && id && this.records.has(id)) this.unverifiedStops.set(process, id)
       this.ctx.logger.warn(`acp-agents: interactive child cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -1296,6 +1510,7 @@ export class AcpSessionManager {
       throw new AcpError('session', 'cannot trigger wake prompt while this conversation is running or starting')
     }
     const process = await this.ensureLiveRuntime(record)
+    this.assertAcpOwner(id)
     if (
       this.disposal !== undefined
       || this.records.get(id) !== record
@@ -1417,6 +1632,7 @@ export class AcpSessionManager {
     if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
 
     const process = await this.ensureLiveRuntime(record)
+    this.assertAcpOwner(id)
     if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
       throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
     }
@@ -1899,6 +2115,10 @@ export class AcpSessionManager {
 
   private async delete(id: string): Promise<void> {
     this.clearIdleTimer(id)
+    this.clearCheckpoint(id)
+    for (const [process, sourceId] of this.unverifiedStops) {
+      if (sourceId === id) this.unverifiedStops.delete(process)
+    }
     this.clearAutonomousTurn(id)
     const existed = this.records.delete(id)
     if (existed) {
@@ -2397,6 +2617,7 @@ export class AcpSessionManager {
     record.revision += 1
     if (options.touchTime) record.updatedAt = Date.now()
     if (options.catalog !== false) this.catalogRevision += 1
+    this.checkpoint(record)
     this.emit({ kind: 'conversation', id: record.id, immediate: options.immediate })
   }
 
@@ -2406,10 +2627,26 @@ export class AcpSessionManager {
     options: { readonly immediate: boolean },
   ): void {
     record.revision += 1
+    this.checkpoint(record)
     this.emit({ kind: 'entries', id: record.id, entryIds, immediate: options.immediate })
   }
 
+  // Bound lost work on interrupted long turns without writing every token to the transcript table.
+  private checkpoint(record: ConversationRecord): void {
+    const { id } = record
+    if (this.disposal || !this.table || this.checkpoints.has(id) || record.takeover) return
+    const timer = setTimeout(() => { void this.persist(id) }, 1_000)
+    timer.unref?.()
+    this.checkpoints.set(id, timer)
+  }
+
+  private clearCheckpoint(id: string): void {
+    clearTimeout(this.checkpoints.get(id))
+    this.checkpoints.delete(id)
+  }
+
   private persist(id: string): Promise<void> {
+    this.clearCheckpoint(id)
     if (this.disposal !== undefined) return Promise.resolve()
     const table = this.table
     if (table === undefined) return Promise.resolve()

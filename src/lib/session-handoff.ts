@@ -41,6 +41,8 @@ type Row = {
 )
 
 export interface PreviewTurn {
+  /** Local anchor in the source transcript. Ordinals restart after a fresh context. */
+  anchorId: string
   ordinal: number
   heading: string
   at: number
@@ -186,26 +188,69 @@ function excerptBody(text: string, budget: number) {
   return `${head} … ${tail}`
 }
 
-/** Select evidence under a whole-document code-point budget, then restore transcript order. */
-export function selectHandoff(view: Snapshot, level: HandoffLevel, t: SessionT): HandoffSelection {
-  const limit = handoffLimits[level]
-  let from = view.entries.length
-  while (from > 0) {
-    const entry = view.entries[from - 1]!
-    if (entry.kind === 'notice' && entry.code === 'restarted_new') break
-    from--
+function contextStart(entries: readonly AcpEntry[]): number {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!
+    if (entry.kind === 'notice' && entry.code === 'restarted_new') return i + 1
   }
+  return 0
+}
+
+function isAnchor(entry: AcpEntry): entry is AcpUserEntry | AcpWakeEntry {
+  return entry.kind === 'wake' || (entry.kind === 'user' && !entry.steered)
+}
+
+/** Enumerate exclusive prefix ends. A damaged open body must never become a completed native turn. */
+function* settledPrefixes(entries: readonly AcpEntry[], from: number) {
+  let ordinal = 0
+  let anchor: AcpUserEntry | AcpWakeEntry | undefined
+  for (let i = from; i <= entries.length; i++) {
+    const entry = entries[i]
+    if (!entry || isAnchor(entry)) {
+      if (anchor?.endedAt !== undefined) yield { id: anchor.id, ordinal, end: i }
+      anchor = entry
+      ordinal++
+    } else if ((entry.kind === 'permission' && entry.status === 'pending')
+      || ((entry.kind === 'assistant' || entry.kind === 'thought') && entry.streaming)) return
+  }
+}
+
+/** Only settled anchors from this context can be named by a branch. */
+export function branchPoints({ entries }: Snapshot): { id: string; ordinal: number }[] {
+  return Array.from(settledPrefixes(entries, contextStart(entries)), ({ id, ordinal }) => ({ id, ordinal }))
+}
+
+/** Cut before selection so later evidence cannot displace earlier rows or change the last plan. */
+function branchEnd(entries: readonly AcpEntry[], from: number, cutId: string): number {
+  for (const point of settledPrefixes(entries, from)) {
+    if (point.id !== cutId) continue
+    let matched = false
+    for (let i = from; i < entries.length; i++) {
+      if (entries[i]!.id !== cutId) continue
+      if (matched) return from
+      matched = true
+    }
+    return point.end
+  }
+  return from
+}
+
+/** Select evidence under a whole-document code-point budget, then restore transcript order. */
+export function selectHandoff(view: Snapshot, level: HandoffLevel, t: SessionT, cutId?: string): HandoffSelection {
+  const limit = handoffLimits[level]
+  const from = contextStart(view.entries)
+  const end = cutId === undefined ? view.entries.length : branchEnd(view.entries, from, cutId)
   const turns: Turn[] = []
   let plan: AcpEntry | undefined
-  for (let i = from; i < view.entries.length; i++) {
+  for (let i = from; i < end; i++) {
     const entry = view.entries[i]!
-    if (entry.kind === 'wake' || (entry.kind === 'user' && !entry.steered)) turns.push({ anchor: entry, body: [] })
+    if (isAnchor(entry)) turns.push({ anchor: entry, body: [] })
     else turns.at(-1)?.body.push(entry)
     if (entry.kind === 'plan') plan = entry
   }
   if (!turns.length) return { limit, notice: '', turns: [], tools: 0, problems: 0 }
 
-  const active = view.status === 'running' || view.status === 'starting'
+  const active = cutId === undefined && (view.status === 'running' || view.status === 'starting')
   const groups = turns.map((turn, i) => turnRows(turn, i, active && i === turns.length - 1, plan, level, t))
   const rows = groups.flatMap(group => group.rows)
   const headers = new Map<Row, Row>()
@@ -224,7 +269,7 @@ export function selectHandoff(view: Snapshot, level: HandoffLevel, t: SessionT):
   const selected = new Map<Row, Row>()
   const expandable = new Map<Row, string>()
   const source = t('handoffSource') + (from ? `\n${t('handoffReset')}` : '')
-  let omitted = view.entries.length - from
+  let omitted = end - from
   let skipped = groups.length
   let shortened = 0
   const omissions = () => t('handoffOmitted', { turns: skipped, entries: omitted, shortened })
@@ -286,11 +331,11 @@ export function selectHandoff(view: Snapshot, level: HandoffLevel, t: SessionT):
       if (item.tool) tools += item.weight
       if (item.role === 'problem') problems += item.weight
     }
-    const { at, endedAt, stopReason, turnUsage } = turns[index]!.anchor
+    const { id: anchorId, at, endedAt, stopReason, turnUsage } = turns[index]!.anchor
     const usage = turnUsage?.used === undefined ? undefined : { used: turnUsage.used,
       ...(turnUsage.size === undefined ? {} : { size: turnUsage.size }),
       ...(turnUsage.cost ? { cost: { amount: turnUsage.cost.amount, currency: excerpt(turnUsage.cost.currency, 24) } } : {}) }
-    included.push({ ordinal: index + 1, heading: excerpt(heading, 160), at,
+    included.push({ anchorId, ordinal: index + 1, heading: excerpt(heading, 160), at,
       ...(endedAt === undefined ? {} : { endedAt }), ...(usage ? { usage } : {}),
       ...(stopReason ? { stopReason: excerpt(stopReason.replace(/\s+/g, ' ').trim(), 64) } : {}), rows: items })
   }
@@ -298,8 +343,8 @@ export function selectHandoff(view: Snapshot, level: HandoffLevel, t: SessionT):
 }
 
 /** The clipboard is the only consumer of the flattened transcript. */
-export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT) {
-  const selection = selectHandoff(view, level, t)
+export function buildHandoff(view: Snapshot, level: HandoffLevel, t: SessionT, cutId?: string) {
+  const selection = selectHandoff(view, level, t, cutId)
   const text = selection.notice + selection.turns.map(turn => `\n\n${turn.heading}` + turn.rows.map(row =>
     `\n${row.label}${row.text ? `  ${indented(row.text)}` : ''}`).join('')).join('')
   return { ...selection, text, count: length(text) }

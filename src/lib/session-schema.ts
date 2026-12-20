@@ -10,6 +10,7 @@
 
 import { z } from 'zod'
 import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domain'
+import type { AcpTakeover } from './session-protocol.js'
 
 const configValue = z.union([z.string(), z.boolean()])
 
@@ -153,8 +154,34 @@ const configOptionSchema = z.object({
   })).optional(),
 })
 
+const takeoverSchema = z.strictObject({
+  version: z.literal(1),
+  phase: z.enum(['pending', 'complete']),
+  historyVerified: z.literal(true).optional(),
+  operationId: z.uuid(),
+  targetId: z.string().regex(/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+  workspaceId: z.string().min(1),
+  workspacePath: z.string().min(1),
+  level: z.enum(['brief', 'summary', 'detailed']),
+  locale: z.enum(['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']),
+  revision: z.int().nonnegative(),
+  createdAt: z.int().nonnegative(),
+  previewDigest: z.string().regex(/^[0-9a-f]{64}$/),
+}) satisfies z.ZodType<AcpTakeover>
+
+export const recoverySchema = z.strictObject({
+  mode: z.enum(['retry', 'cancel']),
+  id: z.string().min(1),
+  operationId: z.uuid(),
+  confirmed: z.literal(true),
+})
+export type RecoveryRequest = z.infer<typeof recoverySchema>
+
 const conversationSchema = z.object({
   id: z.string().min(1),
+  workspaceId: z.string().min(1).optional(),
+  ownerToken: z.uuid().optional(),
+  takeover: takeoverSchema.optional(),
   profileId: z.string().min(1),
   profileLabel: z.string().min(1),
   title: z.string(),
@@ -192,28 +219,32 @@ export const conversationDomain = {
   },
 } as const satisfies DomainSpec
 
+const owner = { id: z.string().min(1), ownerToken: z.uuid().optional() }
+
 /** One Client action, validated before it reaches the session manager. */
 export const actionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('create'),
     profileId: z.string().min(1),
     cwd: z.string().min(1),
+    workspaceId: z.string().min(1).optional(),
     title: z.string().max(200).optional(),
     initialPrompt: z.string().min(1).max(200_000),
     stagedId: z.string().min(1).optional(),
   }),
   z.object({ action: z.literal('stage'), profileId: z.string().min(1), cwd: z.string().min(1) }),
+  z.strictObject({ action: z.literal('stop_process'), id: z.uuid() }),
   z.object({ action: z.literal('unstage'), id: z.string().min(1).optional() }),
   z.object({ action: z.literal('stage_config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
-  z.object({ action: z.literal('prompt'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
-  z.object({ action: z.literal('steer'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
-  z.object({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),
-  z.object({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
-  z.object({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
-  z.object({ action: z.literal('disconnect'), id: z.string().min(1) }),
-  z.object({ action: z.literal('restart'), id: z.string().min(1), fresh: z.boolean().optional() }),
-  z.object({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),
-  z.object({ action: z.literal('delete'), id: z.string().min(1) }),
+  z.object({ action: z.literal('prompt'), ...owner, text: z.string().min(1).max(200_000) }),
+  z.object({ action: z.literal('steer'), ...owner, text: z.string().min(1).max(200_000) }),
+  z.object({ action: z.literal('cancel'), ...owner, force: z.boolean().optional() }),
+  z.object({ action: z.literal('config'), ...owner, optionId: z.string().min(1), value: configValue }),
+  z.object({ action: z.literal('permission'), ...owner, requestId: z.string().min(1), optionId: z.string().optional() }),
+  z.object({ action: z.literal('disconnect'), ...owner }),
+  z.object({ action: z.literal('restart'), ...owner, fresh: z.boolean().optional() }),
+  z.object({ action: z.literal('rename'), ...owner, title: z.string().min(1).max(200) }),
+  z.object({ action: z.literal('delete'), ...owner }),
 ])
 
 /** A validated action request. */

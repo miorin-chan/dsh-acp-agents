@@ -8,6 +8,23 @@
  * @module @miorin/dsh-acp-agents/session-protocol
  */
 
+/** The confirmed transfer survives process restarts and loss of its HTTP receipt. */
+export interface AcpTakeover {
+  readonly version: 1
+  readonly phase: 'pending' | 'complete'
+  /** The Host has already read the entire native prefix back, even if workspace attachment failed. */
+  readonly historyVerified?: true
+  readonly operationId: string
+  readonly targetId: string
+  readonly workspaceId: string
+  readonly workspacePath: string
+  readonly level: 'brief' | 'summary' | 'detailed'
+  readonly locale: 'en' | 'zh' | 'ja' | 'de' | 'es' | 'fr' | 'pt' | 'ru'
+  readonly revision: number
+  readonly createdAt: number
+  readonly previewDigest: string
+}
+
 /** One selectable ACP session configuration value. */
 export type AcpConfigValue = string | boolean
 
@@ -202,6 +219,11 @@ export interface AcpUsage {
 /** One conversation shared by the panel switcher and the activity hub. */
 export interface AcpConversationSummary {
   readonly id: string
+  readonly workspaceId?: string
+  /** Changes on explicit cancellation, so a disconnected client cannot replay pre-transfer writes. */
+  readonly ownerToken?: string
+  /** Absent until confirmation. Neither phase accepts ACP mutations. */
+  readonly takeover?: Readonly<AcpTakeover>
   readonly title: string
   readonly profileId: string
   readonly profileLabel: string
@@ -254,6 +276,17 @@ export interface AcpStagedSessionView {
   readonly configOptions: readonly AcpConfigOption[]
 }
 
+/** A managed child, from successful spawn until exit. Promotion preserves its identity. */
+export interface AcpProcessView {
+  readonly id: string
+  readonly conversationId?: string
+  readonly profileId: string
+  readonly profileLabel: string
+  readonly cwd: string
+  readonly startedAt: number
+  readonly status: 'starting' | 'running' | 'idle' | 'stopping'
+}
+
 /** The whole interactive session catalog state. */
 export interface AcpStateView {
   readonly revision: number
@@ -261,6 +294,7 @@ export interface AcpStateView {
   readonly collapsedNewButton?: boolean
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
+  readonly processes: readonly AcpProcessView[]
   readonly staged?: AcpStagedSessionView
 }
 
@@ -273,6 +307,7 @@ export interface AcpConversationDetail {
 /** Incremental entry updates pushed over SSE for an active conversation. */
 export interface AcpEntriesDelta {
   readonly id: string
+  readonly baseRevision: number
   readonly revision: number
   readonly entries: readonly AcpEntry[]
 }
@@ -283,22 +318,26 @@ export type AcpActionRequest =
       readonly action: 'create'
       readonly profileId: string
       readonly cwd: string
+      readonly workspaceId?: string
       readonly title?: string
       readonly initialPrompt: string
       readonly stagedId?: string
     }
   | { readonly action: 'stage'; readonly profileId: string; readonly cwd: string }
+  | { readonly action: 'stop_process'; readonly id: string }
   | { readonly action: 'unstage'; readonly id?: string }
   | { readonly action: 'stage_config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
-  | { readonly action: 'prompt'; readonly id: string; readonly text: string }
-  | { readonly action: 'steer'; readonly id: string; readonly text: string }
-  | { readonly action: 'cancel'; readonly id: string; readonly force?: boolean }
-  | { readonly action: 'config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
-  | { readonly action: 'permission'; readonly id: string; readonly requestId: string; readonly optionId?: string }
-  | { readonly action: 'disconnect'; readonly id: string }
-  | { readonly action: 'restart'; readonly id: string; readonly fresh?: boolean }
-  | { readonly action: 'rename'; readonly id: string; readonly title: string }
-  | { readonly action: 'delete'; readonly id: string }
+  | ({ readonly id: string; readonly ownerToken?: string } & (
+    | { readonly action: 'prompt'; readonly text: string }
+    | { readonly action: 'steer'; readonly text: string }
+    | { readonly action: 'cancel'; readonly force?: boolean }
+    | { readonly action: 'config'; readonly optionId: string; readonly value: AcpConfigValue }
+    | { readonly action: 'permission'; readonly requestId: string; readonly optionId?: string }
+    | { readonly action: 'disconnect' }
+    | { readonly action: 'restart'; readonly fresh?: boolean }
+    | { readonly action: 'rename'; readonly title: string }
+    | { readonly action: 'delete' }
+  ))
 
 /** Successful action result. */
 export interface AcpActionOk {

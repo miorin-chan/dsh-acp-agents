@@ -36,9 +36,11 @@ export function PermissionNotice({ pending, ...props }: Props & { pending: reado
   </>
 }
 
-/** The request identity stays fixed until close, even if a different request becomes first in line. */
+/** Only an explicit choice can switch requests. Reordering or withdrawal never retargets a decision. */
 export function PermissionReview({ store, conversation, requestId, anchor, trigger, entry: initial, t, tConv,
-  onClose, openSource, focusHeading }: Props & Selection & {
+  processId, onReview, onClose, openSource, focusHeading }: Props & Selection & {
+    processId?: string
+    onReview?(requestId: string): void
     onClose(): void
     openSource?(): void
     focusHeading?(): void
@@ -52,8 +54,13 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
   const [sending, setSending] = useState(false)
   const navigate = useRef(false)
   const { id, profileLabel, cwd } = conversation
-  const expired = missing || !snapshot.activityHub || !store.isPending(id, requestId)
+  const ownerPresent = () => processId === undefined || store.getSnapshot().state?.processes?.some(
+    process => process.id === processId && process.conversationId === id && process.status !== 'stopping',
+  )
+  const expired = missing || !snapshot.activityHub || !ownerPresent() || !store.isPending(id, requestId)
   const busy = sending || snapshot.answeringPermissions.includes(requestId)
+  const queue = snapshot.state?.conversations.find(c => c.id === id)?.pendingPermissions ?? []
+  const index = queue.findIndex(item => item.requestId === requestId)
   useLayoutEffect(() => { if (expired) setMissing(true) }, [expired])
 
   useEffect(() => {
@@ -61,7 +68,7 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
     const controller = new AbortController()
     void loadConversation(id, controller.signal).then(detail => {
       if (controller.signal.aborted) return
-      const match = detail?.id === id && detail.live && !detail.cancelling && detail.entries.find(
+      const match = detail?.id === id && !detail.takeover && !detail.cancelling && detail.entries.find(
         (p): p is AcpPermissionEntry => p.kind === 'permission' && p.requestId === requestId && p.status === 'pending',
       )
       if (match) setEntry(match)
@@ -71,7 +78,7 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
   }, [id, requestId, initial, expired, closing, attempt])
 
   async function answer(key: string, optionId?: string) {
-    if (!entry || key !== requestId || expired || busy || closing) return
+    if (!entry || key !== requestId || expired || busy || closing || !ownerPresent()) return
     setError(undefined)
     setSending(true)
     try {
@@ -86,6 +93,14 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
   const allow = entry?.options.find(option => option.kind === 'allow_once')
   const pair = entry?.options.length === 2 && deny && allow ? [deny, allow] : undefined
   const stale = expired && !sending && !closing
+  function step(offset: -1 | 1) {
+    const next = queue[index + offset]
+    const label = next && `${t('approvalQueue', { current: index + offset + 1, total: queue.length })} · ${next.title || t('permission')}`
+    const disabled = !next || busy || closing
+    return <button type="button" style={{ width: 30, fontSize: 20, opacity: disabled ? 0.4 : 1 }}
+      disabled={disabled} title={label} aria-label={label} aria-hidden={!next}
+      onClick={() => { if (!disabled) onReview?.(next.requestId) }}>{offset < 0 ? '‹' : '›'}</button>
+  }
   return <InteractionPanel anchor={anchor} trigger={trigger} title={t('permissionTag')} closeLabel={t('closeReview')}
     layout={pair ? 'detached-pair' : 'inline'}
     bodyLabel={t('permission')} phase={closing ? 'closing' : stale ? 'expired' : busy ? 'submitting' : 'ready'}
@@ -104,6 +119,9 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
           onOpen={() => { navigate.current = true; close(true) }} />
       : <div className="diu-source"><bdi>{profileLabel}</bdi> · <bdi>{cwd}</bdi></div>}
     feedback={stale ? t('permissionExpired') : error}
+    footer={onReview && !expired && queue.length > 1 && index >= 0 && <>
+      {step(-1)}<span>{t('approvalQueue', { current: index + 1, total: queue.length })}</span>{step(1)}
+    </>}
     actions={stale ? <button type="button" onClick={() => close(true)}>{t('closeReview')}</button> : entry
       ? <PermissionActions panel entry={pair ? { ...entry, options: pair } : entry} tConv={tConv} answering={busy} onAnswer={answer} />
       : error && <button type="button" onClick={() => { setError(undefined); retry(n => n + 1) }}>{t('permissionRetry')}</button>}>

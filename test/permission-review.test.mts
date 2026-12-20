@@ -37,6 +37,10 @@ function session(id, requests) {
     pendingPermissions: requests.map((requestId, n) => ({ requestId, at: 10 + n, title: `Review ${requestId}` })) }
 }
 
+function child({ id, profileId, profileLabel, cwd, status }) {
+  return { id: `child-${id}`, conversationId: id, profileId, profileLabel, cwd, status, startedAt: 8 }
+}
+
 async function mount(t) {
   localStorage.setItem(activeKey, 'a')
   document.body.innerHTML = '<button id="row">row</button><div id="root"></div>'
@@ -47,7 +51,8 @@ async function mount(t) {
     a: session('a', ['a1']), b: session('b', ['b1', 'b2']), c: session('c', []),
     d: { ...session('d', []), status: 'idle' },
   }
-  const state = { revision: 1, conversations: Object.values(fixtures), profiles: [{ id: 'agent', label: 'Agent' }] }
+  const state = { revision: 1, conversations: Object.values(fixtures), processes: Object.values(fixtures).map(child),
+    defaultCwd: '/work', profiles: [{ id: 'agent', label: 'Agent' }] }
   const response = {
     state: () => Response.json(state),
     action: () => Response.json({ ok: true }),
@@ -112,8 +117,8 @@ async function mount(t) {
   return { source, actions, details, response, panels, labels: labels.acpSessions,
     open: id => act(async () => source.onActivate(id, context)),
     disconnect: () => act(async () => { disconnect(); render() }),
-    update: conversations => act(async () => events.dispatchEvent(new MessageEvent('state', {
-      data: JSON.stringify({ ...state, revision: 2, conversations }),
+    update: (conversations, processes = conversations.map(child)) => act(async () => events.dispatchEvent(new MessageEvent('state', {
+      data: JSON.stringify({ ...state, revision: ++state.revision, conversations, processes }),
     }))),
   }
 }
@@ -121,8 +126,13 @@ async function mount(t) {
 test('both surfaces use a warning dialog, preserve active selection and close without answering', async t => {
   const f = await mount(t)
   assert.deepEqual(f.source.items.getSnapshot().map(row => [row.id, row.urgency]), [
-    ['a1', 'attention'], ['b1', 'attention'], ['b2', 'attention'], ['session-c', 'active'], ['session-d', 'info'],
+    ['child-a', 'attention'], ['child-b', 'attention'], ['child-c', 'active'], ['child-d', 'info'],
   ])
+  const pending = f.source.items.getSnapshot()[1]
+  assert.equal(pending.meta, f.labels.processPending.replace('{count}', '2'))
+  assert.equal(pending.subtitle, 'Agent')
+  assert.equal(pending.title, 'Title b')
+  assert.equal(pending.ariaHasPopup, 'dialog')
   assert.deepEqual(f.details, ['a'])
   assert.equal(element('.acp-approval-card'), null)
   assert.equal(element('.diu-notice button').style.color, 'var(--dsw-alias-state-warn-primary)')
@@ -134,7 +144,8 @@ test('both surfaces use a warning dialog, preserve active selection and close wi
   assert.deepEqual(f.actions, [])
   await escape()
   assert.equal(element('dialog'), null)
-  await f.open('b1')
+  await f.open('child-b')
+  assert.equal(f.source.items.getSnapshot()[1].active, true)
   assert.equal(element('dialog code').textContent, 'echo b1')
   assert.equal(element('dialog [data-primitive="CodeBlock"]').textContent, 'raw detail')
   assert.ok(element('dialog [data-diff-count="1"]'))
@@ -149,7 +160,7 @@ test('both surfaces use a warning dialog, preserve active selection and close wi
 test('failed submissions can retry, concurrent clicks and reopens cannot submit twice or target the active session', async t => {
   const f = await mount(t)
   f.response.action = () => Response.json({ ok: false, error: { code: 'session', message: 'Try again' } }, { status: 400 })
-  await f.open('b1')
+  await f.open('child-b')
   await decide()
   assert.match(element('dialog [role=alert]').textContent, /Try again/)
   const gate = Promise.withResolvers()
@@ -159,7 +170,7 @@ test('failed submissions can retry, concurrent clicks and reopens cannot submit 
   assert.equal(f.actions.length, 2)
   assert.deepEqual(f.actions[1], { action: 'permission', id: 'b', requestId: 'b1', optionId: 'id-reject_once' })
   await escape()
-  await f.open('b1')
+  await f.open('child-b')
   assert.ok(element('.diu-actions button').disabled)
   await act(async () => gate.resolve(Response.json({ ok: true })))
   assert.ok(element('.diu-actions button').disabled)
@@ -177,14 +188,14 @@ test('a delayed detail response cannot attach to a replacement, and removing the
   const gate = Promise.withResolvers()
   const detail = f.response.detail('b')
   f.response.detail = () => gate.promise
-  await f.open('b1')
+  await f.open('child-b')
   assert.equal(element('dialog [role=status]').textContent, f.labels.permissionLoading)
   await f.update([session('a', ['a1']), session('b', ['b2'])])
   await act(async () => gate.resolve(detail))
   assert.equal(element('dialog').dataset.phase, 'expired')
   assert.equal(element('.diu-actions button').textContent, f.labels.closeReview)
   await f.disconnect()
-  await f.open('b2')
+  await f.open('child-b')
   assert.ok(element('.acp-approval-card'))
   assert.equal(element('.diu-notice'), null)
   assert.deepEqual(f.source.items.getSnapshot(), [])
@@ -205,14 +216,69 @@ test('a delayed catalog read cannot revive a withdrawn permission after a newer 
   assert.deepEqual(f.actions, [])
 })
 
-test('empty ACP options explicitly cancel only the chosen request, while a running row navigates', async t => {
+test('one process can review either pending request in place and empty options cancel only the chosen request', async t => {
   const f = await mount(t)
-  await f.open('b2')
+  await f.open('child-b')
+  assert.equal(element('dialog code').textContent, 'echo b1')
+  assert.equal(element('dialog footer button:first-child').disabled, true)
+  await click('dialog footer button:last-child')
+  assert.equal(element('dialog code').textContent, 'echo b2')
+  assert.equal(element('dialog footer button:last-child').disabled, true)
+  await click('dialog footer button:first-child')
+  assert.equal(element('dialog code').textContent, 'echo b1')
+  await click('dialog footer button:last-child')
+  assert.deepEqual(f.actions, [])
+  assert.equal(f.source.items.getSnapshot().length, 4)
   assert.equal(document.querySelectorAll('.diu-actions button').length, 1)
   await decide()
   assert.deepEqual(f.actions, [{ action: 'permission', id: 'b', requestId: 'b2' }])
   assert.equal(element('dialog'), null)
-  await f.open('session-c')
+  await f.update([session('a', ['a1']), session('b', ['b1']), session('c', []), session('d', [])])
+  assert.equal(f.source.items.getSnapshot().length, 4)
+  assert.equal(f.source.items.getSnapshot()[1].meta, f.labels.processPending.replace('{count}', '1'))
+  await f.open('child-b')
+  assert.equal(element('dialog code').textContent, 'echo b1')
+  assert.equal(element('dialog footer'), null)
+  await decide()
+  assert.deepEqual(f.actions[1], { action: 'permission', id: 'b', requestId: 'b1', optionId: 'id-reject_once' })
+  await f.update([session('a', ['a1']), session('b', []), session('c', []), session('d', [])])
+  assert.equal(f.source.items.getSnapshot().length, 4)
+  assert.equal(f.source.items.getSnapshot()[1].urgency, 'active')
+  await f.open('child-c')
   assert.equal(localStorage.getItem(activeKey), 'c')
   assert.deepEqual(f.panels, ['acp-sessions'])
+})
+
+test('stopping and exited children cannot keep an approval active or inherit the replacement process’s approvals', async t => {
+  const f = await mount(t)
+  const a = session('a', [])
+  const b = { ...session('b', ['b1', 'b2']), live: false }
+  const d = { ...session('d', []), status: 'idle' }
+  const conversations = [session('companion', ['unmanaged']), d, b, a]
+  const stopping = { ...child(a), status: 'stopping' }
+  await f.update(conversations, [child(d), stopping, child(b)])
+  assert.deepEqual(f.source.items.getSnapshot().map(row => [row.id, row.urgency]), [
+    ['child-d', 'info'], ['child-a', 'warning'], ['child-b', 'attention'],
+  ])
+  await f.open('b1')
+  assert.equal(element('dialog'), null)
+  await f.open('child-b')
+  assert.equal(element('dialog code').textContent, 'echo b1')
+  const replacement = { ...child(b), id: 'next-b' }
+  await f.update(conversations, [child(d), { ...child(b), status: 'stopping' }, replacement])
+  assert.deepEqual(f.source.items.getSnapshot().map(row => [row.id, row.urgency]), [
+    ['child-d', 'info'], ['child-b', 'warning'], ['next-b', 'attention'],
+  ])
+  assert.equal(element('dialog').dataset.phase, 'expired')
+  await escape()
+  await f.update(conversations, [child(d), replacement])
+  assert.equal(f.source.items.getSnapshot().length, 2)
+  await f.open('next-b')
+  assert.equal(element('dialog code').textContent, 'echo b1')
+  await f.update(conversations, [])
+  assert.deepEqual(f.source.items.getSnapshot(), [])
+  assert.equal(element('dialog').dataset.phase, 'expired')
+  await escape()
+  assert.equal(f.source.keepMounted.getSnapshot(), false)
+  assert.deepEqual(f.actions, [])
 })

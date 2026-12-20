@@ -56,6 +56,7 @@ import {
   type TerminalBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
+import { branchPoints } from '../lib/session-handoff.js'
 import type {
   AcpConversationView,
   AcpEntry,
@@ -87,6 +88,7 @@ export type { SessionT }
 
 interface TranscriptProps {
   readonly conversation: AcpConversationView
+  readonly onBranch?: (cutId: string) => void
   readonly policy?: ChatPresentationPolicy | undefined
   readonly sending?: boolean | undefined
   readonly t: SessionT
@@ -228,6 +230,7 @@ function removeIds(source: ReadonlySet<string>, toRemove: readonly string[]): Re
 /** Render one conversation transcript column (scroll container lives in `AcpMainPage`). */
 export function AcpTranscript({
   conversation,
+  onBranch,
   policy,
   sending = false,
   t,
@@ -330,6 +333,7 @@ export function AcpTranscript({
   }, [])
 
   const grouped = useMemo(() => groupConversationTurns(conversation), [conversation])
+  const branchIds = useMemo(() => new Set(branchPoints(conversation).map(point => point.id)), [conversation])
   const running = conversation.status === 'running' || conversation.status === 'starting'
   const showRunning = running && !hasPendingPermission
   const isEmpty = grouped.preface.length === 0 && grouped.turns.length === 0
@@ -430,6 +434,7 @@ export function AcpTranscript({
             <TurnBlock
               key={turn.id}
               turn={turn}
+              onBranch={branchIds.has(turn.id) ? onBranch : undefined}
               isLastUserTurn={isLastUserTurn}
               isLastSettledTurn={turn.id === lastSettledTurnId}
               conversation={conversation}
@@ -506,6 +511,7 @@ function WakeTurnHeader({
 
 interface TurnBlockProps {
   readonly turn: AcpTurn
+  readonly onBranch?: (cutId: string) => void
   readonly isLastUserTurn: boolean
   readonly isLastSettledTurn: boolean
   readonly conversation: AcpConversationView
@@ -527,6 +533,7 @@ interface TurnBlockProps {
 
 function TurnBlock({
   turn,
+  onBranch,
   isLastUserTurn,
   isLastSettledTurn,
   conversation,
@@ -565,7 +572,7 @@ function TurnBlock({
         ? tChat('message.turnProcess.took')
         : tChat('message.turnProcess.worked')
 
-  const showTurnTail = !turn.isActive && (turn.closingText !== '' || turn.usage?.used !== undefined)
+  const showTurnTail = !turn.isActive && (turn.closingText !== '' || turn.usage?.used !== undefined || !!onBranch)
 
   return (
     <div className="acp-turn" data-acp-turn={turn.turnNumber}>
@@ -733,6 +740,7 @@ function TurnBlock({
             text={turn.closingText}
             time={turn.closingAt}
             clock="end"
+            branch={onBranch && { label: t('takeover.branchHere'), open: () => onBranch(turn.id) }}
             usageAction={turn.usage !== undefined && turn.usage.used !== undefined ? (
               <TurnUsagePanel
                 usage={turn.usage}

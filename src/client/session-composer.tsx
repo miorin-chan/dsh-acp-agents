@@ -1086,6 +1086,7 @@ export function AcpComposer({
       </div>
 
       <div className="acp-composer-dock">
+        <bdi className="acp-recipient">{t('takeover.recipient', { agent: conversation.profileLabel })}</bdi>
         <AcpRuntimeBadge conversation={conversation} t={t} />
         <AcpContextMeter
           usage={conversation.usage}

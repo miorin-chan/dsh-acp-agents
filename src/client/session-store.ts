@@ -13,10 +13,13 @@ import type {
   AcpActiveSessionService,
   AcpActiveSessionSnapshot,
 } from '../lib/companion.js'
+import type { HandoffLevel } from '../lib/session-handoff.js'
 import type {
+  AcpActionRequest,
   AcpConfigValue,
   AcpConversationDetail,
   AcpConversationStatus,
+  AcpConversationSummary,
   AcpConversationView,
   AcpEntriesDelta,
   AcpPermissionEntry,
@@ -24,34 +27,40 @@ import type {
 } from '../lib/session-protocol.js'
 import {
   AcpApiError,
-  createHandoff,
   eventsUrl,
+  type HandoffMode,
   type HandoffReceipt,
   type HandoffRequest,
+  type TakeoverRecovery,
   loadConversation,
   loadState,
   runAction,
+  submitHandoff,
 } from './session-api.js'
+import { UnsentRecovery } from './session-unsent.js'
 
 const ACTIVE_KEY = 'dsh-acp-agents.session.active'
 const TABS_KEY = 'dsh-acp-agents.session.tabs'
 const WORKSPACE_KEY = 'dsh-acp-agents.session.last-workspace'
+const LEVEL_KEY = 'dsh-acp-agents.session.level.'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
 
 /** One prompt queued while an ACP conversation is busy. */
 export interface QueuedPrompt {
   readonly id: string
+  readonly ownerToken?: string
   readonly text: string
   readonly createdAt: number
 }
 
 /** Keep a receipt across tab changes until the user dismisses it. */
-export type HandoffState =
+export type HandoffState = { readonly mode: HandoffMode } & (
   | { readonly phase: 'saving'; readonly path: string }
   | { readonly phase: 'saved'; readonly path: string; readonly receipt: HandoffReceipt
-      readonly overview: { turns: number; tools: number; problems: number } }
+      readonly overview?: { turns: number; tools: number; problems: number } }
   | { readonly phase: 'failed'; readonly code: string }
+)
 
 /** Observable UI snapshot for all interactive session surfaces. */
 export interface SessionStoreSnapshot {
@@ -64,9 +73,11 @@ export interface SessionStoreSnapshot {
   readonly handoffs: ReadonlyMap<string, HandoffState>
   readonly drafts: Readonly<Record<string, string>>
   readonly queues: Readonly<Record<string, readonly QueuedPrompt[]>>
+  readonly unsent: Readonly<Record<string, readonly string[]>>
   readonly heroDraft: string
   readonly heroProfileId: string | undefined
   readonly heroCwd: string | undefined
+  readonly heroWorkspaceId: string | undefined
   readonly lastWorkspaceId: string | undefined
   readonly heroBusy: boolean
   readonly heroStageBusy: boolean
@@ -91,9 +102,11 @@ const EMPTY: SessionStoreSnapshot = {
   handoffs: new Map(),
   drafts: {},
   queues: {},
+  unsent: {},
   heroDraft: '',
   heroProfileId: undefined,
   heroCwd: undefined,
+  heroWorkspaceId: undefined,
   lastWorkspaceId: undefined,
   heroBusy: false,
   heroStageBusy: false,
@@ -106,6 +119,25 @@ const EMPTY: SessionStoreSnapshot = {
   cancellingIds: [],
   answeringPermissions: [],
   activityHub: false,
+}
+
+/** Catalog and detail arrive independently, including in old windows and background tabs. */
+export function currentConversation(snapshot: SessionStoreSnapshot, id: string): AcpConversationSummary | undefined {
+  const summary = snapshot.state?.conversations.find(item => item.id === id)
+  const active = snapshot.active
+  if (active?.id !== id) return summary
+  if (summary && (summary.revision > active.revision || (summary.revision === active.revision && summary.takeover))) return summary
+  return active
+}
+
+export function takeoverLocked(snapshot: SessionStoreSnapshot, id: string): boolean {
+  const local = snapshot.handoffs.get(id)
+  return (local?.mode === 'takeover' && local.phase !== 'failed') || !!currentConversation(snapshot, id)?.takeover
+}
+
+export function handoffBusy(conversation: AcpConversationSummary): boolean {
+  return conversation.status === 'running' || conversation.status === 'starting' || conversation.cancelling
+    || conversation.pendingPermission || !!conversation.pendingPermissions?.length
 }
 
 function readStoredId(key: string): string | undefined {
@@ -182,6 +214,8 @@ export class AcpSessionStore {
   private visibilityBound = false
   private disposed = false
   private queueSeq = 0
+  private readonly levels = new Map<string, HandoffLevel>()
+  private readonly unsentRecovery = new UnsentRecovery()
   private readonly suppressedAutoFlush = new Set<string>()
   private readonly flushingIds = new Set<string>()
   private readonly lastStatuses = new Map<string, AcpConversationStatus>()
@@ -271,37 +305,71 @@ export class AcpSessionStore {
     this.activeSessionListeners.clear()
   }
 
-  async handoff(request: HandoffRequest, tools: number, problems: number): Promise<void> {
-    const { id, workspacePath: path } = request
+  handoffLevel(id: string): HandoffLevel {
+    const level = this.levels.get(id) ?? readStoredId(LEVEL_KEY + id)
+    return level === 'brief' || level === 'detailed' ? level : 'summary'
+  }
+
+  setHandoffLevel(id: string, level: HandoffLevel): void {
+    this.levels.set(id, level)
+    try { localStorage.setItem(LEVEL_KEY + id, level) } catch { /* Keep the in-memory selection. */ }
+  }
+
+  async handoff(request: HandoffRequest | TakeoverRecovery, tools = 0, problems = 0): Promise<HandoffReceipt | undefined> {
+    const { id } = request
     const previous = this.snapshot.handoffs.get(id)
-    if (this.disposed || this.snapshot.unavailable || this.snapshot.active?.id !== id
-      || (previous && previous.phase !== 'failed')) return
-    if (this.snapshot.active.revision !== request.revision) {
-      this.setHandoff(id, { phase: 'failed', code: 'stale-preview' })
-      return
+    const source = currentConversation(this.snapshot, id)
+    if (this.disposed || this.snapshot.unavailable || !source || this.snapshot.active?.id !== id || previous?.phase === 'saving') return
+    const recovery = 'operationId' in request
+    const mode = recovery ? 'takeover' : request.mode
+    if (recovery) {
+      if (source.takeover?.phase !== 'pending' || source.takeover.operationId !== request.operationId) return
+      if (request.mode === 'cancel' && source.takeover.historyVerified) return
+    } else {
+      if (previous?.phase === 'saved' || source.takeover) return
+      if (request.revision !== source.revision || request.revision !== this.snapshot.active.revision) {
+        this.setHandoff(id, { phase: 'failed', mode, code: 'stale-preview' })
+        return
+      }
+      if (mode !== 'branch' && (handoffBusy(source) || this.snapshot.sendingIds.includes(id)
+        || this.snapshot.steeringIds.includes(id) || this.snapshot.busyIds.includes(id))) {
+        this.setHandoff(id, { phase: 'failed', mode, code: 'takeover-busy' })
+        return
+      }
     }
-    this.setHandoff(id, { phase: 'saving', path })
+    const path = recovery ? source.takeover!.workspacePath : request.workspacePath
+    this.setHandoff(id, { phase: 'saving', mode, path })
     try {
-      const receipt = await createHandoff(request)
+      const receipt = await submitHandoff(request)
       // Refresh even if the user dismissed the dialog while saving. A list failure must
       // never turn a successful import into an invitation to create another Session.
-      if (!this.disposed) void this.refreshNativeSessions?.().catch(() => {})
-      this.setHandoff(id, { phase: 'saved', path, receipt, overview: { turns: request.turns.length, tools, problems } })
+      if (receipt) {
+        if (!this.disposed) void this.refreshNativeSessions?.().catch(() => {})
+        const overview = recovery ? undefined : { turns: request.turns.length, tools, problems }
+        this.setHandoff(id, { phase: 'saved', mode, path, receipt, overview })
+      }
+      if (mode === 'takeover') await this.refresh()
+      if (!receipt) this.setHandoff(id, undefined)
+      return receipt
     } catch (error) {
-      this.setHandoff(id, { phase: 'failed', code: error instanceof AcpApiError ? error.code : 'handoff' })
+      const code = error instanceof AcpApiError ? error.code : 'handoff'
+      // A lost response can follow a committed transfer. Re-read ownership before allowing another request.
+      if (mode === 'takeover' || code === 'stale-preview' || code.startsWith('takeover-')) await this.refresh()
+      this.setHandoff(id, { phase: 'failed', mode, code })
     }
   }
 
   dismissHandoff(id: string): void {
     const current = this.snapshot.handoffs.get(id)
-    if (!current || current.phase === 'saving') return
-    const handoffs = new Map(this.snapshot.handoffs)
-    handoffs.delete(id)
-    this.update({ handoffs })
+    if (!current || current.phase === 'saving' || (current.phase === 'saved' && current.mode === 'takeover')) return
+    this.setHandoff(id, undefined)
   }
 
-  private setHandoff(id: string, state: HandoffState): void {
-    this.update({ handoffs: new Map(this.snapshot.handoffs).set(id, state) })
+  private setHandoff(id: string, state: HandoffState | undefined): void {
+    const handoffs = new Map(this.snapshot.handoffs)
+    if (state) handoffs.set(id, state)
+    else handoffs.delete(id)
+    this.update({ handoffs })
   }
 
   /** Re-read catalog state and active conversation manually. */
@@ -390,7 +458,7 @@ export class AcpSessionStore {
   }
 
   setDraft(id: string, text: string): void {
-    if (this.snapshot.drafts[id] === text) return
+    if (this.snapshot.drafts[id] === text || takeoverLocked(this.snapshot, id)) return
     const next = { ...this.snapshot.drafts }
     if (text === '') delete next[id]
     else next[id] = text
@@ -423,7 +491,7 @@ export class AcpSessionStore {
     if (staged !== undefined && (nextCwd === undefined || staged.cwd !== nextCwd)) {
       void this.unstageHero(staged.id)
     }
-    this.update({ lastWorkspaceId: workspaceId, heroCwd: undefined })
+    this.update({ lastWorkspaceId: workspaceId, heroCwd: undefined, heroWorkspaceId: undefined })
   }
 
   /** Sync the Hero view's resolved profile and workspace path into the `acpActiveSession` snapshot. */
@@ -438,13 +506,13 @@ export class AcpSessionStore {
   }
 
   /** Switch to the Hero view pre-selected with a specific profile and working directory. */
-  async openHeroWith(profileId: string | undefined, cwd: string | undefined): Promise<void> {
+  async openHeroWith(profileId: string | undefined, cwd: string | undefined, workspaceId?: string): Promise<void> {
     if (cwd !== undefined) this.heroWorkspaceCwd = undefined
     const staged = this.snapshot.state?.staged
     if (staged !== undefined && (staged.profileId !== profileId || staged.cwd !== cwd)) {
       void this.unstageHero(staged.id)
     }
-    this.update({ heroProfileId: profileId, heroCwd: cwd })
+    this.update({ heroProfileId: profileId, heroCwd: cwd, heroWorkspaceId: workspaceId })
     await this.select(undefined)
   }
 
@@ -491,17 +559,17 @@ export class AcpSessionStore {
   /** Send a message in the active conversation; clears its draft only on success. */
   async send(text: string, id = this.snapshot.activeId): Promise<boolean> {
     const trimmed = text.trim()
-    if (id === undefined || trimmed === '') return false
+    if (!id || !trimmed || !this.canPrompt(id) || this.snapshot.sendingIds.includes(id)) return false
     this.suppressedAutoFlush.delete(id)
     this.addId('sendingIds', id)
     this.update({ error: undefined })
     try {
-      await runAction({ action: 'prompt', id, text: trimmed }, new AbortController().signal)
-      this.setDraft(id, '')
+      await this.dispatch({ action: 'prompt', id, text: trimmed })
+      if (this.snapshot.drafts[id]?.trim() === trimmed) this.setDraft(id, '')
       if (!this.hasLiveStream) await this.refreshConversation(true)
       return true
     } catch (error) {
-      this.update({ error: messageOf(error) })
+      this.handleFailure(error)
       return false
     } finally {
       this.removeId('sendingIds', id)
@@ -511,17 +579,17 @@ export class AcpSessionStore {
   /** Steer a running ACP turn with a mid-turn follow-up; clears its draft only on success. */
   async steer(text: string, id = this.snapshot.activeId): Promise<boolean> {
     const trimmed = text.trim()
-    if (id === undefined || trimmed === '' || this.snapshot.steeringIds.includes(id)) return false
+    if (!id || !trimmed || !this.canPrompt(id) || this.snapshot.steeringIds.includes(id)) return false
     this.suppressedAutoFlush.delete(id)
     this.addId('steeringIds', id)
     this.update({ error: undefined })
     try {
-      await runAction({ action: 'steer', id, text: trimmed }, new AbortController().signal)
-      this.setDraft(id, '')
+      await this.dispatch({ action: 'steer', id, text: trimmed })
+      if (this.snapshot.drafts[id]?.trim() === trimmed) this.setDraft(id, '')
       if (!this.hasLiveStream && this.snapshot.activeId === id) await this.refreshConversation(true)
       return true
     } catch (error) {
-      this.update({ error: messageOf(error) })
+      this.handleFailure(error)
       return false
     } finally {
       this.removeId('steeringIds', id)
@@ -531,10 +599,11 @@ export class AcpSessionStore {
   /** Queue a follow-up prompt while a turn is running; clears the current draft. */
   enqueue(text: string, id = this.snapshot.activeId): boolean {
     const trimmed = text.trim()
-    if (id === undefined || trimmed === '') return false
+    if (!id || !trimmed || !this.canPrompt(id)) return false
     this.queueSeq += 1
     const item: QueuedPrompt = {
       id: `q-${String(this.queueSeq)}`,
+      ownerToken: currentConversation(this.snapshot, id)?.ownerToken,
       text: trimmed,
       createdAt: Date.now(),
     }
@@ -583,54 +652,16 @@ export class AcpSessionStore {
 
   /** Send a specific queued prompt immediately while the conversation is idle. */
   async sendQueuedNow(itemId: string, id = this.snapshot.activeId): Promise<boolean> {
-    if (id === undefined) return false
-    const summary = this.snapshot.active?.id === id
-      ? this.snapshot.active
-      : this.snapshot.state?.conversations.find(conv => conv.id === id)
-    if (
-      summary === undefined
-      || summary.status === 'running'
-      || summary.status === 'starting'
-      || (!summary.live && summary.hasSession && summary.canLoadSession === false)
-    ) {
-      return false
-    }
-    const existing = this.snapshot.queues[id] ?? []
-    const index = existing.findIndex(item => item.id === itemId)
-    if (index < 0) return false
-    const item = existing[index]!
-    const remaining = [...existing.slice(0, index), ...existing.slice(index + 1)]
-    const nextQueues = { ...this.snapshot.queues }
-    if (remaining.length === 0) delete nextQueues[id]
-    else nextQueues[id] = remaining
-    this.suppressedAutoFlush.delete(id)
-    const sendingIds = this.snapshot.sendingIds.includes(id)
-      ? this.snapshot.sendingIds
-      : [...this.snapshot.sendingIds, id]
-    this.update({ queues: nextQueues, sendingIds, error: undefined })
-    try {
-      await runAction({ action: 'prompt', id, text: item.text }, new AbortController().signal)
-      if (!this.hasLiveStream && this.snapshot.activeId === id) await this.refreshConversation(true)
-      return true
-    } catch (error) {
-      const current = this.snapshot.queues[id] ?? []
-      const restored = [...current.slice(0, Math.min(index, current.length)), item, ...current.slice(Math.min(index, current.length))]
-      this.update({
-        queues: { ...this.snapshot.queues, [id]: restored },
-        error: messageOf(error),
-      })
-      return false
-    } finally {
-      this.removeId('sendingIds', id)
-    }
+    if (!id || !this.canPrompt(id) || this.snapshot.sendingIds.includes(id)) return false
+    const summary = currentConversation(this.snapshot, id)
+    if (!summary || handoffBusy(summary)) return false
+    return this.dispatchQueued('prompt', id, itemId)
   }
 
   /** Steer a specific queued prompt directly into the running turn; restores it on failure. */
   async steerQueued(itemId: string, id = this.snapshot.activeId): Promise<boolean> {
-    if (id === undefined || this.snapshot.steeringIds.includes(id)) return false
-    const summary = this.snapshot.active?.id === id
-      ? this.snapshot.active
-      : this.snapshot.state?.conversations.find(conv => conv.id === id)
+    if (!id || !this.canPrompt(id) || this.snapshot.steeringIds.includes(id)) return false
+    const summary = currentConversation(this.snapshot, id)
     if (
       summary === undefined
       || !summary.live
@@ -641,34 +672,42 @@ export class AcpSessionStore {
     ) {
       return false
     }
+    return this.dispatchQueued('steer', id, itemId)
+  }
+
+  private async dispatchQueued(action: 'prompt' | 'steer', id: string, itemId: string): Promise<boolean> {
     const existing = this.snapshot.queues[id] ?? []
     const index = existing.findIndex(item => item.id === itemId)
     if (index < 0) return false
     const item = existing[index]!
+    const heldBefore = this.snapshot.unsent[id]?.length ?? 0
     const remaining = [...existing.slice(0, index), ...existing.slice(index + 1)]
     const nextQueues = { ...this.snapshot.queues }
     if (remaining.length === 0) delete nextQueues[id]
     else nextQueues[id] = remaining
     this.suppressedAutoFlush.delete(id)
-    const steeringIds = this.snapshot.steeringIds.includes(id)
-      ? this.snapshot.steeringIds
-      : [...this.snapshot.steeringIds, id]
-    this.update({ queues: nextQueues, steeringIds, error: undefined })
+    const field = action === 'prompt' ? 'sendingIds' : 'steeringIds'
+    this.update({ queues: nextQueues, [field]: [...this.snapshot[field], id], error: undefined })
     try {
-      await runAction({ action: 'steer', id, text: item.text }, new AbortController().signal)
+      await this.dispatch({ action, id, text: item.text }, item)
       if (!this.hasLiveStream && this.snapshot.activeId === id) await this.refreshConversation(true)
       return true
     } catch (error) {
-      const current = this.snapshot.queues[id] ?? []
-      const insertAt = Math.min(index, current.length)
-      const restored = [...current.slice(0, insertAt), item, ...current.slice(insertAt)]
-      this.update({
-        queues: { ...this.snapshot.queues, [id]: restored },
-        error: messageOf(error),
-      })
+      if (takeoverLocked(this.snapshot, id) || currentConversation(this.snapshot, id)?.ownerToken !== item.ownerToken) {
+        // The rest of this queue was frozen during the request. Put the rejected item back
+        // in its original position, without touching any new queue created after cancellation.
+        const held = [...this.snapshot.unsent[id] ?? []]
+        held.splice(heldBefore + index, 0, item.text)
+        this.update({ unsent: { ...this.snapshot.unsent, [id]: held } })
+      } else {
+        const restored = [...this.snapshot.queues[id] ?? []]
+        restored.splice(index, 0, item)
+        this.update({ queues: { ...this.snapshot.queues, [id]: restored } })
+      }
+      this.handleFailure(error)
       return false
     } finally {
-      this.removeId('steeringIds', id)
+      this.removeId(field, id)
     }
   }
 
@@ -691,6 +730,7 @@ export class AcpSessionStore {
     initialPrompt: string,
     title?: string,
     stagedId?: string,
+    workspaceId?: string,
   ): Promise<string | undefined> {
     const cleanPrompt = initialPrompt.trim()
     if (cleanPrompt === '') return undefined
@@ -702,6 +742,7 @@ export class AcpSessionStore {
         profileId,
         cwd,
         initialPrompt: cleanPrompt,
+        ...workspaceId ? { workspaceId } : {},
         ...cleanTitle === undefined || cleanTitle === '' ? {} : { title: cleanTitle },
         ...stagedId === undefined || stagedId === '' ? {} : { stagedId },
       }, new AbortController().signal)
@@ -727,7 +768,7 @@ export class AcpSessionStore {
   }
 
   async cancel(id = this.snapshot.activeId, force = false): Promise<void> {
-    if (id === undefined) return
+    if (!id || !this.canMutate(id)) return
     this.suppressedAutoFlush.add(id)
     if (!force) this.addId('cancellingIds', id)
     try {
@@ -737,8 +778,24 @@ export class AcpSessionStore {
     }
   }
 
+  /** A process can be replaced while its menu is open. Never fall back to a conversation id. */
+  async stopProcess(id: string): Promise<boolean> {
+    const child = this.snapshot.state?.processes?.find(process => process.id === id)
+    if (!child || child.status === 'stopping' || this.snapshot.busyIds.includes(id)) return false
+    if (child.conversationId) {
+      if (!this.canMutate(child.conversationId)) return false
+      this.suppressedAutoFlush.add(child.conversationId)
+    }
+    this.addId('busyIds', id)
+    try {
+      return await this.act({ action: 'stop_process', id })
+    } finally {
+      this.removeId('busyIds', id)
+    }
+  }
+
   async disconnect(id = this.snapshot.activeId): Promise<void> {
-    if (id === undefined) return
+    if (!id || !this.canMutate(id)) return
     this.suppressedAutoFlush.add(id)
     this.addId('busyIds', id)
     try {
@@ -749,7 +806,7 @@ export class AcpSessionStore {
   }
 
   async restart(fresh = false, id = this.snapshot.activeId): Promise<void> {
-    if (id === undefined) return
+    if (!id || !this.canMutate(id)) return
     this.addId('busyIds', id)
     try {
       await this.act({ action: 'restart', id, ...fresh ? { fresh: true } : {} })
@@ -759,20 +816,12 @@ export class AcpSessionStore {
   }
 
   async rename(title: string, id = this.snapshot.activeId): Promise<boolean> {
-    if (id === undefined || title.trim() === '') return false
-    try {
-      this.update({ error: undefined })
-      await runAction({ action: 'rename', id, title: title.trim() }, new AbortController().signal)
-      if (!this.hasLiveStream) await this.refresh()
-      return true
-    } catch (error) {
-      this.update({ error: messageOf(error) })
-      return false
-    }
+    if (!id || !this.canMutate(id) || title.trim() === '') return false
+    return this.act({ action: 'rename', id, title: title.trim() })
   }
 
   async remove(id = this.snapshot.activeId): Promise<void> {
-    if (id === undefined) return
+    if (!id || !this.canMutate(id)) return
     if (!await this.act({ action: 'delete', id })) return
     this.suppressedAutoFlush.delete(id)
     this.lastStatuses.delete(id)
@@ -780,14 +829,18 @@ export class AcpSessionStore {
     delete nextDrafts[id]
     const nextQueues = { ...this.snapshot.queues }
     delete nextQueues[id]
+    const unsent = { ...this.snapshot.unsent }
+    delete unsent[id]
+    this.levels.delete(id)
+    try { localStorage.removeItem(LEVEL_KEY + id) } catch { /* Storage may be disabled. */ }
     this.closeTab(id)
-    this.update({ drafts: nextDrafts, queues: nextQueues })
+    this.update({ drafts: nextDrafts, queues: nextQueues, unsent })
     if (!this.hasLiveStream) await this.refreshState(true)
   }
 
-  async setConfig(optionId: string, value: AcpConfigValue): Promise<void> {
+  async setConfig(optionId: string, value: AcpConfigValue, id = this.snapshot.activeId): Promise<void> {
     const active = this.snapshot.active
-    if (active === undefined) return
+    if (!active || active.id !== id || !this.canMutate(id)) return
     this.addId('busyIds', active.id)
     try {
       await this.act({ action: 'config', id: active.id, optionId, value })
@@ -801,9 +854,9 @@ export class AcpSessionStore {
   }
 
   isPending(id: string, requestId: string): boolean {
-    if (this.disposed || this.snapshot.unavailable) return false
+    if (!this.canMutate(id)) return false
     const summary = this.snapshot.state?.conversations.find(item => item.id === id)
-    if (!summary?.live || summary.cancelling || !summary.pendingPermission) return false
+    if (!summary?.pendingPermission || summary.cancelling) return false
     if (summary.pendingPermissions) return summary.pendingPermissions.some(p => p.requestId === requestId)
     // A still-running older Host can only identify requests in the open transcript.
     const { active } = this.snapshot
@@ -814,7 +867,7 @@ export class AcpSessionStore {
   async answerPermission(id: string, entry: AcpPermissionEntry, optionId: string | undefined, panel = false): Promise<boolean> {
     const { requestId } = entry
     const { answeringPermissions } = this.snapshot
-    const current = () => !this.disposed && (panel
+    const current = () => this.canMutate(id) && (panel
       ? this.snapshot.activityHub && this.isPending(id, requestId)
       : !this.snapshot.activityHub && this.snapshot.active?.id === id && this.snapshot.active.entries.some(
           item => item.kind === 'permission' && item.requestId === requestId && item.status === 'pending',
@@ -825,13 +878,13 @@ export class AcpSessionStore {
     let accepted = false
     try {
       if (!current()) return false
-      await runAction({ action: 'permission', id, requestId, optionId }, new AbortController().signal)
+      await this.dispatch({ action: 'permission', id, requestId, optionId })
       accepted = true
       if (!this.hasLiveStream) await this.refresh()
       return true
     } catch (error) {
+      this.handleFailure(error)
       if (panel) throw error
-      this.update({ error: messageOf(error) })
       return false
     } finally {
       // A successful HTTP response can arrive before the catalog withdraws the row.
@@ -851,14 +904,37 @@ export class AcpSessionStore {
     return this.streamKey === expectedKey
   }
 
-  private async act(request: Parameters<typeof runAction>[0]): Promise<boolean> {
+  private canMutate(id: string): boolean {
+    return !this.disposed && !this.snapshot.unavailable && !takeoverLocked(this.snapshot, id)
+      && !!this.snapshot.state?.conversations.some(item => item.id === id)
+  }
+
+  private canPrompt(id: string): boolean {
+    const source = currentConversation(this.snapshot, id)
+    return !!source && this.canMutate(id) && !!this.snapshot.state?.profiles.some(p => p.id === source.profileId)
+      && (source.live || source.status === 'starting' || !source.hasSession || source.canLoadSession !== false)
+  }
+
+  private handleFailure(error: unknown): void {
+    this.update({ error: messageOf(error) })
+    if (error instanceof AcpApiError && error.code.startsWith('takeover-')) void this.refresh()
+  }
+
+  private dispatch(request: Extract<AcpActionRequest, { id: string }>, queued?: QueuedPrompt) {
+    const signal = new AbortController().signal
+    if (request.action === 'stop_process' || request.action === 'stage_config') return runAction(request, signal)
+    const ownerToken = queued ? queued.ownerToken : currentConversation(this.snapshot, request.id)?.ownerToken
+    return runAction({ ...request, ownerToken }, signal)
+  }
+
+  private async act(request: Extract<AcpActionRequest, { id: string }>): Promise<boolean> {
     this.update({ error: undefined })
     try {
-      await runAction(request, new AbortController().signal)
+      await this.dispatch(request)
       if (!this.hasLiveStream) await this.refresh()
       return true
     } catch (error) {
-      this.update({ error: messageOf(error) })
+      this.handleFailure(error)
       return false
     }
   }
@@ -915,6 +991,8 @@ export class AcpSessionStore {
 
     const source = new EventSource(eventsUrl(watchId))
     this.eventSource = source
+    let receivedState = false
+    let receivedDetail = false
 
     source.addEventListener('open', () => {
       if (this.eventSource !== source) return
@@ -926,7 +1004,11 @@ export class AcpSessionStore {
       if (this.eventSource !== source) return
       try {
         const state = JSON.parse((event as MessageEvent<string>).data) as AcpStateView
-        this.applyState(state)
+        // A new Host may restart its catalog counter. Within one connection older frames are stale.
+        if (receivedState && state.revision <= (this.snapshot.state?.revision ?? -1)) return
+        if (!receivedState) this.stateRequest?.abort()
+        this.applyState(state, !receivedState)
+        receivedState = true
       } catch {
         // Ignore malformed frame.
       }
@@ -936,7 +1018,12 @@ export class AcpSessionStore {
       if (this.eventSource !== source) return
       try {
         const detail = JSON.parse((event as MessageEvent<string>).data) as AcpConversationDetail
-        this.applyConversation(detail.conversation)
+        if (detail.conversation.id !== watchId || watchId !== this.snapshot.activeId) return
+        // A restarted Host can recover an earlier checkpoint. An outstanding GET may still
+        // contain the former Host's higher revision and must not replace this baseline.
+        if (!receivedDetail) this.conversationRequest?.abort()
+        this.applyConversation(detail.conversation, !receivedDetail)
+        receivedDetail = true
       } catch {
         // Ignore malformed frame.
       }
@@ -948,7 +1035,7 @@ export class AcpSessionStore {
         const delta = JSON.parse((event as MessageEvent<string>).data) as AcpEntriesDelta
         this.applyEntriesDelta(delta)
       } catch {
-        // Ignore malformed frame.
+        void this.refreshConversation(true)
       }
     })
 
@@ -1003,7 +1090,7 @@ export class AcpSessionStore {
     this.conversationRequest = undefined
   }
 
-  private applyState(state: AcpStateView): void {
+  private applyState(state: AcpStateView, newStream = false): void {
     const activeId = this.snapshot.activeId
     const presentIds = new Set(state.conversations.map(conv => conv.id))
     this.retainTabs(this.snapshot.tabs.filter(id => presentIds.has(id)))
@@ -1015,23 +1102,10 @@ export class AcpSessionStore {
     for (const conv of state.conversations) {
       const handledByActive = conv.id === activeId && this.mainRefs > 0
       if (handledByActive) continue
-      const prev = this.lastStatuses.get(conv.id)
-      this.lastStatuses.set(conv.id, conv.status)
-      if ((prev === 'running' || prev === 'starting') && conv.status === 'idle') {
-        const suppressed = this.suppressedAutoFlush.delete(conv.id)
-        const canSend = conv.live || !conv.hasSession || conv.canLoadSession !== false
-        if (
-          !suppressed
-          && canSend
-          && !conv.pendingPermission
-          && (this.snapshot.queues[conv.id]?.length ?? 0) > 0
-        ) {
-          toFlush.push(conv.id)
-        }
-      }
+      if (this.shouldAutoFlush(conv, newStream)) toFlush.push(conv.id)
     }
 
-    const shouldUpdateState = !this.snapshot.loaded || this.snapshot.state?.revision !== state.revision
+    const shouldUpdateState = newStream || !this.snapshot.loaded || this.snapshot.state?.revision !== state.revision
     const cancellingIds = this.snapshot.cancellingIds.filter(id =>
       state.conversations.some(conv => conv.id === id && (conv.status === 'running' || conv.status === 'starting')),
     )
@@ -1039,7 +1113,8 @@ export class AcpSessionStore {
 
     if (shouldUpdateState || this.snapshot.unavailable || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
       const answeringPermissions = this.snapshot.answeringPermissions.filter(requestId => state.conversations.some(conv =>
-        conv.pendingPermission && (conv.pendingPermissions?.some(p => p.requestId === requestId) ?? conv.id === activeId),
+        !conv.takeover && !conv.cancelling && conv.pendingPermission
+          && (conv.pendingPermissions?.some(p => p.requestId === requestId) ?? conv.id === activeId),
       ))
       this.update({
         loaded: true,
@@ -1055,32 +1130,29 @@ export class AcpSessionStore {
     }
   }
 
-  private applyConversation(conversation: AcpConversationView): void {
+  /** Detail frames drive the selected conversation, catalog frames drive all background ones. */
+  private shouldAutoFlush(conversation: AcpConversationSummary, newStream: boolean): boolean {
+    const { id, status } = conversation
+    const previous = this.lastStatuses.get(id)
+    this.lastStatuses.set(id, status)
+    if (status !== 'idle' || (previous !== 'running' && previous !== 'starting')) return false
+    if (this.suppressedAutoFlush.delete(id) || conversation.stopReason === 'cancelled' || handoffBusy(conversation)) return false
+    if (!this.snapshot.queues[id]?.length) return false
+    return !newStream || (currentConversation(this.snapshot, id)?.revision ?? 0) <= conversation.revision
+  }
+
+  private applyConversation(conversation: AcpConversationView, newStream = false): void {
     if (conversation.id !== this.snapshot.activeId) return
     const prev = this.snapshot.active
-    if (prev?.id === conversation.id && prev.revision === conversation.revision) return
-    const prevStatus = prev?.id === conversation.id ? prev.status : this.lastStatuses.get(conversation.id)
-    this.lastStatuses.set(conversation.id, conversation.status)
-    const settledToIdle = (prevStatus === 'running' || prevStatus === 'starting') && conversation.status === 'idle'
+    if (!newStream && prev?.id === conversation.id && prev.revision >= conversation.revision) return
+    const flush = this.shouldAutoFlush(conversation, newStream)
     this.update({
       active: conversation,
       cancellingIds: conversation.status === 'running' || conversation.status === 'starting'
         ? this.snapshot.cancellingIds
         : this.snapshot.cancellingIds.filter(id => id !== conversation.id),
     })
-    if (settledToIdle) {
-      const suppressed = this.suppressedAutoFlush.delete(conversation.id)
-      const canSend = conversation.live || !conversation.hasSession || conversation.canLoadSession !== false
-      if (
-        !suppressed
-        && canSend
-        && !conversation.pendingPermission
-        && conversation.stopReason !== 'cancelled'
-        && (this.snapshot.queues[conversation.id]?.length ?? 0) > 0
-      ) {
-        void this.flushNextQueued(conversation.id)
-      }
-    }
+    if (flush) void this.flushNextQueued(conversation.id)
   }
 
   private addId(field: 'busyIds' | 'sendingIds' | 'steeringIds' | 'cancellingIds', id: string): void {
@@ -1097,6 +1169,7 @@ export class AcpSessionStore {
 
   private async flushNextQueued(id: string): Promise<void> {
     if (this.disposed || this.flushingIds.has(id)) return
+    if (currentConversation(this.snapshot, id)?.stopReason === 'cancelled') return
     const first = this.snapshot.queues[id]?.[0]
     if (first === undefined) return
     this.flushingIds.add(id)
@@ -1109,19 +1182,23 @@ export class AcpSessionStore {
 
   private applyEntriesDelta(delta: AcpEntriesDelta): void {
     const prev = this.snapshot.active
-    if (prev === undefined || prev.id !== delta.id || delta.id !== this.snapshot.activeId) return
-    if (delta.revision <= prev.revision) return
+    if (delta.id !== this.snapshot.activeId || (prev && delta.revision <= prev.revision)) return
+    if (!prev || prev.id !== delta.id || prev.revision !== delta.baseRevision) {
+      // The server can coalesce multiple revisions. Only the exact base is safe to patch.
+      // A fresh subscription starts with a full snapshot even if another delta races the GET.
+      this.closeStream()
+      this.syncStream()
+      void this.refreshConversation(true)
+      return
+    }
     const byId = new Map(delta.entries.map(entry => [entry.id, entry]))
-    const matched = new Set<string>()
     const nextEntries = prev.entries.map(entry => {
       const updated = byId.get(entry.id)
       if (updated === undefined) return entry
-      matched.add(entry.id)
+      byId.delete(entry.id)
       return updated
     })
-    for (const entry of delta.entries) {
-      if (!matched.has(entry.id)) nextEntries.push(entry)
-    }
+    nextEntries.push(...byId.values())
     this.update({
       active: {
         ...prev,
@@ -1132,7 +1209,8 @@ export class AcpSessionStore {
   }
 
   private async refreshState(force = false): Promise<void> {
-    if (this.disposed || this.stateRequest !== undefined) return
+    if (this.disposed || (this.stateRequest && !force)) return
+    this.stateRequest?.abort()
     const controller = new AbortController()
     this.stateRequest = controller
     try {
@@ -1238,9 +1316,8 @@ export class AcpSessionStore {
           : { live: false },
       })
     }
-    const conv = this.snapshot.active?.id === activeId
-      ? this.snapshot.active
-      : this.snapshot.state?.conversations.find(item => item.id === activeId)
+    if (takeoverLocked(this.snapshot, activeId)) return INACTIVE_SESSION_SNAPSHOT
+    const conv = currentConversation(this.snapshot, activeId)
     return Object.freeze({
       panelActive: true,
       view: 'conversation' as const,
@@ -1277,6 +1354,19 @@ export class AcpSessionStore {
       ...patch,
       ...bumpErrorSeq ? { errorSeq: this.snapshot.errorSeq + 1 } : {},
     }
+    // Detach queued messages before notifying any subscriber. Even cancellation or a later
+    // return to idle cannot make either recipient claim a message written before takeover.
+    if (patch.state || patch.active || patch.handoffs || patch.queues) {
+      for (const [id, items] of Object.entries(this.snapshot.queues)) {
+        const source = currentConversation(this.snapshot, id)
+        if (!items.length || (!takeoverLocked(this.snapshot, id) && items.every(item => item.ownerToken === source?.ownerToken))) continue
+        const queues = { ...this.snapshot.queues }
+        delete queues[id]
+        const unsent = [...this.snapshot.unsent[id] ?? [], ...items.map(item => item.text)]
+        this.snapshot = { ...this.snapshot, queues, unsent: { ...this.snapshot.unsent, [id]: unsent } }
+      }
+    }
+    this.snapshot = this.unsentRecovery.reconcile(this.snapshot)
     this.syncActiveSessionSnapshot()
     for (const listener of this.listeners) listener()
   }

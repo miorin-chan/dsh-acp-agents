@@ -114,6 +114,12 @@ export const SESSION_STYLES = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.acp-tab-dsh {
+  flex: none;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
 .acp-tab-close {
   position: absolute;
   inset-inline-end: 4px;
@@ -1954,6 +1960,13 @@ export const SESSION_STYLES = `
   user-select: none;
 }
 
+.acp-recipient {
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .acp-runtime-dot {
   width: 6px;
   height: 6px;
@@ -2125,6 +2138,48 @@ export const SESSION_STYLES = `
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.acp-takeover-status {
+  display: grid;
+  flex: 1 1 240px;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.acp-takeover-status strong { color: var(--dsw-alias-label-primary); }
+.acp-takeover button {
+  height: auto;
+  min-height: 28px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.acp-unsent {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--dsh-composer-card-max-width);
+  max-height: 24vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--dsw-alias-bg-layer-1);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  padding: 8px 14px;
+}
+.acp-unsent summary { cursor: pointer; }
+.acp-unsent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  margin-top: 8px;
+  padding-top: 8px;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* --- Native Hero Stage (mirrors HeroShell.module.css) --- */
@@ -2495,6 +2550,25 @@ export const SESSION_STYLES = `
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
+}
+
+.acp-handoff-review {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.acp-handoff-review > :last-child { font-size: 12px; }
+.acp-handoff-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.acp-handoff-body:has(.acp-handoff-review) :is(.acp-handoff-structure, textarea) {
+  height: clamp(136px, 28vh, 340px);
 }
 
 .acp-handoff-path {

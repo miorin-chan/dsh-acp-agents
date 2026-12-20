@@ -1,16 +1,24 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { createRequire } from 'node:module'
 import test, { type TestContext } from 'node:test'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
-import type { AcpConversationView, AcpStateView } from '../src/lib/session-protocol.ts'
+import type { AcpConversationView, AcpProcessView, AcpStateView } from '../src/lib/session-protocol.ts'
 import { ACP_ACTIVE_SESSION_SERVICE, type AcpActiveSessionService, type AcpActiveSessionSnapshot } from '../src/lib/companion.ts'
 
 const appRequire = createRequire(import.meta.url)
 const globals = globalThis as Record<string, unknown>
 const { plugin, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
+
+function processOf(conversation: Pick<AcpConversationView, 'id' | 'profileId' | 'profileLabel' | 'cwd' | 'status'>): AcpProcessView {
+  const { id, profileId, profileLabel, cwd, status } = conversation
+  return { id: `child-${id}`, conversationId: id, profileId, profileLabel, cwd, startedAt: 1,
+    status: status === 'running' || status === 'starting' ? status : 'idle' }
+}
+
 function navigationHub() {
   let source
   const context = { wide: true, closePopover() {}, focusHeading() {} }
@@ -19,7 +27,7 @@ function navigationHub() {
     registerSource(feed) { source = feed; return () => { source = undefined } },
     get source() { return source },
     rows: () => source.items.getSnapshot(),
-    open: (id: string) => act(async () => { source.onActivate(`session-${id}`, context) }),
+    open: (id: string) => act(async () => { source.onActivate(`child-${id}`, context) }),
     context,
   }
 }
@@ -265,6 +273,7 @@ function harness(t: TestContext, options: {
     defaultCwd: '/repo',
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [],
+    processes: [],
   }
   const conversations = { ...options.conversations }
   const actionCalls: Record<string, unknown>[] = []
@@ -628,7 +637,7 @@ test('failed activity registration releases the feed and retains the standalone 
   const h = harness(t, {
     activityHub: { version: 1, registerSource() { registered = true; throw new Error('registration failed') } },
     initialStorage: { 'dsh-acp-agents.session.active': conv.id },
-    initialState: { revision: 1, defaultCwd: '/work', profiles: [], conversations: [conv] },
+    initialState: { revision: 1, defaultCwd: '/work', profiles: [], conversations: [conv], processes: [processOf(conv)] },
     conversations: { [conv.id]: { ...conv, createdAt: 1, configOptions: [], entries: [
       { kind: 'permission', id: 'test', requestId: 'test', title: 'Review', at: 1, status: 'pending', options: [] },
     ] } },
@@ -669,6 +678,7 @@ test('hub navigation coexists with the global launchers and tracks the mounted p
     cwd: '/repo',
     status: 'running' as const,
     live: true,
+    hasSession: true,
     pendingPermission: false,
     cancelling: false,
     updatedAt: Date.now(),
@@ -679,6 +689,7 @@ test('hub navigation coexists with the global launchers and tracks the mounted p
     defaultCwd: '/repo',
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [summary],
+    processes: [processOf(summary)],
   }
   const hub = navigationHub()
   const h = harness(t, {
@@ -710,6 +721,50 @@ test('hub navigation coexists with the global launchers and tracks the mounted p
   assert.equal(hub.rows()[0].current, false)
 })
 
+test('hub follows a spawned child through preload, promotion and exit independently of session activity', async t => {
+  const hub = navigationHub()
+  const profile = { profileId: 'codex', profileLabel: 'Codex', cwd: '/repo' }
+  const conversation = { ...profile, id: 'new', title: 'New task', status: 'starting' as const, live: false,
+    hasSession: false, createdAt: 2, updatedAt: 2, revision: 1, pendingPermission: false, cancelling: false,
+    entries: [], configOptions: [] }
+  const child = { ...profile, id: 'staged-88', status: 'starting' as const, startedAt: 15 }
+  const state = { revision: 1, defaultCwd: '/repo', profiles: [{ id: 'codex', label: 'Codex' }],
+    staged: { ...profile, id: child.id, status: 'starting' as const, configOptions: [] },
+    conversations: [{ ...conversation, id: 'companion', status: 'running' as const, live: true },
+      { ...conversation, id: 'requested' }], processes: [] }
+  const h = harness(t, { activityHub: hub, initialState: state, conversations: { new: conversation } })
+  const page = h.mount('main')
+  await page.render()
+  assert.deepEqual(hub.rows(), [])
+  const update = (patch: Partial<AcpStateView>) => act(async () => {
+    h.emitSse('state', { ...state, ...patch, revision: ++state.revision })
+  })
+  await update({ processes: [child] })
+  assert.deepEqual(hub.rows().map(r => [r.id, r.title, r.meta]), [[child.id, h.labels.processPreload, h.labels.creating]])
+  await update({ staged: { ...state.staged, status: 'ready' }, processes: [{ ...child, status: 'idle' }] })
+  await act(async () => hub.source.onActivate(child.id, hub.context))
+  assert.equal(h.selectedPanels.at(-1), 'acp-sessions')
+  assert.equal(hub.rows()[0].current, true)
+  assert.equal(h.convFetchCount, 0)
+  const promoted = { ...child, conversationId: conversation.id, status: 'running' as const }
+  const history = { staged: undefined, conversations: [...state.conversations, conversation] }
+  await update({ ...history, processes: [promoted] })
+  assert.deepEqual(hub.rows().map(r => [r.id, r.title, r.meta, r.timestamp]),
+    [[child.id, conversation.title, h.labels.working, child.startedAt]])
+  await act(async () => hub.source.onActivate(child.id, hub.context))
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'new')
+  assert.equal(hub.rows()[0].current, true)
+  await update({ ...history, processes: [{ ...promoted, status: 'stopping' }] })
+  assert.deepEqual(hub.rows().map(r => [r.id, r.urgency, r.meta]), [[child.id, 'warning', h.labels.processStopping]])
+  await update({ ...history, processes: [] })
+  assert.deepEqual(hub.rows(), [])
+  assert.equal(tabTitle(page.tree.root.findByProps({ role: 'tab', 'aria-selected': true })), conversation.title)
+  const before = h.selectedPanels.length
+  await act(async () => hub.source.onActivate(child.id, hub.context))
+  assert.equal(h.selectedPanels.length, before)
+  assert.deepEqual(h.actionCalls, [])
+})
+
 function tabTitle(tab: ReactTestInstance) {
   return textContent(tab.findByProps({ className: 'acp-main-title-text' }))
 }
@@ -717,9 +772,10 @@ function tabTitle(tab: ReactTestInstance) {
 function tabFixture(t, initialStorage = {}, onAction?) {
   const hub = navigationHub()
   const conversations = ['a', 'b', 'c'].map(id => ({ id, title: `Tab ${id}`, cwd: '/repo',
-    profileId: 'codex', profileLabel: 'Codex', status: 'idle', live: true, createdAt: 1, updatedAt: 2,
+    profileId: 'codex', profileLabel: 'Codex', status: 'idle' as const, live: true, hasSession: true, createdAt: 1, updatedAt: 2,
     revision: 1, pendingPermission: false, cancelling: false, entries: [], configOptions: [] }))
-  const state = { revision: 1, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations }
+  const state = { revision: 1, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations,
+    processes: conversations.map(processOf) }
   const h = harness(t, { initialStorage, activityHub: hub, initialState: state, onAction,
     conversations: Object.fromEntries(conversations.map(c => [c.id, c])) })
   const page = h.mount('main')
@@ -779,7 +835,8 @@ test('tab restore removes unknown and duplicate IDs and tracks catalog deletion 
   assert.equal(tabTitle(selected()), 'Tab c')
   await press('End')
   assert.equal(tabTitle(selected()), 'Tab b')
-  await act(async () => h.emitSse('state', { ...state, revision: 2, conversations: state.conversations.slice(0, 1) }))
+  await act(async () => h.emitSse('state', { ...state, revision: 2, conversations: state.conversations.slice(0, 1),
+    processes: state.processes.slice(0, 1) }))
   assert.deepEqual(tabs().map(tabTitle), ['Tab a'])
   assert.equal(h.storage.getItem('dsh-acp-agents.session.tabs'), '["a"]')
   assert.equal(h.storage.getItem('dsh-acp-agents.session.active'), 'a')
@@ -805,7 +862,7 @@ test('repeated plus reuses a temporary tab, closing it returns to the prior tab 
   assert.deepEqual(h.actionCalls, [])
 })
 
-test('handoff preview copies exactly the selected snapshot and leaves tabs, drafts and host actions alone', async t => {
+test('live handoff copies exactly the selected view and remembers the level without disturbing drafts', async t => {
   const { h, page, hub, state } = tabFixture(t)
   const writes: string[] = []
   t.mock.method(primitives, 'writeClipboard', async (text: string) => {
@@ -844,9 +901,11 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
   assert.equal(dialog().findByProps({ 'data-segment': 'summary' }).props['data-selected'], true)
   assert.match(preview(), /original request.*proof.ts/s)
   assert.doesNotMatch(preview(), /private draft|progress update/)
-  await act(async () => h.emitSse('conversation', { revision: 3, conversation: { ...state.conversations[0], revision: 3, entries: [] } }))
-  assert.equal(footer()[2].props.disabled, true)
-  assert.ok(textContent(dialog()).includes(h.labels.handoffStale))
+  await act(async () => h.emitSse('entries', { id: 'a', baseRevision: 2, revision: 3,
+    entries: [{ ...entries[3], text: 'updated final answer' }] }))
+  assert.match(preview(), /updated final answer/)
+  assert.equal(footer()[2].props.disabled, false)
+  assert.ok(textContent(dialog()).includes(h.labels['takeover.updated']))
   await choose('brief')
   assert.match(preview(), /final answer/)
   assert.doesNotMatch(preview(), /proof.ts/)
@@ -867,6 +926,8 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
   await act(async () => footer()[0].props.onClick())
   assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
   await open()
+  assert.equal(dialog().findByProps({ 'data-segment': 'brief' }).props['data-selected'], true)
+  await act(async () => h.emitSse('conversation', { revision: 4, conversation: { ...state.conversations[0], revision: 4, entries: [] } }))
   assert.equal(footer()[1].props.disabled, true)
   assert.equal(footer()[2].props.disabled, true)
   assert.ok(textContent(dialog()).includes(h.labels.handoffEmpty))
@@ -878,9 +939,10 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
 })
 
 async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Parameters<typeof harness>[1]>,
-  'onHandoff' | 'onOpenSession' | 'nativeSessions'> = {}) {
+  'onHandoff' | 'onOpenSession' | 'nativeSessions'> & { sameWorkspace?: boolean } = {}) {
   const hub = navigationHub()
-  const conversations = ['a', 'b'].map(id => ({ id, title: `Source ${id}`, cwd: '/unregistered',
+  const conversations = ['a', 'b'].map(id => ({ id, title: `Source ${id}`,
+    cwd: options.sameWorkspace ? '/registered/target' : '/unregistered',
     profileId: 'codex', profileLabel: 'Codex', status: 'idle' as const, live: true, hasSession: true,
     createdAt: 1, updatedAt: 2, revision: 7, pendingPermission: false, cancelling: false, configOptions: [],
     entries: [{ id: 'u', kind: 'user' as const, at: 1, text: `Request ${id}`, endedAt: 3, stopReason: 'end_turn' },
@@ -892,7 +954,8 @@ async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Pa
     async refresh() { byId.native = {}; byId.stored = {} },
   }
   const h = harness(t, { ...options, nativeSessions, activityHub: hub, workspaces,
-    initialState: { revision: 10, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations },
+    initialState: { revision: 10, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations,
+      processes: conversations.map(processOf) },
     conversations: Object.fromEntries(conversations.map(c => [c.id, c])) })
   const page = h.mount('main')
   const dialog = () => page.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': h.labels.handoffTitle })
@@ -906,7 +969,9 @@ async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Pa
     await act(async () => page.tree.root.findByProps({ 'aria-label': 'More actions' }).props.onClick())
     await act(async () => page.tree.root.findByProps({ 'data-menu-item': 'handoff' }).props.onClick())
   }
-  const pick = async (id = 'ws') => {
+  const choose = (mode: string) => act(async () => dialog().findByProps({ 'data-segment': mode }).props.onClick())
+  const pick = async (id = 'ws', mode = 'copy') => {
+    if (!dialog().findByProps({ 'data-segment': mode }).props['data-selected']) await choose(mode)
     await act(async () => dialog().findByProps({ 'aria-label': 'Choose workspace' }).props.onClick())
     const picker = dialog().findByProps({ 'data-factory': 'workspace.picker' })
     assert.equal(picker.props['data-open'], true)
@@ -916,18 +981,21 @@ async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Pa
   await hub.open('a')
   await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'private draft' } }))
   await open()
-  await click(h.labels.handoffCreate)
-  return { h, page, hub, conversations, workspaces, dialog, button, click, open, pick }
+  await act(async () => button(h.labels.handoffCreate).props.onClick({ detail: 1, clientX: 11, clientY: 23, timeStamp: 1000 }))
+  return { h, page, hub, conversations, workspaces, dialog, button, click, open, pick, choose }
 }
 
 test('native handoff needs an explicit registered target and confirmation and sends the exact preview once', async t => {
   const opened: string[] = []
-  const { h, dialog, button, click, page, pick, open, workspaces } = await nativeHandoffFixture(t, {
+  const { h, dialog, button, click, page, pick, open, workspaces, choose } = await nativeHandoffFixture(t, {
     onOpenSession: id => { opened.push(id) },
   })
   const confirm = () => button(h.labels.handoffConfirm)
   assert.ok(textContent(dialog()).includes(h.labels.handoffSafety))
   assert.match(textContent(dialog()), /ACP.*Source a.*codex.*·\s+a\b/)
+  assert.equal(button(h.labels['takeover.confirm']).props.disabled, true)
+  assert.ok(textContent(dialog()).includes(h.labels['takeover.workspace']))
+  await choose('copy')
   assert.equal(confirm().props.disabled, true)
   await pick('unknown')
   assert.equal(confirm().props.disabled, true)
@@ -957,7 +1025,7 @@ test('native handoff needs an explicit registered target and confirmation and se
   assert.ok(Array.isArray(turns) && turns.length === 1)
   assert.deepEqual(turns[0].rows.map(row => row.text), ['Request a', 'Saved answer'])
   assert.ok(typeof notice === 'string' && text.startsWith(notice))
-  assert.deepEqual(h.handoffCalls, [{ id: 'a', revision: 7, level: 'detailed', turns, notice,
+  assert.deepEqual(h.handoffCalls, [{ mode: 'copy', id: 'a', revision: 7, level: 'detailed', turns, notice,
     workspaceId: 'ws', workspacePath: '/moved', confirmed: true }])
   assert.deepEqual(h.actionCalls, [])
   assert.deepEqual(opened, [])
@@ -1112,6 +1180,161 @@ test('handoff failures keep the preview and draft and explain how to recover', a
   assert.equal(h.handoffCalls.length, 5)
 })
 
+test('takeover requires a fresh confirmation, locks the original and opens its single destination', async t => {
+  const opened: string[] = []
+  const { h, page, dialog, button, conversations, click } = await nativeHandoffFixture(t, {
+    sameWorkspace: true, onOpenSession(id) { opened.push(id) },
+    onHandoff: () => Response.json({ ok: true, id: 'native', attached: true }),
+  })
+  const confirm = () => button(h.labels['takeover.confirm'])
+  assert.equal(confirm().props.disabled, false)
+  assert.equal(dialog().findAllByProps({ 'data-factory': 'workspace.picker' }).length, 0)
+  const stale = confirm().props.onClick
+  let prevented = false
+  await act(async () => {
+    confirm().parent!.props.onKeyDown({ key: 'Enter', repeat: true, preventDefault() { prevented = true } })
+    stale({ detail: 2 })
+    stale({ detail: 1, timeStamp: 1100, clientX: 11, clientY: 23 })
+  })
+  assert.equal(prevented, true)
+  assert.deepEqual(h.handoffCalls, [])
+  const next = { ...conversations[0], revision: 8, entries: [...conversations[0].entries,
+    { id: 'next', kind: 'user', at: 4, text: 'Changed input', endedAt: 5, stopReason: 'cancelled' },
+    { id: 'plan', kind: 'plan', at: 5, entries: [{ status: 'pending', content: 'Unfinished' }] }] }
+  await act(async () => h.emitSse('conversation', { revision: 8, conversation: next }))
+  assert.match(textContent(dialog()), /Changed input.*Unfinished/s)
+  assert.match(textContent(dialog().findByProps({ className: 'acp-handoff-range' })).replace(/\s+/g, ' '),
+    /Last included turn · #2.*cancelled.*No confirmed final reply.*Open items from the latest plan · 1/s)
+  assert.equal(confirm().props.disabled, true)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffStale))
+  await click(h.labels['takeover.reviewAgain'])
+  const submit = confirm().props.onClick
+  await act(async () => { submit(); submit() })
+  assert.equal(h.handoffCalls.length, 1)
+  const request = h.handoffCalls[0]!
+  assert.equal(request.mode, 'takeover')
+  assert.equal(request.revision, 8)
+  assert.equal(request.workspaceId, 'ws')
+  assert.equal(request.workspacePath, conversations[0].cwd)
+  assert.equal(request.turns.at(-1).anchorId, 'next')
+  assert.doesNotMatch(JSON.stringify(request), /private draft/)
+  assert.deepEqual(opened, ['native'])
+  assert.equal(page.tree.root.findAllByType('textarea').length, 0)
+  assert.equal(page.tree.root.findAllByProps({ 'aria-label': 'More actions' }).length, 0)
+  assert.ok(textContent(page.tree.root).includes(h.labels['takeover.readOnly']))
+  assert.match(textContent(page.tree.root.findByProps({ className: 'acp-unsent' })), /private draft/)
+  await act(async () => page.tree.root.findByProps({ role: 'tab', 'aria-selected': true }).props.onClick())
+  assert.deepEqual(opened, ['native', 'native'])
+  assert.deepEqual(h.actionCalls, [])
+})
+
+test('takeover never steals a different tab and arrow navigation can still reach the original', async t => {
+  const pending = Promise.withResolvers<Response>()
+  const opened: string[] = []
+  const { h, page, hub, click } = await nativeHandoffFixture(t, {
+    sameWorkspace: true, onOpenSession(id) { opened.push(id) }, onHandoff: () => pending.promise,
+  })
+  await click(h.labels['takeover.confirm'])
+  assert.equal(page.tree.root.findAllByType('textarea').length, 0)
+  assert.ok(textContent(page.tree.root).includes(h.labels['takeover.pending']))
+  await hub.open('b')
+  await act(async () => pending.resolve(Response.json({ ok: true, id: 'native', attached: true })))
+  const selected = () => page.tree.root.findByProps({ role: 'tab', 'aria-selected': true })
+  assert.equal(tabTitle(selected()), 'Source b')
+  await act(async () => selected().props.onKeyDown({ key: 'ArrowLeft', nativeEvent: {}, preventDefault() {}, stopPropagation() {} }))
+  assert.equal(tabTitle(selected()), 'Source a')
+  assert.ok(textContent(page.tree.root).includes(h.labels['takeover.readOnly']))
+  assert.deepEqual(opened, [])
+  await act(async () => selected().props.onClick())
+  assert.deepEqual(opened, ['native'])
+  assert.equal(h.handoffCalls.length, 1)
+})
+
+test('a branch can copy a completed prefix while its source is running and awaiting approval', async t => {
+  const { h, page, conversations, dialog, button, click, pick } = await nativeHandoffFixture(t, { sameWorkspace: true })
+  await click('Close')
+  const running = { ...conversations[0], revision: 8, status: 'running', pendingPermission: true,
+    entries: [...conversations[0].entries, { id: 'later', kind: 'user', text: 'Later work', at: 4 },
+      { id: 'p', kind: 'permission', requestId: 'p', status: 'pending', options: [], at: 5, title: 'Later approval' }] }
+  await act(async () => h.emitSse('conversation', { revision: 8, conversation: running }))
+  const branches = page.tree.root.findAllByProps({ 'aria-label': h.labels['takeover.branchHere'] })
+  assert.equal(branches.length, 1)
+  await act(async () => branches[0]!.props.onClick())
+  assert.match(textContent(dialog()), /Request a.*Saved answer/s)
+  assert.doesNotMatch(textContent(dialog()), /Later work|Later approval/)
+  await click(h.labels.handoffCreate)
+  assert.equal(dialog().findByProps({ 'data-segment': 'branch' }).props['data-selected'], true)
+  await act(async () => dialog().findByProps({ 'data-segment': 'takeover' }).props.onClick())
+  assert.equal(button(h.labels['takeover.confirm']).props.disabled, true)
+  assert.ok(textContent(dialog()).includes(h.labels['takeover.busy']))
+  await pick()
+  assert.equal(button(h.labels.handoffConfirm).props.disabled, true)
+  await pick('ws', 'branch')
+  assert.equal(button(h.labels['takeover.confirmBranch']).props.disabled, false)
+  await click(h.labels['takeover.confirmBranch'])
+  assert.equal(h.handoffCalls.length, 1)
+  assert.equal(h.handoffCalls[0]!.mode, 'branch')
+  assert.equal(h.handoffCalls[0]!.cutId, 'u')
+  assert.doesNotMatch(JSON.stringify(h.handoffCalls), /Later work|Later approval|private draft/)
+  assert.deepEqual(h.actionCalls, [])
+  await click('Close')
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+})
+
+for (const saved of [false, true]) {
+  test(`pending takeover ${saved ? 'can only retry verified history' : 'can cancel before history is saved'}`, async t => {
+    const opened: string[] = []
+    const { h, conversations, page } = await nativeHandoffFixture(t, {
+      sameWorkspace: true, onOpenSession(id) { opened.push(id) },
+      onHandoff() {
+        if (saved) return Response.json({ ok: true, id: 'native', attached: true })
+        Object.assign(conversations[0], { revision: 9, ownerToken: 'original-operation' })
+        return Response.json({ ok: true })
+      },
+    })
+    const takeover = { phase: 'pending', operationId: 'original-operation', targetId: 'native', level: 'detailed',
+      workspaceId: 'ws', workspacePath: '/registered/target', revision: 7, ...(saved ? { historyVerified: true } : {}) }
+    await act(async () => h.emitSse('conversation', { revision: 8, conversation: { ...conversations[0], revision: 8, takeover } }))
+    assert.equal(page.tree.root.findAllByType('textarea').length, 0)
+    assert.equal(page.tree.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
+    const controls = (key: string) => page.tree.root.findAllByProps({ 'data-primitive': 'Button' })
+      .filter(node => textContent(node) === h.labels[key])
+    assert.equal(controls('takeover.cancel').length, saved ? 0 : 1)
+    assert.ok(textContent(page.tree.root).includes(h.labels[saved ? 'takeover.linking' : 'takeover.paused']))
+    const action = saved ? 'takeover.retry' : 'takeover.cancel'
+    await act(async () => controls(action)[0]!.props.onClick())
+    const modal = page.tree.root.findByProps({ 'data-primitive': 'Modal' })
+    assert.match(textContent(modal), /Details.*7.*registered\/target/s)
+    assert.deepEqual(h.handoffCalls, [])
+    await act(async () => controls(action).at(-1)!.props.onClick())
+    assert.deepEqual(h.handoffCalls, [{ mode: saved ? 'retry' : 'cancel', id: 'a', operationId: 'original-operation', confirmed: true }])
+    assert.deepEqual(opened, saved ? ['native'] : [])
+    if (!saved) assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+    assert.deepEqual(h.actionCalls, [])
+  })
+}
+
+test('takeover recovery keeps the original workspace fixed and gives actionable retry guidance', async t => {
+  const errors = ['invalid-workspace', 'handoff-unavailable', 'stale-preview']
+  const { h, conversations, page } = await nativeHandoffFixture(t, {
+    sameWorkspace: true,
+    onHandoff: () => Response.json({ ok: false, error: { code: errors.shift() } }, { status: 409 }),
+  })
+  const takeover = { phase: 'pending', operationId: 'original-operation', targetId: 'native', historyVerified: true,
+    level: 'brief', workspaceId: 'ws', workspacePath: '/registered/target', revision: 7 }
+  await act(async () => h.emitSse('conversation', { revision: 8, conversation: { ...conversations[0], revision: 8, takeover } }))
+  const retry = () => act(async () => page.tree.root.findAllByProps({ 'data-primitive': 'Button' })
+    .filter(node => textContent(node) === h.labels['takeover.retry']).at(-1)!.props.onClick())
+  for (const label of ['takeover.restoreWorkspace', 'takeover.unavailable', 'takeover.conflict']) {
+    await retry()
+    await retry()
+    assert.equal(textContent(page.tree.root.findByProps({ role: 'alert' })), h.labels[label])
+    assert.equal(page.tree.root.findAllByProps({ 'data-factory': 'workspace.picker' }).length, 0)
+    assert.equal(page.tree.root.findAllByType('textarea').length, 0)
+  }
+  assert.deepEqual(h.handoffCalls, Array(3).fill({ mode: 'retry', id: 'a', operationId: 'original-operation', confirmed: true }))
+})
+
 test('failed deletion leaves the selected tab and its draft intact', async t => {
   const { h, page, hub, selected } = tabFixture(t, {}, () => Response.json({ error: 'Delete failed' }, { status: 409 }))
   await page.render()
@@ -1142,7 +1365,7 @@ test('a late first prompt opens its own tab without interrupting another session
 
 test('an empty ACP catalog leaves the hub unpinned and its heading untouched', async t => {
   const hub = navigationHub()
-  const h = harness(t, { activityHub: hub, initialState: { revision: 1, profiles: [], conversations: [] } })
+  const h = harness(t, { activityHub: hub, initialState: { revision: 1, profiles: [], conversations: [], processes: [] } })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(hub.rows(), [])
   assert.equal(hub.source.keepMounted.getSnapshot(), false)
@@ -1150,7 +1373,7 @@ test('an empty ACP catalog leaves the hub unpinned and its heading untouched', a
   assert.deepEqual(h.actionCalls, [])
 })
 
-test('Hero keeps native headline/preview copy and reuses workspace.picker path only', async t => {
+test('Hero keeps native headline and preview and sends the registered workspace identity with its path', async t => {
   const h = harness(t, {
     initialState: {
       revision: 1,
@@ -1206,7 +1429,7 @@ test('Hero keeps native headline/preview copy and reuses workspace.picker path o
   const claudeItem = page.tree.root.findByProps({ 'data-menu-item': 'claude' })
   await act(async () => { claudeItem.props.onClick() })
 
-  // Launch session with initial prompt via Enter; only `workspace.path` is sent.
+  // Preserve the workspace identity even if a second workspace has the same path.
   const heroTextarea = page.tree.root.findByType('textarea')
   await act(async () => { heroTextarea.props.onChange({ target: { value: 'Audit build scripts' } }) })
   await act(async () => {
@@ -1222,6 +1445,7 @@ test('Hero keeps native headline/preview copy and reuses workspace.picker path o
   assert.deepEqual(createCall, {
     action: 'create',
     profileId: 'claude',
+    workspaceId: 'ws-custom',
     cwd: '/custom/work',
     initialPrompt: 'Audit build scripts',
   })
@@ -1751,6 +1975,7 @@ test('applies SSE entries deltas cleanly and skips redundant HTTP refreshes whil
   await act(async () => {
     h.emitSse('entries', {
       id: conv.id,
+      baseRevision: 3,
       revision: 4,
       entries: [
         { id: 'a-1', at: 2, kind: 'assistant', text: 'Initial text + streamed', streaming: false },
@@ -1767,6 +1992,7 @@ test('applies SSE entries deltas cleanly and skips redundant HTTP refreshes whil
   await act(async () => {
     h.emitSse('entries', {
       id: conv.id,
+      baseRevision: 3,
       revision: 4,
       entries: [{ id: 'a-2', at: 3, kind: 'assistant', text: 'STALE OVERWRITE', streaming: false }],
     })
@@ -1960,6 +2186,15 @@ test('supports busy prompt queuing with edit/remove/auto-flush/cancel-preserve a
     },
   })
 
+  const { JSDOM } = await import('jsdom')
+  const { window } = new JSDOM('<details><summary>Unsent</summary></details>')
+  const previousWindow = globals.window
+  globals.window = window
+  t.after(() => {
+    if (previousWindow === undefined) delete globals.window
+    else globals.window = previousWindow
+    window.close()
+  })
   const page = h.mount('main')
   await page.render()
 
@@ -1970,6 +2205,12 @@ test('supports busy prompt queuing with edit/remove/auto-flush/cancel-preserve a
     await act(async () => approvalCard.props.onKeyDown({ key, target: null, preventDefault: assert.fail, stopPropagation: assert.fail }))
   }
   modal.mock.restore()
+  // Focusing a disclosure (including frozen drafts) must leave Enter to its native toggle.
+  const summary = window.document.querySelector('summary')!
+  summary.focus()
+  const toggle = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  await act(async () => { summary.dispatchEvent(toggle) })
+  assert.equal(toggle.defaultPrevented, false)
   assert.deepEqual(h.actionCalls, [])
   await act(async () => {
     approvalCard.props.onKeyDown({
@@ -2005,22 +2246,9 @@ test('supports busy prompt queuing with edit/remove/auto-flush/cancel-preserve a
   })
   assert.equal(h.actionCalls.some(c => c.action === 'permission'), false)
 
-  await act(async () => {
-    approvalCard.props.onKeyDown({
-      key: 'Escape',
-      ctrlKey: false,
-      metaKey: false,
-      altKey: false,
-      shiftKey: false,
-      repeat: false,
-      keyCode: 27,
-      defaultPrevented: false,
-      target: { closest: () => null },
-      nativeEvent: { isComposing: false },
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
+  const escape = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => { window.document.body.dispatchEvent(escape) })
+  assert.equal(escape.defaultPrevented, true)
   assert.deepEqual(h.actionCalls.find(c => c.action === 'permission'), {
     action: 'permission',
     id: 'conv-q',
@@ -2050,23 +2278,9 @@ test('supports busy prompt queuing with edit/remove/auto-flush/cancel-preserve a
   await act(async () => {
     h.emitSse('conversation', { revision: 3, conversation: runningPerm2 })
   })
-  const approvalCard2 = page.tree.root.findByProps({ className: 'acp-approval-card' })
-  await act(async () => {
-    approvalCard2.props.onKeyDown({
-      key: 'Enter',
-      ctrlKey: false,
-      metaKey: false,
-      altKey: false,
-      shiftKey: false,
-      repeat: false,
-      keyCode: 13,
-      defaultPrevented: false,
-      target: { closest: () => null },
-      nativeEvent: { isComposing: false },
-      preventDefault() {},
-      stopPropagation() {},
-    })
-  })
+  const enter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  await act(async () => { window.document.body.dispatchEvent(enter) })
+  assert.equal(enter.defaultPrevented, true)
   assert.deepEqual(
     h.actionCalls.find(c => c.action === 'permission' && c.requestId === 'req-enter'),
     {
@@ -3235,6 +3449,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
         { id: 'codex', label: 'Codex' },
         { id: 'claude', label: 'Claude' },
       ],
+      processes: [processOf(liveIdleConv)],
       conversations: [liveIdleConv, sleepingConv, endedMemoryConv].map(c => ({
         id: c.id,
         title: c.title,
@@ -3258,6 +3473,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
     },
     initialStorage: {
       'dsh-acp-agents.session.active': sleepingConv.id,
+      'dsh-acp-agents.session.tabs': JSON.stringify([sleepingConv.id, endedMemoryConv.id]),
       'dsh-acp-agents.session.last-workspace': 'ws-a',
     },
     async onAction(body) {
@@ -3282,7 +3498,7 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
   const liveRow = hub.rows().find(row => row.title === 'Live Idle')
   assert.equal(liveRow.urgency, 'info')
   assert.equal('navigation' in liveRow, false)
-  assert.equal(hub.rows().find(row => row.current).id, `session-${sleepingConv.id}`)
+  assert.deepEqual(hub.rows().map(row => [row.id, row.current]), [['child-conv-live', false]])
 
   // 2. Sleeping resumable session renders the full AcpComposer (NO read-only wall) + honest sleeping runtime badge.
   assert.equal(page.tree.root.findAllByProps({ className: 'acp-readonly-banner' }).length, 0)
@@ -3321,7 +3537,8 @@ test('exposes honest ACP runtime states, keeps sleeping resumable sessions edita
   await act(async () => { await Promise.resolve() })
 
   // 4. Non-resumable ended session renders honest noLoadSessionHint banner + "New session here" pre-filling Hero.
-  await hub.open(endedMemoryConv.id)
+  const endedTab = page.tree.root.findAllByProps({ role: 'tab' }).find(tab => tabTitle(tab) === endedMemoryConv.title)!
+  await act(async () => { endedTab.props.onClick() })
   const banner = page.tree.root.findByProps({ className: 'acp-readonly-banner' })
   assert.match(textContent(banner), /does not support session\/load/)
   const newSameBtn = banner.find(node => node.props['data-primitive'] === 'Button' && textContent(node).includes('New session here'))
@@ -3384,6 +3601,7 @@ test('supports two-stage force stop while cancelling and auto-flushes background
       revision: 1,
       defaultCwd: '/repo',
       profiles: [{ id: 'codex', label: 'Codex' }],
+      processes: [convA, convB].map(processOf),
       conversations: [convA, convB].map(c => ({
         id: c.id,
         title: c.title,
@@ -3466,6 +3684,7 @@ test('supports two-stage force stop while cancelling and auto-flushes background
       revision: 5,
       defaultCwd: '/repo',
       profiles: [{ id: 'codex', label: 'Codex' }],
+      processes: [processOf({ ...convA, status: 'idle' }), processOf(convB)],
       conversations: [
         { ...convA, status: 'idle', cancelling: false, revision: 4 },
         { ...convB, status: 'idle', live: true, revision: 4 },
@@ -4380,7 +4599,7 @@ test('attaches to real Cordis configForms Service via scope.get without uninject
   assert.equal(tree.root.findByProps({ className: 'acp-column' }).props['data-transcript-view'], 'detailed')
 })
 
-test('hub context menu targets live, sleeping and ended sessions without switching the active session', async t => {
+test('hub context menu targets the exact process and preserves session actions without switching the active session', async t => {
   let nativeClosed = 0
   const state: AcpStateView = {
     revision: 1,
@@ -4388,6 +4607,10 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
     profiles: [
       { id: 'codex', label: 'Codex' },
       { id: 'claude', label: 'Claude Code' },
+    ],
+    processes: [
+      { id: 'child-c-live', conversationId: 'c-live', profileId: 'codex', profileLabel: 'Codex', cwd: '/repo/a', startedAt: 4, status: 'idle' },
+      { id: 'child-stage', profileId: 'claude', profileLabel: 'Claude Code', cwd: '/repo/b', startedAt: 5, status: 'starting' },
     ],
     conversations: [
       {
@@ -4447,30 +4670,38 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
   let overlay
   await act(async () => { overlay = create(createElement(hub.source.renderOverlay, hub.context)) })
   t.after(() => act(() => overlay.unmount()))
-  const row = { focus() {}, getBoundingClientRect() { return { left: 16, bottom: 240 } } }
+  let rowFocuses = 0
+  const triggerIcon = {}
+  const row = { isConnected: true, focus() { rowFocuses++ }, getClientRects: () => [{}],
+    contains: (node: unknown) => node === triggerIcon,
+    getBoundingClientRect: () => ({ left: 16, bottom: 240 }) }
   const menu = (id: string, x = 120, y = 260) => act(async () => {
-    hub.source.onContextMenu(`session-${id}`, { ...hub.context, rowElement: row, event: { clientX: x, clientY: y } })
+    hub.source.onContextMenu(`child-${id}`, { ...hub.context, rowElement: row, event: { clientX: x, clientY: y } })
   })
-  assert.equal(hub.rows().length, 3)
-  assert.ok(hub.rows().every(item => item.urgency === 'info' && !('navigation' in item)))
+  assert.deepEqual(hub.rows().map(item => item.id), ['child-c-live', 'child-stage'])
   await menu('c-sleep')
+  await menu('c-ended')
+  assert.equal(nativeClosed, 0)
+  await menu('c-live')
   assert.equal(nativeClosed, 1)
 
   const ctxMenu = overlay.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
   assert.equal(ctxMenu.props['data-open'], true)
   assert.equal(ctxMenu.props['data-anchor-x'], '120')
   assert.equal(ctxMenu.props['data-anchor-y'], '260')
+  const { isExternalTrigger } = overlay.root.findByType(primitives.Menu as ComponentType).props
+  assert.equal(isExternalTrigger(triggerIcon), true)
+  assert.equal(isExternalTrigger({}), false)
 
-  // Sleeping row offers wake, rename, newSame, delete (and NOT disconnect).
-  assert.ok(ctxMenu.findByProps({ 'data-menu-label': '/repo/b' }))
+  assert.ok(ctxMenu.findByProps({ 'data-menu-label': '/repo/a' }))
   assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'rename' }))
   assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'newSame' }))
-  assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'wake' }))
+  assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'disconnect' }))
   assert.ok(ctxMenu.findByProps({ 'data-menu-item': 'delete' }))
-  assert.equal(ctxMenu.findAllByProps({ 'data-menu-item': 'disconnect' }).length, 0)
+  assert.equal(ctxMenu.findAllByProps({ 'data-menu-item': 'wake' }).length, 0)
 
   // 2. Repeated right-click within 4px on the same row toggles the menu closed (native DSH behavior).
-  await menu('c-sleep', 122, 261)
+  await menu('c-live', 122, 261)
   assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
 
   // 3. Keyboard Shift+F10 on the live row opens contextual Menu at row bottom-left with disconnect (no wake).
@@ -4481,19 +4712,18 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
   assert.ok(liveMenu.findByProps({ 'data-menu-item': 'disconnect' }))
   assert.equal(liveMenu.findAllByProps({ 'data-menu-item': 'wake' }).length, 0)
 
-  // Selecting disconnect triggers host disconnect action for c-live without switching main panel.
+  // Process control is bound to this child even if the conversation later acquires another one.
   await act(async () => {
     liveMenu.findByProps({ 'data-menu-item': 'disconnect' }).props.onClick()
   })
-  assert.deepEqual(h.actionCalls.at(-1), { action: 'disconnect', id: 'c-live' })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'stop_process', id: 'child-c-live' })
   assert.equal(h.selectedPanels.length, 0)
 
-  // 4. Non-resumable ended row shows neither wake nor disconnect and has only one separator (no double separator).
-  await menu('c-ended')
-  const endedMenu = overlay.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
-  assert.equal(endedMenu.findAllByProps({ 'data-menu-item': 'wake' }).length, 0)
-  assert.equal(endedMenu.findAllByProps({ 'data-menu-item': 'disconnect' }).length, 0)
-  assert.equal(endedMenu.findAllByType('hr').length, 1)
+  // 4. A preload has no session to rename or delete.
+  await menu('stage')
+  const stageMenu = overlay.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+  assert.ok(stageMenu.findByProps({ 'data-menu-label': '/repo/b' }))
+  assert.deepEqual(stageMenu.findAllByType('button').map(button => button.props['data-menu-item']), ['disconnect'])
 
   // Outside contextmenu event on document dismisses the open menu.
   await act(async () => {
@@ -4501,21 +4731,26 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
   })
   assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' }).length, 0)
 
-  // 5. Wake action on sleeping row dispatches restart(fresh: false) without switching panel.
-  await menu('c-sleep')
+  // 5. Stopping a preload does not create or select a conversation.
+  await menu('stage')
   await act(async () => {
-    overlay.root.findByProps({ 'data-menu-item': 'wake' }).props.onClick()
+    overlay.root.findByProps({ 'data-menu-item': 'disconnect' }).props.onClick()
   })
-  assert.deepEqual(h.actionCalls.at(-1), { action: 'restart', id: 'c-sleep' })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'stop_process', id: 'child-stage' })
   assert.equal(h.selectedPanels.length, 0)
 
   // 6. Rename opens Modal, rejects blank title, cancels on Escape, and commits valid title via Enter.
-  await menu('c-sleep')
+  await menu('c-live')
+  const beforeRename = rowFocuses
   await act(async () => {
     overlay.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
   })
   const renameModal = () => overlay.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': 'Rename' })
-  assert.equal(renameModal().findByProps({ 'data-primitive': 'Input' }).props.value, 'Sleeping session')
+  const renameInput = renameModal().findByType(primitives.Input as ComponentType).props
+  assert.equal(rowFocuses, beforeRename + 1)
+  assert.equal(renameInput['data-modal-autofocus'], '')
+  assert.equal(renameInput.autoFocus, undefined)
+  assert.equal(renameInput.value, 'Live session')
 
   // Blank input disables Save and Enter does not send rename.
   const actionCountBeforeBlank = h.actionCalls.length
@@ -4537,7 +4772,7 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
     renameModal().findByProps({ 'data-primitive': 'Input' }).props.onKeyDown({ key: 'Escape', preventDefault() {} })
   })
   assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
-  await menu('c-sleep')
+  await menu('c-live')
   await act(async () => {
     overlay.root.findByProps({ 'data-menu-item': 'rename' }).props.onClick()
   })
@@ -4551,17 +4786,17 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
       preventDefault() {},
     })
   })
-  assert.deepEqual(h.actionCalls.at(-1), { action: 'rename', id: 'c-sleep', title: 'Renamed from hub' })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'rename', id: 'c-live', title: 'Renamed from hub' })
 
   // 7. New session with same config opens ACP panel on Hero with that row's profile and cwd.
-  await menu('c-sleep')
+  await menu('c-live')
   await act(async () => {
     overlay.root.findByProps({ 'data-menu-item': 'newSame' }).props.onClick()
   })
   assert.equal(h.selectedPanels.at(-1), 'acp-sessions')
 
   // 8. Delete opens confirmation Modal; Cancel leaves conversation intact, Confirm deletes target id.
-  await menu('c-ended')
+  await menu('c-live')
   await act(async () => {
     overlay.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
   })
@@ -4573,19 +4808,43 @@ test('hub context menu targets live, sleeping and ended sessions without switchi
   assert.equal(h.actionCalls.length, countBeforeCancel)
   assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
 
-  await menu('c-ended')
+  await menu('c-live')
   await act(async () => {
     overlay.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick()
   })
   await act(async () => {
     deleteModal().findAllByProps({ 'data-primitive': 'Button' })[1]!.props.onClick()
   })
-  assert.deepEqual(h.actionCalls.at(-1), { action: 'delete', id: 'c-ended' })
+  assert.deepEqual(h.actionCalls.at(-1), { action: 'delete', id: 'c-live' })
 
-  // A removed conversation must not leave a working menu behind.
+  // Neither an old menu nor a delayed click can stop its replacement, even with the same conversation.
   await menu('c-live', 50, 120)
-  await act(async () => { h.emitSse('state', { ...state, revision: 3, conversations: [] }) })
+  const delayedClick = overlay.root.findByProps({ 'data-menu-item': 'disconnect' }).props.onClick
+  const beforeReplacement = h.actionCalls.length
+  await act(async () => { h.emitSse('state', { ...state, revision: 3,
+    processes: [{ ...state.processes[0], id: 'child-replacement' }] }) })
   assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Menu' }).length, 0)
+  await act(async () => delayedClick())
+  assert.equal(h.actionCalls.length, beforeReplacement)
+  assert.equal(hub.source.keepMounted.getSnapshot(), false)
+
+  // A takeover received between menu selection and confirmation makes all ACP mutations unavailable.
+  await menu('replacement')
+  await act(async () => overlay.root.findByProps({ 'data-menu-item': 'delete' }).props.onClick())
+  const delayedDelete = deleteModal().findAllByProps({ 'data-primitive': 'Button' })[1]!.props.onClick
+  for (const [revision, phase] of [[4, 'pending'], [5, 'complete']] as const) {
+    await act(async () => { h.emitSse('state', { ...state, revision,
+      processes: [{ ...state.processes[0], id: 'child-replacement', status: 'stopping' }],
+      conversations: [{ ...state.conversations[0], revision, takeover: { phase } }] }) })
+    assert.equal(overlay.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
+    await act(async () => delayedDelete())
+    assert.equal(h.actionCalls.length, beforeReplacement)
+    await menu('replacement')
+    const lockedMenu = overlay.root.findByProps({ 'data-primitive': 'Menu', 'data-contextual': 'true' })
+    assert.equal(lockedMenu.findAllByType('button').length, 0)
+    await act(async () => { h.doc.dispatchEvent(new Event('contextmenu')) })
+  }
+  assert.equal(getEventListeners(h.doc, 'contextmenu').length, 0)
 })
 
 interface FakeRect {
@@ -5316,6 +5575,7 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
     revision: 1,
     status: 'running',
     live: true,
+    hasSession: true,
     canLoadSession: true,
     pendingPermission: false,
     cancelling: false,
@@ -5329,6 +5589,7 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
       { id: 'codex', label: 'Codex' },
       { id: 'claude', label: 'Claude' },
     ],
+    processes: [processOf(conv1)],
     conversations: [{
       id: conv1.id,
       title: conv1.title,
@@ -5338,9 +5599,11 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
       acpSessionId: conv1.acpSessionId,
       status: conv1.status,
       live: conv1.live,
+      hasSession: conv1.hasSession,
       canLoadSession: conv1.canLoadSession,
       pendingPermission: conv1.pendingPermission,
-      createdAt: conv1.createdAt,
+      cancelling: conv1.cancelling,
+      revision: conv1.revision,
       updatedAt: conv1.updatedAt,
     }],
   }
@@ -5485,8 +5748,11 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   const hub = navigationHub()
   const hasLauncher = () => slots.some(entry => entry.meta.name === 'sidebar.panellist')
   assert.equal(hasLauncher(), true)
-  const release = root.provide('sidebarActivityHub', hub)
-  await new Promise(resolve => setImmediate(resolve))
+  let release: () => void
+  await act(async () => {
+    release = root.provide('sidebarActivityHub', hub)
+    await new Promise(resolve => setImmediate(resolve))
+  })
   assert.equal(hasLauncher(), true)
   await hub.open(conv1.id)
   assert.deepEqual(activeService.getSnapshot(), {
@@ -5508,6 +5774,7 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   await act(async () => {
     sse.emit('entries', {
       id: conv1.id,
+      baseRevision: 1,
       revision: 2,
       entries: [{ id: 'a1', at: 1_500, kind: 'assistant', text: 'Streaming chunk…', streaming: true }],
     })
@@ -5532,7 +5799,7 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
   })
   assert.deepEqual(activeService.getSnapshot(), { panelActive: false, view: 'none' })
   assert.equal(hub.rows().some(row => row.current), false)
-  release()
+  release!()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(hasLauncher(), true)
   assert.equal(slots.some(entry => entry.meta.name === 'sidebar.footer.action'), false)

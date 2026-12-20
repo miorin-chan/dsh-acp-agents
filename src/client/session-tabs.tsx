@@ -8,6 +8,7 @@ export interface SessionTab {
   title: string
   description?: string
   icon?: ReactNode
+  nativeId?: string
 }
 
 function markOverflow(list: HTMLDivElement) {
@@ -15,13 +16,14 @@ function markOverflow(list: HTMLDivElement) {
   list.toggleAttribute('data-right', list.scrollWidth - list.clientWidth - list.scrollLeft > 1)
 }
 
-export function SessionTabs({ store, tabs, selected, panelId, editor, rename, t, tConv }: {
+export function SessionTabs({ store, tabs, selected, panelId, editor, rename, openNative, t, tConv }: {
   store: AcpSessionStore
   tabs: readonly SessionTab[]
   selected: number
   panelId: string
   editor: ReactNode
   rename(): void
+  openNative(id: string): void
   t: SessionT
   tConv: ConversationT
 }) {
@@ -57,6 +59,10 @@ export function SessionTabs({ store, tabs, selected, panelId, editor, rename, t,
     focusNext.current = 'tab'
     store.closeTab(tab.id)
   }
+  function activate(tab: SessionTab) {
+    if (tab.nativeId) openNative(tab.nativeId)
+    else void store.select(tab.id)
+  }
   function keyDown(event: KeyboardEvent, index: number) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
     let next: number
@@ -74,6 +80,7 @@ export function SessionTabs({ store, tabs, selected, panelId, editor, rename, t,
       if (!event.repeat) close(tabs[index]!)
     } else if (next !== selected) {
       focusNext.current = 'tab'
+      // Keep arrow navigation inside the tab strip. Enter, Space or click opens DSH.
       void store.select(tabs[next]!.id)
     }
   }
@@ -93,10 +100,11 @@ export function SessionTabs({ store, tabs, selected, panelId, editor, rename, t,
               <button type="button" role="tab" id={`${panelId}-${index}`} aria-controls={panelId}
                 aria-selected={chosen} aria-description={tab.description} aria-keyshortcuts="Delete"
                 tabIndex={chosen ? 0 : -1} onKeyDown={event => keyDown(event, index)}
-                onClick={() => { if (!chosen) void store.select(tab.id) }}
-                onDoubleClick={chosen && tab.id ? rename : undefined}>
+                onClick={() => { if (!chosen || tab.nativeId) activate(tab) }}
+                onDoubleClick={chosen && tab.id && !tab.nativeId ? rename : undefined}>
                 {tab.icon ?? <IconAgentPresetOutlineRegular size={14} />}
                 <bdi className="acp-main-title-text">{tab.title}</bdi>
+                {tab.nativeId && <span className="acp-tab-dsh">DSH</span>}
               </button>
             </Tooltip>
             <Tooltip label={closeLabel} side="bottom" portal delayMs={350}>

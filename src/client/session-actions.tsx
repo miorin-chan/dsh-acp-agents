@@ -12,6 +12,7 @@
 
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  IconBranchOutlineRegular,
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
   IconDatabaseOutlineRegular,
@@ -38,6 +39,7 @@ export const MessageIconActions = memo(function MessageIconActions({
   time,
   clock,
   usageAction,
+  branch,
   className,
   tConv,
   tChat,
@@ -46,6 +48,7 @@ export const MessageIconActions = memo(function MessageIconActions({
   readonly time?: number | undefined
   readonly clock: 'start' | 'end'
   readonly usageAction?: ReactNode
+  readonly branch?: { label: string; open(): void }
   readonly className?: string | undefined
   readonly tConv: ConversationT
   readonly tChat: ChatT
@@ -64,7 +67,7 @@ export const MessageIconActions = memo(function MessageIconActions({
       data-clock={clock}
     >
       {clock === 'start' ? clockEl : null}
-      <Tooltip label={copyLabel} side="bottom" portal>
+      {text && <Tooltip label={copyLabel} side="bottom" portal>
         <button
           type="button"
           className="acp-msg-action"
@@ -73,7 +76,12 @@ export const MessageIconActions = memo(function MessageIconActions({
         >
           {copied ? <IconCheckOutlineRegular size={15} /> : <IconCopyOutlineRegular size={15} />}
         </button>
-      </Tooltip>
+      </Tooltip>}
+      {branch && <Tooltip label={branch.label} side="bottom" portal>
+        <button type="button" className="acp-msg-action" aria-label={branch.label} onClick={branch.open}>
+          <IconBranchOutlineRegular size={15} />
+        </button>
+      </Tooltip>}
       {clock === 'end' ? (
         <span className="acp-msg-end-info">
           {usageAction}

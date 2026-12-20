@@ -87,7 +87,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function isInteractiveButtonTarget(target: EventTarget | null): boolean {
   if (target === null || typeof (target as Element).closest !== 'function') return false
-  return (target as Element).closest('button, a[href], [role="button"]') !== null
+  return (target as Element).closest('button, a[href], summary, [role="button"]') !== null
 }
 
 interface ApprovalDockProps {

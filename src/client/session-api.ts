@@ -104,17 +104,20 @@ export async function runAction(request: AcpActionRequest, signal: AbortSignal):
     cache: 'no-store',
   })
   const data = await readJson(response) as AcpActionResult | undefined
-  if (!response.ok || data === undefined || !data.ok) {
+  if (!response.ok || !data || data.ok !== true) {
+    const code = data?.ok === false && typeof data.error?.code === 'string' ? data.error.code : 'action'
     throw new AcpApiError(
-      data !== undefined && !data.ok ? data.error.code : 'action',
-      data !== undefined && !data.ok ? data.error.message : messageOf(data) ?? `ACP action failed (${response.status})`,
+      code,
+      messageOf(data) ?? `ACP action failed (${response.status})`,
       response.status,
     )
   }
   return data.id
 }
 
-export interface HandoffRequest {
+export type HandoffMode = 'takeover' | 'copy' | 'branch'
+
+export type HandoffRequest = {
   readonly id: string
   readonly revision: number
   readonly level: HandoffLevel
@@ -122,6 +125,13 @@ export interface HandoffRequest {
   readonly notice: string
   readonly workspaceId: string
   readonly workspacePath: string
+  readonly confirmed: true
+} & ({ readonly mode: 'takeover' | 'copy' } | { readonly mode: 'branch'; readonly cutId: string })
+
+export interface TakeoverRecovery {
+  readonly mode: 'retry' | 'cancel'
+  readonly id: string
+  readonly operationId: string
   readonly confirmed: true
 }
 
@@ -131,7 +141,7 @@ export interface HandoffReceipt {
 }
 
 /** Saving history and attaching it to a workspace can have different outcomes. */
-export async function createHandoff(request: HandoffRequest): Promise<HandoffReceipt> {
+export async function submitHandoff(request: HandoffRequest | TakeoverRecovery): Promise<HandoffReceipt | undefined> {
   const response = await fetch(endpoint('handoff'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -141,6 +151,7 @@ export async function createHandoff(request: HandoffRequest): Promise<HandoffRec
   })
   const data = await readJson(response)
   if (typeof data === 'object' && data !== null && 'ok' in data) {
+    if (response.ok && data.ok === true && request.mode === 'cancel') return undefined
     if (response.ok && data.ok === true && 'id' in data && typeof data.id === 'string' && data.id.trim()) {
       return { id: data.id as SessionId, attached: !('attached' in data) || data.attached === true }
     }

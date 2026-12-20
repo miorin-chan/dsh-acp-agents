@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildHandoff, handoffLimits, type HandoffLevel } from '../src/lib/session-handoff.ts'
+import { branchPoints, buildHandoff, handoffLimits, type HandoffLevel } from '../src/lib/session-handoff.ts'
 import type { AcpEntry } from '../src/lib/session-protocol.ts'
 import type { SessionT } from '../src/client/locale.ts'
 import zh from '../locale/zh.json' with { type: 'json' }
@@ -62,6 +62,38 @@ test('structured preview only exposes the selected excerpts and counts represent
   const brief = buildHandoff(view, 'brief', t)
   assert.equal(brief.tools, 2)
   assert.doesNotMatch(JSON.stringify(brief), /test.ts/)
+})
+
+test('a branch selects only a settled prefix of the latest context and budgets it independently', () => {
+  const prefix: AcpEntry[] = [
+    { ...user, id: 'old', text: 'PREVIOUS' }, { kind: 'notice', code: 'restarted_new', id: 'reset', at: 1, message: '' },
+    user, { ...user, steered: true, id: 'steer', text: 'Correction' }, tool, assistant,
+    { kind: 'wake', source: 'ci', summary: 'Recheck', trigger: 'PRIVATE', id: 'wake', at: 3, endedAt: 8, stopReason: 'cancelled' },
+    { kind: 'plan', id: 'plan', at: 4, entries: [{ status: 'pending', content: 'Open item' }] },
+  ]
+  const view = { status: 'running' as const, entries: [...prefix,
+    { ...user, id: 'live', text: 'LATER'.repeat(20_000), endedAt: undefined, stopReason: undefined },
+    { ...tool, id: 'later-tool', status: 'failed' as const, exitCode: 11 },
+    { ...assistant, id: 'stream', streaming: true, text: 'LATER' },
+  ] }
+  assert.deepEqual(branchPoints(view), [{ id: 'u', ordinal: 1 }, { id: 'wake', ordinal: 2 }])
+  for (const level of levels) {
+    const branch = buildHandoff(view, level, t, 'wake')
+    assert.deepEqual(branch, buildHandoff({ entries: prefix, status: 'idle' }, level, t))
+    assert.match(branch.text, /Correction.*Reply.*Recheck.*Open item/s)
+    assert.doesNotMatch(JSON.stringify(branch), /PRIVATE|PREVIOUS|LATER/)
+    assert.deepEqual(buildHandoff(view, level, t, 'u').turns.map(turn => turn.anchorId), ['u'])
+    for (const invalid of ['old', 'reset', 'steer', 'a', 't', 'live', 'stream', 'missing']) {
+      assert.equal(buildHandoff(view, level, t, invalid).text, '')
+    }
+    for (const invalid of [
+      [...prefix, { ...user }],
+      [user, { ...assistant, streaming: true }],
+      [user, { kind: 'permission', requestId: 'req', id: 'p', at: 1, status: 'pending', title: 'Review', options: [] }],
+    ] as AcpEntry[][]) {
+      assert.equal(buildHandoff({ entries: invalid, status: 'idle' }, level, t, 'u').text, '')
+    }
+  }
 })
 
 test('handoff never promotes incomplete, unknown, quiet or still-running messages to final answers', () => {

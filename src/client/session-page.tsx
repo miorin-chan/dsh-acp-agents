@@ -52,8 +52,10 @@ import type {
   AcpConversationView,
   AcpPermissionEntry,
   AcpPlanEntry,
+  AcpProcessView,
   AcpProfileView,
   AcpStagedSessionView,
+  AcpTakeover,
 } from '../lib/session-protocol.js'
 import type { ChatT, ConversationT, SessionT } from './locale.js'
 import {
@@ -65,9 +67,10 @@ import {
 import { AcpComposer, AcpComposerRow } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import { PermissionNotice } from './permission-review.js'
-import { buildHandoff, type HandoffLevel } from '../lib/session-handoff.js'
+import { branchPoints, buildHandoff, type HandoffLevel } from '../lib/session-handoff.js'
+import type { HandoffMode, HandoffReceipt, TakeoverRecovery } from './session-api.js'
 import { SessionTabs, type SessionTab } from './session-tabs.js'
-import type { AcpSessionStore, HandoffState } from './session-store.js'
+import { currentConversation, handoffBusy, takeoverLocked, type AcpSessionStore, type HandoffState } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
@@ -122,6 +125,7 @@ interface PageProps {
 }
 
 export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
+  if (conv.takeover) return conv.takeover.phase === 'pending' ? 'ongoing' : 'done'
   if (conv.pendingPermission) return 'warning'
   if (conv.status === 'running' || conv.status === 'starting') return 'ongoing'
   if (conv.status === 'error') return 'error'
@@ -129,14 +133,25 @@ export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning
 }
 
 export function runtimeSummaryText(conv: AcpConversationSummary, t: SessionT): string {
+  if (conv.takeover) return t(conv.takeover.phase === 'pending' ? 'takeover.pending' : 'takeover.complete')
   if (conv.status === 'starting') return conv.hasSession ? t('resuming') : t('creating')
   if (conv.live) return conv.canLoadSession === false ? t('runtimeLiveMemoryOnly') : t('runtimeLive')
   if (conv.hasSession) return conv.canLoadSession === false ? t('runtimeEnded') : t('runtimeSleeping')
   return t('runtimeUnstarted')
 }
 
+export function processStatusText(process: AcpProcessView, t: SessionT): string {
+  switch (process.status) {
+    case 'starting': return t('creating')
+    case 'running': return t('working')
+    case 'idle': return t('processIdle')
+    case 'stopping': return t('processStopping')
+  }
+}
+
 export interface ConversationActionMenuOptions {
   readonly conversation: AcpConversationSummary
+  readonly process?: AcpProcessView
   readonly hasTranscript?: boolean
   readonly profileMissing: boolean
   readonly busy: boolean
@@ -147,6 +162,7 @@ export interface ConversationActionMenuOptions {
 /** Shared action menu entries for the conversation header and the activity hub. */
 export function buildConversationActionItems({
   conversation,
+  process,
   hasTranscript,
   profileMissing,
   busy,
@@ -154,17 +170,21 @@ export function buildConversationActionItems({
   t,
 }: ConversationActionMenuOptions): MenuEntry[] {
   const starting = conversation.status === 'starting'
-  const canWake = !conversation.live
+  const canWake = !process && !conversation.live
     && !starting
     && !profileMissing
     && conversation.hasSession
     && conversation.canLoadSession !== false
-  const canDisconnect = conversation.live || starting
+  const canDisconnect = !!process || conversation.live || starting
   const hasProcessActions = canWake || canDisconnect
 
-  return [
+  const metadata: MenuEntry[] = [
     { type: 'label', id: 'meta-cwd', text: conversation.cwd },
-    { type: 'label', id: 'meta-runtime', text: runtimeSummaryText(conversation, t) },
+    { type: 'label', id: 'meta-runtime', text: process ? processStatusText(process, t) : runtimeSummaryText(conversation, t) },
+  ]
+  if (conversation.takeover) return metadata
+  return [
+    ...metadata,
     { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
     ...hasTranscript ? [{ id: 'handoff', label: t('handoffTitle'), icon: <IconCopyOutlineRegular size={14} /> }] : [],
     ...!profileMissing ? [{
@@ -183,7 +203,7 @@ export function buildConversationActionItems({
       id: 'disconnect',
       label: t('disconnectProcess'),
       icon: <IconCloseOutlineRegular size={14} />,
-      disabled: busy,
+      disabled: busy || process?.status === 'stopping',
     }] : [],
     { type: 'separator', id: 'sep-2' },
     {
@@ -227,7 +247,10 @@ export function AcpMainPage({
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [handoff, setHandoff] = useState<AcpConversationView>()
+  const [handoff, setHandoff] = useState<{ id: string; cutId?: string }>()
+  const [openFailed, setOpenFailed] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const navigation = useRef<AbortController | null>(null)
   const [atBottom, setAtBottom] = useState(true)
   const [widthPref, setWidthPref] = useState<number | null>(readWidthPreference)
 
@@ -260,6 +283,11 @@ export function AcpMainPage({
   }, [])
 
   const active = snapshot.active
+  const summary = active && currentConversation(snapshot, active.id)
+  const takeover = summary?.takeover
+  const submission = active && snapshot.handoffs.get(active.id)
+  const locked = !!active && takeoverLocked(snapshot, active.id)
+  const process = active && snapshot.state?.processes?.find(item => item.conversationId === active.id)
   const conversations = snapshot.state?.conversations ?? []
   const profiles = snapshot.state?.profiles ?? []
   const defaultCwd = snapshot.state?.defaultCwd ?? ''
@@ -279,9 +307,9 @@ export function AcpMainPage({
   const steering = active !== undefined && snapshot.steeringIds.includes(active.id)
   const convBusy = active !== undefined && snapshot.busyIds.includes(active.id)
   const cancelling = active !== undefined && (active.cancelling || snapshot.cancellingIds.includes(active.id))
-  const profileMissing = active !== undefined && profiles.length > 0 && !profiles.some(p => p.id === active.profileId)
+  const profileMissing = active !== undefined && !profiles.some(p => p.id === active.profileId)
   const cannotResume = active !== undefined && !active.live && !starting && active.hasSession && active.canLoadSession === false
-  const readOnly = profileMissing || cannotResume
+  const readOnly = locked || profileMissing || cannotResume
   const resumeFailed = active !== undefined
     && !active.live
     && !starting
@@ -290,6 +318,41 @@ export function AcpMainPage({
     && active.canLoadSession !== false
     && !profileMissing
   const queuedItems = active !== undefined ? (snapshot.queues[active.id] ?? []) : []
+  const unsent = active ? [
+    ...(readOnly ? [snapshot.drafts[active.id], ...queuedItems.map(item => item.text)] : []),
+    ...(snapshot.unsent[active.id] ?? []),
+  ].filter((text): text is string => !!text) : []
+
+  useLayoutEffect(() => {
+    setOpenFailed(false)
+    setOpening(false)
+    return () => {
+      navigation.current?.abort()
+      navigation.current = null
+    }
+  }, [snapshot.activeId])
+
+  // Own the pending navigation here, so neither a late receipt nor a slow catalog refresh can steal focus.
+  async function navigate(target: string | Promise<HandoffReceipt | undefined>) {
+    if (navigation.current) return
+    const controller = new AbortController()
+    navigation.current = controller
+    setOpenFailed(false)
+    try {
+      const id = typeof target === 'string' ? target : (await target)?.id
+      if (!id || controller.signal.aborted || store.getSnapshot().activeId !== snapshot.activeId) return
+      setOpening(true)
+      const ok = await openNativeSession(id as SessionId, controller.signal)
+      if (!controller.signal.aborted) setOpenFailed(!ok)
+    } catch {
+      if (!controller.signal.aborted) setOpenFailed(true)
+    } finally {
+      if (navigation.current === controller) {
+        navigation.current = null
+        setOpening(false)
+      }
+    }
+  }
 
   useEffect(() => {
     setEditingTitle(false)
@@ -299,6 +362,14 @@ export function AcpMainPage({
     setSwitcherOpen(false)
     setWidthPref(readWidthPreference())
   }, [snapshot.activeId])
+
+  useEffect(() => {
+    if (!locked) return
+    setHandoff(undefined)
+    setEditingTitle(false)
+    setConfirmDelete(false)
+    setActionsOpen(false)
+  }, [locked])
 
   useLayoutEffect(() => {
     const position = active && scrollPositions.current.get(active.id)
@@ -340,29 +411,36 @@ export function AcpMainPage({
     return undefined
   }, [active])
 
-  const switcherItems = useMemo<MenuEntry[]>(() => conversations.map(conv => ({
-    id: conv.id,
-    label: `${titleOf(conv, t)} · ${conv.profileLabel}`,
-    icon: <StateDot state={summaryDotState(conv)} />,
-  })), [conversations, t])
+  const switcherItems = useMemo<MenuEntry[]>(() => conversations.map(conv => {
+    const local = snapshot.handoffs.get(conv.id)
+    const owner = conv.id === active?.id ? takeover : conv.takeover
+    const destination = owner?.phase === 'complete' || (local?.mode === 'takeover' && local.phase === 'saved')
+      ? t('takeover.viewOriginal') : owner ? t('takeover.pending') : conv.profileLabel
+    return { id: conv.id, label: `${titleOf(conv, t)} · ${destination}`, icon: <StateDot state={summaryDotState(conv)} /> }
+  }), [conversations, active?.id, takeover, snapshot.handoffs, t])
 
   const tabs = useMemo(() => {
     const catalog = new Map(conversations.map(conv => [conv.id, conv]))
     const entries: SessionTab[] = snapshot.tabs.map(id => {
-      const conv = active?.id === id ? active : catalog.get(id)
+      const conv = active?.id === id ? summary : catalog.get(id)
       if (!conv) return { id, title: t('title') }
-      return { id, title: titleOf(conv, t), description: `${conv.profileLabel} · ${conv.cwd}`,
+      const result = snapshot.handoffs.get(id)
+      const nativeId = result?.phase === 'saved' && result.mode === 'takeover' ? result.receipt.id
+        : conv.takeover?.phase === 'complete' ? conv.takeover.targetId : undefined
+      const label = nativeId ? t('handoffOpen') : conv.takeover ? t('takeover.pending') : conv.profileLabel
+      return { id, title: titleOf(conv, t), nativeId, description: `${label} · ${conv.cwd}`,
         icon: <StateDot state={summaryDotState(conv)} /> }
     })
     if (entries.length && !snapshot.activeId) entries.push({ id: undefined, title: t('newConversation') })
     return entries
-  }, [snapshot.tabs, snapshot.activeId, conversations, active, t])
+  }, [snapshot.tabs, snapshot.activeId, snapshot.handoffs, conversations, active?.id, summary, t])
   const selected = tabs.findIndex(tab => tab.id === snapshot.activeId)
 
   const actionItems: MenuEntry[] = active === undefined
     ? []
     : buildConversationActionItems({
-        conversation: active,
+        conversation: summary ?? active,
+        process,
         hasTranscript: true,
         profileMissing,
         busy: convBusy,
@@ -371,7 +449,7 @@ export function AcpMainPage({
       })
 
   const beginRename = (): void => {
-    if (active === undefined) return
+    if (active === undefined || locked) return
     titleEditDoneRef.current = false
     setTitleDraft(active.title)
     setEditingTitle(true)
@@ -426,7 +504,7 @@ export function AcpMainPage({
       <header className="acp-main-header" data-window-drag="">
         {snapshot.loaded && !snapshot.unavailable && <>
           <SessionTabs store={store} tabs={tabs} selected={selected} panelId={panelId} t={t} tConv={tConv}
-            rename={beginRename} editor={editingTitle && active && (
+            openNative={id => { void navigate(id) }} rename={beginRename} editor={!locked && editingTitle && active && (
               <div className="acp-title-editor" id={`${panelId}-${selected}`} onBlur={commitTitle}>
                 <InlineEditor value={titleDraft} label={t('rename')} onChange={setTitleDraft}
                   onSave={commitTitle} onCancel={cancelRename} />
@@ -439,7 +517,7 @@ export function AcpMainPage({
               anchor={<Button variant="ghost" size="sm" className="acp-header-menu-btn"
                 aria-label={t('switchSession')} title={t('switchSession')} aria-haspopup="menu" aria-expanded={switcherOpen}
                 icon={<IconFlatListOutlineRegular size={15} />} onClick={() => setSwitcherOpen(open => !open)} />} />}
-            {active && (
+            {active && !locked && (
               <Menu
                 open={actionsOpen}
                 onClose={() => setActionsOpen(false)}
@@ -453,13 +531,14 @@ export function AcpMainPage({
                   } else if (id === 'handoff') {
                     // Give the native modal a stable return target before the menu row unmounts.
                     actionsButton.current?.focus({ preventScroll: true })
-                    setHandoff(active)
+                    setHandoff({ id: active.id })
                   } else if (id === 'newSame') {
-                    void store.openHeroWith(active.profileId, active.cwd)
+                    void store.openHeroWith(active.profileId, active.cwd, active.workspaceId)
                   } else if (id === 'wake') {
-                    void store.restart(false)
+                    void store.restart(false, active.id)
                   } else if (id === 'disconnect') {
-                    void store.disconnect()
+                    if (process) void store.stopProcess(process.id)
+                    else void store.disconnect(active.id)
                   } else if (id === 'delete') {
                     setConfirmDelete(true)
                   }
@@ -484,6 +563,8 @@ export function AcpMainPage({
         </>}
       </header>
 
+      {openFailed && <Toast text={t('handoffOpenFailed')} anchor={bodyRef.current} holdMs={5000}
+        icon={<IconWarningOutlineRegular size={15} />} onDone={() => setOpenFailed(false)} />}
       {snapshot.error !== undefined && snapshot.error !== '' ? (
         <Toast
           key={snapshot.errorSeq}
@@ -537,6 +618,7 @@ export function AcpMainPage({
               defaultCwd={defaultCwd}
               selectedProfileId={snapshot.heroProfileId}
               prefilledCwd={snapshot.heroCwd}
+              prefilledWorkspaceId={snapshot.heroWorkspaceId}
               lastWorkspaceId={snapshot.lastWorkspaceId}
               staged={snapshot.state?.staged}
               staging={snapshot.heroStageBusy}
@@ -556,8 +638,8 @@ export function AcpMainPage({
               onUnstage={id => { void store.unstageHero(id) }}
               onStageConfig={(id, optionId, value) => { void store.setHeroConfig(id, optionId, value) }}
               onDraftChange={text => store.setHeroDraft(text)}
-              onCreate={(profileId, cwd, initialPrompt, stagedId) => {
-                void store.create(profileId, cwd, initialPrompt, undefined, stagedId)
+              onCreate={(profileId, cwd, initialPrompt, stagedId, workspaceId) => {
+                void store.create(profileId, cwd, initialPrompt, undefined, stagedId, workspaceId)
               }}
             />
           ) : active !== undefined ? (
@@ -565,6 +647,7 @@ export function AcpMainPage({
               <div className="acp-view-area">
                 <AcpTranscript
                   conversation={active}
+                  onBranch={locked ? undefined : cutId => setHandoff({ id: active.id, cutId })}
                   policy={presentationPolicy}
                   sending={sending}
                   t={t}
@@ -591,7 +674,7 @@ export function AcpMainPage({
                 ) : null}
 
                 <div className="acp-composer-stack">
-                  {!snapshot.activityHub && pendingPermissions.length > 0 ? (
+                  {!locked && !snapshot.activityHub && pendingPermissions.length > 0 ? (
                     <AcpApprovalDock
                       pending={pendingPermissions}
                       answeringPermissions={snapshot.answeringPermissions}
@@ -624,7 +707,7 @@ export function AcpMainPage({
                     />
                   ) : null}
 
-                  {resumeFailed ? (
+                  {!locked && resumeFailed ? (
                     <div className="acp-readonly-wrap">
                       <div className="acp-resume-error-strip" role="status">
                         <span className="acp-readonly-lead">
@@ -636,7 +719,7 @@ export function AcpMainPage({
                             variant="outline"
                             size="sm"
                             icon={<IconNewChatOutlineRegular size={13} />}
-                            onClick={() => { void store.openHeroWith(active.profileId, active.cwd) }}
+                            onClick={() => { void store.openHeroWith(active.profileId, active.cwd, active.workspaceId) }}
                           >
                             {t('newSameConfig')}
                           </Button>
@@ -645,7 +728,28 @@ export function AcpMainPage({
                     </div>
                   ) : null}
 
-                  {readOnly ? (
+                  {unsent.length > 0 && <UnsentMessages key={active.id} messages={unsent} t={t} tConv={tConv} />}
+                  {!locked && !handoff && submission?.mode === 'takeover' && submission.phase === 'failed' && (
+                    <div className="acp-readonly-wrap"><div className="acp-resume-error-strip">
+                      <span role="alert">{handoffError(submission.code, t)}</span>
+                      <div className="acp-readonly-actions">
+                        <Button size="sm" variant="ghost" onClick={() => store.dismissHandoff(active.id)}>{tConv('close')}</Button>
+                        <Button size="sm" variant="outline" onClick={() => {
+                          store.dismissHandoff(active.id)
+                          setHandoff({ id: active.id })
+                        }}>{t('handoffTitle')}</Button>
+                      </div>
+                    </div></div>
+                  )}
+                  {locked ? (
+                    <TakeoverBanner key={takeover?.operationId ?? active.id} takeover={takeover} submission={submission}
+                      t={t} tConv={tConv} opening={opening} navigate={id => { void navigate(id) }}
+                      recover={mode => {
+                        if (takeover?.phase !== 'pending') return
+                        const action = store.handoff({ mode, id: active.id, operationId: takeover.operationId, confirmed: true })
+                        if (mode === 'retry') void navigate(action)
+                      }} />
+                  ) : readOnly ? (
                     <div className="acp-readonly-wrap">
                       <div className="acp-readonly-banner">
                         <span className="acp-readonly-lead">
@@ -662,7 +766,7 @@ export function AcpMainPage({
                               variant="primary"
                               size="sm"
                               icon={<IconNewChatOutlineRegular size={13} />}
-                              onClick={() => { void store.openHeroWith(active.profileId, active.cwd) }}
+                              onClick={() => { void store.openHeroWith(active.profileId, active.cwd, active.workspaceId) }}
                             >
                               {t('newSameConfig')}
                             </Button>
@@ -686,14 +790,14 @@ export function AcpMainPage({
                       onSteer={text => { void store.steer(text, active.id) }}
                       onSteerQueue={() => { void store.steerAllQueued(active.id) }}
                       onStop={force => { void store.cancel(active.id, force) }}
-                      onConfig={(optionId, value) => { void store.setConfig(optionId, value) }}
+                      onConfig={(optionId, value) => { void store.setConfig(optionId, value, active.id) }}
                       voiceRuntime={voiceRuntime}
                       cardRef={composerCardRef}
                       t={t}
                       tConv={tConv}
                     />
                   )}
-                  {snapshot.activityHub && <PermissionNotice key={active.id} store={store} conversation={active}
+                  {!locked && snapshot.activityHub && <PermissionNotice key={active.id} store={store} conversation={active}
                     pending={pendingPermissions} t={t} tConv={tConv} />}
                 </div>
               </div>
@@ -702,14 +806,24 @@ export function AcpMainPage({
         </div>
       </div>
 
-      {handoff && handoff.id === active?.id && (
-        <HandoffPreview snapshot={handoff} store={store} submission={snapshot.handoffs.get(handoff.id)}
-          stale={handoff.revision !== active.revision} openNativeSession={openNativeSession}
+      {handoff && handoff.id === active?.id && !locked && (
+        <HandoffPreview key={handoff.id} snapshot={active} store={store} submission={submission} initialCut={handoff.cutId}
+          busy={handoffBusy(summary ?? active) || sending || steering || cancelling || convBusy || pendingPermissions.length > 0}
+          updated={summary?.revision !== active.revision} openNativeSession={openNativeSession}
+          onTakeover={result => { void navigate(result) }}
+          inspect={anchorId => {
+            const entries = scrollRef.current?.querySelectorAll<HTMLElement>('[data-acp-entry]')
+            const anchor = entries && Array.from(entries).find(element => element.dataset.acpEntry === anchorId)
+            if (anchor) {
+              stickRef.current = false
+              anchor.scrollIntoView({ block: 'center' })
+            }
+          }}
           useWorkspaces={useWorkspaces} renderFactorySlot={renderFactorySlot} t={t} tConv={tConv}
           close={() => { store.dismissHandoff(handoff.id); setHandoff(undefined) }} />
       )}
       <Modal
-        open={confirmDelete}
+        open={confirmDelete && !locked}
         onClose={() => setConfirmDelete(false)}
         title={t('deleteConversation')}
         closeLabel={tConv('close')}
@@ -723,7 +837,7 @@ export function AcpMainPage({
               className="acp-danger"
               onClick={() => {
                 setConfirmDelete(false)
-                void store.remove()
+                if (active) void store.remove(active.id)
               }}
             >
               {t('deleteConversation')}
@@ -737,21 +851,114 @@ export function AcpMainPage({
   )
 }
 
-function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactorySlot, onPick, tConv, focusOnMount }: {
+function handoffError(code: string, t: SessionT) {
+  switch (code) {
+    case 'invalid-workspace': return t('handoffWorkspaceInvalid')
+    case 'stale-preview': return t('handoffStale')
+    case 'handoff-unavailable': return t('handoffUnavailable')
+    case 'takeover-pending': return t('takeover.interrupted')
+    case 'takeover-busy': return t('takeover.busy')
+    case 'takeover-conflict': return t('takeover.conflict')
+    default: return t('handoffFailed')
+  }
+}
+
+function recoveryError(code: string, t: SessionT) {
+  switch (code) {
+    case 'invalid-workspace': return t('takeover.restoreWorkspace')
+    case 'takeover-conflict':
+    case 'stale-preview': return t('takeover.conflict')
+    case 'handoff-unavailable': return t('takeover.unavailable')
+    default: return t('takeover.interrupted')
+  }
+}
+
+function UnsentMessages({ messages, t, tConv }: { messages: string[]; t: SessionT; tConv: ConversationT }) {
+  const [copied, setCopied] = useState<number>()
+  return <div className="acp-readonly-wrap">
+    <details className="acp-unsent">
+      <summary>{t('takeover.unsent', { count: messages.length })}</summary>
+      {messages.map((text, index) => <div key={index} className="acp-unsent-row">
+        <div>{text}</div>
+        <Button variant="ghost" size="sm" onClick={async () => {
+          setCopied(await writeClipboard(text).catch(() => false) ? index : -1)
+        }}>{copied === index ? tConv('copied') : tConv('copy')}</Button>
+      </div>)}
+      {copied === -1 && <div role="alert">{tConv('copy.failed')}</div>}
+    </details>
+  </div>
+}
+
+function TakeoverBanner({ takeover, submission, t, tConv, opening, navigate, recover }: {
+  takeover?: AcpTakeover
+  submission?: HandoffState
+  t: SessionT
+  tConv: ConversationT
+  opening: boolean
+  navigate(id: string): void
+  recover(mode: TakeoverRecovery['mode']): void
+}) {
+  const [confirmation, setConfirmation] = useState<TakeoverRecovery['mode']>()
+  const saved = submission?.phase === 'saved' && submission.mode === 'takeover' ? submission : undefined
+  const destination = saved?.receipt.id ?? (takeover?.phase === 'complete' ? takeover.targetId : undefined)
+  const path = saved?.path ?? takeover?.workspacePath
+  const saving = !destination && submission?.phase === 'saving'
+  const prompt = confirmation === 'cancel' ? t('takeover.cancel') : t('takeover.retry')
+  const level = t(takeover?.level === 'detailed' ? 'handoffDetailed' : takeover?.level === 'brief' ? 'handoffBrief' : 'handoffSummary')
+  return <div className="acp-readonly-wrap">
+    <div className="acp-readonly-banner acp-takeover">
+      <div className="acp-takeover-status" role="status">
+        <strong>{t(destination ? 'takeover.complete' : 'takeover.pending')}</strong>
+        {destination ? <span>{t('takeover.readOnly')}</span> : saving ? <progress aria-label={t('takeover.pending')} />
+          : <span>{t(takeover?.historyVerified ? 'takeover.linking' : 'takeover.paused')}</span>}
+        {path && <bdi className="acp-handoff-path">{path}</bdi>}
+        {!destination && submission?.phase === 'failed' && submission.code !== 'takeover-pending' && <span role="alert" className="acp-danger">
+          {recoveryError(submission.code, t)}
+        </span>}
+      </div>
+      {destination ? <Button variant="primary" size="sm" disabled={opening}
+        onClick={() => navigate(destination)}>{t('handoffOpen')}</Button> : !saving && takeover && (
+        <div className="acp-readonly-actions">
+          {!takeover.historyVerified && <Button variant="outline" size="sm"
+            onClick={() => setConfirmation('cancel')}>{t('takeover.cancel')}</Button>}
+          <Button variant="primary" size="sm" onClick={() => setConfirmation('retry')}>{t('takeover.retry')}</Button>
+        </div>
+      )}
+    </div>
+    {confirmation && !destination && takeover && !(confirmation === 'cancel' && takeover.historyVerified)
+      && <Modal open title={prompt} onClose={() => setConfirmation(undefined)}
+      closeLabel={tConv('close')} footer={<div className="acp-modal-footer acp-handoff-footer">
+        <Button variant="outline" size="sm" onClick={() => setConfirmation(undefined)}>{t('back')}</Button>
+        <Button variant="primary" size="sm" onClick={() => { setConfirmation(undefined); recover(confirmation) }}>{prompt}</Button>
+      </div>}>
+      <div className="acp-handoff-body">
+        <div>{t(confirmation === 'cancel' ? 'takeover.cancelHint' : 'takeover.retryHint')}</div>
+        <div>{t('takeover.reviewed', { level, revision: takeover.revision })}</div>
+        <bdi className="acp-handoff-path">{path}</bdi>
+        <code className="acp-handoff-path">{takeover.targetId}</code>
+      </div>
+    </Modal>}
+  </div>
+}
+
+/** An explicit workspace identity must still name the same path. Legacy paths must be unambiguous. */
+function sourceWorkspace(items: readonly WorkspaceItemView[], cwd: string, workspaceId?: string) {
+  if (workspaceId) return items.find(item => item.workspaceId === workspaceId && item.path === cwd)
+  const matches = items.filter(item => item.path === cwd)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactorySlot, onPick, tConv }: {
   open: boolean
   setOpen(open: boolean): void
   selected?: WorkspaceItemView
   cwd: string
   disabled: boolean
-  focusOnMount?: boolean
   renderFactorySlot?: RenderFactorySlot
   onPick(id: WorkspacePickId): void
   tConv: ConversationT
 }) {
   const anchorRef = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => {
-    if (focusOnMount) anchorRef.current?.focus()
-  }, [focusOnMount])
   const label = selected?.title === 'default-workspace' ? tConv('workspace.defaultName')
     : selected?.title.trim() || (cwd ? workspaceLabel(cwd) : tConv('hero.chooseWorkspace'))
   return <>
@@ -772,7 +979,9 @@ function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactory
   </>
 }
 
-function HandoffStructure({ preview, t }: { preview: ReturnType<typeof buildHandoff>; t: SessionT }) {
+function HandoffStructure({ preview, t, inspect }: {
+  preview: ReturnType<typeof buildHandoff>; t: SessionT; inspect(anchorId: string): void
+}) {
   const clock = new Intl.DateTimeFormat(typeof document === 'undefined' ? undefined : document.documentElement?.lang || undefined,
     { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
   return <div className="acp-handoff-structure" role="region" tabIndex={0} aria-label={t('handoffStructure')}>
@@ -781,10 +990,10 @@ function HandoffStructure({ preview, t }: { preview: ReturnType<typeof buildHand
       <span>{t('handoffDisplayOnly')}</span>
     </div>
     <div className="acp-handoff-notice">{preview.notice}</div>
-    {preview.turns.map(({ heading, at, endedAt, rows, usage }, index) => {
+    {preview.turns.map(({ heading, at, endedAt, rows, usage, anchorId }) => {
       const start = new Date(at)
       const end = endedAt === undefined ? undefined : new Date(endedAt)
-      return <section key={index}>
+      return <section key={anchorId}>
         <div className="acp-handoff-heading">
           <h3>{heading}{usage?.used !== undefined && ` · ${usage.size === undefined
             ? t('tokens', { used: usage.used }) : t('tokensLimit', { used: usage.used, size: usage.size })}`}
@@ -792,6 +1001,10 @@ function HandoffStructure({ preview, t }: { preview: ReturnType<typeof buildHand
           {Number.isFinite(start.getTime()) && <time dateTime={start.toISOString()}>
             {end && end > start ? clock.formatRange(start, end) : clock.format(start)}
           </time>}
+          <Tooltip label={t('takeover.viewOriginal')} side="bottom" portal>
+            <button type="button" className="acp-msg-action" aria-label={t('takeover.viewOriginal')}
+              onClick={() => inspect(anchorId)}><IconFlatListOutlineRegular size={15} /></button>
+          </Tooltip>
         </div>
         <div>{rows.map(({ role, label, text, tool }, i) => (
           <div className="acp-handoff-row" key={i} data-role={role} data-tool={tool ? true : undefined}>
@@ -804,18 +1017,35 @@ function HandoffStructure({ preview, t }: { preview: ReturnType<typeof buildHand
   </div>
 }
 
-function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
+function HandoffPreview({ snapshot, store, submission, initialCut, busy, updated, onTakeover, inspect, openNativeSession,
   useWorkspaces, renderFactorySlot, t, tConv, close }: Pick<PageProps,
     'store' | 'openNativeSession' | 'useWorkspaces' | 'renderFactorySlot' | 't' | 'tConv'> & {
   snapshot: AcpConversationView
   submission?: HandoffState
-  stale: boolean
+  initialCut?: string
+  busy: boolean
+  updated: boolean
+  onTakeover(result: Promise<HandoffReceipt | undefined>): void
+  inspect(anchorId: string): void
   close(): void
 }) {
   const id = useId()
-  const [level, setLevel] = useState<HandoffLevel>('summary')
+  const [level, setLevel] = useState<HandoffLevel>(() => store.handoffLevel(snapshot.id))
+  const [mode, setMode] = useState<HandoffMode>(initialCut ? 'branch' : 'takeover')
+  const [cutId, setCut] = useState(initialCut)
+  const [turnMenu, setTurnMenu] = useState(false)
+  const points = useMemo(() => branchPoints(snapshot), [snapshot])
+  const cut = mode === 'branch' ? points.find(point => point.id === cutId) : undefined
+  const missingCut = mode === 'branch' && !cut
+  const openingRevision = useRef(snapshot.revision)
   const [plain, setPlain] = useState(false)
-  const [confirming, setConfirming] = useState(false)
+  const [review, setReview] = useState<{ revision: number; sourceLabel: string; workspaceId?: string }>()
+  const confirming = !!review
+  const body = useRef<HTMLDivElement>(null)
+  const reviewPointer = useRef<{ at: number; x: number; y: number } | null>(null)
+  useLayoutEffect(() => {
+    if (confirming) body.current?.querySelector?.<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
+  }, [confirming])
   const [pickerOpen, setPickerOpen] = useState(false)
   const [target, setTarget] = useState<{ id: WorkspacePickId; path?: string }>()
   const [openFailed, setOpenFailed] = useState(false)
@@ -823,17 +1053,21 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
   const navigation = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => navigation.current?.abort(), [])
   const { items, phase } = (useWorkspaces ?? fallbackWorkspaces)(state => state as unknown as WorkspaceListSnapshot)
-  const workspace = phase === 'ready' && target
+  const same = phase === 'ready' ? sourceWorkspace(items, snapshot.cwd, snapshot.workspaceId) : undefined
+  const workspace = mode === 'takeover' ? same : phase === 'ready' && target
     ? items.find(item => item.workspaceId === target.id && item.path.trim()
       && (target.path === undefined || target.path === item.path)) : undefined
   const code = submission?.phase === 'failed' ? submission.code : undefined
-  const expired = stale || code === 'stale-preview'
-  const invalid = code === 'invalid-workspace' || (target !== undefined && phase === 'ready' && !workspace)
-  const unavailable = !useWorkspaces || !renderFactorySlot || code === 'handoff-unavailable'
-  // A lost receipt can mean the import already exists, even if ACP has since moved on.
-  const uncertain = code !== undefined && !['invalid-workspace', 'stale-preview', 'handoff-unavailable'].includes(code)
-  const feedback = uncertain ? t('handoffFailed') : expired ? t('handoffStale')
-    : unavailable ? t('handoffUnavailable') : invalid ? t('handoffWorkspaceInvalid') : undefined
+  const sourceLabel = t('handoffSource')
+  const expired = updated || code === 'stale-preview' || (review && (review.revision !== snapshot.revision
+    || review.sourceLabel !== sourceLabel || (mode === 'takeover' && same && review.workspaceId !== same.workspaceId)))
+  const invalid = code === 'invalid-workspace' || (confirming && phase === 'ready' && !workspace
+    && (mode === 'takeover' || !!target))
+  const unavailable = !useWorkspaces || (mode !== 'takeover' && !renderFactorySlot) || code === 'handoff-unavailable'
+  const waiting = mode !== 'branch' && busy
+  const feedback = code ? handoffError(code, t) : expired ? t('handoffStale')
+    : unavailable ? t('handoffUnavailable') : invalid ? t(mode === 'takeover' ? 'takeover.workspace' : 'handoffWorkspaceInvalid')
+      : waiting ? t('takeover.busy') : undefined
   const status = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (submission) status.current?.focus()
@@ -850,14 +1084,26 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
     return () => clearTimeout(timer)
   }, [copy])
   // The bound translator can keep its identity when the interface language changes.
-  const sourceLabel = t('handoffSource')
-  const preview = useMemo(() => buildHandoff(snapshot, level, t), [snapshot, level, t, sourceLabel])
+  const preview = useMemo(() => buildHandoff(snapshot, level, t, mode === 'branch' ? cutId : undefined),
+    [snapshot, level, t, sourceLabel, mode, cutId])
+  useEffect(() => { setCopy(current => current === 'copied' ? 'idle' : current) }, [preview.text])
   const options = [
     { value: 'brief', label: t('handoffBrief'), title: t('handoffBriefHint') },
     { value: 'summary', label: t('handoffSummary'), title: t('handoffSummaryHint') },
     { value: 'detailed', label: t('handoffDetailed'), title: t('handoffDetailedHint') },
   ] as const
   const current = options.find(option => option.value === level)!
+  const changeMode = (next: HandoffMode) => {
+    setMode(next)
+    setPickerOpen(false)
+    setTurnMenu(false)
+    if (next === 'branch' && !points.some(point => point.id === cutId)) setCut(points.at(-1)?.id)
+    store.dismissHandoff(snapshot.id)
+  }
+  const reviewLatest = () => {
+    store.dismissHandoff(snapshot.id)
+    setReview({ revision: snapshot.revision, sourceLabel, workspaceId: same?.workspaceId })
+  }
   async function copyPreview() {
     if (!preview.text || copy === 'writing') return
     setCopy('writing')
@@ -890,7 +1136,7 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
       </div>}>
       <div className="acp-handoff-body">
         <div ref={status} tabIndex={-1} role="status">{receipt ? t('handoffSaved') : t('handoffSaving')}</div>
-        {submission.phase === 'saved' && <div>{t('handoffOverview', submission.overview)}</div>}
+        {submission.phase === 'saved' && submission.overview && <div>{t('handoffOverview', submission.overview)}</div>}
         {!receipt && <progress aria-label={t('handoffSaving')} />}
         {receipt && !receipt.attached && <div role="alert" className="acp-danger">{t('handoffDetached')}</div>}
         <div className="acp-handoff-path">{submission.path}</div>
@@ -899,7 +1145,16 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
       </div>
     </Modal>
   }
-  const canCreate = Boolean(preview.turns.length && workspace && !expired && !invalid && !unavailable)
+  const canCreate = Boolean(preview.turns.length && workspace && !expired && !invalid && !unavailable && !waiting && !missingCut)
+  const confirmLabel = t(mode === 'takeover' ? 'takeover.confirm' : mode === 'branch' ? 'takeover.confirmBranch' : 'handoffConfirm')
+  const included = new Set(preview.turns.map(turn => turn.anchorId))
+  const omitted = points.find(point => (!cut || point.ordinal <= cut.ordinal) && !included.has(point.id))
+  const lastTurn = preview.turns.at(-1)
+  const openPlan = preview.turns.flatMap(turn => turn.rows).find(row => row.kind === 'plan')
+  function viewOriginal(anchorId: string) {
+    close()
+    inspect(anchorId)
+  }
   return (
     <Modal open title={t('handoffTitle')} closeLabel={tConv('close')} onClose={close}
       className="acp-handoff" contentClassName="acp-handoff-content"
@@ -908,33 +1163,75 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
         <Button variant="outline" size="sm" disabled={!preview.text || copy === 'writing'} onClick={copyPreview}>
           <span aria-live="polite">{copy === 'copied' ? tConv('copied') : t('handoffCopy')}</span>
         </Button>
-        {confirming ? <Button variant="primary" size="sm" disabled={!canCreate} onClick={() => {
-          if (!canCreate || !workspace) return
-          void store.handoff({ id: snapshot.id, revision: snapshot.revision, level, turns: preview.turns, notice: preview.notice,
+        {confirming ? <Button key="confirm" variant="primary" size="sm" disabled={!canCreate}
+          onKeyDown={event => { if (event.repeat && event.key === 'Enter') event.preventDefault() }} onClick={event => {
+          if (!canCreate || !workspace || event?.detail > 1) return
+          // A replacement button may reset the browser's click count even under a stationary pointer.
+          const pointer = reviewPointer.current
+          if (event?.detail && pointer && event.timeStamp - pointer.at < 500
+            && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 6) return
+          const result = store.handoff({ id: snapshot.id, revision: snapshot.revision, level, turns: preview.turns, notice: preview.notice,
+            ...mode === 'branch' ? { mode, cutId: cut!.id } : { mode },
             workspaceId: workspace.workspaceId, workspacePath: workspace.path, confirmed: true }, preview.tools, preview.problems)
-        }}>{t('handoffConfirm')}</Button> : <Button variant="primary" size="sm"
-          disabled={!preview.turns.length || expired || unavailable} onClick={() => setConfirming(true)}>
+          if (mode === 'takeover') onTakeover(result)
+        }}>{confirmLabel}</Button> : <Button key="review" variant="primary" size="sm"
+          disabled={!preview.turns.length || !!expired || unavailable || missingCut} onClick={event => {
+            if (event?.detail) reviewPointer.current = { x: event.clientX, y: event.clientY, at: event.timeStamp }
+            reviewLatest()
+          }}>
           {t('handoffCreate')}
         </Button>}
       </div>}>
-      <div className="acp-handoff-body">
+      <div className="acp-handoff-body" ref={body}>
         {confirming && <>
-          <div className="acp-handoff-path">ACP · {snapshot.title} · {snapshot.profileId} · {snapshot.id}</div>
-          <div>{t('handoffSafety')}</div>
-          <div className="acp-handoff-target">
-            {phase === 'pending' && <span role="status">{t('loading')}</span>}
-            <WorkspacePicker focusOnMount={!submission && phase === 'ready'} open={pickerOpen} setOpen={setPickerOpen} selected={workspace}
-              cwd={workspace?.path ?? ''} disabled={!useWorkspaces || phase !== 'ready'}
-              renderFactorySlot={renderFactorySlot} tConv={tConv}
-              onPick={next => {
-                setTarget({ id: next, path: items.find(item => item.workspaceId === next)?.path })
-                if (code === 'invalid-workspace') store.dismissHandoff(snapshot.id)
-              }} />
-            {workspace && <div className="acp-handoff-path" role="status">{workspace.path}</div>}
+          <SegmentedControl id={`${id}-mode`} value={mode} label={t('handoffCreate')} onChange={changeMode}
+            options={[
+              { value: 'takeover', label: t('takeover.action') },
+              { value: 'copy', label: t('takeover.copy') },
+              { value: 'branch', label: t('takeover.branchHere'), disabled: points.length === 0 },
+            ]} />
+          <div role="tabpanel" id={`${id}-mode-${mode}-panel`} aria-labelledby={`${id}-mode-${mode}`} className="acp-handoff-review">
+            <div>{t(mode === 'takeover' ? 'takeover.hint' : 'takeover.copyHint')}</div>
+            <div className="acp-handoff-path">ACP · <bdi>{snapshot.title}</bdi> · {snapshot.profileId} · {snapshot.id}</div>
+            {lastTurn && <div className="acp-handoff-range">
+              <span>{t('takeover.last')} · {lastTurn.heading}</span>
+              {openPlan && <span>{openPlan.label}{openPlan.plan && ` · ${openPlan.plan.length}`}</span>}
+            </div>}
+            <div className="acp-handoff-target">
+              {mode === 'branch' && <Menu open={turnMenu} portal align="start" onClose={() => setTurnMenu(false)}
+                selectedId={cut?.id} items={points.map(({ id, ordinal }) => ({ id, label: t('takeover.through', { ordinal }) }))}
+                onSelect={next => { setTurnMenu(false); setCut(next) }}
+                anchor={<button type="button" className="acp-hero-workspace" onClick={() => setTurnMenu(!turnMenu)}
+                  aria-expanded={turnMenu} aria-haspopup="menu">
+                  {cut ? t('takeover.through', { ordinal: cut.ordinal }) : t('takeover.branchHere')}
+                  <IconChevronDownOutlineRegular size={12} />
+                </button>} />}
+              {phase === 'pending' && <span role="status">{t('loading')}</span>}
+              {mode !== 'takeover' && <WorkspacePicker open={pickerOpen}
+                setOpen={setPickerOpen} selected={workspace} cwd={workspace?.path ?? ''} disabled={!useWorkspaces || phase !== 'ready'}
+                renderFactorySlot={renderFactorySlot} tConv={tConv}
+                onPick={next => {
+                  setTarget({ id: next, path: items.find(item => item.workspaceId === next)?.path })
+                  if (code === 'invalid-workspace') store.dismissHandoff(snapshot.id)
+                }} />}
+              {workspace && <div className="acp-handoff-path" role="status">
+                DSH · <bdi>{workspace.title}</bdi> · <bdi>{workspace.path}</bdi>
+              </div>}
+            </div>
+            <div>{t('handoffSafety')}</div>
           </div>
         </>}
+        {!confirming && cut && <strong>{t('takeover.through', { ordinal: cut.ordinal })}</strong>}
+        {feedback && <div ref={status} tabIndex={-1} role={code ? 'alert' : 'status'} className={code || invalid ? 'acp-danger' : undefined}>
+          {feedback}
+          {code && expired && code !== 'stale-preview' && <div>{t('handoffStale')}</div>}
+        </div>}
+        {expired && !updated && confirming && <div>
+          <Button size="sm" variant="outline" onClick={reviewLatest}>{t('takeover.reviewAgain')}</Button>
+        </div>}
+        {!confirming && openingRevision.current !== snapshot.revision && <div role="status">{t('takeover.updated')}</div>}
         <SegmentedControl id={id} value={level} label={t('handoffTitle')} options={options}
-          disabled={copy === 'writing'} onChange={next => { setCopy('idle'); setLevel(next) }} />
+          disabled={copy === 'writing'} onChange={next => { setCopy('idle'); setLevel(next); store.setHandoffLevel(snapshot.id, next) }} />
         <div role="tabpanel" id={`${id}-${level}-panel`} aria-labelledby={`${id}-${level}`}>
           <div className="acp-handoff-meta">
             <span>{current.title}</span>
@@ -946,14 +1243,11 @@ function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
           </div>
           {!preview.text ? <div>{t('handoffEmpty')}</div> : plain
             ? <textarea key={level} ref={field} readOnly aria-label={t('handoffPlain')} value={preview.text} />
-            : <HandoffStructure key={level} preview={preview} t={t} />}
+            : <HandoffStructure key={level} preview={preview} t={t} inspect={viewOriginal} />}
+          {omitted && <Button variant="ghost" size="sm" onClick={() => viewOriginal(omitted.id)}>{t('takeover.viewOriginal')}</Button>}
         </div>
         {copy === 'failed' && <div role="alert" className="acp-danger">{t('handoffCopyFailed')}</div>}
         {!confirming && <div>{t('handoffScope')}</div>}
-        {preview.text && feedback && <div ref={status} tabIndex={-1} role={code ? 'alert' : 'status'} className="acp-danger">
-          {feedback}
-          {uncertain && expired && <div>{t('handoffStale')}</div>}
-        </div>}
       </div>
     </Modal>
   )
@@ -964,6 +1258,7 @@ function HeroNewSession({
   defaultCwd,
   selectedProfileId,
   prefilledCwd,
+  prefilledWorkspaceId,
   lastWorkspaceId,
   staged,
   staging,
@@ -989,6 +1284,7 @@ function HeroNewSession({
   readonly defaultCwd: string
   readonly selectedProfileId: string | undefined
   readonly prefilledCwd: string | undefined
+  readonly prefilledWorkspaceId: string | undefined
   readonly lastWorkspaceId: string | undefined
   readonly staged: AcpStagedSessionView | undefined
   readonly staging: boolean
@@ -1008,7 +1304,7 @@ function HeroNewSession({
   readonly onUnstage: (id: string | undefined) => void
   readonly onStageConfig: (id: string, optionId: string, value: AcpConfigValue) => void
   readonly onDraftChange: (text: string) => void
-  readonly onCreate: (profileId: string, cwd: string, initialPrompt: string, stagedId?: string) => void
+  readonly onCreate: (profileId: string, cwd: string, initialPrompt: string, stagedId?: string, workspaceId?: string) => void
 }) {
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
@@ -1031,9 +1327,8 @@ function HeroNewSession({
   // Do not launch in the default directory before the workspace baseline can resolve a remembered pick.
   const awaitingWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
     && rememberedWorkspace === undefined && workspacePhase === 'pending'
-  // Adopt only the current workspace path; ACP sessions own their own lifecycle.
   const effectiveCwd = awaitingWorkspace ? '' : (prefilledCwd ?? rememberedWorkspace?.path ?? defaultCwd.trim())
-  const selectedWorkspace = rememberedWorkspace ?? workspaces.find(w => w.path === effectiveCwd)
+  const selectedWorkspace = rememberedWorkspace ?? sourceWorkspace(workspaces, effectiveCwd, prefilledWorkspaceId)
   const stagedMatchingCwdProfile = selectedProfileId === undefined && staged !== undefined && staged.cwd === effectiveCwd
     ? profiles.find(p => p.id === staged.profileId)
     : undefined
@@ -1073,7 +1368,7 @@ function HeroNewSession({
     const prompt = draft.trim()
     if (!canSubmit || selectedProfile === undefined || voice.busy || prompt === '') return
     voice.clearAction()
-    onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id)
+    onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id, selectedWorkspace?.workspaceId)
   }
 
   return (

@@ -98,34 +98,79 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     scope.effect(() => () => manager.dispose(), 'acp-agents: interactive sessions')
   })
 
-  if (config.profiles.length === 0 || config.maxDepth === 0) {
-    // Keep disabled command tokens recognizable in saved Web drafts.
-    registerProfileCommands(ctx, config)
-  }
-  if (config.profiles.length === 0) {
-    ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
-    return
-  }
   const overrides = createRunOverrides()
   const resolvePermission = (profile: (typeof config.profiles)[number]) => settingsStore.delegationPermissionOf(profile)
-  for (const profile of config.profiles) {
-    ctx.subagents.registerProvider(createProvider(ctx, profile, config, overrides, resolvePermission))
-  }
-  if (config.maxDepth === 0) {
-    ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
-    return
-  }
-  const store = openActivityStore(ctx, config.toolName)
-  const tool = createTool(ctx, config, overrides, store.publish)
+  const store = config.maxDepth === 0 ? undefined : openActivityStore(ctx, config.toolName)
   const isDelegableAgent = (scope: unknown): boolean =>
     typeof scope === 'object'
     && scope !== null
     && 'session' in scope
     && canDelegate(scope as Agent, config.maxDepth)
-  const registry: Pick<ToolRegistry, 'get' | 'getAll'> = {
-    get: (name, scope) => (name === tool.name && (scope === undefined || isDelegableAgent(scope)) ? tool : undefined),
-    getAll: (scope) => (scope === undefined || isDelegableAgent(scope) ? [tool] : []),
+
+  const registeredProviders = new Map<string, () => void>()
+  let toolIdsKey = ''
+  let disposeTool: (() => void) | undefined
+  let disposed = false
+
+  const syncDelegation = (): void => {
+    if (disposed) return
+    const active = settingsStore.activeProfiles()
+    const activeIds = new Set(active.map(profile => profile.id))
+
+    for (const [id, dispose] of [...registeredProviders]) {
+      if (!activeIds.has(id)) {
+        registeredProviders.delete(id)
+        try { dispose() } catch { /* provider already unregistered */ }
+      }
+    }
+    for (const profile of active) {
+      if (registeredProviders.has(profile.id)) continue
+      const dispose = ctx.subagents.registerProvider(
+        createProvider(ctx, profile, config, overrides, resolvePermission, () => settingsStore.activeProfile(profile.id)),
+      )
+      registeredProviders.set(profile.id, typeof dispose === 'function' ? dispose : () => {})
+    }
+
+    if (config.maxDepth === 0 || store === undefined) return
+    const nextToolIdsKey = active.map(profile => profile.id).join('\0')
+    if (nextToolIdsKey === toolIdsKey) return
+    toolIdsKey = nextToolIdsKey
+    try { disposeTool?.() } catch { /* inclusion already removed */ }
+    disposeTool = undefined
+    if (active.length === 0) return
+    const tool = createTool(ctx, config, overrides, store.publish, () => settingsStore.activeProfiles())
+    const registry: Pick<ToolRegistry, 'get' | 'getAll'> = {
+      get: (name, scope) => (name === tool.name && (scope === undefined || isDelegableAgent(scope)) ? tool : undefined),
+      getAll: (scope) => (scope === undefined || isDelegableAgent(scope) ? [tool] : []),
+    }
+    const remove = ctx.tools.include(registry)
+    disposeTool = typeof remove === 'function' ? remove : undefined
   }
-  ctx.tools.include(registry)
-  registerProfileCommands(ctx, config, overrides, store.publish)
+
+  const initialProfiles = settingsStore.activeProfiles()
+  if (initialProfiles.length === 0) {
+    ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
+  } else if (config.maxDepth === 0) {
+    ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
+  }
+
+  syncDelegation()
+  const unsubscribeDelegation = settingsStore.subscribe(syncDelegation)
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      disposed = true
+      unsubscribeDelegation()
+      try { disposeTool?.() } catch { /* ignore */ }
+      disposeTool = undefined
+      for (const dispose of registeredProviders.values()) {
+        try { dispose() } catch { /* ignore */ }
+      }
+      registeredProviders.clear()
+    }, 'acp-agents: dynamic delegation registry')
+  }
+
+  registerProfileCommands(ctx, config, overrides, store?.publish, {
+    getProfiles: () => settingsStore.activeProfiles(),
+    subscribe: listener => settingsStore.subscribe(listener),
+  })
 }

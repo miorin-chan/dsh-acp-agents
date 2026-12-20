@@ -22,7 +22,10 @@ function folded(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
 }
 
-export function registerCommandMenu(ctx: Context): void {
+export function registerCommandMenu(
+  ctx: Context,
+  onInvalidator?: (invalidate: () => void) => () => void,
+): void {
   ctx.effect(() => ctx.locale.register(COMMAND_NS, commandLabels), 'acp-agents: command translations')
   const t = ctx.locale.bind(COMMAND_NS)
   // Host and Client augment the same Cordis key with different service types.
@@ -31,7 +34,10 @@ export function registerCommandMenu(ctx: Context): void {
   const lifetime = new AbortController()
   const options = { credentials: 'same-origin', cache: 'no-store', signal: lifetime.signal } as const
   // A scoped host command can shadow a profile in a single session. Cache only for its binding's lifetime.
-  const catalogs = new WeakMap<SessionBinding, { profiles?: readonly Profile[], loading?: Promise<readonly Profile[]> }>()
+  let catalogs = new WeakMap<SessionBinding, { profiles?: readonly Profile[], loading?: Promise<readonly Profile[]> }>()
+  const invalidateCatalogs = (): void => {
+    catalogs = new WeakMap()
+  }
   async function load(sessionId: SessionId, refresh = false): Promise<readonly Profile[]> {
     const binding = sessions.binding(sessionId)
     if (!binding) throw new Error(t('unavailable'))
@@ -134,7 +140,9 @@ export function registerCommandMenu(ctx: Context): void {
   }
   ctx.effect(() => {
     const unregister = ctx.inputTriggers.registerSource(source)
+    const detachInvalidator = onInvalidator?.(invalidateCatalogs)
     return () => {
+      detachInvalidator?.()
       lifetime.abort()
       unregister()
     }

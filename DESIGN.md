@@ -273,12 +273,22 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
   关闭后 `/api/acp-agents/sessions/*` 立即返回 `404`、关闭在途 SSE 连接并休眠空闲进程，
   不中断运行中轮次）、收起态快捷新建按钮显隐（`collapsedNewButton`，
   `sessions` 关闭时联动禁用）、可恢复会话空闲休眠时长（分钟输入 `0`–`1440`，`0` 关闭，
-  支持一键恢复基线）以及每个已配置 profile 的单次委派权限策略（`permission`: `reject`/`allow`，
-  即时作用于下一次委派）、交互式会话权限策略（`sessionPermission`: `ask`/`allow`/`reject`，
-  即时作用于运行中及新建的交互式会话权限请求）与按 profile 的空闲休眠分钟数覆写（`idleTimeoutMs`:
-  `0`–`1440` 分钟，支持设为 `0` 常驻或重置为继承全局/基线值并实时重排活跃会话定时器），并提供一键恢复默认覆写。
-- **配置分工边界**：外部 CLI 启动命令、参数、环境变量、
-  默认模型/档位与 `sessionOptions` 仍以 `cordis.patch.yml` 为基线定义，避免在详情页复制复杂多行 YAML 编辑器；
+  支持一键恢复基线）以及每个 ACP 智能体的启用/停用开关（`enabled`）、单次委派权限策略（`permission`:
+  `reject`/`allow`，即时作用于下一次委派）、交互式会话权限策略（`sessionPermission`: `ask`/`allow`/`reject`，
+  即时作用于运行中及新建的交互式会话权限请求）与空闲休眠分钟数覆写（`idleTimeoutMs`: `0`–`1440` 分钟，
+  支持设为 `0` 常驻或重置为继承全局/基线值并实时重排活跃会话定时器），并提供一键恢复默认覆写。
+- **纯数据预设模板与通用 ACP 定义管理**：详情页内置纯数据预设目录（Codex、Claude Code、
+  Antigravity、OpenCode 等，不携带代码或独立机制，点击仅将字段复制到编辑器中预填，
+  目录更新不会静默改写已有定义，且支持显式「恢复模板默认值」与「恢复配置默认值」）。
+  新增与编辑共用两种双向同步的通用定义形式：
+  **表单（stdio 命令、逐行参数、权限策略及可折叠高级选项）**与**JSON 定义（支持粘贴导入与自动省略 `env` 敏感值的可分享复制）**；
+  保存前固定展示完整启动命令、参数与附加环境变量键名供所有者确认。
+  智能体启停、增删或编辑后由运行时注册表即时同步至 `acp:<id>` provider、
+  `ask_acp` 工具枚举（仅在启用 ID 集合变化时重注册工具以保持单步引用与前缀稳定）、
+  `/acp-<id>` 宿主/Web 斜杠命令及交互式会话入口，不打断运行中任务；停用或删除仍有历史会话引用的智能体时，
+  空闲进程优雅休眠、历史原生会话保持可读且可原位交由 DSH 接管，新任务则明确拒绝。
+  `cordis.patch.yml` 中的 `profiles` 继续作为初始基线配置兼容工作，
+  内部配置与 `ask_acp`/伴侣服务沿用 `profile`/`profileId` 字段；
   非法或越界设置提交按原子性拒绝（HTTP `400`）且不污染已保存状态。
 
 ### 共有边界与限制
@@ -367,7 +377,7 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 | 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
 | 独立启用 ACP 或与常驻、归档插件组合使用 | 任意加载顺序下只有一份侧栏会话列表。停用中控台后，用户仍可查找、打开和管理全部 ACP 会话，左上角入口仍可用。中控台启用时只将存活的 ACP 进程计入各来源总数，标题栏无 ACP 专属控件。 |
 | 会话标签 | 同一会话只打开一个标签。切换保留草稿和阅读位置，关闭当前项选右邻再选左邻，关闭最后一项不删除记录，后台响应不强制切换当前标签。 |
-| 插件详情页图形化运行时设置 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按 profile 的空闲休眠分钟数与各 profile 委派/交互权限，保存至 `acp_settings` 并立即热生效（关闭会话后 `/api/acp-agents/sessions/*` 返回 `404` 且 `/api/acp-agents/settings` 仍返回 `200`）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
+| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp`、斜杠命令与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
 | 自主唤醒轮次（`kind: 'wake'`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入 `kind: 'wake'` 独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` 维持 `version: 1` 向后兼容 |
 | 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 在 `acp-sessions` 面板挂载/卸载、会话切换与 Hero 上下文变更时零轮询同步快照，停用插件时随作用域清理 |

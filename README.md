@@ -89,23 +89,28 @@ on Claude Code and Antigravity, or Codex's `mode: agent` (which uses Codex's own
 when an agent allows an action inside its own mode policy without sending a permission request,
 `permission: reject` is never invoked.
 
-## Detail-page runtime settings
+## Detail-page runtime settings and agent management
 
-Open **Plugins → ACP agent profiles** to change these host settings without restarting DSH
-or editing `cordis.patch.yml`.
+Open **Plugins → ACP agent profiles** to manage host settings and ACP agents
+without restarting DSH or editing `cordis.patch.yml`.
+Changes take effect live without interrupting active turns:
 
 - Toggle interactive multi-turn ACP sessions (`sessions`) on or off live.
 - Show or hide the **New ACP session** shortcut when the sidebar is collapsed (`collapsedNewButton`).
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
-  or override idle hibernation per profile (including `0` to keep one profile connected while others hibernate).
-- Adjust per-profile delegation permission (`reject` / `allow`)
+  or override idle hibernation per agent (including `0` to keep one agent connected while others hibernate).
+- Enable or disable each ACP agent individually with its toggle switch; disabled agents stay saved
+  and keep their historical sessions readable while disappearing from `ask_acp`, slash commands, and the Hero launcher.
+- Add, edit, restore, or delete ACP agents from built-in pure-data templates (Codex,
+  Claude Code, Antigravity, OpenCode) or from scratch using either of two synced formats:
+  a **stdio command form** or a **JSON definition editor** (with a launch-command preview before saving,
+  and automatic `env` redaction when copying shareable JSON).
+- Adjust per-agent delegation permission (`reject` / `allow`)
   and interactive session permission (`ask` / `allow` / `reject`).
 - Reset individual or all host overrides to the `cordis.patch.yml` baseline.
 
-Host overrides persist in the `acp_settings` storage domain and are served
-over authenticated `GET` / `POST /api/acp-agents/settings`.
-Adding, removing, or editing CLI executables, arguments, environment variables,
-and `sessionOptions` remains in `cordis.patch.yml`.
+Host overrides and custom agent definitions persist in the `acp_settings` storage domain and are served
+over authenticated `GET` / `POST /api/acp-agents/settings`; `cordis.patch.yml` remains supported as the baseline config.
 
 ## Configure profiles
 

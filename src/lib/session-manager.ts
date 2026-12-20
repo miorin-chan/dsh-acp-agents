@@ -32,7 +32,7 @@ import type {
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import { NativeSessionBridge } from './native-session-bridge.js'
-import type { AcpRuntimeSettingsStore } from './runtime-settings.js'
+import { sameProfileLaunchConfig, type AcpRuntimeSettingsStore } from './runtime-settings.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   type AcpConfigOption,
@@ -92,6 +92,7 @@ interface StagedRuntime {
   readonly id: string
   readonly profileId: string
   readonly profileLabel: string
+  readonly profileSnapshot: ProfileConfig
   readonly cwd: string
   status: 'starting' | 'ready'
   configOptions: ConversationRecord['configOptions']
@@ -385,7 +386,7 @@ export class AcpSessionManager {
       revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
       collapsedNewButton: this.runtimeSettings ? this.runtimeSettings.collapsedNewButtonEnabled() : true,
-      profiles: this.config.profiles.map(profile => ({ id: profile.id, label: profile.label })),
+      profiles: this.activeProfiles().map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
       processes: [...this.children.values()].map(child => this.processView(child)),
       ...staged === undefined ? {} : { staged },
@@ -561,8 +562,16 @@ export class AcpSessionManager {
     this.autonomousTurns.delete(id)
   }
 
+  private activeProfiles(): readonly ProfileConfig[] {
+    return this.runtimeSettings !== undefined ? this.runtimeSettings.activeProfiles() : this.config.profiles
+  }
+
+  private activeProfile(id: string): ProfileConfig | undefined {
+    return this.runtimeSettings !== undefined ? this.runtimeSettings.activeProfile(id) : this.profiles.get(id)
+  }
+
   private idleTimeoutMsOf(profileId: string): number {
-    const profile = this.profiles.get(profileId)
+    const profile = this.runtimeSettings?.managedProfile(profileId)?.profile ?? this.profiles.get(profileId)
     if (this.runtimeSettings !== undefined) {
       return profile !== undefined
         ? this.runtimeSettings.idleTimeoutMsOf(profile)
@@ -579,22 +588,26 @@ export class AcpSessionManager {
 
   private onRuntimeSettingsChanged(): void {
     if (this.disposal !== undefined || this.runtimeSettings === undefined) return
-    if (!this.runtimeSettings.sessionsEnabled()) {
-      if (this.staged !== undefined) {
+    const sessionsEnabled = this.runtimeSettings.sessionsEnabled()
+    if (this.staged !== undefined) {
+      const stagedProfile = this.activeProfile(this.staged.profileId)
+      if (!sessionsEnabled || stagedProfile === undefined || !sameProfileLaunchConfig(stagedProfile, this.staged.profileSnapshot)) {
         void this.disposeStaged(this.staged)
       }
-      for (const [id, record] of this.records) {
-        if (
-          !record.released
-          && this.runtimes.has(id)
-          && record.status === 'idle'
-          && !this.starts.has(id)
-          && !this.waking.has(id)
-          && !this.hasPendingPermission(id)
-        ) {
-          this.clearIdleTimer(id)
-          void this.hibernateRuntime(id, record)
-        }
+    }
+    for (const [id, record] of this.records) {
+      const profileAvailable = this.activeProfile(record.profileId) !== undefined
+      if (
+        (!sessionsEnabled || !profileAvailable)
+        && !record.released
+        && this.runtimes.has(id)
+        && record.status === 'idle'
+        && !this.starts.has(id)
+        && !this.waking.has(id)
+        && !this.hasPendingPermission(id)
+      ) {
+        this.clearIdleTimer(id)
+        void this.hibernateRuntime(id, record)
       }
     }
     for (const record of this.records.values()) {
@@ -617,13 +630,14 @@ export class AcpSessionManager {
   private settleIdleOrHibernate(record: ConversationRecord): void {
     const id = record.id
     if (record.released || record.status !== 'idle' || !this.runtimes.has(id)) return
+    const shouldReleaseProcess = this.runtimeSettings !== undefined
+      && (!this.runtimeSettings.sessionsEnabled() || this.activeProfile(record.profileId) === undefined)
     if (
-      this.runtimeSettings !== undefined
-      && !this.runtimeSettings.sessionsEnabled()
-      && record.canLoadSession === true
+      shouldReleaseProcess
       && !this.starts.has(id)
       && !this.waking.has(id)
       && !this.hasPendingPermission(id)
+      && (record.canLoadSession === true || this.activeProfile(record.profileId) === undefined)
     ) {
       this.clearIdleTimer(id)
       void this.hibernateRuntime(id, record)
@@ -728,9 +742,13 @@ export class AcpSessionManager {
   }
 
   private profileOf(id: string): ProfileConfig {
-    const profile = this.profiles.get(id)
-    if (profile === undefined) throw new AcpError('configuration', `unknown ACP profile "${id}"`)
-    return profile
+    const profile = this.activeProfile(id)
+    if (profile !== undefined) return profile
+    const managed = this.runtimeSettings?.managedProfile(id)
+    if (managed !== undefined && !managed.enabled) {
+      throw new AcpError('configuration', `ACP agent "${id}" is disabled`)
+    }
+    throw new AcpError('configuration', `unknown ACP profile "${id}"`)
   }
 
   private recordOf(id: string): ConversationRecord {
@@ -862,6 +880,7 @@ export class AcpSessionManager {
       id: newId(),
       profileId: profile.id,
       profileLabel: profile.label,
+      profileSnapshot: profile,
       cwd,
       status: 'starting',
       configOptions: [],
@@ -1518,6 +1537,7 @@ export class AcpSessionManager {
 
   private async prompt(id: string, text: string): Promise<void> {
     const record = this.recordOf(id)
+    this.profileOf(record.profileId)
     if (this.isTurnActive(record)) {
       throw new AcpError('prompt', 'this conversation is already running')
     }
@@ -1673,7 +1693,9 @@ export class AcpSessionManager {
     options: { readonly openNativeTurn: boolean; readonly wake?: AcpWakeMeta },
   ): Promise<void> {
     const id = record.id
-    const profile = this.profiles.get(record.profileId)
+    const profile = this.activeProfile(record.profileId)
+      ?? this.runtimeSettings?.managedProfile(record.profileId)?.profile
+      ?? this.profiles.get(record.profileId)
     const timeoutMs = resolveTimeoutMs(this.config.sessionTimeoutMs, profile?.timeoutMs)
     this.clearIdleTimer(id)
     this.openTools.delete(id)

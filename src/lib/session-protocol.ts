@@ -251,11 +251,40 @@ export const MAX_IDLE_TIMEOUT_MINUTES = 1_440
 /** Upper bound for detail-page idle hibernation timeout in milliseconds. */
 export const MAX_IDLE_TIMEOUT_MS = MAX_IDLE_TIMEOUT_MINUTES * 60_000
 
+/** Editable full ACP agent definition carried over the owner-authenticated settings API. */
+export interface AcpProfileDefinitionView {
+  readonly id: string
+  readonly label: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly env: Readonly<Record<string, string>>
+  readonly sessionOptions: Readonly<Record<string, string>>
+  readonly permission: 'reject' | 'allow'
+  readonly sessionPermission?: 'ask' | 'allow' | 'reject'
+  readonly model?: string
+  readonly effort?: string
+  readonly modelConfigId?: string
+  readonly effortConfigId?: string
+  readonly timeoutMs?: number
+  readonly idleTimeoutMs?: number
+  readonly teardownMode?: 'kill' | 'detach'
+}
+
+/** Pure-data template entry advertised to the settings UI for one-click prefill. */
+export interface AcpPresetView extends AcpProfileDefinitionView {
+  readonly loginHintKey: 'codex' | 'claude' | 'antigravity' | 'opencode'
+}
+
 /** Effective and baseline settings for one configured ACP profile. */
 export interface AcpProfileSettingsView {
   readonly id: string
   readonly label: string
   readonly commandSummary: string
+  readonly enabled: boolean
+  readonly source: 'baseline' | 'custom'
+  readonly edited: boolean
+  readonly presetId?: string
+  readonly definition: AcpProfileDefinitionView
   readonly permission: 'reject' | 'allow'
   readonly defaultPermission: 'reject' | 'allow'
   readonly sessionPermission: 'ask' | 'allow' | 'reject'
@@ -276,6 +305,7 @@ export interface AcpEffectiveSettingsView {
   readonly defaultSessionIdleTimeoutMs: number
   readonly hasOverrides: boolean
   readonly profiles: readonly AcpProfileSettingsView[]
+  readonly presets: readonly AcpPresetView[]
 }
 
 /** Envelope returned by `GET` and `POST /api/acp-agents/settings`. */
@@ -286,9 +316,31 @@ export interface AcpSettingsResponse {
 
 /** Partial override patch for one profile (`null` clears an override back to baseline). */
 export interface AcpProfileSettingsPatch {
+  readonly enabled?: boolean | null
   readonly permission?: 'reject' | 'allow' | null
   readonly sessionPermission?: 'ask' | 'allow' | 'reject' | null
   readonly idleTimeoutMs?: number | null
+}
+
+/** Full editable agent definition submitted to create or update a profile. */
+export interface AcpProfileDefinitionInput {
+  readonly id: string
+  readonly label?: string
+  readonly command: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly sessionOptions?: Readonly<Record<string, string>>
+  readonly permission?: 'reject' | 'allow'
+  readonly sessionPermission?: 'ask' | 'allow' | 'reject'
+  readonly model?: string
+  readonly effort?: string
+  readonly modelConfigId?: string
+  readonly effortConfigId?: string
+  readonly timeoutMs?: number
+  readonly idleTimeoutMs?: number
+  readonly teardownMode?: 'kill' | 'detach'
+  readonly enabled?: boolean
+  readonly presetId?: string
 }
 
 /** Partial runtime settings patch submitted to `POST /api/acp-agents/settings`. */
@@ -298,4 +350,7 @@ export interface AcpSettingsPatch {
   readonly collapsedNewButton?: boolean | null
   readonly sessionIdleTimeoutMs?: number | null
   readonly profiles?: Readonly<Record<string, AcpProfileSettingsPatch | null>>
+  readonly upsertProfile?: AcpProfileDefinitionInput
+  readonly deleteProfile?: string
+  readonly restoreProfile?: string
 }

@@ -322,8 +322,15 @@ export function createProfileCommand(
   }
 }
 
+/** Dynamic source of active ACP profiles for live command registration. */
+export interface DynamicProfilesSource {
+  readonly getProfiles: () => readonly ProfileConfig[]
+  readonly subscribe?: (listener: () => void) => () => void
+}
+
 function registerBatch(
   scope: Context,
+  profiles: readonly ProfileConfig[],
   config: AcpAgentsConfig,
   locale: CommandLocale,
   overrides?: AcpRunOverrides,
@@ -331,7 +338,7 @@ function registerBatch(
 ): (() => void)[] {
   const messages = commandMessages(locale)
   const disposers: (() => void)[] = []
-  for (const profile of config.profiles) {
+  for (const profile of profiles) {
     const commandName = profileCommandName(profile.id)
     try {
       disposers.push(scope.commands.register(
@@ -358,6 +365,10 @@ function disposeAll(scope: Context, disposers: readonly (() => void)[]): void {
   }
 }
 
+function commandSignature(profiles: readonly ProfileConfig[]): string {
+  return profiles.map(profile => `${profile.id}:${profile.label}:${String(profile.timeoutMs ?? '')}`).join('\0')
+}
+
 /**
  * Web owns the only visible row when available. A standalone command registry
  * follows the Host locale and can be mounted before the Web runtime arrives.
@@ -367,13 +378,15 @@ export function registerProfileCommands(
   config: AcpAgentsConfig,
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,
+  profilesSource?: DynamicProfilesSource,
 ): void {
+  const getProfiles = profilesSource?.getProfiles ?? (() => config.profiles)
   let web = false
   let syncHost: (() => void) | undefined
   ctx.inject(['webApp', 'connection', 'sessionController', 'agents'], browser => {
     browser.effect(() => {
       const close = mountCommandRoute(browser, config, (profile, language, invocation) =>
-        createProfileCommand(browser, profile, config, commandMessages(language), overrides, publish).handler(invocation))
+        createProfileCommand(browser, profile, config, commandMessages(language), overrides, publish).handler(invocation), getProfiles)
       web = true
       syncHost?.()
       return () => {
@@ -384,18 +397,29 @@ export function registerProfileCommands(
       }
     }, 'acp-agents: Web profile commands')
   })
-  if (config.maxDepth === 0 || !config.profiles.length) return
+  if (config.maxDepth === 0) return
+  if (profilesSource === undefined && !config.profiles.length) return
   ctx.inject(['commands'], (scope) => {
     scope.effect(() => {
       let locale = readLocale(scope)
       let disposers: (() => void)[] = []
       let disposed = false
       let scheduled = false
+      let lastSig = ''
       syncHost = () => {
+        const current = getProfiles()
+        lastSig = commandSignature(current)
         disposeAll(scope, disposers)
-        disposers = web ? [] : registerBatch(scope, config, locale, overrides, publish)
+        disposers = web || current.length === 0 ? [] : registerBatch(scope, current, config, locale, overrides, publish)
       }
       syncHost()
+
+      const unlistenProfiles = profilesSource?.subscribe?.(() => {
+        if (disposed) return
+        const nextSig = commandSignature(getProfiles())
+        if (nextSig === lastSig) return
+        syncHost?.()
+      }) ?? (() => {})
 
       const unlisten = typeof scope.on === 'function'
         ? scope.on('settings/document-updated', (ns) => {
@@ -416,6 +440,7 @@ export function registerProfileCommands(
       return () => {
         disposed = true
         syncHost = undefined
+        unlistenProfiles()
         unlisten()
         disposeAll(scope, disposers)
         disposers = []

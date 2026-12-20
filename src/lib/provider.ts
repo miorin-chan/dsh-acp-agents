@@ -79,6 +79,7 @@ export function createProvider(
   config: AcpAgentsConfig,
   overrides?: AcpRunOverrides,
   resolvePermission?: (profile: ProfileConfig) => PermissionPolicy,
+  resolveProfile?: () => ProfileConfig | undefined,
 ): SubagentProvider {
   return {
     name: `acp:${profile.id}`,
@@ -90,35 +91,39 @@ export function createProvider(
     },
     inheritsParentContext: false,
     start(request) {
+      const active = resolveProfile ? resolveProfile() : profile
+      if (active === undefined) {
+        return Promise.reject(new AcpError('configuration', `ACP profile "${profile.id}" is disabled or removed`))
+      }
       const override = overrides?.take(request.prompt)
-      const model = override?.model ?? profile.model
-      const effort = override?.effort ?? profile.effort
-      const effectiveTimeoutMs = resolveTimeoutMs(profile.timeoutMs, config.timeoutMs)
+      const model = override?.model ?? active.model
+      const effort = override?.effort ?? active.effort
+      const effectiveTimeoutMs = resolveTimeoutMs(active.timeoutMs, config.timeoutMs)
       const deadline = override !== undefined
         ? override.deadline
         : effectiveTimeoutMs === undefined
           ? undefined
-          : createAcpDeadline(profile.id, effectiveTimeoutMs)
+          : createAcpDeadline(active.id, effectiveTimeoutMs)
       const signal = deadline === undefined
         ? request.signal
         : AbortSignal.any([request.signal, deadline.signal])
       const starting = startAcpRun({ ...request, signal }, {
         onActivity: override?.onActivity,
-        command: profile.command,
-        args: profile.args,
-        env: profile.env,
-        sessionOptions: profile.sessionOptions,
-        permission: resolvePermission ? resolvePermission(profile) : profile.permission,
+        command: active.command,
+        args: active.args,
+        env: active.env,
+        sessionOptions: active.sessionOptions,
+        permission: resolvePermission ? resolvePermission(active) : active.permission,
         ...model === undefined ? {} : { model },
         ...effort === undefined ? {} : { effort },
-        ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
-        ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
+        ...active.modelConfigId === undefined ? {} : { modelConfigId: active.modelConfigId },
+        ...active.effortConfigId === undefined ? {} : { effortConfigId: active.effortConfigId },
         maxOutputChars: config.maxOutputChars,
         disposeEofGraceMs: config.disposeEofGraceMs,
         disposeGraceMs: config.disposeGraceMs,
-        ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
+        ...active.teardownMode === undefined ? {} : { teardownMode: active.teardownMode },
         spawn: (spec) => ctx.subprocess.spawn(spec),
-        onDiagnostic: (message) => { ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`) },
+        onDiagnostic: (message) => { ctx.logger.warn(`acp-agents[${active.id}]: ${message}`) },
       })
       return starting.then(run => {
         // Inline callers also time the wait for cleanup. Background and direct calls time the prompt.

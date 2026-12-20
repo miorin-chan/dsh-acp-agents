@@ -123,7 +123,7 @@ export function attachNativeTakeover(
     const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
     const view = detail ?? viewFromSummary(summary)
     const profiles = snapshot.state?.profiles ?? []
-    const profileMissing = profiles.length > 0 && !profiles.some(profile => profile.id === view.profileId)
+    const profileMissing = snapshot.state !== undefined && !profiles.some(profile => profile.id === view.profileId)
     const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
     const readOnly = profileMissing || noLoadStopped
     const resumeFailed = !readOnly && !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
@@ -305,7 +305,7 @@ export function attachNativeTakeover(
     const items = buildConversationActionItems({
       conversation: conv,
       process,
-      profileMissing: profiles.length > 0 && !profiles.some(profile => profile.id === conv.profileId),
+      profileMissing: snapshot.state !== undefined && !profiles.some(profile => profile.id === conv.profileId),
       busy: snapshot.busyIds.includes(sessionId),
       sending: snapshot.sendingIds.includes(sessionId),
       t,

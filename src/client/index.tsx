@@ -222,6 +222,7 @@ export const inject = ['locale', 'slots']
 export function apply(ctx: Context): void {
   const feed = createActivityFeed()
   let activeStore: AcpSessionStore | undefined
+  let invalidateCommandCatalog: (() => void) | undefined
   ctx.effect(() => ctx.locale.register(NS, labels), 'acp-agents: activity translations')
   ctx.effect(() => ctx.locale.register(SESSION_NS, sessionLabels), 'acp-agents: session translations')
   ctx.effect(() => ctx.locale.register(SETTINGS_NS, settingsLabels), 'acp-agents: settings translations')
@@ -233,7 +234,10 @@ export function apply(ctx: Context): void {
   }, (props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) => (
     <AcpSettingsPanel
       {...props}
-      onSettingsSaved={next => { activeStore?.notifySettingsChanged(next.sessions) }}
+      onSettingsSaved={next => {
+        activeStore?.notifySettingsChanged(next.sessions)
+        invalidateCommandCatalog?.()
+      }}
     />
   ))), 'acp-agents: detail-page settings')
 
@@ -261,7 +265,14 @@ export function apply(ctx: Context): void {
 
   if (typeof ctx.inject !== 'function') return
 
-  ctx.inject(['inputTriggers', 'sessions'], registerCommandMenu)
+  ctx.inject(['inputTriggers', 'sessions'], triggerScope => {
+    registerCommandMenu(triggerScope, invalidate => {
+      invalidateCommandCatalog = invalidate
+      return () => {
+        if (invalidateCommandCatalog === invalidate) invalidateCommandCatalog = undefined
+      }
+    })
+  })
 
   ctx.inject(['sessionPanelActivities'], activityScope => {
     const typed = activityScope as unknown as OptionalServiceScope
@@ -289,7 +300,18 @@ export function apply(ctx: Context): void {
     }
     const submissionRuntime = createSubmissionRuntime()
     const voiceRuntime = createVoiceRuntime(() => new Recording())
+    let lastProfilesKey = ''
+    const offProfileSync = store.subscribe(() => {
+      const profiles = store.getSnapshot().state?.profiles
+      if (profiles === undefined) return
+      const nextKey = profiles.map(item => `${item.id}:${item.label}`).join('\0')
+      if (nextKey !== lastProfilesKey) {
+        lastProfilesKey = nextKey
+        invalidateCommandCatalog?.()
+      }
+    })
     scope.effect(() => () => {
+      offProfileSync()
       if (activeStore === store) activeStore = undefined
       store.dispose()
     }, 'acp-agents: session store')

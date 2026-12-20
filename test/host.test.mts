@@ -250,3 +250,250 @@ test('built host and lib artifacts contain no runtime @deepseek-ai/* imports and
   assert.equal(settingsSchema.safeParse({ sessions: false, collapsedNewButton: false, sessionIdleTimeoutMs: 60_000 }).success, true)
   assert.equal(settingsSchema.safeParse({ sessionIdleTimeoutMs: -1 }).success, false)
 })
+
+test('dynamically syncs providers, ask_acp tool enum, and host/web slash commands when agents are added, edited, disabled, or deleted', async () => {
+  const providers = new Map<string, { name: string; start: (req: unknown) => Promise<{ id: string; result: Promise<unknown>; dispose: () => Promise<void> }> }>()
+  const includedRegistries: { get(name: string, scope?: unknown): unknown; getAll(scope?: unknown): readonly unknown[] }[] = []
+  let includeCount = 0
+  const hostCommands = new Map<string, { name: string }>()
+  const routes = new Map<string, { fetch: (req: Request) => Promise<Response> }>()
+  const spawnedSpecs: { argv: readonly string[]; cwd?: string }[] = []
+  const disposers: (() => void)[] = []
+
+  const fake = createFakeAcp({
+    onPrompt: (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok-from-dynamic' } })
+      return 'end_turn'
+    },
+  })
+
+  const ctx: Record<string, unknown> = {
+    effect(fn: () => (() => void) | void) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+    },
+    get: (name: string) => (name === 'commands' ? { find: () => undefined } : undefined),
+    inject(deps: readonly string[], fn: (scope: Record<string, unknown>) => void) {
+      if (deps.includes('connection') && !deps.includes('webApp')) {
+        fn({
+          ...ctx,
+          connection: {
+            fetch: {
+              register(route: { path: string; fetch: (req: Request) => Promise<Response> }) {
+                routes.set(route.path, route)
+                return async () => { routes.delete(route.path) }
+              },
+            },
+          },
+        })
+      }
+      if (deps.includes('webApp')) {
+        fn({
+          ...ctx,
+          agents: { get: () => undefined },
+          sessionController: { resolveAgent: async () => ({}) },
+          connection: {
+            fetch: {
+              register(route: { path: string; fetch: (req: Request) => Promise<Response> }) {
+                routes.set(route.path, route)
+                return async () => { routes.delete(route.path) }
+              },
+            },
+          },
+        })
+      }
+      if (deps.includes('commands')) {
+        fn({
+          ...ctx,
+          commands: {
+            register(cmd: { name: string }) {
+              hostCommands.set(cmd.name, cmd)
+              return () => { hostCommands.delete(cmd.name) }
+            },
+          },
+        })
+      }
+    },
+    logger: { warn: () => {}, debug: () => {} },
+    subagents: {
+      registerProvider(provider: { name: string; start: (req: unknown) => Promise<{ id: string; result: Promise<unknown>; dispose: () => Promise<void> }> }) {
+        providers.set(provider.name, provider)
+        return () => { providers.delete(provider.name) }
+      },
+      async startActivation(request: Record<string, unknown>) {
+        const provider = providers.get(String(request.provider))
+        assert.ok(provider !== undefined, `missing provider ${String(request.provider)}`)
+        const run = await provider.start({
+          cwd: '/tmp/acp-workspace',
+          prompt: request.prompt,
+          parent: request.parent,
+          signal: request.signal,
+        })
+        return { childId: run.id, name: 'agent-1', result: run.result, dispose: () => run.dispose() }
+      },
+    },
+    tools: {
+      include(registry: { get(name: string, scope?: unknown): unknown; getAll(scope?: unknown): readonly unknown[] }) {
+        includeCount += 1
+        includedRegistries.push(registry)
+        return () => {
+          const idx = includedRegistries.indexOf(registry)
+          if (idx >= 0) includedRegistries.splice(idx, 1)
+        }
+      },
+    },
+    subprocess: {
+      spawn: (spec: { argv: readonly string[]; cwd?: string }) => {
+        spawnedSpecs.push(spec)
+        return fake.spawn(spec as never)
+      },
+    },
+  }
+
+  // Start completely empty: no providers, no ask_acp tool, no slash commands.
+  apply(ctx as never, { profiles: [] })
+  assert.equal(providers.size, 0)
+  assert.equal(includedRegistries.length, 0)
+  assert.equal(hostCommands.size, 0)
+
+  const settingsRoute = routes.get('/api/acp-agents/settings')
+  const commandsRoute = routes.get('/api/acp-agents/commands')
+  assert.ok(settingsRoute !== undefined)
+  assert.ok(commandsRoute !== undefined)
+
+  const readWebCommands = async () => {
+    const res = await commandsRoute.fetch(new Request('http://dsh.local/api/acp-agents/commands?sessionId=s1'))
+    assert.equal(res.status, 200)
+    return (await res.json()) as { id: string; label: string; enabled: boolean }[]
+  }
+  assert.deepEqual(await readWebCommands(), [])
+
+  // Dynamically add an agent via settings API.
+  const addRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upsertProfile: { id: 'opencode', label: 'OpenCode', command: 'opencode', args: ['acp'] },
+    }),
+  }))
+  assert.equal(addRes.status, 200)
+  assert.deepEqual([...providers.keys()], ['acp:opencode'])
+  assert.deepEqual(await readWebCommands(), [{ id: 'opencode', label: 'OpenCode', enabled: true }])
+  assert.equal(includedRegistries.length, 1)
+  assert.equal(includeCount, 1)
+  const toolAfterAdd = includedRegistries[0]!.get('ask_acp') as {
+    parameters: { properties: { profile: { enum: string[] } } }
+    execute: (args: unknown, exec: unknown) => Promise<{ text: string }>
+  }
+  assert.deepEqual(toolAfterAdd.parameters.properties.profile.enum, ['opencode'])
+
+  // Editing args/label without changing active IDs keeps the exact ToolDefinition identity (no churn).
+  const editRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upsertProfile: { id: 'opencode', label: 'OpenCode v2', command: 'opencode-v2', args: ['acp', '--fast'] },
+    }),
+  }))
+  assert.equal(editRes.status, 200)
+  assert.equal(includeCount, 1, 'non-ID edit must not churn ask_acp tool inclusion')
+  assert.equal(includedRegistries[0]!.get('ask_acp'), toolAfterAdd)
+  assert.deepEqual(await readWebCommands(), [{ id: 'opencode', label: 'OpenCode v2', enabled: true }])
+
+  // Executing ask_acp uses the updated command/args live.
+  const execResult = await toolAfterAdd.execute(
+    { profile: 'opencode', prompt: 'hello', wait: true },
+    { agent: { session: { header: {} } }, signal: new AbortController().signal },
+  )
+  assert.equal(execResult.text, 'ok-from-dynamic')
+  assert.deepEqual(spawnedSpecs.at(-1)?.argv, ['opencode-v2', 'acp', '--fast'])
+
+  // Disabling the only agent unregisters provider, tool, and slash command cleanly.
+  const disableRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profiles: { opencode: { enabled: false } } }),
+  }))
+  assert.equal(disableRes.status, 200)
+  assert.equal(providers.size, 0)
+  assert.equal(includedRegistries.length, 0)
+  assert.deepEqual(await readWebCommands(), [])
+
+  // Re-enabling restores provider, tool, and slash command.
+  const enableRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profiles: { opencode: { enabled: true } } }),
+  }))
+  assert.equal(enableRes.status, 200)
+  assert.deepEqual([...providers.keys()], ['acp:opencode'])
+  assert.deepEqual(await readWebCommands(), [{ id: 'opencode', label: 'OpenCode v2', enabled: true }])
+  assert.equal(includedRegistries.length, 1)
+
+  for (const dispose of disposers) dispose()
+})
+
+test('standalone host slash commands register and unregister live when agents are added or disabled without webApp', async () => {
+  const hostCommands = new Map<string, { name: string }>()
+  const routes = new Map<string, { fetch: (req: Request) => Promise<Response> }>()
+  const disposers: (() => void)[] = []
+
+  const ctx: Record<string, unknown> = {
+    effect(fn: () => (() => void) | void) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+    },
+    inject(deps: readonly string[], fn: (scope: Record<string, unknown>) => void) {
+      if (deps.includes('connection') && !deps.includes('webApp')) {
+        fn({
+          ...ctx,
+          connection: {
+            fetch: {
+              register(route: { path: string; fetch: (req: Request) => Promise<Response> }) {
+                routes.set(route.path, route)
+                return async () => { routes.delete(route.path) }
+              },
+            },
+          },
+        })
+      }
+      if (deps.includes('commands')) {
+        fn({
+          ...ctx,
+          commands: {
+            register(cmd: { name: string }) {
+              hostCommands.set(cmd.name, cmd)
+              return () => { hostCommands.delete(cmd.name) }
+            },
+          },
+        })
+      }
+    },
+    logger: { warn: () => {}, debug: () => {} },
+    subagents: { registerProvider: () => () => {} },
+    tools: { include: () => () => {} },
+    subprocess: { spawn: () => { throw new Error('unused') } },
+  }
+
+  apply(ctx as never, { profiles: [] })
+  assert.deepEqual([...hostCommands.keys()], [])
+
+  const settingsRoute = routes.get('/api/acp-agents/settings')!
+  await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upsertProfile: { id: 'opencode', label: 'OpenCode', command: 'opencode', args: ['acp'] },
+    }),
+  }))
+  assert.deepEqual([...hostCommands.keys()], ['acp-opencode'])
+
+  await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profiles: { opencode: { enabled: false } } }),
+  }))
+  assert.deepEqual([...hostCommands.keys()], [])
+
+  for (const dispose of disposers) dispose()
+})

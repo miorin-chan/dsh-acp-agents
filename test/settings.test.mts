@@ -8,8 +8,9 @@ import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { createMemoryNativeSessions } from '../fixtures/session-harness.mts'
-import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
+import { loadClientBundle, createUiPrimitivesStub } from '../fixtures/ui-primitives-stub.mts'
 import { normalizeConfig, type ProfileConfig } from '../lib/config.js'
+import { ACP_PRESETS } from '../lib/presets.js'
 import { createProvider } from '../lib/provider.js'
 import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
@@ -569,11 +570,24 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
     defaultSessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
     hasOverrides: false,
+    presets: ACP_PRESETS,
     profiles: [
       {
         id: 'codex',
         label: 'Codex',
         commandSummary: 'npx -y @agentclientprotocol/codex-acp',
+        enabled: true,
+        source: 'baseline',
+        edited: false,
+        definition: {
+          id: 'codex',
+          label: 'Codex',
+          command: 'npx',
+          args: ['-y', '@agentclientprotocol/codex-acp'],
+          env: {},
+          sessionOptions: { mode: 'agent' },
+          permission: 'reject',
+        },
         permission: 'reject',
         defaultPermission: 'reject',
         sessionPermission: 'ask',
@@ -604,6 +618,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
           hasOverrides: false,
           profiles: currentSettings.profiles.map(p => ({
             ...p,
+            enabled: true,
             permission: p.defaultPermission,
             sessionPermission: p.defaultSessionPermission,
             idleTimeoutMs: p.defaultIdleTimeoutMs ?? null,
@@ -621,6 +636,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
               : (pPatch.idleTimeoutMs as number)
           return {
             ...p,
+            enabled: typeof pPatch.enabled === 'boolean' ? pPatch.enabled : p.enabled,
             permission: (pPatch.permission as typeof p.permission | undefined) ?? p.permission,
             sessionPermission: (pPatch.sessionPermission as typeof p.sessionPermission | undefined) ?? p.sessionPermission,
             idleTimeoutMs: nextIdle,
@@ -739,9 +755,10 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const findInputs = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Input')
   const findSegments = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'SegmentedControl')
 
-  assert.equal(findSwitches().length, 2)
+  assert.equal(findSwitches().length, 3)
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
   assert.equal(findSwitches()[1]!.props['aria-checked'], true)
+  assert.equal(findSwitches()[2]!.props['aria-checked'], true)
   assert.equal(root.findAllByProps({ 'data-dsh-default-view': '' }).length, 0)
   assert.equal(postedPatches.length, 0)
   assert.equal(findInputs().length, 2)
@@ -833,6 +850,407 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.equal(findSwitches()[1]!.props['aria-checked'], true)
   assert.equal(local.has('dsh.acp-agents.default-expanded.v1'), false)
   assert.equal(findInputs()[0]!.props.value, '15')
+
+  await act(async () => { tree!.unmount() })
+})
+
+test('agent registry supports presets, upsert/edit/restore/delete, per-agent enable/disable, and paired invalid rejections', async t => {
+  const first = makeHarness(t, {
+    fakeOptions: {
+      loadSession: true,
+      onPrompt: () => 'end_turn',
+    },
+  })
+  await first.ready
+
+  // Presets catalog is pure data exposed on settings view.
+  const initialRes = await first.callRoute(SETTINGS_API_PATH, { method: 'GET' })
+  const initial = (await initialRes.json()) as AcpSettingsResponse
+  assert.deepEqual(initial.settings.presets.map(p => p.id), ['codex', 'claude', 'antigravity', 'opencode'])
+  assert.equal(initial.settings.profiles[0]?.enabled, true)
+  assert.equal(initial.settings.profiles[0]?.source, 'baseline')
+  assert.equal(initial.settings.profiles[0]?.edited, false)
+
+  // Start a real codex session and a staged claude client to verify live lifecycle isolation.
+  const createRes = await first.callRoute(`${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'hi codex' }),
+  })
+  const { id: codexConvId } = (await createRes.json()) as { ok: true; id: string }
+  await waitUntil(() => first.manager.conversation(codexConvId)?.status === 'idle')
+  assert.equal(first.manager.conversation(codexConvId)?.live, true)
+
+  const stageRes = await first.callRoute(`${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'stage', profileId: 'codex', cwd: process.cwd() }),
+  })
+  assert.equal(stageRes.status, 200)
+  assert.equal(first.manager.state().staged?.profileId, 'codex')
+
+  // Disable codex: removes from active profiles, disposes staged client, hibernates idle process, rejects new prompt, keeps history readable.
+  const disableRes = await first.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profiles: { codex: { enabled: false } } }),
+  })
+  assert.equal(disableRes.status, 200)
+  const disabledBody = (await disableRes.json()) as AcpSettingsResponse
+  assert.equal(disabledBody.settings.profiles.find(p => p.id === 'codex')?.enabled, false)
+  assert.deepEqual(first.manager.state().profiles.map(p => p.id), ['claude'])
+  await waitUntil(() => first.manager.state().staged === undefined)
+  await waitUntil(() => first.manager.conversation(codexConvId)?.live === false)
+
+  const promptDisabledRes = await first.callRoute(`${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'prompt', id: codexConvId, text: 'should reject' }),
+  })
+  assert.equal(promptDisabledRes.status, 400)
+  const promptDisabledErr = (await promptDisabledRes.json()) as { ok: false; error: { message: string } }
+  assert.match(promptDisabledErr.error.message, /disabled/u)
+  assert.ok(first.manager.conversation(codexConvId) !== undefined)
+
+  // Add a custom agent copied from the opencode preset.
+  const opencodePreset = ACP_PRESETS.find(p => p.id === 'opencode')!
+  const addRes = await first.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upsertProfile: {
+        id: opencodePreset.id,
+        label: opencodePreset.label,
+        command: opencodePreset.command,
+        args: [...opencodePreset.args],
+        permission: opencodePreset.permission,
+        sessionOptions: { mode: 'code' },
+        env: { CUSTOM_FLAG: '1' },
+        teardownMode: 'detach',
+        presetId: opencodePreset.id,
+      },
+    }),
+  })
+  assert.equal(addRes.status, 200)
+  const added = (await addRes.json()) as AcpSettingsResponse
+  const addedEntry = added.settings.profiles.find(p => p.id === 'opencode')
+  assert.ok(addedEntry !== undefined)
+  assert.equal(addedEntry.source, 'custom')
+  assert.equal(addedEntry.enabled, true)
+  assert.equal(addedEntry.presetId, 'opencode')
+  assert.equal(addedEntry.definition.teardownMode, 'detach')
+  assert.deepEqual(first.manager.state().profiles.map(p => p.id), ['claude', 'opencode'])
+
+  // Edit baseline claude launch args, verify edited flag, then restore baseline.
+  const editBaselineRes = await first.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upsertProfile: {
+        id: 'claude',
+        label: 'Claude Custom',
+        command: 'fake-claude-v2',
+        args: ['--acp', '--fast'],
+        permission: 'allow',
+        sessionPermission: 'allow',
+      },
+    }),
+  })
+  assert.equal(editBaselineRes.status, 200)
+  const edited = (await editBaselineRes.json()) as AcpSettingsResponse
+  const editedClaude = edited.settings.profiles.find(p => p.id === 'claude')
+  assert.equal(editedClaude?.source, 'baseline')
+  assert.equal(editedClaude?.edited, true)
+  assert.equal(editedClaude?.commandSummary, 'fake-claude-v2 --acp --fast')
+
+  // Quick policy overrides also work on custom profiles.
+  const customOverrideRes = await first.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      profiles: { opencode: { permission: 'allow', sessionPermission: 'reject', idleTimeoutMs: 0 } },
+    }),
+  })
+  assert.equal(customOverrideRes.status, 200)
+  const customOverridden = (await customOverrideRes.json()) as AcpSettingsResponse
+  const opencodeAfter = customOverridden.settings.profiles.find(p => p.id === 'opencode')
+  assert.equal(opencodeAfter?.permission, 'allow')
+  assert.equal(opencodeAfter?.sessionPermission, 'reject')
+  assert.equal(opencodeAfter?.idleTimeoutMs, 0)
+
+  // Delete baseline codex (tombstone) and verify durability across reopen.
+  const deleteCodexRes = await first.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deleteProfile: 'codex' }),
+  })
+  assert.equal(deleteCodexRes.status, 200)
+  const afterDelete = (await deleteCodexRes.json()) as AcpSettingsResponse
+  assert.equal(afterDelete.settings.profiles.some(p => p.id === 'codex'), false)
+
+  // Paired invalid inputs must all fail with 400 and leave state untouched.
+  const invalidPayloads: readonly unknown[] = [
+    { profiles: { opencode: { enabled: 'false' } } },
+    { upsertProfile: null },
+    { upsertProfile: { id: 'Bad_ID', command: 'x' } },
+    { upsertProfile: { id: 'valid-id', command: '   ' } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', args: 'not-array' } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', env: { KEY: 123 } } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', sessionOptions: { mode: '' } } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', teardownMode: 'orphan' } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', timeoutMs: -1 } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', enabled: 'yes' } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', presetId: '' } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', extraField: true } },
+    { deleteProfile: '' },
+    { deleteProfile: 'codex' }, // already deleted
+    { deleteProfile: 'nonexistent' },
+    { restoreProfile: '' },
+    { restoreProfile: 'opencode' }, // custom, not baseline
+    { restoreProfile: 'nonexistent' },
+  ]
+  for (const payload of invalidPayloads) {
+    const res = await first.callRoute(SETTINGS_API_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    assert.equal(res.status, 400, `expected 400 for payload ${JSON.stringify(payload)}`)
+  }
+
+  // Reopen against persisted storage: codex stays deleted, claude stays edited, opencode stays custom.
+  const reopened = makeHarness(t, { existingStorage: structuredClone(first.store.domains) })
+  await reopened.ready
+  const reloadedView = reopened.settingsStore.view()
+  assert.deepEqual(reloadedView.profiles.map(p => p.id), ['claude', 'opencode'])
+  assert.equal(reloadedView.profiles[0]?.edited, true)
+  assert.equal(reloadedView.profiles[1]?.source, 'custom')
+  assert.equal(reloadedView.profiles[1]?.permission, 'allow')
+  assert.equal(reloadedView.profiles[1]?.idleTimeoutMs, 0)
+
+  // Restore baseline claude and codex cleanly.
+  const restoreClaudeRes = await reopened.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ restoreProfile: 'claude' }),
+  })
+  assert.equal(restoreClaudeRes.status, 200)
+  assert.equal(((await restoreClaudeRes.json()) as AcpSettingsResponse).settings.profiles.find(p => p.id === 'claude')?.edited, false)
+
+  const restoreCodexRes = await reopened.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ restoreProfile: 'codex' }),
+  })
+  assert.equal(restoreCodexRes.status, 200)
+  assert.deepEqual(((await restoreCodexRes.json()) as AcpSettingsResponse).settings.profiles.map(p => p.id), ['codex', 'claude', 'opencode'])
+
+  // Delete custom opencode cleanly.
+  const deleteOpencodeRes = await reopened.callRoute(SETTINGS_API_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deleteProfile: 'opencode' }),
+  })
+  assert.equal(deleteOpencodeRes.status, 200)
+  assert.deepEqual(((await deleteOpencodeRes.json()) as AcpSettingsResponse).settings.profiles.map(p => p.id), ['codex', 'claude'])
+})
+
+test('detail-page UI supports templates, Form/JSON bidirectional editing, shareable JSON redaction, enable toggle, and delete confirm', async t => {
+  const globals = globalThis as Record<string, unknown>
+  const prevActEnv = globals.IS_REACT_ACT_ENVIRONMENT
+  const prevFetch = globals.fetch
+  const prevEventSource = globals.EventSource
+  const prevStorage = globals.localStorage
+  globals.localStorage = { getItem: () => null, setItem: () => {} }
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  globals.EventSource = undefined
+
+  const host = makeHarness(t, {
+    profiles: [
+      { id: 'codex', label: 'Codex', command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp'], permission: 'reject', sessionOptions: { mode: 'agent' } },
+    ],
+  })
+  await host.ready
+
+  const copiedTexts: string[] = []
+  const primitives = createUiPrimitivesStub()
+  primitives.writeClipboard = async (text: string) => {
+    copiedTexts.push(text)
+    return true
+  }
+
+  globals.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.endsWith(SETTINGS_API_PATH)) {
+      return host.callRoute(SETTINGS_API_PATH, init)
+    }
+    return new Response(null, { status: 404 })
+  }
+
+  t.after(() => {
+    globals.IS_REACT_ACT_ENVIRONMENT = prevActEnv
+    globals.fetch = prevFetch
+    globals.EventSource = prevEventSource
+    globals.localStorage = prevStorage
+  })
+
+  const { plugin } = await loadClientBundle(`${new URL('../client.js', import.meta.url).href}?case=editor`, appRequire, primitives)
+  const registeredSlots = new Map<string, ComponentType<Record<string, unknown>>>()
+  const disposers: (() => void)[] = []
+  const fakeCtx = {
+    effect(fn: () => (() => void) | void) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+    },
+    locale: {
+      register: () => () => {},
+      bind: () => (key: string) => (settingsLabels.en as Record<string, string>)[key] ?? key,
+    },
+    slots: {
+      inject: (_name: string, fn: () => () => void) => fn(),
+      register(meta: Record<string, unknown>, component: ComponentType<Record<string, unknown>>) {
+        registeredSlots.set(`${String(meta.name)}:${String(meta.key ?? meta.id ?? '')}`, component)
+        return () => {}
+      },
+    },
+    inject: () => {},
+  }
+  plugin.apply(fakeCtx)
+  t.after(() => { for (const d of disposers) d() })
+
+  const ConfigComponent = registeredSlots.get('plugins.bundle.config:@miorin/dsh-acp-agents')!
+  const tFn = (key: string) => (settingsLabels.en as Record<string, string>)[key] ?? key
+
+  let tree: ReactTestRenderer | undefined
+  await act(async () => {
+    tree = create(createElement(ConfigComponent, { view: 'page', t: tFn }))
+  })
+  const root = tree!.root
+
+  // Quick templates strip offers OpenCode (not yet configured).
+  const quickStrip = root.find(n => n.props['data-acp-quick-templates'] === '')
+  const opencodeQuickBtn = quickStrip.find(n => n.props['data-primitive'] === 'Button' && n.children.includes('OpenCode'))
+  await act(async () => {
+    ;(opencodeQuickBtn.props.onClick as () => void)()
+  })
+
+  // Modal opens prefilled with OpenCode template + live launch command preview.
+  const modal = root.find(n => n.props['data-primitive'] === 'Modal')
+  const preview = modal.find(n => n.props['data-primitive'] === 'CommandText')
+  assert.equal(preview.children.join(''), 'opencode acp')
+
+  // Switch to JSON tab, verify serialized JSON, edit with secret env, copy shareable JSON (omits env!).
+  const methodSeg = modal.find(n => n.props['data-primitive'] === 'SegmentedControl' && n.props['data-value'] === 'form')
+  const jsonTabBtn = methodSeg.find(n => n.props['data-segment'] === 'json')
+  await act(async () => {
+    ;(jsonTabBtn.props.onClick as () => void)()
+  })
+  const jsonArea = modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel)
+  assert.match(String(jsonArea.props.value), /"command": "opencode"/u)
+
+  // Invalid JSON blocks switching back to Form and shows alert.
+  await act(async () => {
+    ;(jsonArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '{broken' } })
+  })
+  const formTabBtn = modal.find(n => n.props['data-segment'] === 'form')
+  await act(async () => {
+    ;(formTabBtn.props.onClick as () => void)()
+  })
+  assert.ok(modal.findAll(n => n.type === 'p' && n.props.role === 'alert').length === 1)
+
+  // Valid JSON with env -> copy shareable JSON omits env, then save adds agent live.
+  const validJson = JSON.stringify({
+    id: 'opencode',
+    label: 'OpenCode Local',
+    command: 'opencode',
+    args: ['acp', '--stdio'],
+    env: { SECRET_API_KEY: 'top-secret' },
+    permission: 'reject',
+  }, null, 2)
+  await act(async () => {
+    ;(jsonArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: validJson } })
+  })
+  assert.equal(modal.find(n => n.props['data-primitive'] === 'CommandText').children.join(''), 'opencode acp --stdio')
+
+  const copyBtn = modal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.jsonCopy))
+  await act(async () => {
+    ;(copyBtn.props.onClick as () => void)()
+  })
+  assert.equal(copiedTexts.length, 1)
+  assert.equal(copiedTexts[0]!.includes('top-secret'), false, 'shareable JSON copy must omit env values')
+  assert.equal(copiedTexts[0]!.includes('"env"'), false, 'shareable JSON copy must omit env block')
+
+  const saveBtn = modal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.createAgent))
+  await act(async () => {
+    ;(saveBtn.props.onClick as () => void)()
+  })
+
+  // New agent card appears immediately in the list.
+  const opencodeCard = root.find(n => n.props['data-acp-profile-settings'] === 'opencode')
+  assert.ok(opencodeCard !== undefined)
+  assert.equal(host.settingsStore.activeProfiles().some(p => p.id === 'opencode'), true)
+
+  // Toggle OpenCode off -> collapses inline controls and disables on Host.
+  const opencodeSwitch = opencodeCard.find(n => n.props['data-primitive'] === 'Switch')
+  await act(async () => {
+    ;(opencodeSwitch.props.onClick as () => void)()
+  })
+  assert.equal(host.settingsStore.activeProfiles().some(p => p.id === 'opencode'), false)
+  const opencodeCardDisabled = root.find(n => n.props['data-acp-profile-settings'] === 'opencode')
+  assert.equal(opencodeCardDisabled.props['data-acp-profile-disabled'], 'true')
+  assert.equal(opencodeCardDisabled.findAll(n => n.props['data-primitive'] === 'SegmentedControl').length, 0)
+
+  // Delete OpenCode via confirm modal.
+  const deleteBtn = opencodeCardDisabled.find(n =>
+    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.deleteAgent),
+  )
+  await act(async () => {
+    ;(deleteBtn.props.onClick as () => void)()
+  })
+  const confirmModal = root.find(n => n.props['data-primitive'] === 'Modal')
+  const confirmDeleteBtn = confirmModal.find(n =>
+    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.deleteConfirmAction),
+  )
+  await act(async () => {
+    ;(confirmDeleteBtn.props.onClick as () => void)()
+  })
+  assert.equal(root.findAll(n => n.props['data-acp-profile-settings'] === 'opencode').length, 0)
+  assert.equal(host.settingsStore.view().profiles.some(p => p.id === 'opencode'), false)
+
+  // Clicking "+ Add agent" and choosing the Codex template when "codex" already exists suggests "codex-2" and validates form errors.
+  const addBtn = root.find(n =>
+    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.addAgent),
+  )
+  await act(async () => {
+    ;(addBtn.props.onClick as () => void)()
+  })
+  const addModal = root.find(n => n.props['data-primitive'] === 'Modal')
+  const templateRow = addModal.find(n => n.props['data-acp-editor-templates'] === '')
+  const codexTplBtn = templateRow.find(n => n.props['data-primitive'] === 'Button' && n.children.includes('Codex'))
+  await act(async () => {
+    ;(codexTplBtn.props.onClick as () => void)()
+  })
+  const idInput = addModal.find(n => n.props['data-primitive'] === 'Input' && n.props['aria-label'] === settingsLabels.en.fieldId)
+  assert.equal(idInput.props.value, 'codex-2')
+
+  // Reject duplicate ID "codex" in add mode without posting.
+  await act(async () => {
+    ;(idInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'codex' } })
+  })
+  const addSubmitBtn = addModal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.createAgent))
+  await act(async () => {
+    ;(addSubmitBtn.props.onClick as () => void)()
+  })
+  assert.ok(addModal.findAll(n => n.type === 'p' && n.props.role === 'alert').some(n => n.children.join('').includes('already exists')))
+
+  // Fix ID to "codex-2" and submit via form mode.
+  await act(async () => {
+    ;(idInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'codex-2' } })
+  })
+  await act(async () => {
+    ;(addSubmitBtn.props.onClick as () => void)()
+  })
+  assert.ok(host.settingsStore.view().profiles.some(p => p.id === 'codex-2' && p.source === 'custom'))
 
   await act(async () => { tree!.unmount() })
 })

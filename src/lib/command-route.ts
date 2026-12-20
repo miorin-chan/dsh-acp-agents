@@ -18,21 +18,24 @@ export function mountCommandRoute(
   ctx: Context,
   { profiles, maxDepth }: AcpAgentsConfig,
   run: (profile: ProfileConfig, locale: string, input: Omit<CommandInvocation, 'commandId'>) => Promise<CommandResult>,
+  getProfiles?: () => readonly ProfileConfig[],
 ) {
   const lifetime = new AbortController()
-  const catalog = profiles.map(({ id, label }) => ({ id, label, enabled: maxDepth > 0 }))
+  const resolveProfiles = getProfiles ?? (() => profiles)
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } })
   const unregister = ctx.connection.fetch.register({
     path: '/api/acp-agents/commands', methods: ['GET', 'POST'], requestBody: 'buffered',
     async fetch(request) {
       const signal = AbortSignal.any([request.signal, lifetime.signal])
       if (signal.aborted) return json(null, 503)
+      const currentProfiles = resolveProfiles()
       if (request.method === 'GET') {
         const sessionId = new URL(request.url).searchParams.get('sessionId')
         if (!sessionId) return json(null, 400)
         // Browsing the menu must never resume a sleeping Agent.
         const agent = ctx.agents.get(sessionId as SessionId)
         const commands = ctx.get('commands')
+        const catalog = currentProfiles.map(({ id, label }) => ({ id, label, enabled: maxDepth > 0 }))
         return json(agent && commands ? catalog.filter(({ id }) => !commands.find(agent, `acp-${id}`)) : catalog)
       }
       if (maxDepth === 0) return json(null, 403)
@@ -42,7 +45,7 @@ export function mountCommandRoute(
       const input = requestSchema.safeParse(await request.json().catch(() => null))
       if (!input.success || signal.aborted) return json(null, 400)
       const { id, locale, sessionId, task } = input.data
-      const profile = profiles.find(item => item.id === id)
+      const profile = currentProfiles.find(item => item.id === id)
       if (!profile) return json(null, 404)
       const resolved = await ctx.sessionController.resolveAgent(sessionId as SessionId)
       if (signal.aborted || !('agent' in resolved)) return json(null, 409)

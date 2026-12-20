@@ -53,12 +53,12 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
   return value
 }
 
-function parseCall(args: unknown, config: AcpAgentsConfig): AskAcpCall {
+function parseCall(args: unknown, config: AcpAgentsConfig, profiles: readonly ProfileConfig[]): AskAcpCall {
   if (!isRecord(args)) throw new Error(`${config.toolName} arguments must be an object`)
   if (typeof args.profile !== 'string') throw new Error('profile is required')
-  const profile = config.profiles.find((entry) => entry.id === args.profile)
+  const profile = profiles.find((entry) => entry.id === args.profile)
   if (profile === undefined) {
-    const available = config.profiles.map((entry) => entry.id).join(', ')
+    const available = profiles.map((entry) => entry.id).join(', ')
     throw new Error(`unknown profile "${args.profile}"; available profiles: ${available}`)
   }
   if (typeof args.prompt !== 'string' || args.prompt.trim() === '') throw new Error('prompt is required')
@@ -101,8 +101,10 @@ export function createTool(
   config: AcpAgentsConfig,
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,
+  getProfiles?: () => readonly ProfileConfig[],
 ): ToolDefinition {
-  const profileIds = config.profiles.map((profile) => profile.id)
+  const resolveProfiles = getProfiles ?? (() => config.profiles)
+  const profileIds = resolveProfiles().map((profile) => profile.id)
   const definition = {
     name: config.toolName,
     description: [
@@ -196,7 +198,7 @@ export function createTool(
     // tool-call contract.
     isConcurrencySafe: () => true,
     async execute(args: unknown, exec: ToolRunContext): Promise<AcpDelegationResult> {
-      const call = parseCall(args, config)
+      const call = parseCall(args, config, resolveProfiles())
       const parent = exec.agent
       if (parent === undefined) throw new Error(`${config.toolName} requires an agent context`)
       const depth = delegationDepth(parent)

@@ -79,20 +79,25 @@ profiles:
 当子 agent 在自身模式策略内直接执行操作而不发送权限请求时，`permission: reject` 不会生效。
 若改为 `permission: allow`，则所有收到的权限请求都会自动放行，且子进程始终以当前用户身份运行。
 
-## 插件详情页图形化运行时设置
+## 插件详情页图形化运行时设置与智能体管理
 
-在 **插件 → ACP 外部 agent** 中调整以下宿主设置。
-修改后立即生效，无需重启 DSH，也不会中断正在运行的 ACP 轮次。
+在 **插件 → ACP 外部 agent** 中无需编辑 YAML 或重启 DSH 即可管理宿主设置与 ACP 智能体，
+修改立即生效且不中断运行中的 ACP 轮次：
 
 - 实时开关交互式多轮会话（`sessions`）。
 - 控制收起侧栏后左上角「新建 ACP 对话」快捷按钮的显隐（`collapsedNewButton`）。
 - 以分钟为单位设置全局可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠），
-  并支持按 profile 单独覆写空闲休眠时长（例如将常驻型 profile 设为 `0` 常驻，其余 profile 照常休眠）。
-- 按 profile 调整单次委派权限策略（`reject` / `allow`）与交互式会话权限策略（`ask` / `allow` / `reject`）。
+  并支持按智能体单独覆写空闲休眠时长（例如将常驻型设为 `0` 常驻，其余照常休眠）。
+- 按智能体独立启用或停用（`enabled` 开关），停用后立即从 `ask_acp`、斜杠命令与新建会话选择器隐藏，
+  同时保留配置与历史会话。
+- 从内置纯数据模板（Codex、Claude Code、Antigravity、OpenCode）预填，
+  或通过**表单（stdio 命令）**与**JSON 定义**两种通用形式新增、编辑、恢复默认或删除 ACP 智能体；
+  保存前展示完整启动命令预览，复制可分享 JSON 时自动省略环境变量值。
+- 按智能体调整单次委派权限策略（`reject` / `allow`）与交互式会话权限策略（`ask` / `allow` / `reject`）。
 - 单独或一键重置宿主覆写项，回到 `cordis.patch.yml` 基线配置。
 
-宿主覆写项持久化在独立 `acp_settings` storage domain 中，通过同源鉴权路由 `GET` / `POST /api/acp-agents/settings` 读写。
-增删或修改外部 CLI 命令、参数、环境变量与 `sessionOptions` 仍以 `cordis.patch.yml` 为准。
+宿主覆写与自定义智能体定义持久化在独立 `acp_settings` storage domain 中，
+通过同源鉴权路由 `GET` / `POST /api/acp-agents/settings` 读写；`cordis.patch.yml` 仍可作为初始基线配置使用。
 
 ## 配置 profile
 

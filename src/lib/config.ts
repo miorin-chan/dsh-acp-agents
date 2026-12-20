@@ -79,11 +79,11 @@ const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
   'disposeEofGraceMs', 'disposeGraceMs', 'sessions', 'defaultCwd', 'sessionTimeoutMs', 'sessionIdleTimeoutMs',
 ])
-const PROFILE_ID = /^[a-z][a-z0-9-]{0,31}$/u
+export const PROFILE_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/u
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/u
 const DEFAULT_MAX_OUTPUT_CHARS = 100_000
 /** Every Node timer that observes or terminates the child must fit this bound. */
-const MAX_TIMER_DELAY_MS = 2_147_483_647
+export const MAX_TIMER_DELAY_MS = 2_147_483_647
 const DEFAULT_DISPOSE_EOF_GRACE_MS = 6_000
 const DEFAULT_DISPOSE_GRACE_MS = 3_000
 
@@ -191,11 +191,12 @@ function optionalBoolean(value: unknown, path: string): boolean | undefined {
   return value
 }
 
-function profile(value: unknown, path: string): ProfileConfig {
+/** Parse and validate one external ACP agent profile definition. */
+export function parseProfileConfig(value: unknown, path = 'profile'): ProfileConfig {
   const raw = record(value, path)
   onlyKeys(raw, PROFILE_KEYS, path)
   const id = requiredString(raw.id, `${path}.id`)
-  if (!PROFILE_ID.test(id)) invalid(`${path}.id`, 'must start with a lowercase letter and contain only lowercase letters, digits, or hyphens')
+  if (!PROFILE_ID_PATTERN.test(id)) invalid(`${path}.id`, 'must start with a lowercase letter and contain only lowercase letters, digits, or hyphens')
   const label = optionalString(raw.label, `${path}.label`) ?? id
   const model = optionalString(raw.model, `${path}.model`)
   const effort = optionalString(raw.effort, `${path}.effort`)
@@ -238,7 +239,7 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
 
   const rawProfiles = source.profiles === undefined ? [] : source.profiles
   if (!Array.isArray(rawProfiles)) invalid('config.profiles', 'must be an array')
-  const profiles = rawProfiles.map((entry, index) => profile(entry, `config.profiles[${String(index)}]`))
+  const profiles = rawProfiles.map((entry, index) => parseProfileConfig(entry, `config.profiles[${String(index)}]`))
   const ids = new Set<string>()
   for (const entry of profiles) {
     if (ids.has(entry.id)) invalid(`config.profiles.${entry.id}`, 'is used by more than one profile')

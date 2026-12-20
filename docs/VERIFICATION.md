@@ -1,5 +1,29 @@
 # 实现与验证
 
+## 2026-12-20 ACP 新会话页原生 Hero 样式对齐与双层回归防线
+
+- **对齐改动**：
+  - 在 [hero-page.tsx](../src/client/hero-page.tsx)、[hero-width.ts](../src/client/hero-width.ts)、
+    [session-composer.tsx](../src/client/session-composer.tsx) 与 [session-styles.ts](../src/client/session-styles.ts)
+    对齐 DSH `0.3.0-rc.4` 原生空白页：补齐 40 px 透明 `data-window-drag` 顶栏（窄屏抽屉自动补偿 `AppFrame` 顶距）、
+    `HeroShell` 标题间距、`padding-bottom: 32px` 上浮重心、`dsh.conversation.contentWidth` 列宽轴实时同步、
+    工作区与 ACP 配置档紧邻左排（`padding: 0 16px 0 20px`、`gap: 2px`），
+    并将「加载 ACP 客户端」移入输入栏左下工具区（加载后切为真实模式/模型选择器并在右上角显示刷新卸载图标）。
+- **双层回归测试**：
+  1. **静态上游契约测试**（[hero-style-parity.test.mts](../test/hero-style-parity.test.mts)，
+     随 `npm test` / `npm run check` 自动运行）：
+     直接解析已钉住的 `@deepseek-ai/dsh-client-ui-conversation`（`ConversationRoot.module.css`、
+     `HeroShell.module.css`、`InputBar.module.css`、`ConversationWidthControls.tsx`）、
+     `@deepseek-ai/dsh-client-ui-layout`（`AppFrame.module.css`）及本机安装版 `AgentPresetSeat.module.css`，
+     逐项校验 `SESSION_STYLES` 与 `hero-width.ts` 的几何、间距、字体、主题 token 和宽度公式无漂移；
+     并包含合法/非法宽度输入与模拟漂移拒绝的正反对照断言。
+  2. **实机无头 Chrome A/B 几何对照夹具**（[check-hero-parity.mts](../fixtures/check-hero-parity.mts)）：
+     一次性 DSH `0.3.0-rc.4` Web + 无头 Chrome 在深浅双主题、
+     桌面 1366×860（未预加载 / 已预加载 / 自定义列宽 `dsh.conversation.contentWidth = 760` → 792 px 卡片）与
+     窄屏 390×844 下逐项比对原生「新会话」与「新 ACP 会话」的计算盒模型与样式（顶栏高度、标题 Y/字号/行高、
+     工作区与智能体芯片位置/间距、输入卡 X/Y/宽/高/圆角/背景/阴影、发送按钮尺寸/背景及窄屏标签收起），
+     全部在 `<= 1–2 px` 误差内通过且零控制台错误。
+
 ## 2026-12-20 侧栏连续性补齐（运行态、待批准、草稿）
 
 - **问题**：路线二迁入原生 `Session` 后，宿主列表刷新或冷打开可能覆盖 ACP `running` 状态；

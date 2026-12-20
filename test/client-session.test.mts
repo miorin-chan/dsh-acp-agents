@@ -878,3 +878,103 @@ test('sidebar global panel uses the localized New ACP Session label while Hero b
   assert.equal(f.slots.get('sidebar.panellist')?.meta.label(), 'New ACP Session')
   assert.equal(document.querySelector('.acp-hero-badge')?.textContent, 'ACP')
 })
+
+test('AcpHeroPage aligns DOM structure with native Hero, syncs contentWidth, and places preload chip in composer toolbar', async t => {
+  localStorage.setItem('dsh.conversation.contentWidth', '760')
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [
+      { id: 'codex', label: 'Codex' },
+      { id: 'claude', label: 'Claude Code' },
+    ],
+    conversations: [],
+    processes: [],
+  })
+
+  await act(async () => {
+    plugin.apply(f.scope)
+    f.root.render(f.renderHero())
+  })
+
+  // Blank 40px window-drag header + HeroShell + workspace/agent row + hero input wrap.
+  assert.ok(document.querySelector('header.acp-hero-header[data-window-drag] .acp-hero-title-row'))
+  assert.ok(document.querySelector('.acp-hero-shell .acp-hero-shell-stack .acp-hero-shell-spacer'))
+  const row = document.querySelector('.acp-hero-workspace-row')
+  assert.ok(row)
+  // Workspace picker and ACP profile chip sit side-by-side on the left, mirroring native WorkspaceChip + AgentPresetSeat.
+  const workspaceBtn = row.querySelector(':scope > .acp-hero-workspace')
+  const agentAnchor = row.querySelector(':scope > .acp-hero-agent-anchor')
+  assert.ok(workspaceBtn)
+  assert.ok(agentAnchor)
+  assert.equal(workspaceBtn.nextElementSibling, agentAnchor)
+  assert.ok(agentAnchor.querySelector('[data-acp-hero-profile]'))
+  assert.equal(row.querySelector('.acp-hero-options'), null)
+
+  // Before preload, the stage button sits inside the composer left toolbar as a native chip.
+  const stageChip = document.querySelector('.acp-hero-input-wrap .acp-composer-tools [data-acp-hero-stage="idle"]')
+  assert.ok(stageChip)
+  await act(async () => { stageChip.click() })
+  assert.equal(f.actions.at(-1)?.action, 'stage')
+
+  // Syncs persisted DSH column width preference onto `.acp-body` and updates on storage events.
+  const body = document.querySelector('.acp-body')
+  assert.ok(body)
+  Object.defineProperty(body, 'offsetWidth', { configurable: true, value: 1200 })
+  await act(async () => {
+    window.dispatchEvent(new window.StorageEvent('storage', { key: 'dsh.conversation.contentWidth' }))
+  })
+  assert.equal(body.style.getPropertyValue('--dsh-conversation-column-width'), '1200px')
+  assert.equal(body.style.getPropertyValue('--dsh-chat-user-width'), '760px')
+
+  localStorage.removeItem('dsh.conversation.contentWidth')
+  await act(async () => {
+    window.dispatchEvent(new window.StorageEvent('storage', { key: 'dsh.conversation.contentWidth' }))
+  })
+  assert.equal(body.style.getPropertyValue('--dsh-chat-user-width'), '')
+
+  // Once staged client is ready, config controls move into the composer toolbar and reload button appears in hero options.
+  await f.pushState({
+    revision: 2,
+    defaultCwd: '/work',
+    profiles: [
+      { id: 'codex', label: 'Codex' },
+      { id: 'claude', label: 'Claude Code' },
+    ],
+    conversations: [],
+    processes: [],
+    staged: {
+      id: 'staged-1',
+      profileId: 'codex',
+      profileLabel: 'Codex',
+      cwd: '/work',
+      status: 'ready',
+      configOptions: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: 'workspace-write',
+          options: [{ value: 'workspace-write', name: 'Workspace Write' }],
+        },
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'gpt-5.4',
+          options: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+        },
+      ],
+    },
+  })
+
+  assert.equal(document.querySelector('.acp-composer-tools [data-acp-hero-stage]'), null)
+  assert.ok(document.querySelector('.acp-hero-workspace-row .acp-hero-options [data-acp-hero-stage="loaded"]'))
+  assert.ok(document.querySelector('.acp-composer-trailing [data-acp-model-trigger]'))
+  await act(async () => {
+    document.querySelector('.acp-hero-options [data-acp-hero-stage="loaded"]').click()
+  })
+  assert.equal(f.actions.at(-1)?.action, 'unstage')
+})

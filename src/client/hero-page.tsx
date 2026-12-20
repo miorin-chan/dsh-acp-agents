@@ -29,6 +29,7 @@ import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { AcpConfigValue, AcpProfileView, AcpStagedSessionView } from '../lib/session-protocol.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
+import { useConversationColumnWidth } from './hero-width.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { AcpComposerRow } from './session-composer.js'
 import type { AcpSessionStore } from './session-store.js'
@@ -137,7 +138,9 @@ export function AcpHeroPage({
 }: HeroPageProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const [toastSeq, setToastSeq] = useState(0)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const navigation = useRef<AbortController | null>(null)
+  useConversationColumnWidth(bodyRef)
   const syncHeroContext = useCallback((profileId: string | undefined, cwd: string | undefined) => {
     store.setHeroResolvedContext(profileId, cwd)
   }, [store])
@@ -172,7 +175,10 @@ export function AcpHeroPage({
 
   return (
     <div className="acp-main" data-phase="hero">
-      <div className="acp-body">
+      <header className="acp-hero-header" data-window-drag="">
+        <div className="acp-hero-title-row" />
+      </header>
+      <div ref={bodyRef} className="acp-body">
         {snapshot.error !== undefined && toastSeq > 0 ? (
           <Toast
             key={toastSeq}
@@ -347,20 +353,25 @@ function HeroForm({
       if (event.key === 'Escape' && (workspacePickerOpen || profileMenuOpen || voice.expanded)) event.stopPropagation()
     }}>
       <div className="acp-composer-hero-stack">
-        <div className="acp-hero-headline">
-          <span className="acp-fish-hitbox">
-            <FishLogo size={34} className="acp-fish" />
-          </span>
-          <span className="acp-hero-title-group">
-            <span>{tConv('hero.headline')}</span>
-            <span className="acp-hero-badge">{t('navLabel')}</span>
-          </span>
+        <div className="acp-hero-shell">
+          <div className="acp-hero-shell-stack">
+            <div className="acp-hero-headline">
+              <span className="acp-fish-hitbox">
+                <FishLogo size={34} className="acp-fish" />
+              </span>
+              <span className="acp-hero-title-group">
+                <span>{tConv('hero.headline')}</span>
+                <span className="acp-hero-badge">{t('navLabel')}</span>
+              </span>
+            </div>
+            <div className="acp-hero-shell-spacer" />
+          </div>
         </div>
 
         {profiles.length === 0 ? (
           <div className="acp-loading-row">{t('noProfiles')}</div>
         ) : (
-          <div className="acp-hero-body">
+          <>
             <div className="acp-hero-workspace-row">
               <WorkspacePicker
                 open={workspacePickerOpen}
@@ -373,18 +384,18 @@ function HeroForm({
                 onPick={id => onWorkspacePick(id, workspaces.find(w => w.workspaceId === id)?.path)}
               />
 
-              <div className="acp-hero-options">
-                {profiles.length === 1 ? (
-                  <span className="acp-hero-profile-static" title={profiles[0]!.label}>
-                    <IconAgentPresetOutlineRegular className="acp-hero-folder" size={15} />
-                    <span className="acp-hero-workspace-label">{profiles[0]!.label}</span>
-                  </span>
-                ) : (
+              {profiles.length === 1 ? (
+                <span className="acp-hero-agent acp-hero-profile-static" data-acp-hero-profile="" title={profiles[0]!.label}>
+                  <IconAgentPresetOutlineRegular className="acp-hero-folder" size={16} />
+                  <span className="acp-hero-workspace-label">{profiles[0]!.label}</span>
+                </span>
+              ) : (
+                <span className="acp-hero-agent-anchor">
                   <Menu
                     open={profileMenuOpen}
                     onClose={() => setProfileMenuOpen(false)}
                     portal
-                    align="end"
+                    align="start"
                     selectedId={selectedProfile?.id}
                     items={profiles.map(p => ({
                       id: p.id,
@@ -398,96 +409,117 @@ function HeroForm({
                     anchor={(
                       <button
                         type="button"
-                        className="acp-hero-workspace"
+                        className="acp-hero-agent"
+                        data-acp-hero-profile=""
                         disabled={creating}
                         aria-label={t('profile')}
                         aria-haspopup="menu"
                         aria-expanded={profileMenuOpen}
                         onClick={() => setProfileMenuOpen(open => !open)}
                       >
-                        <IconAgentPresetOutlineRegular className="acp-hero-folder" size={15} />
+                        <IconAgentPresetOutlineRegular className="acp-hero-folder" size={16} />
                         <span className="acp-hero-workspace-label">
                           {selectedProfile?.label ?? t('profile')}
                         </span>
-                        <IconChevronDownOutlineRegular className="acp-hero-chevron" size={12} />
+                        <IconChevronDownOutlineRegular className="acp-hero-chevron" />
                       </button>
                     )}
                   />
-                )}
-                <Tooltip label={stageButtonLabel} side="top" portal>
-                  <button
-                    type="button"
-                    className={stagedReady ? 'acp-hero-stage-btn acp-hero-stage-btn-loaded' : 'acp-hero-stage-btn'}
-                    data-acp-hero-stage={stagedReady ? 'loaded' : stagedLoading ? 'loading' : 'idle'}
-                    disabled={creating || selectedProfile === undefined || effectiveCwd === ''}
-                    aria-label={stageButtonLabel}
-                    title={stageButtonLabel}
-                    onClick={() => {
-                      if (stagedReady || stagedLoading) {
-                        onUnstage(activeStaged?.id)
-                      } else if (selectedProfile !== undefined && effectiveCwd !== '') {
-                        onStage(selectedProfile.id, effectiveCwd)
-                      }
-                    }}
-                  >
-                    {stagedLoading ? (
-                      <IconLoadingOutlineRegular size={14} className="acp-spin-icon" />
-                    ) : stagedReady ? (
+                </span>
+              )}
+
+              {stagedReady ? (
+                <div className="acp-hero-options">
+                  <Tooltip label={stageButtonLabel} side="top" portal>
+                    <button
+                      type="button"
+                      className="acp-hero-stage-btn acp-hero-stage-btn-loaded"
+                      data-acp-hero-stage="loaded"
+                      disabled={creating || selectedProfile === undefined || effectiveCwd === ''}
+                      aria-label={stageButtonLabel}
+                      title={stageButtonLabel}
+                      onClick={() => onUnstage(activeStaged?.id)}
+                    >
                       <IconRefreshOutlineRegular size={14} />
-                    ) : (
-                      <IconPlayOutlineRegular size={14} />
-                    )}
-                  </button>
-                </Tooltip>
-              </div>
+                    </button>
+                  </Tooltip>
+                </div>
+              ) : null}
             </div>
 
-            <div className="acp-composer-card acp-composer-hero" data-composer-card="">
-              <div className="acp-composer-scroll">
-                <textarea
-                  ref={areaRef}
-                  rows={2}
-                  value={draft}
-                  disabled={creating}
-                  placeholder={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
-                  aria-label={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
-                  onChange={event => onDraftChange(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.key !== 'Enter' || event.shiftKey) return
-                    if (event.nativeEvent.isComposing || voice.busy) return
-                    event.preventDefault()
-                    launch()
-                  }}
-                />
+            <div className="acp-hero-input-wrap">
+              <div className="acp-composer-card acp-composer-hero" data-composer-card="">
+                <div className="acp-composer-scroll">
+                  <textarea
+                    ref={areaRef}
+                    rows={2}
+                    value={draft}
+                    disabled={creating}
+                    placeholder={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
+                    aria-label={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
+                    onChange={event => onDraftChange(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key !== 'Enter' || event.shiftKey) return
+                      if (event.nativeEvent.isComposing || voice.busy) return
+                      event.preventDefault()
+                      launch()
+                    }}
+                  />
+                </div>
+                <AcpComposerRow
+                  leading={!stagedReady ? (
+                    <Tooltip label={stageButtonLabel} side="top" portal>
+                      <button
+                        type="button"
+                        className="acp-chip-btn acp-hero-stage-chip"
+                        data-acp-hero-stage={stagedLoading ? 'loading' : 'idle'}
+                        disabled={creating || selectedProfile === undefined || effectiveCwd === ''}
+                        aria-label={stageButtonLabel}
+                        onClick={() => {
+                          if (stagedLoading) {
+                            onUnstage(activeStaged?.id)
+                          } else if (selectedProfile !== undefined && effectiveCwd !== '') {
+                            onStage(selectedProfile.id, effectiveCwd)
+                          }
+                        }}
+                      >
+                        <span className="acp-chip-icon">
+                          {stagedLoading
+                            ? <IconLoadingOutlineRegular size={14} className="acp-spin-icon" />
+                            : <IconPlayOutlineRegular size={14} />}
+                        </span>
+                        <span className="acp-chip-label">{stageButtonLabel}</span>
+                      </button>
+                    </Tooltip>
+                  ) : undefined}
+                  controls={stagedReady && activeStaged !== undefined ? {
+                    scopeKey: `staged:${activeStaged.id}`,
+                    configOptions: activeStaged.configOptions,
+                    disabled: creating || configuringStaged,
+                    onSelectValue: (optionId, value) => onStageConfig(activeStaged.id, optionId, value),
+                  } : undefined}
+                  voice={voice}
+                  voiceDisabled={creating || selectedProfile === undefined}
+                  t={t}
+                >
+                  <Tooltip label={creating ? t('creating') : tConv('input.send')} side="top" portal>
+                    <button
+                      type="button"
+                      className="acp-send"
+                      data-sending={creating ? '' : undefined}
+                      aria-label={creating ? t('creating') : tConv('input.send')}
+                      disabled={!canSubmit || draft.trim() === '' || voice.busy}
+                      onClick={launch}
+                    >
+                      {creating
+                        ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
+                        : <IconSendOutlineRegular size={16} />}
+                    </button>
+                  </Tooltip>
+                </AcpComposerRow>
               </div>
-              <AcpComposerRow
-                controls={stagedReady && activeStaged !== undefined ? {
-                  scopeKey: `staged:${activeStaged.id}`,
-                  configOptions: activeStaged.configOptions,
-                  disabled: creating || configuringStaged,
-                  onSelectValue: (optionId, value) => onStageConfig(activeStaged.id, optionId, value),
-                } : undefined}
-                voice={voice}
-                voiceDisabled={creating || selectedProfile === undefined}
-                t={t}
-              >
-                <Tooltip label={creating ? t('creating') : tConv('input.send')} side="top" portal>
-                  <button
-                    type="button"
-                    className="acp-send"
-                    data-sending={creating ? '' : undefined}
-                    aria-label={creating ? t('creating') : tConv('input.send')}
-                    disabled={!canSubmit || draft.trim() === '' || voice.busy}
-                    onClick={launch}
-                  >
-                    {creating
-                      ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
-                      : <IconSendOutlineRegular size={16} />}
-                  </button>
-                </Tooltip>
-              </AcpComposerRow>
             </div>
-          </div>
+          </>
         )}
       </div>
     </div>

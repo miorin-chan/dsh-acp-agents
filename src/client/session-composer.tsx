@@ -875,7 +875,8 @@ function AcpModelEffortControls({
 }
 
 /** Both the staged and live composer keep the send controls together when wrapping. */
-export function AcpComposerRow({ controls, voice, voiceDisabled, t, children }: {
+export function AcpComposerRow({ leading, controls, voice, voiceDisabled, t, children }: {
+  readonly leading?: ReactNode
   readonly controls?: ComposerControls | undefined
   readonly voice: VoiceInputController
   readonly voiceDisabled: boolean
@@ -932,6 +933,7 @@ export function AcpComposerRow({ controls, voice, voiceDisabled, t, children }: 
     >
       {voice.expanded ? <AcpVoiceCaptureRow voice={voice} disabled={voiceDisabled} t={t} /> : (
         <div className="acp-composer-tools">
+          {leading}
           {controls && <AcpModeExtraControls {...controls} t={t} />}
         </div>
       )}

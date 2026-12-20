@@ -13,6 +13,11 @@
     with thin v2 binding metadata plus per-session `conversation.composer`, header menu/provenance badge,
     and wake banner slots, and rename the top-left `sidebar.panellist` launcher to **New ACP Session** (localized
     across all eight languages).
+  - Align `AcpHeroPage` geometry, 40 px transparent drag header, left-grouped workspace + agent chips,
+    column-width sync (`dsh.conversation.contentWidth`), narrow-drawer vertical centering,
+    and bottom-left preload chip with DSH's native blank-session Hero,
+    backed by automated upstream DSH CSS/contract parity tests (`test/hero-style-parity.test.mts`)
+    and a live headless-Chrome A/B geometry fixture (`fixtures/check-hero-parity.mts`).
   - Hand ownership back to DSH in place with zero copy via `action: 'release'` (`agent/pre-step` guard opens
     and `sessionController.resolveAgent` mounts the native composer with zero LLM calls).
   - Retire Route 1 batch handoff (`/transfer`, `native-handoff.ts`, `session-handoff.ts`,

@@ -32,6 +32,45 @@ export const SESSION_STYLES = `
   isolation: isolate;
 }
 
+/* Blank-session transparent header (mirrors ConversationRoot .header.headerBlank + .titleRow). */
+.acp-hero-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  flex: none;
+  box-sizing: border-box;
+  min-height: 0;
+  padding: 10px 28px 0 20px;
+  border-bottom: none;
+}
+
+/* Narrow Web/Windows drawer already pads [data-global-panel] by max(0px, 48px - top-clearance)
+   in AppFrame; skip the duplicate header and absorb the 8px excess into bottom centering offset
+   so the Hero lands at the exact same vertical position as native ConversationHeader (40px). */
+[data-sidebar-drawer] [data-global-panel] .acp-hero-header {
+  display: none;
+}
+
+[data-sidebar-drawer] [data-global-panel] .acp-composer-hero-stack {
+  padding-bottom: calc(32px + max(0px, calc(48px - var(--dsh-frame-top-clearance, 0px))) - 40px);
+}
+
+html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-hero-header {
+  display: grid;
+}
+
+html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-composer-hero-stack {
+  padding-bottom: 32px;
+}
+
+.acp-hero-title-row {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-height: 30px;
+  padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
+}
+
 /* --- Body & Unified Scrollport (mirrors ConversationRoot .body / .scrollBody) --- */
 .acp-body {
   position: relative;
@@ -44,7 +83,7 @@ export const SESSION_STYLES = `
 
   --dsh-chat-content-width: var(
     --dsh-chat-user-width,
-    clamp(680px, 64cqw, 880px)
+    clamp(680px, calc(var(--dsh-conversation-column-width, 100cqw) * 0.64), 880px)
   );
   --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
@@ -62,6 +101,11 @@ export const SESSION_STYLES = `
   overflow-x: clip;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
+}
+
+.acp-main[data-phase='hero'] .acp-scroll-body {
+  justify-content: center;
+  overflow-y: auto;
 }
 
 .acp-scroll-body::-webkit-scrollbar-track {
@@ -1229,24 +1273,50 @@ export const SESSION_STYLES = `
   flex-wrap: wrap;
 }
 
-/* --- Native Hero Stage (mirrors HeroShell.module.css) --- */
-/* Fill the scrollport to center like the native root; grow past it in short windows so the top stays reachable. */
+/* --- Native Hero Stage (mirrors ConversationRoot.module.css + HeroShell.module.css + AgentPresetSeat.module.css) --- */
 .acp-hero {
   display: flex;
-  flex: 1 0 auto;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  --dsh-composer-text-max-height: 336px;
+}
+
+.acp-composer-hero-stack {
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  gap: 8px;
+  padding-bottom: 32px;
+  width: min(calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)), 100%);
+  z-index: 1;
+}
+
+.acp-hero-shell {
+  display: flex;
   align-items: center;
   justify-content: center;
+  height: 100%;
   min-width: 0;
   padding: 0 24px;
 }
 
-.acp-composer-hero-stack {
+.acp-hero-shell-stack {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 12px;
   width: 100%;
   max-width: var(--dsh-composer-card-max-width);
+  overflow: visible;
+}
+
+.acp-hero-shell-spacer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
   overflow: visible;
 }
 
@@ -1322,20 +1392,13 @@ export const SESSION_STYLES = `
   white-space: nowrap;
 }
 
-.acp-hero-body {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
 .acp-hero-workspace-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
-  padding: 0 8px;
+  margin-top: 4px;
+  padding: 0 16px 0 20px;
 }
 
 .acp-hero-workspace {
@@ -1372,17 +1435,49 @@ export const SESSION_STYLES = `
   opacity: 0.6;
 }
 
-.acp-hero-profile-static {
+.acp-hero-agent-anchor {
   display: inline-flex;
-  min-width: 0;
+  min-width: 54px;
+  max-width: 100%;
+}
+
+.acp-hero-agent {
+  display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: min(100%, 240px);
   min-height: 28px;
   padding: 0 8px;
-  color: var(--dsw-alias-label-secondary);
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
   font-size: 13px;
   line-height: 20px;
   font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.acp-hero-agent[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .acp-hero-agent:not(:disabled):not(.acp-hero-profile-static):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.acp-hero-agent:disabled {
+  cursor: default;
+  color: var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary));
+}
+
+.acp-hero-profile-static {
+  cursor: default;
 }
 
 .acp-hero-folder {
@@ -1404,15 +1499,22 @@ export const SESSION_STYLES = `
 
 .acp-hero-options {
   display: flex;
-  max-width: 55%;
+  flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
   margin-left: auto;
 }
 
-.acp-hero-options > :first-child {
-  min-width: 0;
+.acp-hero-options:empty {
+  display: none;
+}
+
+.acp-hero-input-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 var(--dsh-composer-side-clearance);
 }
 
 .acp-hero-stage-btn {

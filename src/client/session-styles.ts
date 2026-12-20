@@ -1420,6 +1420,11 @@ export const SESSION_STYLES = `
   cursor: default;
 }
 
+/* Dim the whole trigger together; caption-colored parts would otherwise outshine the dimmed label. */
+.acp-chip-btn:disabled :is(.acp-model-trigger-effort, .acp-chip-chevron) {
+  color: inherit;
+}
+
 .acp-chip-icon {
   display: inline-flex;
   flex: none;

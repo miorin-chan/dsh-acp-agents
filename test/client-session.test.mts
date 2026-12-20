@@ -897,10 +897,11 @@ test('AcpHeroPage aligns DOM structure with native Hero, syncs contentWidth, and
     f.root.render(f.renderHero())
   })
 
-  // Blank 40px window-drag header + HeroShell + workspace/agent row + hero input wrap.
-  assert.ok(document.querySelector('header.acp-hero-header[data-window-drag] .acp-hero-title-row'))
-  assert.ok(document.querySelector('.acp-hero-shell .acp-hero-shell-stack .acp-hero-shell-spacer'))
-  const row = document.querySelector('.acp-hero-workspace-row')
+  // Blank 40px window-drag header + flat Hero stack (no redundant wrapper divs).
+  assert.ok(document.querySelector('header.acp-hero-header[data-window-drag]'))
+  assert.ok(document.querySelector('.acp-composer-hero-stack > .acp-hero-headline'))
+  assert.ok(document.querySelector('.acp-composer-hero-stack > .acp-composer-card.acp-composer-hero'))
+  const row = document.querySelector('.acp-composer-hero-stack > .acp-hero-workspace-row')
   assert.ok(row)
   // Workspace picker and ACP profile chip sit side-by-side on the left, mirroring native WorkspaceChip + AgentPresetSeat.
   const workspaceBtn = row.querySelector(':scope > .acp-hero-workspace')
@@ -912,26 +913,41 @@ test('AcpHeroPage aligns DOM structure with native Hero, syncs contentWidth, and
   assert.equal(row.querySelector('.acp-hero-options'), null)
 
   // Before preload, the stage button sits inside the composer left toolbar as a native chip.
-  const stageChip = document.querySelector('.acp-hero-input-wrap .acp-composer-tools [data-acp-hero-stage="idle"]')
+  const stageChip = document.querySelector('.acp-composer-hero .acp-composer-tools [data-acp-hero-stage="idle"]')
   assert.ok(stageChip)
   await act(async () => { stageChip.click() })
   assert.equal(f.actions.at(-1)?.action, 'stage')
 
-  // Syncs persisted DSH column width preference onto `.acp-body` and updates on storage events.
-  const body = document.querySelector('.acp-body')
-  assert.ok(body)
-  Object.defineProperty(body, 'offsetWidth', { configurable: true, value: 1200 })
+  // Syncs valid persisted DSH column width onto `.acp-scroll-body` via pure CSS clamp, and rejects invalid/cleared values.
+  const scroll = document.querySelector('.acp-scroll-body')
+  assert.ok(scroll)
+  assert.equal(
+    scroll.style.getPropertyValue('--dsh-chat-user-width'),
+    'clamp(640px, 760px, max(640px, calc(100cqw - 176px)))',
+  )
+
+  for (const invalid of ['', '   ', '0', '-50', 'NaN', 'Infinity', 'abc']) {
+    localStorage.setItem('dsh.conversation.contentWidth', invalid)
+    await act(async () => {
+      window.dispatchEvent(new window.StorageEvent('storage', { key: 'dsh.conversation.contentWidth' }))
+    })
+    assert.equal(scroll.style.getPropertyValue('--dsh-chat-user-width'), '', `expected "${invalid}" to be ignored`)
+  }
+
+  localStorage.setItem('dsh.conversation.contentWidth', '840')
   await act(async () => {
     window.dispatchEvent(new window.StorageEvent('storage', { key: 'dsh.conversation.contentWidth' }))
   })
-  assert.equal(body.style.getPropertyValue('--dsh-conversation-column-width'), '1200px')
-  assert.equal(body.style.getPropertyValue('--dsh-chat-user-width'), '760px')
+  assert.equal(
+    scroll.style.getPropertyValue('--dsh-chat-user-width'),
+    'clamp(640px, 840px, max(640px, calc(100cqw - 176px)))',
+  )
 
   localStorage.removeItem('dsh.conversation.contentWidth')
   await act(async () => {
     window.dispatchEvent(new window.StorageEvent('storage', { key: 'dsh.conversation.contentWidth' }))
   })
-  assert.equal(body.style.getPropertyValue('--dsh-chat-user-width'), '')
+  assert.equal(scroll.style.getPropertyValue('--dsh-chat-user-width'), '')
 
   // Once staged client is ready, config controls move into the composer toolbar and reload button appears in hero options.
   await f.pushState({

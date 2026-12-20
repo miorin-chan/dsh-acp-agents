@@ -38,18 +38,16 @@
 ## 权宜之计的代价与刻意保留的差距
 
 在不能修改 DSH 本体的前提下，为了让「新 ACP 会话」切页时不与原生「新会话」产生明显割裂，插件只能采取折中方案：
-在 [hero-page.tsx](../src/client/hero-page.tsx) 与 [session-styles.ts](../src/client/session-styles.ts) 中
-逐项对齐原生 Hero 的结构、透明 40 px 拖拽顶栏、窄屏抽屉居中补偿、工作区与智能体左排布局以及底栏预加载芯片，
-并在 [hero-width.ts](../src/client/hero-width.ts) 中镜像 `ConversationWidthControls` 的列宽轴公式（同步
-`dsh.conversation.contentWidth`）。
+在 [hero-page.tsx](../src/client/hero-page.tsx) 与 [session-styles.ts](../src/client/session-styles.ts) 中对齐原
+生 Hero 的透明 40 px 拖拽顶栏、窄屏抽屉顶距抵消、工作区与智能体左排布局、底栏预加载芯片，
+以及基于 CSS 容器查询的列宽轴同步（跟随 `dsh.conversation.contentWidth`）。
 
 镜像实现天生有随宿主演进而漂移的风险，因此本插件额外引入了两层回归护栏，把维护成本显性化为自动失败而非肉眼漏检：
 
 - **上游源码契约测试**（[hero-style-parity.test.mts](../test/hero-style-parity.test.mts)，
-  随 `npm test` 与 `npm run check` 自动运行）：直接解析钉住版本中的 `ConversationRoot.module.css`、
-  `HeroShell.module.css`、`InputBar.module.css`、`AppFrame.module.css`、
-  `ConversationWidthControls.tsx` 以及本机桌面版的 `AgentPresetSeat.module.css`，任何尺寸、间距、字号、
-  主题 token 或宽度公式变化都会立即报错。
+  随 `npm test` 与 `npm run check` 自动运行）：直接核对已钉住依赖中的 `ConversationRoot.module.css`、
+  `HeroShell.module.css`、`InputBar.module.css`、`AppFrame.module.css` 与 `ConversationWidthControls.tsx`，
+  以及 `SESSION_STYLES` 中对应的派生几何与主题 token，任何尺寸、间距、字号或宽度公式变化都会立即报错。
 - **实机浏览器 A/B 盒模型对照**（[check-hero-parity.mts](../fixtures/check-hero-parity.mts)）：
   在一次性 DSH Web + 无头 Chrome 中对比原生「新会话」与「新 ACP 会话」在深浅主题、
   桌面与 390 px 窄屏及自定义列宽下的计算盒模型，要求关键位置与尺寸误差不超过 `1–2 px`。
@@ -61,8 +59,7 @@
 ## 退场条件（何时废除这套镜像实现）
 
 只要 DSH 本体在未来版本补齐以下任一最小扩展能力，
-就应当**立即废弃并移除 `AcpHeroPage`、镜像 Hero 样式、`hero-width.ts` 以及对应的样式镜像回归测试**，
-转而直接复用 DSH 原生 Hero：
+就应当**立即废弃并移除 `AcpHeroPage`、镜像 Hero 样式以及对应的样式镜像回归测试**，转而直接复用 DSH 原生 Hero：
 
 1. **输入区细粒度按会话接管（首选，可与原生「新会话」合二为一）**：
    `ui-conversation` 将 `conversation.composer.bar` 或 `conversation.input.{model,permission}` 开放为按会话选举的

@@ -19,59 +19,27 @@ export const SESSION_STYLES = `
   height: 100%;
   min-width: 0;
   min-height: 0;
+  isolation: isolate;
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family, inherit);
 }
 
-.acp-main[data-phase='active'] {
-  overflow: hidden;
-}
-
-.acp-main[data-phase='hero'] {
-  isolation: isolate;
-}
-
-/* Blank-session transparent header (mirrors ConversationRoot .header.headerBlank + .titleRow). */
+/* Blank-session transparent drag band matching ConversationHeader (10px top pad + 30px titleRow). */
 .acp-hero-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
   flex: none;
-  box-sizing: border-box;
-  min-height: 0;
-  padding: 10px 28px 0 20px;
-  border-bottom: none;
+  height: 40px;
 }
 
-/* Narrow Web/Windows drawer already pads [data-global-panel] by max(0px, 48px - top-clearance)
-   in AppFrame; skip the duplicate header and absorb the 8px excess into bottom centering offset
-   so the Hero lands at the exact same vertical position as native ConversationHeader (40px). */
-[data-sidebar-drawer] [data-global-panel] .acp-hero-header {
-  display: none;
+/* AppFrame pads [data-global-panel] in drawer mode; reclaim it so the Hero keeps the exact
+   40px top band of native ConversationHeader on Web, Windows, and macOS alike. */
+[data-sidebar-drawer] [data-global-panel] .acp-main {
+  margin-top: calc(-1 * max(0px, calc(48px - var(--dsh-frame-top-clearance, 0px))));
+  height: auto;
+  flex: 1;
 }
 
-[data-sidebar-drawer] [data-global-panel] .acp-composer-hero-stack {
-  padding-bottom: calc(32px + max(0px, calc(48px - var(--dsh-frame-top-clearance, 0px))) - 40px);
-}
-
-html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-hero-header {
-  display: grid;
-}
-
-html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-composer-hero-stack {
-  padding-bottom: 32px;
-}
-
-.acp-hero-title-row {
-  grid-column: 2;
-  display: flex;
-  align-items: center;
-  gap: 0;
-  min-height: 30px;
-  padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
-}
-
-/* --- Body & Unified Scrollport (mirrors ConversationRoot .body / .scrollBody) --- */
+/* --- Body & Scrollport (mirrors ConversationRoot .body / .scrollBody) --- */
 .acp-body {
   position: relative;
   display: flex;
@@ -80,40 +48,30 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
   min-width: 0;
   min-height: 0;
   container-type: inline-size;
-
-  --dsh-chat-content-width: var(
-    --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width, 100cqw) * 0.64), 880px)
-  );
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
-  --dsh-composer-side-clearance: 16px;
-  --dsh-composer-dock-inset: 8px;
-  --dsh-composer-text-max-height: 336px;
 }
 
 .acp-scroll-body {
   display: flex;
   flex: 1;
   flex-direction: column;
+  justify-content: center;
   min-height: 0;
   margin-right: 2px;
   overflow-y: auto;
   overflow-x: clip;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
-}
 
-.acp-main[data-phase='hero'] .acp-scroll-body {
-  justify-content: center;
-  overflow-y: auto;
+  /* Queries .acp-body's inline-size directly (zero ResizeObserver needed). */
+  --dsh-chat-content-width: var(--dsh-chat-user-width, clamp(680px, 64cqw, 880px));
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
+  --dsh-composer-side-clearance: 16px;
+  --dsh-composer-dock-inset: 8px;
+  --dsh-composer-text-max-height: 336px;
 }
 
 .acp-scroll-body::-webkit-scrollbar-track {
   margin: 2px;
-}
-
-.acp-entry {
-  min-width: 0;
 }
 
 .acp-stat-details {
@@ -1273,51 +1231,23 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
   flex-wrap: wrap;
 }
 
-/* --- Native Hero Stage (mirrors ConversationRoot.module.css + HeroShell.module.css + AgentPresetSeat.module.css) --- */
+/* --- Native Hero Stage (mirrors ConversationRoot + HeroShell + AgentPresetSeat geometry) --- */
 .acp-hero {
   display: flex;
   flex: none;
   flex-direction: column;
   min-width: 0;
-  --dsh-composer-text-max-height: 336px;
 }
 
 .acp-composer-hero-stack {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-self: center;
   gap: 8px;
-  padding-bottom: 32px;
   width: min(calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)), 100%);
+  padding: 0 var(--dsh-composer-side-clearance) 32px;
   z-index: 1;
-}
-
-.acp-hero-shell {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  min-width: 0;
-  padding: 0 24px;
-}
-
-.acp-hero-shell-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 12px;
-  width: 100%;
-  max-width: var(--dsh-composer-card-max-width);
-  overflow: visible;
-}
-
-.acp-hero-shell-spacer {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-  overflow: visible;
 }
 
 .acp-hero-headline {
@@ -1327,6 +1257,8 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
   row-gap: 12px;
   align-items: center;
   justify-content: center;
+  padding: 0 8px;
+  margin-bottom: 16px;
   font-size: 26px;
   line-height: 32px;
   font-weight: 500;
@@ -1397,16 +1329,15 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
   align-items: center;
   gap: 2px;
   min-width: 0;
-  margin-top: 4px;
-  padding: 0 16px 0 20px;
+  padding-left: 4px;
 }
 
-.acp-hero-workspace {
+.acp-hero-workspace,
+.acp-hero-agent {
   display: inline-flex;
-  min-width: 0;
   align-items: center;
   gap: 4px;
-  max-width: min(100%, 360px);
+  min-width: 0;
   min-height: 28px;
   padding: 0 8px;
   border: none;
@@ -1420,19 +1351,8 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
   cursor: pointer;
 }
 
-.acp-hero-workspace[aria-expanded='true'] {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-@media (hover: hover) {
-  .acp-hero-workspace:not(:disabled):hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-.acp-hero-workspace:disabled {
-  cursor: default;
-  opacity: 0.6;
+.acp-hero-workspace {
+  max-width: min(100%, 360px);
 }
 
 .acp-hero-agent-anchor {
@@ -1442,33 +1362,25 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
 }
 
 .acp-hero-agent {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
   max-width: min(100%, 240px);
-  min-height: 28px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
   white-space: nowrap;
-  cursor: pointer;
 }
 
+.acp-hero-workspace[aria-expanded='true'],
 .acp-hero-agent[aria-expanded='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
 @media (hover: hover) {
+  .acp-hero-workspace:not(:disabled):hover,
   .acp-hero-agent:not(:disabled):not(.acp-hero-profile-static):hover {
     background: var(--dsw-alias-interactive-bg-hover);
   }
+}
+
+.acp-hero-workspace:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .acp-hero-agent:disabled {
@@ -1506,17 +1418,6 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
   margin-left: auto;
 }
 
-.acp-hero-options:empty {
-  display: none;
-}
-
-.acp-hero-input-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 0 var(--dsh-composer-side-clearance);
-}
-
 .acp-hero-stage-btn {
   display: inline-flex;
   flex: none;
@@ -1528,19 +1429,14 @@ html[data-platform='darwin'] [data-sidebar-drawer] [data-global-panel] .acp-comp
   border: none;
   border-radius: var(--dsw-radius-sm, 8px);
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
-}
-
-.acp-hero-stage-btn-loaded {
-  color: var(--dsw-alias-label-primary);
 }
 
 @media (hover: hover) {
   .acp-hero-stage-btn:not(:disabled):hover {
     background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--dsw-alias-label-primary);
   }
 }
 

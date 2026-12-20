@@ -13,255 +13,102 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { bySel, byText, open, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
-import { click, prepare, withEnvironment } from '../../../packages/dsh-plugin-shots/dist/index.js'
+import { bySel, byText, click, open, prepare, withEnvironment, type Page } from '../../../packages/dsh-plugin-shots/dist/index.js'
 
 const DESKTOP = { width: 1366, height: 860, deviceScaleFactor: 1, mobile: false }
 const NARROW = { width: 390, height: 844, deviceScaleFactor: 1, mobile: false }
 
-interface HeroMetrics {
-  readonly headerHeight: number
-  readonly headlineTop: number
-  readonly headlineHeight: number
-  readonly headlineFontSize: string
-  readonly headlineLineHeight: string
-  readonly headlineFontWeight: string
-  readonly workspaceLeft: number
-  readonly workspaceTop: number
-  readonly workspaceRight: number
-  readonly workspaceHeight: number
-  readonly agentLeft: number
-  readonly agentTop: number
-  readonly agentHeight: number
-  readonly agentGapFromWorkspace: number
-  readonly cardLeft: number
-  readonly cardTop: number
-  readonly cardWidth: number
-  readonly cardHeight: number
-  readonly cardBorderRadius: string
-  readonly cardBackgroundColor: string
-  readonly cardBoxShadow: string
-  readonly sendWidth: number
-  readonly sendHeight: number
-  readonly sendBorderRadius: string
-  readonly sendBackgroundColor: string
-  readonly overflowX: boolean
-}
+const CLOSE_TOLERANCE = {
+  headerHeight: 1, headlineTop: 2, headlineHeight: 1,
+  workspaceLeft: 1, workspaceTop: 2, workspaceHeight: 1,
+  agentTop: 2, agentHeight: 1, agentGap: 2,
+  cardLeft: 1, cardTop: 2, cardWidth: 1, cardHeight: 2,
+} as const
 
-function makeFakeAcpScript(): string {
-  return `import { createInterface } from 'node:readline'
-const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+const EXACT_FIELDS = [
+  'headlineFontSize', 'headlineLineHeight', 'headlineFontWeight',
+  'cardBorderRadius', 'cardBackgroundColor', 'cardBoxShadow',
+  'sendWidth', 'sendHeight', 'sendBorderRadius', 'sendBackgroundColor',
+] as const
+
+type Metrics = Record<keyof typeof CLOSE_TOLERANCE, number>
+  & Record<typeof EXACT_FIELDS[number], string>
+  & { readonly overflowX: boolean }
+
+const FAKE_ACP_SCRIPT = `import { createInterface } from 'node:readline'
+const send = o => process.stdout.write(JSON.stringify(o) + '\\n')
 let seq = 0
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-rl.on('line', line => {
+createInterface({ input: process.stdin }).on('line', line => {
   if (!line.trim()) return
-  const msg = JSON.parse(line)
-  if (msg.method === 'initialize') {
-    send({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: {
-        protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
-        agentInfo: { name: 'fake-parity-acp', version: '1.0.0' },
-      },
-    })
-    return
-  }
-  if (msg.method === 'session/new') {
-    send({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: {
-        sessionId: 'parity-' + (++seq),
-        configOptions: [
-          {
-            id: 'mode',
-            name: 'Mode',
-            category: 'mode',
-            type: 'select',
-            currentValue: 'workspace-write',
-            options: [
-              { value: 'workspace-write', name: 'Workspace Write' },
-              { value: 'read-only', name: 'Read Only' },
-            ],
-          },
-          {
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            type: 'select',
-            currentValue: 'gpt-5.4',
-            options: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
-          },
-          {
-            id: 'thought_level',
-            name: 'Effort',
-            category: 'thought_level',
-            type: 'select',
-            currentValue: 'high',
-            options: [
-              { value: 'medium', name: 'Medium' },
-              { value: 'high', name: 'High' },
-            ],
-          },
-        ],
-      },
-    })
-    return
-  }
-  if (msg.id !== undefined) send({ jsonrpc: '2.0', id: msg.id, result: {} })
+  const { id, method } = JSON.parse(line)
+  if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'fake-acp', version: '1.0.0' } } })
+  if (method === 'session/new') return send({ jsonrpc: '2.0', id, result: { sessionId: 'p-' + (++seq), configOptions: [
+    { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'workspace-write', options: [{ value: 'workspace-write', name: 'Workspace Write' }, { value: 'read-only', name: 'Read Only' }] },
+    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gpt-5.4', options: [{ value: 'gpt-5.4', name: 'GPT-5.4' }] },
+    { id: 'thought_level', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+  ] } })
+  if (id !== undefined) send({ jsonrpc: '2.0', id, result: {} })
 })
 `
-}
 
 async function bounded<T>(task: Promise<T>, ms: number, label: string): Promise<T> {
-  const signal = AbortSignal.timeout(ms)
   return await Promise.race([
     task,
-    once(signal, 'abort').then((): never => { throw new Error(`Timed out after ${ms}ms: ${label}`) }),
+    once(AbortSignal.timeout(ms), 'abort').then((): never => { throw new Error(`Timed out after ${ms}ms: ${label}`) }),
   ])
 }
 
-async function dismissPreviewNotice(page: Page): Promise<void> {
-  const proceed = byText('继续')
-  await page.waitFor(`Boolean((${proceed}) || document.querySelector('[data-sidebar-list-area]'))`, 15_000)
-  await pause(250)
-  if (await page.eval(`Boolean(${proceed})`)) {
-    await click(page, proceed, 'acknowledge DSH preview notice')
-    await page.waitFor(`!(${proceed})`, 5_000)
-  }
-}
-
-async function measureHero(page: Page, kind: 'native' | 'acp'): Promise<HeroMetrics> {
+async function measureHero(page: Page, kind: 'native' | 'acp'): Promise<Metrics> {
   return await page.eval(`(() => {
     const isAcp = ${JSON.stringify(kind)} === 'acp';
-    const root = isAcp
-      ? document.querySelector('.acp-main[data-phase="hero"]')
-      : document.querySelector('[data-phase="hero"]');
-    if (!root) throw new Error('Hero root not found for ' + ${JSON.stringify(kind)});
-
-    const header = isAcp
-      ? root.querySelector('header.acp-hero-header')
-      : root.querySelector('header');
-    const card = root.querySelector('[data-composer-card]');
-    if (!header || !card) throw new Error('Hero header or composer card missing for ' + ${JSON.stringify(kind)});
-
-    const headlineText = [...root.querySelectorAll('span')].find(s => s.textContent?.trim() === '探索未至之境');
+    const root = document.querySelector(isAcp ? '.acp-main[data-phase="hero"]' : '[data-phase="hero"]');
+    const header = root?.querySelector(isAcp ? 'header.acp-hero-header' : 'header');
+    const card = root?.querySelector('[data-composer-card]');
     const headline = isAcp
-      ? root.querySelector('.acp-hero-headline')
-      : headlineText?.parentElement?.parentElement;
-    if (!headline) throw new Error('Hero headline missing for ' + ${JSON.stringify(kind)});
-
-    const workspace = isAcp
-      ? root.querySelector('.acp-hero-workspace')
-      : root.querySelector('button[aria-haspopup="menu"]');
-    if (!workspace) throw new Error('Hero workspace chip missing for ' + ${JSON.stringify(kind)});
-
+      ? root?.querySelector('.acp-hero-headline')
+      : [...(root?.querySelectorAll('span') ?? [])].find(s => s.textContent?.trim() === '探索未至之境')?.parentElement?.parentElement;
+    const workspace = root?.querySelector(isAcp ? '.acp-hero-workspace' : 'button[aria-haspopup="menu"]');
     const agent = isAcp
-      ? root.querySelector('[data-acp-hero-profile]')
-      : [...root.querySelectorAll('button[aria-haspopup="menu"]')].find(btn => btn !== workspace && !card.contains(btn));
-    if (!agent) throw new Error('Hero agent chip missing for ' + ${JSON.stringify(kind)});
+      ? root?.querySelector('[data-acp-hero-profile]')
+      : [...(root?.querySelectorAll('button[aria-haspopup="menu"]') ?? [])].find(b => b !== workspace && !card?.contains(b));
+    const send = isAcp ? card?.querySelector('.acp-send') : [...(card?.querySelectorAll('button') ?? [])].at(-1);
+    if (!root || !header || !card || !headline || !workspace || !agent || !send) throw new Error('Hero elements missing for ' + ${JSON.stringify(kind)});
 
-    const send = isAcp
-      ? card.querySelector('.acp-send')
-      : [...card.querySelectorAll('button')].at(-1);
-    if (!send) throw new Error('Hero send button missing for ' + ${JSON.stringify(kind)});
-
-    const rect = el => el.getBoundingClientRect();
-    const cs = el => getComputedStyle(el);
-    const hR = rect(header);
-    const hlR = rect(headline);
-    const hlS = cs(headline);
-    const wsR = rect(workspace);
-    const agR = rect(agent);
-    const cR = rect(card);
-    const cS = cs(card);
-    const sR = rect(send);
-    const sS = cs(send);
-
+    const r = n => Math.round(n * 10) / 10;
+    const [hR, hlR, wsR, agR, cR, sR] = [header, headline, workspace, agent, card, send].map(e => e.getBoundingClientRect());
+    const [hlS, cS, sS] = [headline, card, send].map(e => getComputedStyle(e));
     return {
-      headerHeight: Math.round(hR.height * 10) / 10,
-      headlineTop: Math.round(hlR.top * 10) / 10,
-      headlineHeight: Math.round(hlR.height * 10) / 10,
-      headlineFontSize: hlS.fontSize,
-      headlineLineHeight: hlS.lineHeight,
-      headlineFontWeight: hlS.fontWeight,
-      workspaceLeft: Math.round(wsR.left * 10) / 10,
-      workspaceTop: Math.round(wsR.top * 10) / 10,
-      workspaceRight: Math.round(wsR.right * 10) / 10,
-      workspaceHeight: Math.round(wsR.height * 10) / 10,
-      agentLeft: Math.round(agR.left * 10) / 10,
-      agentTop: Math.round(agR.top * 10) / 10,
-      agentHeight: Math.round(agR.height * 10) / 10,
-      agentGapFromWorkspace: Math.round((agR.left - wsR.right) * 10) / 10,
-      cardLeft: Math.round(cR.left * 10) / 10,
-      cardTop: Math.round(cR.top * 10) / 10,
-      cardWidth: Math.round(cR.width * 10) / 10,
-      cardHeight: Math.round(cR.height * 10) / 10,
-      cardBorderRadius: cS.borderRadius,
-      cardBackgroundColor: cS.backgroundColor,
-      cardBoxShadow: cS.boxShadow,
-      sendWidth: Math.round(sR.width * 10) / 10,
-      sendHeight: Math.round(sR.height * 10) / 10,
-      sendBorderRadius: sS.borderRadius,
-      sendBackgroundColor: sS.backgroundColor,
+      headerHeight: r(hR.height), headlineTop: r(hlR.top), headlineHeight: r(hlR.height),
+      headlineFontSize: hlS.fontSize, headlineLineHeight: hlS.lineHeight, headlineFontWeight: hlS.fontWeight,
+      workspaceLeft: r(wsR.left), workspaceTop: r(wsR.top), workspaceHeight: r(wsR.height),
+      agentTop: r(agR.top), agentHeight: r(agR.height), agentGap: r(agR.left - wsR.right),
+      cardLeft: r(cR.left), cardTop: r(cR.top), cardWidth: r(cR.width), cardHeight: r(cR.height),
+      cardBorderRadius: cS.borderRadius, cardBackgroundColor: cS.backgroundColor, cardBoxShadow: cS.boxShadow,
+      sendWidth: String(r(sR.width)), sendHeight: String(r(sR.height)),
+      sendBorderRadius: sS.borderRadius, sendBackgroundColor: sS.backgroundColor,
       overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
     };
-  })()`) as HeroMetrics
+  })()`) as Metrics
 }
 
-function assertClose(actual: number, expected: number, tolerance: number, label: string): void {
+function assertClose(actual: number, expected: number, tol: number, label: string): void {
   const diff = Math.abs(actual - expected)
-  assert.ok(
-    diff <= tolerance,
-    `${label}: ACP=${actual} vs Native=${expected} (diff=${diff.toFixed(1)}px > ${tolerance}px)`,
-  )
+  assert.ok(diff <= tol, `${label}: ACP=${actual} vs Native=${expected} (diff=${diff.toFixed(1)}px > ${tol}px)`)
 }
 
-function assertHeroParity(
-  label: string,
-  native: HeroMetrics,
-  acp: HeroMetrics,
-  opts: { readonly checkHeaderHeight?: boolean } = {},
-): void {
-  if (opts.checkHeaderHeight !== false) {
-    assertClose(acp.headerHeight, native.headerHeight, 1, `${label} headerHeight`)
+function assertHeroParity(label: string, native: Metrics, acp: Metrics): void {
+  for (const [field, tol] of Object.entries(CLOSE_TOLERANCE) as [keyof typeof CLOSE_TOLERANCE, number][]) {
+    assertClose(acp[field], native[field], tol, `${label} ${field}`)
   }
-  assertClose(acp.headlineTop, native.headlineTop, 2, `${label} headlineTop`)
-  assertClose(acp.headlineHeight, native.headlineHeight, 1, `${label} headlineHeight`)
-  assert.equal(acp.headlineFontSize, native.headlineFontSize, `${label} headlineFontSize`)
-  assert.equal(acp.headlineLineHeight, native.headlineLineHeight, `${label} headlineLineHeight`)
-  assert.equal(acp.headlineFontWeight, native.headlineFontWeight, `${label} headlineFontWeight`)
-  assertClose(acp.workspaceLeft, native.workspaceLeft, 1, `${label} workspaceLeft`)
-  assertClose(acp.workspaceTop, native.workspaceTop, 2, `${label} workspaceTop`)
-  assertClose(acp.workspaceHeight, native.workspaceHeight, 1, `${label} workspaceHeight`)
-  assertClose(acp.agentTop, native.agentTop, 2, `${label} agentTop`)
-  assertClose(acp.agentHeight, native.agentHeight, 1, `${label} agentHeight`)
-  assertClose(acp.agentGapFromWorkspace, native.agentGapFromWorkspace, 2, `${label} agentGapFromWorkspace`)
-  assertClose(acp.cardLeft, native.cardLeft, 1, `${label} cardLeft`)
-  assertClose(acp.cardWidth, native.cardWidth, 1, `${label} cardWidth`)
-  assertClose(acp.cardTop, native.cardTop, 2, `${label} cardTop`)
-  assertClose(acp.cardHeight, native.cardHeight, 2, `${label} cardHeight`)
-  assert.equal(acp.cardBorderRadius, native.cardBorderRadius, `${label} cardBorderRadius`)
-  assert.equal(acp.cardBackgroundColor, native.cardBackgroundColor, `${label} cardBackgroundColor`)
-  assert.equal(acp.cardBoxShadow, native.cardBoxShadow, `${label} cardBoxShadow`)
-  assert.equal(acp.sendWidth, native.sendWidth, `${label} sendWidth`)
-  assert.equal(acp.sendHeight, native.sendHeight, `${label} sendHeight`)
-  assert.equal(acp.sendBorderRadius, native.sendBorderRadius, `${label} sendBorderRadius`)
-  assert.equal(acp.sendBackgroundColor, native.sendBackgroundColor, `${label} sendBackgroundColor`)
-  assert.equal(acp.overflowX, false, `${label} should not overflow horizontally`)
+  for (const field of EXACT_FIELDS) {
+    assert.equal(acp[field], native[field], `${label} ${field}`)
+  }
+  assert.equal(acp.overflowX, false, `${label} overflowX`)
 }
 
-async function openSidebarNewAcp(page: Page): Promise<void> {
-  await click(page, bySel('button[aria-label="新 ACP 会话"]'), 'open 新 ACP 会话 panel')
-  await page.waitFor(`Boolean(document.querySelector('.acp-composer-hero textarea'))`, 10_000)
-  await pause(150)
-}
-
-async function openSidebarNewNative(page: Page): Promise<void> {
-  await click(page, bySel('button[aria-label="新建会话"]'), 'open native 新会话')
-  await page.waitFor(`Boolean(document.querySelector('[data-phase="hero"] [data-composer-card]:not(.acp-composer-hero)'))`, 10_000)
+async function openPanel(page: Page, ariaLabel: string, readySelector: string): Promise<void> {
+  await click(page, bySel(`button[aria-label="${ariaLabel}"]`), `open ${ariaLabel}`)
+  await page.waitFor(`Boolean(document.querySelector(${JSON.stringify(readySelector)}))`, 10_000)
   await pause(150)
 }
 
@@ -270,15 +117,14 @@ async function main(): Promise<void> {
   const shotsDir = shotsIdx >= 0 ? resolve(process.argv[shotsIdx + 1]!) : undefined
   if (shotsDir) await mkdir(shotsDir, { recursive: true })
 
-  const base = await realpath(tmpdir())
-  const root = await mkdtemp(join(base, 'dsh-acp-hero-parity-'))
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'dsh-acp-hero-parity-'))
   const workspace = join(root, 'project')
-  const fakeAgentPath = join(root, 'fake-parity-acp.mjs')
+  const fakeAgent = join(root, 'fake-parity-acp.mjs')
   const pluginDir = resolve('plugins/dsh-acp-agents')
 
   try {
     await mkdir(workspace, { recursive: true })
-    await writeFile(fakeAgentPath, makeFakeAcpScript())
+    await writeFile(fakeAgent, FAKE_ACP_SCRIPT)
 
     for (const scheme of ['dark', 'light'] as const) {
       const home = join(root, `home-${scheme}`)
@@ -290,35 +136,21 @@ async function main(): Promise<void> {
         async seed() {
           const patchPath = join(home, 'profiles/web/cordis.patch.yml')
           const patch = await readFile(patchPath, 'utf8')
-          if (!patch.includes('- id: dsh-acp-agents')) {
-            await writeFile(patchPath, `${patch}
-- id: dsh-acp-agents
-  config:
-    toolName: ask_acp
-    sessions: true
-    profiles:
-      - id: codex
-        label: Codex
-        command: ${JSON.stringify(process.execPath)}
-        args: [${JSON.stringify(fakeAgentPath)}]
-        permission: reject
-        sessionPermission: ask
-      - id: claude
-        label: Claude Code
-        command: ${JSON.stringify(process.execPath)}
-        args: [${JSON.stringify(fakeAgentPath)}]
-        permission: reject
-        sessionPermission: ask
-`)
-          }
+          const profile = (id: string, label: string) =>
+            `      - id: ${id}\n        label: ${label}\n        command: ${JSON.stringify(process.execPath)}\n        args: [${JSON.stringify(fakeAgent)}]\n        permission: reject\n        sessionPermission: ask`
+          await writeFile(patchPath, `${patch}\n- id: dsh-acp-agents\n  config:\n    toolName: ask_acp\n    sessions: true\n    profiles:\n${profile('codex', 'Codex')}\n${profile('claude', 'Claude Code')}\n`)
         },
       }, scheme, 'zh', async (url) => {
         const page = await open(url, { viewport: DESKTOP, scheme })
         try {
           await bounded((async () => {
-            await dismissPreviewNotice(page)
+            const proceed = byText('继续')
+            await page.waitFor(`Boolean((${proceed}) || document.querySelector('[data-sidebar-list-area]'))`, 15_000)
+            if (await page.eval(`Boolean(${proceed})`)) {
+              await click(page, proceed, 'dismiss preview notice')
+              await page.waitFor(`!(${proceed})`, 5_000)
+            }
 
-            // Wait for native Hero and verify redundant hero-options ACP button is gone.
             await page.waitFor(`Boolean(document.querySelector('[data-phase="hero"] [data-composer-card]'))`, 15_000)
             await page.waitFor(`Boolean(document.querySelector('button[aria-label="新 ACP 会话"]'))`, 15_000)
             assert.equal(await page.eval(`Boolean(document.querySelector('[data-acp-hero-open]'))`), false)
@@ -327,21 +159,19 @@ async function main(): Promise<void> {
             const nativeDesktop = await measureHero(page, 'native')
             if (shotsDir) await page.shot(join(shotsDir, `native-${scheme}-desktop.png`))
 
-            await openSidebarNewAcp(page)
-            const acpDesktopIdle = await measureHero(page, 'acp')
+            await openPanel(page, '新 ACP 会话', '.acp-composer-hero textarea')
+            const acpIdle = await measureHero(page, 'acp')
             if (shotsDir) await page.shot(join(shotsDir, `acp-idle-${scheme}-desktop.png`))
-            assertHeroParity(`${scheme}/desktop/idle`, nativeDesktop, acpDesktopIdle)
+            assertHeroParity(`${scheme}/desktop/idle`, nativeDesktop, acpIdle)
 
             // Preload ACP client from bottom-left composer chip and verify staged parity.
             await click(page, bySel('.acp-composer-tools [data-acp-hero-stage="idle"]'), 'preload ACP client')
-            await page.waitFor(`Boolean(document.querySelector('.acp-hero-options [data-acp-hero-stage="loaded"]'))`, 10_000)
-            await page.waitFor(`Boolean(document.querySelector('.acp-composer-trailing [data-acp-model-trigger]'))`, 10_000)
+            await page.waitFor(`Boolean(document.querySelector('.acp-hero-options [data-acp-hero-stage="loaded"]') && document.querySelector('.acp-composer-trailing [data-acp-model-trigger]'))`, 10_000)
             await pause(150)
-            const acpDesktopStaged = await measureHero(page, 'acp')
+            const acpStaged = await measureHero(page, 'acp')
             if (shotsDir) await page.shot(join(shotsDir, `acp-staged-${scheme}-desktop.png`))
-            assertHeroParity(`${scheme}/desktop/staged`, nativeDesktop, acpDesktopStaged)
+            assertHeroParity(`${scheme}/desktop/staged`, nativeDesktop, acpStaged)
 
-            // Close staged client cleanly.
             await click(page, bySel('.acp-hero-options [data-acp-hero-stage="loaded"]'), 'close loaded ACP client')
             await page.waitFor(`Boolean(document.querySelector('.acp-composer-tools [data-acp-hero-stage="idle"]'))`, 10_000)
 
@@ -350,49 +180,38 @@ async function main(): Promise<void> {
             await page.reload()
             await page.waitFor(`Boolean(document.querySelector('[data-phase="hero"] [data-composer-card]'))`, 15_000)
             await pause(200)
-            const nativeCustomW = await measureHero(page, 'native')
-            await openSidebarNewAcp(page)
-            const acpCustomW = await measureHero(page, 'acp')
-            assertClose(acpCustomW.cardWidth, nativeCustomW.cardWidth, 1, `${scheme}/custom-width cardWidth`)
-            assertClose(acpCustomW.cardWidth, 792, 1, `${scheme}/custom-width expected 760+32`)
+            const nativeCustom = await measureHero(page, 'native')
+            await openPanel(page, '新 ACP 会话', '.acp-composer-hero textarea')
+            const acpCustom = await measureHero(page, 'acp')
+            assertClose(acpCustom.cardWidth, nativeCustom.cardWidth, 1, `${scheme}/custom-width cardWidth`)
+            assertClose(acpCustom.cardWidth, 792, 1, `${scheme}/custom-width expected 760+32`)
             await page.eval(`localStorage.removeItem('dsh.conversation.contentWidth')`)
 
             if (scheme === 'dark') {
-              // Narrow layout parity check (390×844).
-              await openSidebarNewNative(page)
-              await page.session.send('Emulation.setDeviceMetricsOverride', {
-                width: NARROW.width,
-                height: NARROW.height,
-                deviceScaleFactor: 1,
-                mobile: false,
-              })
+              await openPanel(page, '新建会话', '[data-phase="hero"] [data-composer-card]:not(.acp-composer-hero)')
+              await page.session.send('Emulation.setDeviceMetricsOverride', NARROW)
               await pause(250)
               const nativeNarrow = await measureHero(page, 'native')
               if (shotsDir) await page.shot(join(shotsDir, 'native-dark-narrow.png'))
 
-              // Expand drawer or click collapsed top-left New ACP button to open ACP Hero.
-              const hasCollapsedBtn = await page.eval(`Boolean(document.querySelector('[data-acp-collapsed-new]'))`)
-              if (hasCollapsedBtn) {
+              if (await page.eval(`Boolean(document.querySelector('[data-acp-collapsed-new]'))`)) {
                 await click(page, bySel('[data-acp-collapsed-new]'), 'open ACP Hero from narrow collapsed button')
                 await page.waitFor(`Boolean(document.querySelector('.acp-composer-hero textarea'))`, 10_000)
                 await pause(200)
               } else {
-                await openSidebarNewAcp(page)
+                await openPanel(page, '新 ACP 会话', '.acp-composer-hero textarea')
               }
               const acpNarrow = await measureHero(page, 'acp')
               if (shotsDir) await page.shot(join(shotsDir, 'acp-idle-dark-narrow.png'))
-              assertHeroParity('dark/narrow/idle', nativeNarrow, acpNarrow, { checkHeaderHeight: false })
-              const labelHidden = await page.eval(`(() => {
-                const el = document.querySelector('.acp-hero-stage-chip .acp-chip-label');
-                return el ? getComputedStyle(el).display === 'none' : false;
-              })()`) as boolean
-              assert.equal(labelHidden, true, 'narrow composer chip label should collapse to icon-only like native')
+              assertHeroParity('dark/narrow/idle', nativeNarrow, acpNarrow)
+              const labelHidden = await page.eval(`getComputedStyle(document.querySelector('[data-acp-hero-stage="idle"] .acp-chip-label')).display === 'none'`)
+              assert.equal(labelHidden, true, 'narrow composer chip label should collapse to icon-only')
             }
 
             const errs = page.errors()
             assert.deepEqual(errs.exceptions, [], `${scheme} uncaught exceptions`)
             assert.deepEqual(errs.consoleErrors, [], `${scheme} console errors`)
-            console.log(`[PASS] ${scheme}: desktop idle (${acpDesktopIdle.cardWidth}px, y=${acpDesktopIdle.cardTop}px), staged, custom-width (${acpCustomW.cardWidth}px)${scheme === 'dark' ? ', narrow (390px)' : ''}`)
+            console.log(`[PASS] ${scheme}: desktop idle (${acpIdle.cardWidth}px, y=${acpIdle.cardTop}px), staged, custom-width (${acpCustom.cardWidth}px)${scheme === 'dark' ? ', narrow (390px)' : ''}`)
           })(), 90_000, `hero parity (${scheme})`)
         } finally {
           await page.close()

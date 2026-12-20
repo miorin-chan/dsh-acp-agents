@@ -3,20 +3,21 @@
 ## 2026-12-20 ACP 新会话页原生 Hero 样式对齐与双层回归防线
 
 - **对齐改动**：
-  - 在 [hero-page.tsx](../src/client/hero-page.tsx)、[hero-width.ts](../src/client/hero-width.ts)、
-    [session-composer.tsx](../src/client/session-composer.tsx) 与 [session-styles.ts](../src/client/session-styles.ts)
-    对齐 DSH `0.3.0-rc.4` 原生空白页：补齐 40 px 透明 `data-window-drag` 顶栏（窄屏抽屉自动补偿 `AppFrame` 顶距）、
-    `HeroShell` 标题间距、`padding-bottom: 32px` 上浮重心、`dsh.conversation.contentWidth` 列宽轴实时同步、
-    工作区与 ACP 配置档紧邻左排（`padding: 0 16px 0 20px`、`gap: 2px`），
+  - 在 [hero-page.tsx](../src/client/hero-page.tsx)、[session-composer.tsx](../src/client/session-composer.tsx)
+    与 [session-styles.ts](../src/client/session-styles.ts) 对齐 DSH `0.3.0-rc.4` 原生空白页：
+    补齐 40 px 透明 `data-window-drag` 顶栏（窄屏抽屉通过负 `margin-top` 跨平台抵消 `AppFrame` 顶距）、
+    扁平化 Hero 栈与标题间距、`padding-bottom: 32px` 上浮重心、
+    基于 CSS `64cqw`/`100cqw` 容器查询的 `dsh.conversation.contentWidth` 列宽轴实时同步（无需 `ResizeObserver`）、
+    工作区与 ACP 配置档紧邻左排，
     并将「加载 ACP 客户端」移入输入栏左下工具区（加载后切为真实模式/模型选择器并在右上角显示刷新卸载图标）。
 - **双层回归测试**：
   1. **静态上游契约测试**（[hero-style-parity.test.mts](../test/hero-style-parity.test.mts)，
      随 `npm test` / `npm run check` 自动运行）：
-     直接解析已钉住的 `@deepseek-ai/dsh-client-ui-conversation`（`ConversationRoot.module.css`、
-     `HeroShell.module.css`、`InputBar.module.css`、`ConversationWidthControls.tsx`）、
-     `@deepseek-ai/dsh-client-ui-layout`（`AppFrame.module.css`）及本机安装版 `AgentPresetSeat.module.css`，
-     逐项校验 `SESSION_STYLES` 与 `hero-width.ts` 的几何、间距、字体、主题 token 和宽度公式无漂移；
-     并包含合法/非法宽度输入与模拟漂移拒绝的正反对照断言。
+     直接核对已钉住的 `@deepseek-ai/dsh-client-ui-conversation`（`ConversationRoot.module.css`、
+     `HeroShell.module.css`、`InputBar.module.css`、
+     `ConversationWidthControls.tsx`）与 `@deepseek-ai/dsh-client-ui-layout`（`AppFrame.module.css`）中的关键几何、
+     字体、主题 token 与宽度公式，并校验 `SESSION_STYLES` 派生规则无漂移及模拟漂移可被拒绝；
+     合法/非法宽度输入由 [client-session.test.mts](../test/client-session.test.mts) 覆盖。
   2. **实机无头 Chrome A/B 几何对照夹具**（[check-hero-parity.mts](../fixtures/check-hero-parity.mts)）：
      一次性 DSH `0.3.0-rc.4` Web + 无头 Chrome 在深浅双主题、
      桌面 1366×860（未预加载 / 已预加载 / 自定义列宽 `dsh.conversation.contentWidth = 760` → 792 px 卡片）与

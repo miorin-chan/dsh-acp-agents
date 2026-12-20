@@ -242,6 +242,8 @@ export interface AcpConversationSummary {
   /** Pending requests in transcript order. Full permission details stay in the conversation. */
   readonly pendingPermissions?: readonly Pick<AcpPermissionEntry, 'requestId' | 'title' | 'at'>[]
   readonly cancelling: boolean
+  /** The catalog only publishes cancellation so background clients can suppress automatic follow-ups. */
+  readonly stopReason?: string
   readonly updatedAt: number
   readonly revision: number
 }
@@ -250,7 +252,6 @@ export interface AcpConversationSummary {
 export interface AcpConversationView extends AcpConversationSummary {
   readonly createdAt: number
   readonly acpSessionId?: string
-  readonly stopReason?: string
   readonly lastError?: string
   readonly entries: readonly AcpEntry[]
   readonly configOptions: readonly AcpConfigOption[]

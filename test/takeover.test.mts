@@ -248,6 +248,23 @@ test('a crash during a long open turn preserves the most recent streamed checkpo
   } finally { release.resolve('end_turn') }
 })
 
+test('catalog subscribers see a remote stop before the child exits without publishing other vendor reasons', async t => {
+  const h = await setup(t, undefined, undefined, { loadSession: true, onPrompt(params, api) {
+    return (params.prompt as { text: string }[])[0]?.text === 'hold' ? api.cancelled.then(() => 'end_turn') : 'private-vendor-reason'
+  } })
+  const { id } = await h.start()
+  assert.equal(h.manager.state().conversations[0]?.stopReason, undefined)
+  await h.manager.act({ action: 'prompt', id, text: 'hold' })
+  const reasons: (string | undefined)[] = []
+  const stop = h.manager.subscribe(() => {
+    const summary = h.manager.state().conversations[0]!
+    if (summary.status === 'idle') reasons.push(summary.stopReason)
+  })
+  await h.manager.act({ action: 'stop_process', id: h.manager.state().processes[0]!.id })
+  stop()
+  assert.ok(reasons.length > 0 && reasons.every(reason => reason === 'cancelled'))
+})
+
 test('process rows track actual children and stale stop requests cannot stop a replacement', async t => {
   const h = await setup(t)
   await assert.rejects(h.manager.act({ ...create, workspaceId: 'wrong' }), /workspace/)

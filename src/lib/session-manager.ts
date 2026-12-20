@@ -643,6 +643,7 @@ export class AcpSessionManager {
       pendingPermission: pendingPermissions.length > 0,
       ...pendingPermissions.length === 0 ? {} : { pendingPermissions },
       cancelling: this.cancelling.has(record.id),
+      ...(record.stopReason === 'cancelled' ? { stopReason: record.stopReason } : {}),
       updatedAt: record.updatedAt,
       revision: record.revision,
     }

@@ -1,5 +1,8 @@
-import type { AcpConversationView, AcpEntry, AcpToolEntry, AcpUserEntry, AcpWakeEntry } from '../lib/session-protocol.js'
-import type { SessionT } from './locale.js'
+import type { AcpConversationView, AcpEntry, AcpToolEntry, AcpUserEntry, AcpWakeEntry } from './session-protocol.js'
+import type en from '../../locale/en.json'
+
+type HandoffKey = Extract<keyof typeof en.session, `handoff${string}`>
+type SessionT = (key: HandoffKey, params?: Record<string, number>) => string
 
 export const handoffLimits = { brief: 2_000, summary: 6_000, detailed: 16_000 } as const
 export type HandoffLevel = keyof typeof handoffLimits

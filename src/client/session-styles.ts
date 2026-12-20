@@ -2415,6 +2415,20 @@ export const SESSION_STYLES = `
   margin-bottom: 8px;
 }
 
+.acp-handoff-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.acp-handoff-path {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  color: var(--dsw-alias-label-primary);
+}
+
 .acp-handoff-footer {
   flex-wrap: wrap;
 }

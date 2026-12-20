@@ -4,6 +4,8 @@
  * @module @miorin/dsh-acp-agents/client/session-api
  */
 
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { HandoffLevel } from '../lib/session-handoff.js'
 import type {
   AcpActionRequest,
   AcpActionResult,
@@ -110,4 +112,41 @@ export async function runAction(request: AcpActionRequest, signal: AbortSignal):
     )
   }
   return data.id
+}
+
+export interface HandoffRequest {
+  readonly id: string
+  readonly revision: number
+  readonly level: HandoffLevel
+  readonly text: string
+  readonly workspaceId: string
+  readonly workspacePath: string
+  readonly confirmed: true
+}
+
+export interface HandoffReceipt {
+  readonly id: SessionId
+  readonly attached: boolean
+}
+
+/** Saving history and attaching it to a workspace can have different outcomes. */
+export async function createHandoff(request: HandoffRequest): Promise<HandoffReceipt> {
+  const response = await fetch(endpoint('handoff'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    credentials: 'same-origin',
+    cache: 'no-store',
+  })
+  const data = await readJson(response)
+  if (typeof data === 'object' && data !== null && 'ok' in data) {
+    if (response.ok && data.ok === true && 'id' in data && typeof data.id === 'string' && data.id.trim()) {
+      return { id: data.id as SessionId, attached: !('attached' in data) || data.attached === true }
+    }
+    if (data.ok === false && 'error' in data && typeof data.error === 'object' && data.error !== null
+      && 'code' in data.error && typeof data.error.code === 'string') {
+      throw new AcpApiError(data.error.code, messageOf(data) ?? data.error.code, response.status)
+    }
+  }
+  throw new AcpApiError('handoff', `Invalid handoff response (${response.status})`, response.status)
 }

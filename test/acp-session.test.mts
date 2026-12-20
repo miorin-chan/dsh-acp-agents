@@ -9,7 +9,7 @@ import { AcpSessionProcess, extractToolFields } from '../lib/acp-session.js'
 import { normalizeConfig, type ProfileConfig } from '../lib/config.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
 import type { AcpConversationView } from '../lib/session-protocol.js'
-import { buildHandoff, type HandoffLevel } from '../src/client/session-handoff.ts'
+import { buildHandoff, type HandoffLevel } from '../src/lib/session-handoff.ts'
 import zh from '../locale/zh.json' with { type: 'json' }
 import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes.js'
 

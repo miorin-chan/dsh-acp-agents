@@ -214,6 +214,8 @@ function harness(t: TestContext, options: {
   readonly conversationSettings?: Readonly<Record<string, unknown>>
   readonly withConfigForms?: boolean
   readonly onAction?: (body: Record<string, unknown>) => Response | Promise<Response>
+  readonly onHandoff?: () => Response | Promise<Response>
+  readonly onOpenSession?: (id: string) => void
   readonly onRefine?: (request: RequestInit) => Response | Promise<Response>
   readonly speechRemote?: unknown
   readonly onOpenBundle?: (packageName: string) => void
@@ -265,6 +267,7 @@ function harness(t: TestContext, options: {
   }
   const conversations = { ...options.conversations }
   const actionCalls: Record<string, unknown>[] = []
+  const handoffCalls: Record<string, unknown>[] = []
   const workspaceSnapshot = { phase: 'ready' as const, items: options.workspaces ?? [] }
   let chatSettingsValue: Readonly<Record<string, unknown>> | undefined = options.chatSettings
   const chatSettingsListeners = new Set<() => void>()
@@ -313,6 +316,13 @@ function harness(t: TestContext, options: {
       actionCalls.push(body)
       if (options.onAction !== undefined) return options.onAction(body)
       return Response.json({ ok: true })
+    }
+    if (url.href === 'https://host.invalid/harness/api/acp-agents/sessions/handoff') {
+      assert.equal(init?.method, 'POST')
+      assert.equal(init?.credentials, 'same-origin')
+      assert.equal(new Headers(init?.headers).get('content-type'), 'application/json')
+      handoffCalls.push(JSON.parse(String(init?.body)))
+      return options.onHandoff?.() ?? Response.json({ ok: true, id: 'native' })
     }
     return new Response(null, { status: 404 })
   })
@@ -364,6 +374,9 @@ function harness(t: TestContext, options: {
         cb({
           effect: runEffect,
           slots: slotRegistry,
+          get(name: string) {
+            if (name === 'uiWorkspace' && options.onOpenSession) return { openSession: options.onOpenSession }
+          },
           layout: {
             selectPanel(id: string) {
               selectedPanels.push(id)
@@ -540,6 +553,7 @@ function harness(t: TestContext, options: {
     disposers,
     selectedPanels,
     actionCalls,
+    handoffCalls,
     storage,
     labels,
     tSession,
@@ -821,6 +835,8 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
   assert.match(preview(), /original request.*proof.ts/s)
   assert.doesNotMatch(preview(), /private draft|progress update/)
   await act(async () => h.emitSse('conversation', { revision: 3, conversation: { ...state.conversations[0], revision: 3, entries: [] } }))
+  assert.equal(footer()[2].props.disabled, true)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffStale))
   await choose('brief')
   assert.match(preview(), /final answer/)
   assert.doesNotMatch(preview(), /proof.ts/)
@@ -839,11 +855,168 @@ test('handoff preview copies exactly the selected snapshot and leaves tabs, draf
   assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
   await open()
   assert.equal(footer()[1].props.disabled, true)
+  assert.equal(footer()[2].props.disabled, true)
   assert.ok(textContent(dialog()).includes(h.labels.handoffEmpty))
   await hub.open('b')
   assert.equal(page.tree.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
   assert.deepEqual(h.actionCalls, [])
+  assert.deepEqual(h.handoffCalls, [])
   assert.equal(writes.length, 2)
+})
+
+async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Parameters<typeof harness>[1]>,
+  'onHandoff' | 'onOpenSession'> = {}) {
+  const hub = navigationHub()
+  const conversations = ['a', 'b'].map(id => ({ id, title: `Source ${id}`, cwd: '/unregistered',
+    profileId: 'codex', profileLabel: 'Codex', status: 'idle' as const, live: true, hasSession: true,
+    createdAt: 1, updatedAt: 2, revision: 7, pendingPermission: false, cancelling: false, configOptions: [],
+    entries: [{ id: 'u', kind: 'user' as const, at: 1, text: `Request ${id}`, endedAt: 3, stopReason: 'end_turn' },
+      { id: 'a', kind: 'assistant' as const, at: 2, text: 'Saved answer', streaming: false }] }))
+  const workspaces = [{ workspaceId: 'ws', title: 'Target', path: '/registered/target' }]
+  const h = harness(t, { ...options, activityHub: hub, workspaces,
+    initialState: { revision: 10, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations },
+    conversations: Object.fromEntries(conversations.map(c => [c.id, c])) })
+  const page = h.mount('main')
+  const dialog = () => page.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': h.labels.handoffTitle })
+  const button = (label: string) => {
+    const control = dialog().findAllByProps({ 'data-primitive': 'Button' }).find(item => textContent(item) === label)
+    assert.ok(control, label)
+    return control
+  }
+  const click = (label: string) => act(async () => button(label).props.onClick())
+  const open = async () => {
+    await act(async () => page.tree.root.findByProps({ 'aria-label': 'More actions' }).props.onClick())
+    await act(async () => page.tree.root.findByProps({ 'data-menu-item': 'handoff' }).props.onClick())
+  }
+  const pick = async (id = 'ws') => {
+    await act(async () => dialog().findByProps({ 'aria-label': 'Choose workspace' }).props.onClick())
+    const picker = dialog().findByProps({ 'data-factory': 'workspace.picker' })
+    assert.equal(picker.props['data-open'], true)
+    await act(async () => picker.props.onPick(id))
+  }
+  await page.render()
+  await hub.open('a')
+  await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'private draft' } }))
+  await open()
+  await click(h.labels.handoffCreate)
+  return { h, page, hub, conversations, workspaces, dialog, button, click, open, pick }
+}
+
+test('native handoff needs an explicit registered target and confirmation and sends the exact preview once', async t => {
+  const opened: string[] = []
+  const { h, dialog, button, click, page, pick, open, workspaces } = await nativeHandoffFixture(t, {
+    onOpenSession: id => { opened.push(id) },
+  })
+  const confirm = () => button(h.labels.handoffConfirm)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffSafety))
+  assert.match(textContent(dialog()), /ACP.*Source a.*codex.*·\s+a\b/)
+  assert.equal(confirm().props.disabled, true)
+  await pick('unknown')
+  assert.equal(confirm().props.disabled, true)
+  await pick()
+  assert.equal(confirm().props.disabled, false)
+  assert.ok(textContent(dialog()).includes('/registered/target'))
+  workspaces[0].path = '/moved'
+  await page.render()
+  assert.equal(confirm().props.disabled, true)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffWorkspaceInvalid))
+  await click('Close')
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+  await open()
+  await click(h.labels.handoffCreate)
+  await pick()
+  await act(async () => dialog().findByProps({ 'data-segment': 'detailed' }).props.onClick())
+  const text = dialog().findByType('textarea').props.value
+  assert.match(text, /Request a.*Saved answer/s)
+  assert.equal(confirm().props.disabled, false)
+  assert.deepEqual(h.handoffCalls, [])
+  const submit = confirm().props.onClick
+  await act(async () => { submit(); submit() })
+  assert.deepEqual(h.handoffCalls, [{ id: 'a', revision: 7, level: 'detailed', text,
+    workspaceId: 'ws', workspacePath: '/moved', confirmed: true }])
+  assert.deepEqual(h.actionCalls, [])
+  assert.deepEqual(opened, [])
+  assert.ok(textContent(dialog()).includes(h.labels.handoffSaved))
+  await click(h.labels.handoffOpen)
+  assert.deepEqual(opened, ['native'])
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+  assert.equal(h.storage.getItem('dsh-acp-agents.session.last-workspace'), null)
+})
+
+test('a late handoff receipt stays with its source and retries opening without a second import', async t => {
+  const pending = Promise.withResolvers<Response>()
+  const opened: string[] = []
+  const { h, dialog, click, hub, open, pick } = await nativeHandoffFixture(t, {
+    onHandoff: () => pending.promise,
+    onOpenSession(id) {
+      opened.push(id)
+      if (opened.length === 1) throw new Error('navigation failed')
+    },
+  })
+  await pick()
+  await click(h.labels.handoffConfirm)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffSaving))
+  await click('Close')
+  await open()
+  assert.ok(textContent(dialog()).includes(h.labels.handoffSaving))
+  await hub.open('b')
+  await open()
+  await act(async () => pending.resolve(Response.json({ ok: true, id: 'stored', attached: false })))
+  assert.match(dialog().findByType('textarea').props.value, /Request b/)
+  assert.deepEqual(opened, [])
+  await hub.open('a')
+  await open()
+  assert.ok(textContent(dialog()).includes(h.labels.handoffDetached))
+  await click(h.labels.handoffOpen)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffOpenFailed))
+  assert.equal(dialog().findByType('code').children[0], 'stored')
+  await click(h.labels.handoffOpen)
+  assert.deepEqual(opened, ['stored', 'stored'])
+  assert.equal(h.handoffCalls.length, 1)
+  assert.deepEqual(h.actionCalls, [])
+})
+
+test('handoff receipt loss still warns to check for a saved session when the preview becomes stale', async t => {
+  const pending = Promise.withResolvers<Response>()
+  const { h, conversations, dialog, button, click, pick } = await nativeHandoffFixture(t, { onHandoff: () => pending.promise })
+  await pick()
+  await click(h.labels.handoffConfirm)
+  await act(async () => h.emitSse('conversation', { revision: 8, conversation: { ...conversations[0], revision: 8 } }))
+  await act(async () => pending.reject(new Error('connection lost')))
+  const feedback = textContent(dialog().findByProps({ role: 'alert' }))
+  assert.ok(feedback.startsWith(h.labels.handoffFailed))
+  assert.ok(feedback.includes(h.labels.handoffStale))
+  assert.equal(button(h.labels.handoffConfirm).props.disabled, true)
+  assert.equal(h.handoffCalls.length, 1)
+})
+
+test('handoff failures keep the preview and draft and explain how to recover', async t => {
+  const reject = (code: string) => Response.json({ ok: false, error: { code, message: 'raw host error' } }, { status: 409 })
+  const responses = [reject('invalid-workspace'), reject('internal'), Response.json({ ok: true, id: '' }),
+    reject('handoff-unavailable'), reject('stale-preview')]
+  const { h, page, dialog, button, click, open, pick } = await nativeHandoffFixture(t, { onHandoff: () => responses.shift()! })
+  const text = dialog().findByType('textarea').props.value
+  const failure = async (message: string, disabled: boolean) => {
+    await click(h.labels.handoffConfirm)
+    assert.equal(textContent(dialog().findByProps({ role: 'alert' })), message)
+    assert.equal(dialog().findByType('textarea').props.value, text)
+    assert.equal(button(h.labels.handoffConfirm).props.disabled, disabled)
+  }
+  await pick()
+  await failure(h.labels.handoffWorkspaceInvalid, true)
+  await pick()
+  await failure(h.labels.handoffFailed, false)
+  await failure(h.labels.handoffFailed, false)
+  await failure(h.labels.handoffUnavailable, true)
+  await click('Close')
+  await open()
+  await click(h.labels.handoffCreate)
+  await pick()
+  await failure(h.labels.handoffStale, true)
+  await click('Close')
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+  assert.deepEqual(h.actionCalls, [])
+  assert.equal(h.handoffCalls.length, 5)
 })
 
 test('failed deletion leaves the selected tab and its draft intact', async t => {

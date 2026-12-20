@@ -24,7 +24,10 @@ import type {
 } from '../lib/session-protocol.js'
 import {
   AcpApiError,
+  createHandoff,
   eventsUrl,
+  type HandoffReceipt,
+  type HandoffRequest,
   loadConversation,
   loadState,
   runAction,
@@ -43,6 +46,12 @@ export interface QueuedPrompt {
   readonly createdAt: number
 }
 
+/** Keep a receipt across tab changes until the user dismisses it. */
+export type HandoffState =
+  | { readonly phase: 'saving'; readonly path: string }
+  | { readonly phase: 'saved'; readonly path: string; readonly receipt: HandoffReceipt }
+  | { readonly phase: 'failed'; readonly code: string }
+
 /** Observable UI snapshot for all interactive session surfaces. */
 export interface SessionStoreSnapshot {
   readonly loaded: boolean
@@ -51,6 +60,7 @@ export interface SessionStoreSnapshot {
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
   readonly tabs: readonly string[]
+  readonly handoffs: ReadonlyMap<string, HandoffState>
   readonly drafts: Readonly<Record<string, string>>
   readonly queues: Readonly<Record<string, readonly QueuedPrompt[]>>
   readonly heroDraft: string
@@ -77,6 +87,7 @@ const EMPTY: SessionStoreSnapshot = {
   active: undefined,
   activeId: undefined,
   tabs: [],
+  handoffs: new Map(),
   drafts: {},
   queues: {},
   heroDraft: '',
@@ -257,6 +268,36 @@ export class AcpSessionStore {
     this.syncActiveSessionSnapshot()
     this.listeners.clear()
     this.activeSessionListeners.clear()
+  }
+
+  async handoff(request: HandoffRequest): Promise<void> {
+    const { id, workspacePath: path } = request
+    const previous = this.snapshot.handoffs.get(id)
+    if (this.disposed || this.snapshot.unavailable || this.snapshot.active?.id !== id
+      || (previous && previous.phase !== 'failed')) return
+    if (this.snapshot.active.revision !== request.revision) {
+      this.setHandoff(id, { phase: 'failed', code: 'stale-preview' })
+      return
+    }
+    this.setHandoff(id, { phase: 'saving', path })
+    try {
+      const receipt = await createHandoff(request)
+      this.setHandoff(id, { phase: 'saved', path, receipt })
+    } catch (error) {
+      this.setHandoff(id, { phase: 'failed', code: error instanceof AcpApiError ? error.code : 'handoff' })
+    }
+  }
+
+  dismissHandoff(id: string): void {
+    const current = this.snapshot.handoffs.get(id)
+    if (!current || current.phase === 'saving') return
+    const handoffs = new Map(this.snapshot.handoffs)
+    handoffs.delete(id)
+    this.update({ handoffs })
+  }
+
+  private setHandoff(id: string, state: HandoffState): void {
+    this.update({ handoffs: new Map(this.snapshot.handoffs).set(id, state) })
   }
 
   /** Re-read catalog state and active conversation manually. */

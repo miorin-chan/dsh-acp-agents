@@ -9,7 +9,7 @@
  * 2. Scheme B interactive ACP sessions inside DSH's native shell:
  *    - session navigation, menus and permissions in the activity hub
  *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale,
- *      `workspace.picker` Component Factory (reading only `workspace.path`),
+ *      `workspace.picker` Component Factory and native session navigation,
  *      and optional `remote.speech` / `pluginNavigation` voice dictation
  *    - global ACP panel launcher and collapsed-sidebar new session shortcut
  *
@@ -29,6 +29,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ActivityRow } from '../lib/activity.js'
 import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
 import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed.js'
@@ -342,6 +343,14 @@ export function apply(ctx: Context): void {
       }, 'acp-agents: context menu coordination')
     })
 
+    const openNativeSession = (id: SessionId): boolean => {
+      const workspace = (scope as unknown as OptionalServiceScope).get?.('uiWorkspace') as
+        { openSession?(target: SessionId): void } | undefined
+      if (!workspace?.openSession) return false
+      workspace.openSession(id)
+      return true
+    }
+
     const openMainPanel = (): void => {
       try {
         scope.layout.selectPanel(ACP_MAIN_KEY)
@@ -357,6 +366,7 @@ export function apply(ctx: Context): void {
     }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
       <AcpMainPage
         store={store}
+        openNativeSession={openNativeSession}
         presentationRuntime={presentationRuntime}
         submissionRuntime={submissionRuntime}
         voiceRuntime={voiceRuntime}

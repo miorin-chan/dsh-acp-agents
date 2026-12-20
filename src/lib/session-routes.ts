@@ -1,11 +1,12 @@
 /**
  * Authenticated HTTP and SSE surface for interactive ACP sessions.
  *
- * Exposes four same-origin routes under `/api/acp-agents/sessions`:
+ * Exposes same-origin routes under `/api/acp-agents/sessions`:
  * - `GET  /events`: Server-Sent Events pushing `state`, `conversation`, and `deleted`
  * - `GET  /state`: snapshot (supports `?sinceRevision=N` returning 204)
  * - `GET  /conversation`: full transcript (supports `?sinceRevision=N` returning 204)
  * - `POST /action`: JSON-validated lifecycle and turn mutations
+ * - `POST /handoff`: confirmed import into a registered native workspace
  *
  * @module @miorin/dsh-acp-agents/session-routes
  */
@@ -13,6 +14,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { AcpError } from './acp-core.js'
+import { createNativeHandoff, handoffSchema } from './native-handoff.js'
 import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
 import type { AcpSessionManager, SessionChange } from './session-manager.js'
 import { SETTINGS_API_PATH } from './session-protocol.js'
@@ -304,6 +306,28 @@ export function registerSessionRoutes(
         }
         scope.logger.warn(`acp-agents: interactive session action failed: ${error instanceof Error ? error.message : String(error)}`)
         return failure('internal', 'the ACP action failed', 500)
+      }
+    },
+  }))
+
+  // Exact Connection fetch routes are owner-only. No agent tool can confirm an import.
+  disposers.push(scope.connection.fetch.register({
+    path: `${SESSION_API_PREFIX}/handoff`, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      const signal = AbortSignal.any([request.signal, lifetime.signal, sessionsAbort.signal])
+      await ready
+      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+      if (request.method !== 'POST' || !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) {
+        return failure('invalid-body', 'expected a JSON POST', 400)
+      }
+      const parsed = handoffSchema.safeParse(await request.json().catch(() => null))
+      if (!parsed.success) return failure('invalid-body', 'a confirmed handoff is required', 400)
+      try {
+        const result = await createNativeHandoff(scope, () => manager.conversation(parsed.data.id), parsed.data, signal)
+        if (result.ok) return json(result)
+        return failure(result.code, result.code, result.code === 'handoff-unavailable' ? 503 : 409)
+      } catch {
+        return failure('internal', 'could not create the native session', 500)
       }
     },
   }))

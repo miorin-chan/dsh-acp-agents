@@ -45,6 +45,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {
   AcpConfigValue,
   AcpConversationSummary,
@@ -64,9 +65,9 @@ import {
 import { AcpComposer, AcpComposerRow } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import { PermissionNotice } from './permission-review.js'
-import { buildHandoff, type HandoffLevel } from './session-handoff.js'
+import { buildHandoff, type HandoffLevel } from '../lib/session-handoff.js'
 import { SessionTabs, type SessionTab } from './session-tabs.js'
-import type { AcpSessionStore } from './session-store.js'
+import type { AcpSessionStore, HandoffState } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
@@ -109,6 +110,7 @@ function readWidthPreference(): number | null {
 
 interface PageProps {
   readonly store: AcpSessionStore
+  readonly openNativeSession: (id: SessionId) => boolean
   readonly presentationRuntime?: PresentationRuntime | undefined
   readonly submissionRuntime?: SubmissionRuntime | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -201,6 +203,7 @@ function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined,
 /** Main-stage global panel for interactive ACP sessions. */
 export function AcpMainPage({
   store,
+  openNativeSession,
   presentationRuntime,
   submissionRuntime,
   voiceRuntime,
@@ -696,7 +699,10 @@ export function AcpMainPage({
       </div>
 
       {handoff && handoff.id === active?.id && (
-        <HandoffPreview snapshot={handoff} t={t} tConv={tConv} close={() => setHandoff(undefined)} />
+        <HandoffPreview snapshot={handoff} store={store} submission={snapshot.handoffs.get(handoff.id)}
+          stale={handoff.revision !== active.revision} openNativeSession={openNativeSession}
+          useWorkspaces={useWorkspaces} renderFactorySlot={renderFactorySlot} t={t} tConv={tConv}
+          close={() => { store.dismissHandoff(handoff.id); setHandoff(undefined) }} />
       )}
       <Modal
         open={confirmDelete}
@@ -727,14 +733,71 @@ export function AcpMainPage({
   )
 }
 
-function HandoffPreview({ snapshot, t, tConv, close }: {
-  snapshot: AcpConversationView
-  t: SessionT
+function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactorySlot, onPick, tConv, focusOnMount }: {
+  open: boolean
+  setOpen(open: boolean): void
+  selected?: WorkspaceItemView
+  cwd: string
+  disabled: boolean
+  focusOnMount?: boolean
+  renderFactorySlot?: RenderFactorySlot
+  onPick(id: WorkspacePickId): void
   tConv: ConversationT
+}) {
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (focusOnMount) anchorRef.current?.focus()
+  }, [focusOnMount])
+  const label = selected?.title === 'default-workspace' ? tConv('workspace.defaultName')
+    : selected?.title.trim() || (cwd ? workspaceLabel(cwd) : tConv('hero.chooseWorkspace'))
+  return <>
+    <button ref={anchorRef} type="button" className="acp-hero-workspace"
+      disabled={disabled || !renderFactorySlot} aria-label={tConv('hero.chooseWorkspace')}
+      aria-haspopup="menu" aria-expanded={open} title={cwd || tConv('hero.chooseWorkspace')}
+      onClick={() => setOpen(!open)}>
+      {cwd ? <IconFolderOpenRegular className="acp-hero-folder" size={16} />
+        : <IconFolderCloseRegular className="acp-hero-folder" size={16} />}
+      <span className="acp-hero-workspace-label">{label}</span>
+      <IconChevronDownOutlineRegular className="acp-hero-chevron" size={12} />
+    </button>
+    {renderFactorySlot?.('workspace.picker', {
+      open, anchorRef, selectedId: selected?.workspaceId,
+      onPick: id => { onPick(id); setOpen(false) },
+      onClose: () => setOpen(false),
+    }, { fallback: null })}
+  </>
+}
+
+function HandoffPreview({ snapshot, store, submission, stale, openNativeSession,
+  useWorkspaces, renderFactorySlot, t, tConv, close }: Pick<PageProps,
+    'store' | 'openNativeSession' | 'useWorkspaces' | 'renderFactorySlot' | 't' | 'tConv'> & {
+  snapshot: AcpConversationView
+  submission?: HandoffState
+  stale: boolean
   close(): void
 }) {
   const id = useId()
   const [level, setLevel] = useState<HandoffLevel>('summary')
+  const [confirming, setConfirming] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [target, setTarget] = useState<{ id: WorkspacePickId; path?: string }>()
+  const [openFailed, setOpenFailed] = useState(false)
+  const { items, phase } = (useWorkspaces ?? fallbackWorkspaces)(state => state as unknown as WorkspaceListSnapshot)
+  const workspace = phase === 'ready' && target
+    ? items.find(item => item.workspaceId === target.id && item.path.trim()
+      && (target.path === undefined || target.path === item.path)) : undefined
+  const code = submission?.phase === 'failed' ? submission.code : undefined
+  const expired = stale || code === 'stale-preview'
+  const invalid = code === 'invalid-workspace' || (target !== undefined && phase === 'ready' && !workspace)
+  const unavailable = !useWorkspaces || !renderFactorySlot || code === 'handoff-unavailable'
+  // A lost receipt can mean the import already exists, even if ACP has since moved on.
+  const uncertain = code !== undefined && !['invalid-workspace', 'stale-preview', 'handoff-unavailable'].includes(code)
+  const feedback = uncertain ? t('handoffFailed') : expired ? t('handoffStale')
+    : unavailable ? t('handoffUnavailable') : invalid ? t('handoffWorkspaceInvalid') : undefined
+  const status = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (submission) status.current?.focus()
+  }, [submission])
   const [copy, setCopy] = useState<'idle' | 'writing' | 'copied' | 'failed'>('idle')
   const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
@@ -746,7 +809,9 @@ function HandoffPreview({ snapshot, t, tConv, close }: {
     const timer = setTimeout(() => setCopy('idle'), 1000)
     return () => clearTimeout(timer)
   }, [copy])
-  const preview = useMemo(() => buildHandoff(snapshot, level, t), [snapshot, level, t])
+  // The bound translator can keep its identity when the interface language changes.
+  const sourceLabel = t('handoffSource')
+  const preview = useMemo(() => buildHandoff(snapshot, level, t), [snapshot, level, t, sourceLabel])
   const options = [
     { value: 'brief', label: t('handoffBrief'), title: t('handoffBriefHint') },
     { value: 'summary', label: t('handoffSummary'), title: t('handoffSummaryHint') },
@@ -762,16 +827,63 @@ function HandoffPreview({ snapshot, t, tConv, close }: {
       setCopy('failed')
     }
   }
+  if (submission && submission.phase !== 'failed') {
+    const receipt = submission.phase === 'saved' ? submission.receipt : undefined
+    return <Modal open title={t('handoffTitle')} closeLabel={tConv('close')} onClose={close}
+      className="acp-handoff" contentClassName="acp-handoff-content"
+      footer={<div className="acp-modal-footer acp-handoff-footer">
+        <Button variant="outline" size="sm" onClick={close}>{tConv('close')}</Button>
+        {receipt && <Button variant="primary" size="sm" onClick={() => {
+          try {
+            if (openNativeSession(receipt.id)) return close()
+          } catch { /* The native workspace service may have been unloaded. */ }
+          setOpenFailed(true)
+        }}>{t('handoffOpen')}</Button>}
+      </div>}>
+      <div className="acp-handoff-body">
+        <div ref={status} tabIndex={-1} role="status">{receipt ? t('handoffSaved') : t('handoffSaving')}</div>
+        {!receipt && <progress aria-label={t('handoffSaving')} />}
+        {receipt && !receipt.attached && <div role="alert" className="acp-danger">{t('handoffDetached')}</div>}
+        <div className="acp-handoff-path">{submission.path}</div>
+        {receipt && <code className="acp-handoff-path">{receipt.id}</code>}
+        {openFailed && <div role="alert" className="acp-danger">{t('handoffOpenFailed')}</div>}
+      </div>
+    </Modal>
+  }
+  const canCreate = Boolean(preview.text && workspace && !expired && !invalid && !unavailable)
   return (
     <Modal open title={t('handoffTitle')} closeLabel={tConv('close')} onClose={close}
       className="acp-handoff" contentClassName="acp-handoff-content"
       footer={<div className="acp-modal-footer acp-handoff-footer">
         <Button variant="outline" size="sm" onClick={close}>{tConv('close')}</Button>
-        <Button variant="primary" size="sm" disabled={!preview.text || copy === 'writing'} onClick={copyPreview}>
+        <Button variant="outline" size="sm" disabled={!preview.text || copy === 'writing'} onClick={copyPreview}>
           <span aria-live="polite">{copy === 'copied' ? tConv('copied') : t('handoffCopy')}</span>
         </Button>
+        {confirming ? <Button variant="primary" size="sm" disabled={!canCreate} onClick={() => {
+          if (!canCreate || !workspace) return
+          void store.handoff({ id: snapshot.id, revision: snapshot.revision, level, text: preview.text,
+            workspaceId: workspace.workspaceId, workspacePath: workspace.path, confirmed: true })
+        }}>{t('handoffConfirm')}</Button> : <Button variant="primary" size="sm"
+          disabled={!preview.text || expired || unavailable} onClick={() => setConfirming(true)}>
+          {t('handoffCreate')}
+        </Button>}
       </div>}>
       <div className="acp-handoff-body">
+        {confirming && <>
+          <div className="acp-handoff-path">ACP · {snapshot.title} · {snapshot.profileId} · {snapshot.id}</div>
+          <div>{t('handoffSafety')}</div>
+          <div className="acp-handoff-target">
+            {phase === 'pending' && <span role="status">{t('loading')}</span>}
+            <WorkspacePicker focusOnMount={!submission && phase === 'ready'} open={pickerOpen} setOpen={setPickerOpen} selected={workspace}
+              cwd={workspace?.path ?? ''} disabled={!useWorkspaces || phase !== 'ready'}
+              renderFactorySlot={renderFactorySlot} tConv={tConv}
+              onPick={next => {
+                setTarget({ id: next, path: items.find(item => item.workspaceId === next)?.path })
+                if (code === 'invalid-workspace') store.dismissHandoff(snapshot.id)
+              }} />
+            {workspace && <div className="acp-handoff-path" role="status">{workspace.path}</div>}
+          </div>
+        </>}
         <SegmentedControl id={id} value={level} label={t('handoffTitle')} options={options}
           disabled={copy === 'writing'} onChange={next => { setCopy('idle'); setLevel(next) }} />
         <div role="tabpanel" id={`${id}-${level}-panel`} aria-labelledby={`${id}-${level}`}>
@@ -783,7 +895,11 @@ function HandoffPreview({ snapshot, t, tConv, close }: {
             : <div>{t('handoffEmpty')}</div>}
         </div>
         {copy === 'failed' && <div role="alert" className="acp-danger">{t('handoffCopyFailed')}</div>}
-        <div>{t('handoffScope')}</div>
+        {!confirming && <div>{t('handoffScope')}</div>}
+        {preview.text && feedback && <div ref={status} tabIndex={-1} role={code ? 'alert' : 'status'} className="acp-danger">
+          {feedback}
+          {uncertain && expired && <div>{t('handoffStale')}</div>}
+        </div>}
       </div>
     </Modal>
   )
@@ -843,7 +959,6 @@ function HeroNewSession({
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const areaRef = useRef<HTMLTextAreaElement>(null)
-  const workspaceAnchorRef = useRef<HTMLButtonElement>(null)
 
   const { items: workspaces, phase: workspacePhase } = (useWorkspaces ?? fallbackWorkspaces)(
     state => state as unknown as WorkspaceListSnapshot,
@@ -884,11 +999,6 @@ function HeroNewSession({
     : stagedLoading
       ? t('cancelLoadingClient')
       : t('loadClient')
-  const chipLabel = selectedWorkspace !== undefined
-    ? (selectedWorkspace.title === 'default-workspace'
-        ? tConv('workspace.defaultName')
-        : (selectedWorkspace.title.trim() !== '' ? selectedWorkspace.title : workspaceLabel(selectedWorkspace.path)))
-    : (effectiveCwd !== '' ? workspaceLabel(effectiveCwd) : undefined)
   const canSubmit = selectedProfile !== undefined && effectiveCwd !== '' && !creating
 
   useEffect(() => {
@@ -932,36 +1042,10 @@ function HeroNewSession({
         ) : (
           <div className="acp-hero-body">
             <div className="acp-hero-workspace-row">
-              <button
-                ref={workspaceAnchorRef}
-                type="button"
-                className="acp-hero-workspace"
-                disabled={creating || renderFactorySlot === undefined}
-                aria-label={tConv('hero.chooseWorkspace')}
-                aria-haspopup="menu"
-                aria-expanded={workspacePickerOpen}
-                title={effectiveCwd !== '' ? effectiveCwd : tConv('hero.chooseWorkspace')}
-                onClick={() => setWorkspacePickerOpen(open => !open)}
-              >
-                {chipLabel === undefined
-                  ? <IconFolderCloseRegular className="acp-hero-folder" size={16} />
-                  : <IconFolderOpenRegular className="acp-hero-folder" size={16} />}
-                <span className="acp-hero-workspace-label">
-                  {chipLabel ?? tConv('hero.chooseWorkspace')}
-                </span>
-                <IconChevronDownOutlineRegular className="acp-hero-chevron" size={12} />
-              </button>
-              {renderFactorySlot?.('workspace.picker', {
-                open: workspacePickerOpen,
-                anchorRef: workspaceAnchorRef,
-                selectedId: selectedWorkspace?.workspaceId,
-                onPick: workspaceId => {
-                  const picked = workspaces.find(w => w.workspaceId === workspaceId)
-                  onWorkspacePick(workspaceId, picked?.path)
-                  setWorkspacePickerOpen(false)
-                },
-                onClose: () => setWorkspacePickerOpen(false),
-              }, { fallback: null })}
+              <WorkspacePicker open={workspacePickerOpen} setOpen={setWorkspacePickerOpen}
+                selected={selectedWorkspace} cwd={effectiveCwd} disabled={creating}
+                renderFactorySlot={renderFactorySlot} tConv={tConv}
+                onPick={id => onWorkspacePick(id, workspaces.find(w => w.workspaceId === id)?.path)} />
 
               <div className="acp-hero-options">
                 {profiles.length === 1 ? (

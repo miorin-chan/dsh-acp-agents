@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildHandoff, handoffLimits, type HandoffLevel } from '../src/client/session-handoff.ts'
+import { buildHandoff, handoffLimits, type HandoffLevel } from '../src/lib/session-handoff.ts'
 import type { AcpEntry } from '../src/lib/session-protocol.ts'
 import type { SessionT } from '../src/client/locale.ts'
 import zh from '../locale/zh.json' with { type: 'json' }

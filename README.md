@@ -335,6 +335,14 @@ wake or disconnect its process, or confirm deletion.
   Reopen it to include later updates.
   The read-only preview uses local rules on the current context, skips reasoning and raw tool payloads,
   and never calls a model, sends a message or creates a session.
+- **Continue in DSH**.
+  In the preview, select **New DSH session…**, choose a workspace and check its path, the source and the excerpt.
+  Select **Confirm and create session**, then **Open DSH session**.
+  Reopen a stale preview to review new activity. The original ACP conversation stays intact.
+  The independent session stores the ACP reference and reviewed text as history.
+  It waits for your next message and uses its own model, tools and permissions.
+  It never replays past tool calls or carries over approvals.
+  If workspace linking fails after saving, open the saved session from the receipt.
 - **Autonomous wake turns & companion plugin seams**: Supports proactive turns anchored
   by `kind: 'wake'` entries (rendered as a compact autonomous header rather than a user bubble) triggered either
   by an idle long-lived ACP child or by an in-process companion plugin.

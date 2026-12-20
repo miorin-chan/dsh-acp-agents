@@ -14,7 +14,7 @@ window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 window.HTMLDialogElement.prototype.close = function () { this.open = false }
 const { createRoot } = await import('react-dom/client')
 
-function mountClient(t, initialState) {
+function mountClient(t, initialState, opts = {}) {
   document.body.innerHTML = '<div id="root"></div>'
   const root = createRoot(document.querySelector('#root'))
   const slots = new Map()
@@ -24,10 +24,37 @@ function mountClient(t, initialState) {
   const actions = []
   const panels = []
   const openedSessions = []
+  const statusCalls = []
+  const sessionListListeners = new Set()
+  let sessionById = { ...(opts.byId ?? {}) }
+  let nativeRefreshCalls = 0
   let seq = 0
   let events
   let currentState = initialState
   const details = {}
+
+  const emitSessionsList = () => {
+    for (const listener of [...sessionListListeners]) listener()
+  }
+  const sessionsService = {
+    list: {
+      getSnapshot: () => ({ byId: sessionById }),
+      subscribe(listener) {
+        sessionListListeners.add(listener)
+        return () => { sessionListListeners.delete(listener) }
+      },
+    },
+    handleSessionStatus(sessionId, running) {
+      statusCalls.push({ sessionId, running })
+      const row = sessionById[sessionId]
+      if (!row || row.running === running) return
+      sessionById = { ...sessionById, [sessionId]: { ...row, running } }
+      emitSessionsList()
+    },
+    async refresh() {
+      nativeRefreshCalls += 1
+    },
+  }
 
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.pathname.endsWith('/state')) return Response.json(currentState)
@@ -102,7 +129,7 @@ function mountClient(t, initialState) {
     layout: { selectPanel: id => panels.push(id) },
     get(name) {
       if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
-      if (name === 'sessions') return { list: { getSnapshot: () => ({ byId: {} }) }, async refresh() {} }
+      if (name === 'sessions') return sessionsService
       return undefined
     },
     effect: install => effects.push(install()),
@@ -156,6 +183,14 @@ function mountClient(t, initialState) {
     actions,
     panels,
     openedSessions,
+    statusCalls,
+    nativeRefreshCalls: () => nativeRefreshCalls,
+    getSessionRow: id => sessionById[id],
+    setSessionById: next => act(async () => {
+      sessionById = { ...next }
+      emitSessionsList()
+    }),
+    effects,
     details,
     events: () => events,
     setState: next => { currentState = next },
@@ -172,12 +207,16 @@ function mountClient(t, initialState) {
 }
 
 test('AcpHeroPage creates a native session and immediately opens main.conversation', async t => {
+  const createdId = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const f = mountClient(t, {
     revision: 1,
     defaultCwd: '/work',
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [],
     processes: [],
+  }, {
+    // Pre-populate so openNativeSession skips its missing-row fallback; create() itself must not refresh.
+    byId: { [createdId]: { running: false } },
   })
 
   await act(async () => {
@@ -196,7 +235,9 @@ test('AcpHeroPage creates a native session and immediately opens main.conversati
 
   assert.equal(f.actions[0].action, 'create')
   assert.equal(f.actions[0].initialPrompt, 'Start native ACP')
-  assert.deepEqual(f.openedSessions, ['session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'])
+  assert.equal(f.nativeRefreshCalls(), 0)
+  assert.equal(f.getSessionRow(createdId).running, true)
+  assert.deepEqual(f.openedSessions, [createdId])
   assert.deepEqual(f.panels, [null])
 })
 
@@ -392,4 +433,103 @@ test('composer mode chip and menu localize known ACP mode values and keep agent 
   const extra = byAttr('data-submenu', 'sandbox\u0000current')
   assert.ok([...extra.children].some(child => child.textContent === 'Sandbox: Vendor default'))
   assert.equal(byAttr('data-menu-item', 'sandbox\u0000default').textContent, 'Vendor default')
+})
+
+test('reconciles active ACP running status across sessions.list refreshes and clears it on idle, release, or dispose', async t => {
+  const acpId = 'session-44444444-4444-4444-8444-444444444444'
+  const otherId = 'session-55555555-5555-4555-8555-555555555555'
+  const baseConv = {
+    id: acpId,
+    title: 'Running ACP',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'starting',
+    live: false,
+    hasSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [baseConv],
+    processes: [],
+  }, {
+    byId: {
+      [acpId]: { running: false },
+      [otherId]: { running: true },
+    },
+  })
+
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+  assert.equal(f.getSessionRow(acpId).running, true)
+  assert.equal(f.getSessionRow(otherId).running, true)
+
+  // A host sessions.list refresh overwriting running: false is immediately reconciled back to true.
+  await f.setSessionById({ [acpId]: { running: false }, [otherId]: { running: true } })
+  assert.equal(f.getSessionRow(acpId).running, true)
+  assert.equal(f.getSessionRow(otherId).running, true)
+
+  // Active running turn stays true; transition to idle clears only the ACP row once.
+  await f.pushState({
+    revision: 2,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'running', live: true, revision: 2 }],
+    processes: [],
+  })
+  assert.equal(f.getSessionRow(acpId).running, true)
+
+  await f.pushState({
+    revision: 3,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'idle', live: true, revision: 3 }],
+    processes: [],
+  })
+  assert.equal(f.getSessionRow(acpId).running, false)
+  assert.equal(f.getSessionRow(otherId).running, true)
+
+  // Error also keeps running false, while a new running turn followed by release clears it back to false.
+  await f.pushState({
+    revision: 4,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'running', live: true, revision: 4 }],
+    processes: [],
+  })
+  assert.equal(f.getSessionRow(acpId).running, true)
+  await f.pushState({
+    revision: 5,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'released', released: true, live: false, revision: 5 }],
+    processes: [],
+  })
+  assert.equal(f.getSessionRow(acpId).running, false)
+
+  // Teardown clears an active ACP assertion without touching unrelated running sessions.
+  const f2 = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'running', live: true, revision: 1 }],
+    processes: [],
+  }, {
+    byId: {
+      [acpId]: { running: false },
+      [otherId]: { running: true },
+    },
+  })
+  await act(async () => { plugin.apply(f2.scope) })
+  await act(async () => { f2.events().dispatchEvent(new Event('open')) })
+  assert.equal(f2.getSessionRow(acpId).running, true)
+  for (const stop of f2.effects.splice(0).reverse()) stop()
+  assert.equal(f2.getSessionRow(acpId).running, false)
+  assert.equal(f2.getSessionRow(otherId).running, true)
 })

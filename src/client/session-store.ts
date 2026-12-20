@@ -609,7 +609,6 @@ export class AcpSessionStore {
       if (id !== undefined) {
         this.setHeroDraft('')
         await this.refresh()
-        if (!this.disposed) void this.refreshNativeSessions?.().catch(() => {})
       }
       return id
     } catch (error) {

@@ -72,6 +72,31 @@ function isWakeMeta(value: unknown): value is AcpWakeMeta {
     && (value as AcpWakeMeta).source.trim() !== ''
 }
 
+interface NativeSessionsStatusHost {
+  readonly list: {
+    getSnapshot(): { readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>> }
+    subscribe(listener: () => void): () => void
+  }
+  handleSessionStatus(sessionId: SessionId, running: boolean): void
+}
+
+function readSessionsStatusHost(scope: Context): NativeSessionsStatusHost | undefined {
+  const candidate = (scope as { get?(name: string): unknown }).get?.('sessions') as
+    | {
+      readonly list?: { getSnapshot?: unknown; subscribe?: unknown }
+      handleSessionStatus?: unknown
+    }
+    | undefined
+  if (
+    typeof candidate?.list?.getSnapshot === 'function'
+    && typeof candidate.list.subscribe === 'function'
+    && typeof candidate.handleSessionStatus === 'function'
+  ) {
+    return candidate as unknown as NativeSessionsStatusHost
+  }
+  return undefined
+}
+
 interface DynamicSlotHost {
   inject(slot: string, callback: () => () => void): () => void
   register(
@@ -468,6 +493,37 @@ export function attachNativeTakeover(
     }
   }
 
+  const sessionsHost = readSessionsStatusHost(scope)
+  const assertedRunning = new Set<SessionId>()
+  const syncRunning = (): void => {
+    if (disposed || sessionsHost === undefined) return
+    const snapshot = store.getSnapshot()
+    const activeRunning = new Set<SessionId>()
+    for (const raw of snapshot.state?.conversations ?? []) {
+      const conv = currentConversation(snapshot, raw.id) ?? raw
+      if (!conv.released && (conv.status === 'running' || conv.status === 'starting')) {
+        activeRunning.add(conv.id as SessionId)
+      }
+    }
+    const { byId } = sessionsHost.list.getSnapshot()
+    for (const id of activeRunning) {
+      assertedRunning.add(id)
+      if (byId[id] !== undefined && byId[id].running !== true) {
+        sessionsHost.handleSessionStatus(id, true)
+      }
+    }
+    for (const id of [...assertedRunning]) {
+      if (activeRunning.has(id)) continue
+      assertedRunning.delete(id)
+      if (byId[id]?.running === true) {
+        sessionsHost.handleSessionStatus(id, false)
+      }
+    }
+  }
+  syncRunning()
+  const stopRunningStore = sessionsHost === undefined ? undefined : store.subscribe(syncRunning)
+  const stopRunningList = sessionsHost === undefined ? undefined : sessionsHost.list.subscribe(syncRunning)
+
   const stopComposerSlot = slots.inject('conversation.composer', () => {
     syncComposers()
     const unsubscribe = store.subscribe(syncComposers)
@@ -501,6 +557,15 @@ export function attachNativeTakeover(
   return () => {
     if (disposed) return
     disposed = true
+    stopRunningStore?.()
+    stopRunningList?.()
+    if (sessionsHost !== undefined) {
+      const { byId } = sessionsHost.list.getSnapshot()
+      for (const id of assertedRunning) {
+        if (byId[id]?.running === true) sessionsHost.handleSessionStatus(id, false)
+      }
+      assertedRunning.clear()
+    }
     stopComposerSlot()
     stopHeaderSlot()
     stopWakeSlot()

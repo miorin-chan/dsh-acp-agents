@@ -99,6 +99,9 @@ importers:
       '@miorin/dsh-plugin-knobs-ui':
         specifier: 0.1.1
         version: 0.1.1(react@19.3.1)
+      '@miorin/dsh-session-list':
+        specifier: link:../../packages/dsh-session-list
+        version: link:../../packages/dsh-session-list
       '@miorin/dsh-sidebar-anchors':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)

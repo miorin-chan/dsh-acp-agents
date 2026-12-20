@@ -6,8 +6,9 @@
  *    `conversation.session.panel.activity.icon`, and
  *    `conversation.session.panel.activity.item.content`) for the Session island
  *    and native expandable run-details drawer.
- * 2. Scheme B interactive ACP sessions inside DSH's native shell:
- *    - session navigation, menus and permissions in the activity hub
+ * 2. Interactive ACP sessions inside DSH's native shell:
+ *    - conversation rows in the workspace browser, live processes in the activity hub
+ *    - original transcript access from confirmed native takeover targets
  *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale,
  *      `workspace.picker` Component Factory and native session navigation,
  *      and optional `remote.speech` / `pluginNavigation` voice dictation
@@ -48,6 +49,7 @@ import {
 } from './presentation-policy.js'
 import { AcpMainPage } from './session-page.js'
 import { attachActivityHub } from './session-hub.js'
+import { attachSessionList } from './session-list.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import { AcpSettingsPanel } from './settings.js'
@@ -370,6 +372,9 @@ export function apply(ctx: Context): void {
         // Panel registration may be tearing down concurrently.
       }
     }
+
+    if (tSession) scope.effect(() => attachSessionList(scope, store, ACP_MAIN_KEY, tSession, tConv,
+      openMainPanel, () => closeNativeContextMenu?.()), 'acp-agents: workspace conversations and originals')
 
     scope.effect(() => scope.slots.inject('main', () => scope.slots.register({
       name: 'main',

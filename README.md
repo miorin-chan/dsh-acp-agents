@@ -5,7 +5,8 @@
 Unifies external [ACP](https://agentclientprotocol.com) agents under two complementary workflows:
 
 1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
-2. **Interactive multi-turn ACP sessions** in a tabbed global panel (`acp-sessions`) with navigation in Activity hub.
+2. **Interactive multi-turn ACP sessions** in the workspace sidebar.
+   Open an ACP tab, review the live history and decide when to continue in DSH.
 
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
@@ -13,11 +14,12 @@ Pass `wait: true` when you want the final text in the same call.
 You can also delegate directly from the Web composer with a [slash command](#slash-commands) such
 as `/acp-codex <task>`.
 
-In interactive session mode, each conversation owns a long-lived ACP v1 child process
-over the shared `acp-core` transport, streams live Markdown, diffs, terminals,
-and JSON tool inputs via Server-Sent Events (`/api/acp-agents/sessions/events`),
-supports `session/load` context resume on restart and an explicit fresh-start action,
-and presents per-request permission approvals (`sessionPermission: ask` by default).
+Interactive conversations keep their history when a process exits.
+The ACP panel streams replies, diffs, terminal activity and tool details,
+supports `session/load` and asks for approval by default.
+The first message creates a plugin record.
+DSH creates native history only when you confirm a takeover, copy or branch.
+Disabling the plugin leaves the original offline and imported sessions usable in DSH.
 
 DSH already provides an official one-shot ACP subagent backend (`@deepseek-ai/dsh-subagent-acp`).
 This bundle keeps that one-shot model and its stdin-EOF-first teardown,
@@ -33,10 +35,11 @@ and runtime model selection through `session/set_config_option` with profile def
 
 The child agent runs as your user account.
 It is not sandboxed by this plugin, and DSH's permission preset does not apply to it.
+The sidebar and takeover flow have been tested with DSH `0.3.0-rc.4`.
 
 ## Install
 
-For a source checkout, build the shared interaction and dictation libraries before installing the plugin dependencies.
+For a source checkout, build the shared interaction, dictation and session list libraries first.
 The packaged plugin includes the components.
 
 ```sh
@@ -44,8 +47,13 @@ pnpm --dir ../../packages/dsh-interaction-ui install --frozen-lockfile
 pnpm --dir ../../packages/dsh-interaction-ui run build
 pnpm --dir ../../packages/dsh-voice-dictation install --frozen-lockfile
 pnpm --dir ../../packages/dsh-voice-dictation run build
+pnpm --dir ../../packages/dsh-session-list install --frozen-lockfile
+pnpm --dir ../../packages/dsh-session-list run build
 pnpm install --frozen-lockfile
 ```
+
+When using local builds of the watched, archived or collapsible session lists,
+rebuild them against the same `dsh-session-list` checkout so the active sidebar can include ACP rows and counts.
 
 Then add this directory in **Plugins → Add plugin**, or pass it to `plugin_manager` `install_bundle`.
 The bundle appears as **ACP agent profiles**.
@@ -274,22 +282,24 @@ Unrecognized text may be sent as a chat message.
 ### Interactive ACP sessions (native shell panel)
 
 Open **ACP** in the upper left. Select **+** on the tab bar to start a conversation or press `Esc` to return.
-The history menu in the upper right opens previous sessions.
+Find existing ACP conversations alongside native sessions by workspace or title in the sidebar.
+Opening history leaves the agent asleep. Right-click a row or press `Shift+F10` for session actions.
+Older conversations without a unique workspace match appear in the ungrouped section.
+ACP rows support title search.
+Native history search, dragging, pinning, watching and archiving apply to DSH sessions.
 Each session opens in a single tab.
 Select **×** to close a tab while keeping its conversation, draft and background work.
 With a tab focused, use the arrow keys to switch, `Home` or `End` to jump to either end and `Delete` to close it.
 
-Activity hub counts ACP entries alongside other items, including idle and sleeping sessions.
-Pending approvals take the place of the running session in the list.
-Each request counts once. Select a session to open its tab.
-Right-click or press `Shift+F10` to rename it, start another with the same settings,
-wake or disconnect its process, or confirm deletion.
+Activity hub shows one row per live managed ACP process, including preloaded and idle clients.
+The row shows how many approvals need attention.
+Review them individually, return to the conversation, or stop the process from its menu.
+The row disappears on exit and the sidebar keeps the conversation.
 
-- **Launch on first message**: Starts from the single-column Hero view keeping DSH's native headline
-  and preview badge, reusing the native `workspace.picker` Factory (reading only the chosen `workspace.path`)
-  alongside the agent profile switcher; **New ACP session** actions return to Hero without starting an ACP client,
-  and sending your first prompt creates the conversation and launches the agent;
-  double-click the selected tab to rename the conversation inline.
+- **Launch on first message**. Choose a workspace and agent profile.
+  You can preload the client to configure it before sending.
+  The first message records the workspace and starts the conversation using that client if ready.
+  Double-click the selected tab to rename the conversation.
 - **ACP approval**. With Activity hub enabled, select a running session to open it
   or a pending request to review its command, changes and available options in place.
   The source link takes you to the conversation.
@@ -331,25 +341,41 @@ wake or disconnect its process, or confirm deletion.
   **Summary** (default) for tool counts, exit codes and file references as well (6,000 characters),
   or **Details** for progress messages and individual tool reports in recorded order (16,000 characters).
   The preview groups requests, corrections, replies, background wakes and tool results by turn.
-  Totals count included turns, tool calls and items needing attention (unfinished or failed calls,
-  nonzero exits, errors and pending approvals).
+  Totals count included turns, tool calls, and issues such as unfinished or failed calls, errors and pending approvals.
+  The review also identifies the last included turn and any open plan items in the selection.
   Select **View clipboard text** to inspect the text used by **Copy handoff**.
   Select **View by turn** to return. Check omissions, excerpts and paths before sharing.
-  Reopen it to include later updates.
+  The preview updates while the agent works.
+  Each level draws from the same original conversation.
+  Use **View ACP original** to check a turn in context.
+  If the agent updates the preview during confirmation, check it again and select **I’ve reviewed the update**.
   The read-only preview uses local rules on the current context, skips reasoning and raw tool payloads,
   and never calls a model, sends a message or creates a session.
-- **Continue in DSH**.
-  In the preview, select **New DSH session…**, choose a workspace and check its path, the source and the excerpt.
-  Select **Confirm and create session**, then **Open DSH session**.
-  Reopen a stale preview to review new activity.
-  The original ACP conversation stays intact. Each included turn becomes a native turn.
+- **Let DSH take over**. Finish active work and resolve approvals, then select **Review handoff options…**.
+  Check the original workspace, selected turns and omissions.
+  **Confirm DSH takeover** switches the sidebar entry to DSH permanently.
+  The ACP original stays read-only.
+  Use **View ACP original** in the native session header to compare the two.
+  Drafts and queued messages stay unsent.
+  With browser session storage available, reload the same tab to recover these texts for copying.
+  Save them elsewhere before closing the tab.
+  After an interruption, **Retry takeover** checks the same destination and finishes linking it.
+  You can cancel only if the host can verify that no history was saved.
+  A partial or conflicting log blocks a retry.
+- **Copy to DSH** creates a separate session in the workspace you choose and leaves ACP in charge of the original.
+  Use this option to change workspaces.
+  **Branch from this turn** selects history through a completed turn in the current context.
+  You can branch while a later turn is still running.
+  Select the destination and confirm.
+  If workspace linking fails after saving an independent session, open the saved session from the receipt.
+- **Imported history**. Each included turn becomes a native turn.
   User and assistant messages keep their roles, and corrections stay in their turn.
   Historical tool calls are paired with results, grouped in Summary.
   Background wakes, approvals and open items are marked as historical context.
   DSH reconstructs steps from selected activity and cannot recover omitted content.
   It waits for your next message and uses its own model, tools and permissions.
   It never replays past tool calls or carries over approvals.
-  If workspace linking fails after saving, open the saved session from the receipt.
+  The destination's context policy and budget determine how much history reaches the next model request.
 - **Autonomous wake turns & companion plugin seams**: Supports proactive turns anchored
   by `kind: 'wake'` entries (rendered as a compact autonomous header rather than a user bubble) triggered either
   by an idle long-lived ACP child or by an in-process companion plugin.

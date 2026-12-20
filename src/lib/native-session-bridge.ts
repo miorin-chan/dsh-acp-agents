@@ -1,0 +1,1242 @@
+/**
+ * Bridges interactive ACP session state onto real DSH native v4 `Session`s.
+ *
+ * Responsibilities:
+ * - Create and attach native `Session` records (`session-<uuid>`) immediately on
+ *   conversation creation via `sessionData.create`, `sessions.prepare/enter/announce`,
+ *   and `workspace.attachSession`.
+ * - Stream reasoning and assistant text live over `agent/assistant-stream` without
+ *   running a DSH `Agent`, committing durable `assistant/message` events at tool
+ *   boundaries, steering injections, and turn settlement.
+ * - Emit strictly V4-valid tool lifecycles (`assistant/message` advertising the exact
+ *   matching `{ type: 'tool-call', id, name, arguments }`, then `tool/call`, then
+ *   `tool/result` before `step/end`) mapped to DSH's native Read/Diff/Terminal cards.
+ * - Borrow live `Agent`-owned sessions promoted by `WebController.follow` without
+ *   taking over disposal, and release ownership cleanly in place with zero copy.
+ *
+ * @module @miorin/dsh-acp-agents/native-session-bridge
+ */
+
+import { randomUUID } from 'node:crypto'
+import { extname, isAbsolute, resolve } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import type { ExtractedToolFields } from './acp-session.js'
+import type { AcpPlanItem, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from './session-protocol.js'
+
+const LANG_BY_EXT: Readonly<Record<string, string>> = {
+  '.ts': 'ts',
+  '.tsx': 'tsx',
+  '.mts': 'ts',
+  '.cts': 'ts',
+  '.js': 'js',
+  '.jsx': 'jsx',
+  '.mjs': 'js',
+  '.cjs': 'js',
+  '.json': 'json',
+  '.yml': 'yaml',
+  '.yaml': 'yaml',
+  '.md': 'markdown',
+  '.css': 'css',
+  '.html': 'html',
+  '.py': 'python',
+  '.rs': 'rust',
+  '.go': 'go',
+  '.sh': 'bash',
+  '.zsh': 'bash',
+  '.sql': 'sql',
+}
+
+interface NativeSessionEventLike {
+  readonly type: string
+  readonly seq: number
+  readonly data?: Record<string, unknown>
+}
+
+interface NativeSessionLike {
+  readonly id: string
+  readonly cwd?: string
+  readonly events?: readonly NativeSessionEventLike[]
+  append(events: readonly unknown[]): readonly NativeSessionEventLike[]
+}
+
+interface NativeSessionDataHandle {
+  flush(): Promise<void>
+  close(): Promise<void>
+}
+
+interface NativeSessionDataService {
+  create(sessionId: string, meta: { readonly cwd: string }): Promise<NativeSessionDataHandle>
+  open(sessionId: string, options: { readonly mode: 'write' }): Promise<NativeSessionDataHandle>
+}
+
+interface NativeSessionStoreService {
+  get(sessionId: string): NativeSessionLike | undefined
+  prepare(data: NativeSessionDataHandle, options: { readonly mode: 'create' | 'restore' }): NativeSessionLike
+  enter(session: NativeSessionLike): () => void
+  announce(session: NativeSessionLike): void
+  flush(session: NativeSessionLike): Promise<void>
+}
+
+interface NativeWorkspaceLike {
+  readonly id?: string
+  readonly path: string
+  attachSession(sessionId: string): Promise<void>
+}
+
+interface NativeWorkspaceRegistryService {
+  get?(id: string): NativeWorkspaceLike | undefined
+  list?(): readonly NativeWorkspaceLike[]
+}
+
+interface NativeSessionControllerService {
+  resolveAgent?(sessionId: string): Promise<unknown>
+}
+
+interface NativeAgentsService {
+  turnBoundaryOf?(session: NativeSessionLike): { readonly lastTurn?: number | null } | undefined
+}
+
+interface NativeHandle {
+  readonly sessionId: string
+  readonly session: NativeSessionLike
+  readonly data?: NativeSessionDataHandle
+  readonly detach?: () => void
+  readonly borrowed: boolean
+  readonly cwd: string
+}
+
+type BufferedBlock =
+  | { readonly type: 'reasoning'; text: string }
+  | { readonly type: 'text'; text: string; messageId?: string }
+
+interface ToolState {
+  readonly acpToolCallId: string
+  readonly dshCallId: string
+  name: string
+  arguments: string
+  title: string
+  toolKind?: string
+  command?: string
+  output?: string
+  exitCode?: number | null
+  diffs?: AcpToolDiff[]
+  locations?: { readonly path: string; readonly line?: number }[]
+  rawInput?: unknown
+  detail?: string
+  status: AcpToolStatus
+  advertised: boolean
+  settled: boolean
+  filePath?: string
+  offset?: number
+  limit?: number
+  cwd: string
+}
+
+interface TurnState {
+  readonly turn: number
+  step: number
+  readonly profileId: string
+  readonly cwd: string
+  attemptId?: string
+  revision: number
+  chunkIndex: number
+  streamStarted: boolean
+  activeBlockIndex: number
+  activeBlockType?: 'reasoning' | 'text'
+  blocks: BufferedBlock[]
+  stepHadToolAdvertisement: boolean
+  openToolIds: Set<string>
+  readonly tools: Map<string, ToolState>
+  closed: boolean
+}
+
+export type NativeTurnEndReason =
+  | { readonly kind: 'completed' }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'interrupted' }
+  | { readonly kind: 'error'; readonly message: string; readonly code?: string }
+
+export interface CreateNativeSessionInput {
+  readonly sessionId: string
+  readonly cwd: string
+  readonly workspaceId?: string
+  readonly title: string
+  readonly prompt: string
+  readonly profileId: string
+}
+
+export interface OpenNativeTurnInput {
+  readonly sessionId: string
+  readonly cwd: string
+  readonly profileId: string
+  readonly prompt?: string
+  readonly wake?: AcpWakeMeta
+  readonly title?: string
+}
+
+function getService<T>(ctx: Context, name: string): T | undefined {
+  return (ctx as { get?: (key: string) => unknown }).get?.(name) as T | undefined
+}
+
+function emitEvent(ctx: Context, event: string, ...args: unknown[]): void {
+  const emit = (ctx as { emit?: (name: string, ...rest: unknown[]) => unknown }).emit
+  if (typeof emit === 'function') {
+    emit.call(ctx, event, ...args)
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function foldLastTurn(session: NativeSessionLike): number {
+  const events = session.events
+  if (!Array.isArray(events)) return 0
+  let last = 0
+  for (const event of events) {
+    if ((event.type === 'turn/start' || event.type === 'turn/end') && typeof event.data?.turn === 'number') {
+      if (event.data.turn > last) last = event.data.turn
+    }
+  }
+  return last
+}
+
+function hasSystemHead(session: NativeSessionLike): boolean {
+  const events = session.events
+  if (!Array.isArray(events)) return false
+  return events.some(event => event.type === 'system/message')
+}
+
+function normalizeTodoStatus(raw: string): 'pending' | 'in_progress' | 'completed' {
+  const lowered = raw.trim().toLowerCase()
+  if (lowered === 'completed' || lowered === 'done' || lowered === 'finished') return 'completed'
+  if (lowered === 'in_progress' || lowered === 'in-progress' || lowered === 'running' || lowered === 'active') {
+    return 'in_progress'
+  }
+  return 'pending'
+}
+
+function resolveFilePath(raw: string | undefined, cwd: string): string | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined
+  const trimmed = raw.trim()
+  return isAbsolute(trimmed) ? trimmed : resolve(cwd, trimmed)
+}
+
+function rawInputString(rawInput: unknown, keys: readonly string[]): string | undefined {
+  if (!isRecord(rawInput)) return undefined
+  for (const key of keys) {
+    const value = rawInput[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return undefined
+}
+
+function rawInputNumber(rawInput: unknown, keys: readonly string[]): number | undefined {
+  if (!isRecord(rawInput)) return undefined
+  for (const key of keys) {
+    const value = rawInput[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.trunc(value)
+  }
+  return undefined
+}
+
+function langForPath(filePath: string): string | undefined {
+  const ext = extname(filePath).toLowerCase()
+  return LANG_BY_EXT[ext]
+}
+
+function stripReadEnvelope(text: string): string {
+  const match = text.match(/<content>\r?\n?([\s\S]*?)\r?\n?<\/content>/)
+  return match ? match[1] : text
+}
+
+function buildReadPayload(filePath: string, offset: number | undefined, text: string): {
+  readonly meta: Record<string, unknown>
+  readonly body: string
+} {
+  const startOffset = offset !== undefined && offset >= 1 ? offset : 1
+  const clean = stripReadEnvelope(text)
+  const rawLines = clean === '' ? [] : clean.split(/\r?\n/)
+  // Preserve real line numbers when the agent already sent tab-numbered lines.
+  const numbered = rawLines.map((line, index) => {
+    const tabMatch = line.match(/^(\d+)\t([\s\S]*)$/)
+    if (tabMatch) return { number: Number(tabMatch[1]), text: tabMatch[2] }
+    return { number: startOffset + index, text: line }
+  })
+  const lang = langForPath(filePath)
+  const contentLines = numbered.map(line => `${line.number}\t${line.text}`).join('\n')
+  const body = `<path>${filePath}</path>\n<type>file</type>\n<content>\n${contentLines}\n</content>`
+  const meta: Record<string, unknown> = {
+    path: filePath,
+    offset: numbered[0]?.number ?? startOffset,
+    lines: numbered,
+    totalLines: numbered.length,
+    ...lang === undefined ? {} : { lang },
+  }
+  return { meta, body }
+}
+
+function safeJsonStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return '{}'
+  }
+}
+
+function toJsonSafe(value: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(value))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Manages live DSH native `Session` write handles and emits strictly V4-valid
+ * conversation events for interactive ACP sessions.
+ *
+ * When `sessionData` or `sessions` are absent (e.g. minimal unit-test contexts),
+ * every operation degrades safely to a no-op while preserving availability.
+ */
+export class NativeSessionBridge {
+  private readonly handles = new Map<string, NativeHandle>()
+  private readonly turns = new Map<string, TurnState>()
+  private readonly opening = new Map<string, Promise<NativeHandle | undefined>>()
+  private readonly openingTurns = new Map<string, { promise: Promise<boolean>; pending: (() => void)[] }>()
+  private readonly closing = new Map<string, Promise<void>>()
+
+  constructor(private readonly ctx: Context) {}
+
+  /** Whether native DSH session services are wired on this Host context. */
+  get available(): boolean {
+    return getService<NativeSessionDataService>(this.ctx, 'sessionData') !== undefined
+      && getService<NativeSessionStoreService>(this.ctx, 'sessions') !== undefined
+  }
+
+  /** Whether a native turn is currently open in memory for `sessionId`. */
+  hasOpenTurn(sessionId: string): boolean {
+    const turn = this.turns.get(sessionId)
+    return turn !== undefined && !turn.closed
+  }
+
+  /** Create a brand-new native `Session`, attach it to the workspace, and open Turn 1. */
+  async createSession(input: CreateNativeSessionInput): Promise<boolean> {
+    const sessionData = getService<NativeSessionDataService>(this.ctx, 'sessionData')
+    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+    if (sessionData === undefined || sessions === undefined) return false
+
+    const data = await sessionData.create(input.sessionId, { cwd: input.cwd })
+    const session = sessions.prepare(data, { mode: 'create' })
+    await data.flush()
+    const detach = sessions.enter(session)
+    sessions.announce(session)
+    const handle: NativeHandle = {
+      sessionId: input.sessionId,
+      session,
+      data,
+      detach,
+      borrowed: false,
+      cwd: input.cwd,
+    }
+    this.handles.set(input.sessionId, handle)
+
+    const turnState: TurnState = {
+      turn: 1,
+      step: 1,
+      profileId: input.profileId,
+      cwd: input.cwd,
+      revision: 0,
+      chunkIndex: 0,
+      streamStarted: false,
+      activeBlockIndex: -1,
+      blocks: [],
+      stepHadToolAdvertisement: false,
+      openToolIds: new Set(),
+      tools: new Map(),
+      closed: false,
+    }
+    this.turns.set(input.sessionId, turnState)
+
+    session.append([
+      ['turn/start', { turn: 1 }],
+      ['step/start', { turn: 1, step: 1 }],
+      ['system/message', {
+        turn: 1,
+        step: 1,
+        message: { id: randomUUID(), role: 'system', source: { kind: 'system-prompt' }, content: [] },
+      }, { surfaceOp: 'append' }],
+      ['user/message', {
+        id: randomUUID(),
+        role: 'user',
+        source: { kind: 'user', acpProfile: input.profileId },
+        content: [{ type: 'text', text: input.prompt }],
+      }, { surfaceOp: 'append' }],
+      ['session/title', { title: input.title, messageSeqs: [], source: { kind: 'user' } }],
+    ])
+
+    await sessions.flush(session)
+    await this.attachWorkspace(input.sessionId, input.cwd, input.workspaceId)
+    emitEvent(this.ctx, 'api-session/status', input.sessionId, true)
+    return true
+  }
+
+  /**
+   * Ensure a writable native `Session` handle exists.
+   * Borrows an already-live session (e.g. promoted by `WebController.follow`)
+   * without taking ownership of its write handle or disposal.
+   */
+  async ensureSession(sessionId: string, cwd: string): Promise<NativeHandle | undefined> {
+    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+    const sessionData = getService<NativeSessionDataService>(this.ctx, 'sessionData')
+    if (sessions === undefined || sessionData === undefined) return undefined
+
+    const pendingClose = this.closing.get(sessionId)
+    if (pendingClose !== undefined) await pendingClose
+
+    const existing = this.handles.get(sessionId)
+    if (existing !== undefined) {
+      const live = sessions.get(sessionId)
+      if (live === undefined || live === existing.session) return existing
+      this.handles.delete(sessionId)
+    }
+
+    const pendingOpen = this.opening.get(sessionId)
+    if (pendingOpen !== undefined) return pendingOpen
+
+    const work = (async (): Promise<NativeHandle | undefined> => {
+      const live = sessions.get(sessionId)
+      if (live !== undefined) {
+        const borrowed: NativeHandle = {
+          sessionId,
+          session: live,
+          borrowed: true,
+          cwd: live.cwd ?? cwd,
+        }
+        this.handles.set(sessionId, borrowed)
+        return borrowed
+      }
+      try {
+        const data = await sessionData.open(sessionId, { mode: 'write' })
+        const session = sessions.prepare(data, { mode: 'restore' })
+        await data.flush()
+        const detach = sessions.enter(session)
+        sessions.announce(session)
+        const opened: NativeHandle = {
+          sessionId,
+          session,
+          data,
+          detach,
+          borrowed: false,
+          cwd: session.cwd ?? cwd,
+        }
+        this.handles.set(sessionId, opened)
+        return opened
+      } catch (error) {
+        this.ctx.logger?.warn?.(
+          `acp-agents: could not reopen native session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        return undefined
+      }
+    })().finally(() => {
+      if (this.opening.get(sessionId) === work) this.opening.delete(sessionId)
+    })
+    this.opening.set(sessionId, work)
+    return work
+  }
+
+  /** Open a new turn (human prompt or autonomous wake) inside the native `Session`. */
+  openTurn(input: OpenNativeTurnInput): Promise<boolean> {
+    if (!this.available) return Promise.resolve(false)
+    const previousOpening = this.openingTurns.get(input.sessionId)?.promise
+    const entry: { promise: Promise<boolean>; pending: (() => void)[] } = {
+      promise: Promise.resolve(false),
+      pending: [],
+    }
+    const work = (async (): Promise<boolean> => {
+      if (previousOpening !== undefined) {
+        await previousOpening.catch(() => {})
+      }
+      const handle = await this.ensureSession(input.sessionId, input.cwd)
+      if (handle === undefined) {
+        if (this.openingTurns.get(input.sessionId) === entry) this.openingTurns.delete(input.sessionId)
+        return false
+      }
+
+      const prior = this.turns.get(input.sessionId)
+      if (prior !== undefined && !prior.closed) {
+        await this.settleTurn(input.sessionId, { kind: 'interrupted' }, true)
+      }
+
+      const agents = getService<NativeAgentsService>(this.ctx, 'agents')
+      const rawLast = agents?.turnBoundaryOf?.(handle.session)?.lastTurn
+      const lastTurn = typeof rawLast === 'number' && Number.isFinite(rawLast)
+        ? Math.max(rawLast, foldLastTurn(handle.session))
+        : foldLastTurn(handle.session)
+      const turn = lastTurn + 1
+
+      const turnState: TurnState = {
+        turn,
+        step: 1,
+        profileId: input.profileId,
+        cwd: handle.cwd,
+        revision: 0,
+        chunkIndex: 0,
+        streamStarted: false,
+        activeBlockIndex: -1,
+        blocks: [],
+        stepHadToolAdvertisement: false,
+        openToolIds: new Set(),
+        tools: new Map(),
+        closed: false,
+      }
+      this.turns.set(input.sessionId, turnState)
+
+      const batch: unknown[] = [
+        ['turn/start', { turn }],
+        ['step/start', { turn, step: 1 }],
+      ]
+      if (!hasSystemHead(handle.session)) {
+        batch.push(['system/message', {
+          turn,
+          step: 1,
+          message: { id: randomUUID(), role: 'system', source: { kind: 'system-prompt' }, content: [] },
+        }, { surfaceOp: 'append' }])
+      }
+      if (input.wake !== undefined) {
+        const wakeText = input.prompt !== undefined && input.prompt.trim() !== ''
+          ? input.prompt
+          : input.wake.summary
+        batch.push(['user/message', {
+          id: randomUUID(),
+          role: 'user',
+          source: {
+            kind: 'user',
+            acpProfile: input.profileId,
+            acpWake: {
+              source: input.wake.source,
+              ...input.wake.trigger === undefined ? {} : { trigger: input.wake.trigger },
+              summary: input.wake.summary,
+            },
+          },
+          content: [{ type: 'text', text: wakeText }],
+        }, { surfaceOp: 'append' }])
+      } else if (input.prompt !== undefined && input.prompt !== '') {
+        batch.push(['user/message', {
+          id: randomUUID(),
+          role: 'user',
+          source: { kind: 'user', acpProfile: input.profileId },
+          content: [{ type: 'text', text: input.prompt }],
+        }, { surfaceOp: 'append' }])
+      }
+      if (input.title !== undefined && input.title.trim() !== '') {
+        batch.push(['session/title', { title: input.title.trim(), messageSeqs: [], source: { kind: 'user' } }])
+      }
+      handle.session.append(batch)
+      if (this.openingTurns.get(input.sessionId) === entry) {
+        this.openingTurns.delete(input.sessionId)
+      }
+      for (const op of entry.pending) op()
+      entry.pending.length = 0
+      emitEvent(this.ctx, 'api-session/status', input.sessionId, true)
+      const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+      await sessions?.flush(handle.session)
+      return true
+    })().finally(() => {
+      if (this.openingTurns.get(input.sessionId) === entry) {
+        this.openingTurns.delete(input.sessionId)
+      }
+    })
+    entry.promise = work
+    this.openingTurns.set(input.sessionId, entry)
+    return work
+  }
+
+  /** Stream a reasoning delta into the active turn's live assistant stream. */
+  pushThoughtDelta(sessionId: string, text: string): void {
+    if (text === '') return
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
+      pendingTurn.pending.push(() => { this.pushThoughtDelta(sessionId, text) })
+      return
+    }
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (handle === undefined || turn === undefined || turn.closed) return
+
+    this.ensureStreamStarted(handle.session, turn)
+    if (turn.activeBlockType !== 'reasoning') {
+      this.closeActiveBlock(handle.session, turn)
+      turn.activeBlockIndex += 1
+      turn.activeBlockType = 'reasoning'
+      turn.blocks.push({ type: 'reasoning', text: '' })
+      this.emitChunk(handle.session, turn, {
+        type: 'block-start',
+        index: turn.activeBlockIndex,
+        blockType: 'reasoning',
+      })
+    }
+    const block = turn.blocks.at(-1)
+    if (block?.type === 'reasoning') block.text += text
+    this.emitChunk(handle.session, turn, {
+      type: 'reasoning-delta',
+      index: turn.activeBlockIndex,
+      text,
+    })
+  }
+
+  /** Stream an assistant message text delta into the active turn's live assistant stream. */
+  pushMessageDelta(sessionId: string, text: string, messageId?: string): void {
+    if (text === '') return
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
+      pendingTurn.pending.push(() => { this.pushMessageDelta(sessionId, text, messageId) })
+      return
+    }
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (handle === undefined || turn === undefined || turn.closed) return
+
+    this.ensureStreamStarted(handle.session, turn)
+    const current = turn.blocks.at(-1)
+    const messageChanged = current?.type === 'text'
+      && messageId !== undefined
+      && current.messageId !== undefined
+      && current.messageId !== messageId
+    if (turn.activeBlockType !== 'text' || messageChanged) {
+      this.closeActiveBlock(handle.session, turn)
+      turn.activeBlockIndex += 1
+      turn.activeBlockType = 'text'
+      turn.blocks.push({
+        type: 'text',
+        text: '',
+        ...messageId === undefined ? {} : { messageId },
+      })
+      this.emitChunk(handle.session, turn, {
+        type: 'block-start',
+        index: turn.activeBlockIndex,
+        blockType: 'text',
+      })
+    } else if (current?.type === 'text' && current.messageId === undefined && messageId !== undefined) {
+      current.messageId = messageId
+    }
+    const block = turn.blocks.at(-1)
+    if (block?.type === 'text') block.text += text
+    this.emitChunk(handle.session, turn, {
+      type: 'text-delta',
+      index: turn.activeBlockIndex,
+      text,
+    })
+  }
+
+  /** Insert a mid-turn steering user message cleanly into the native log. */
+  appendSteer(sessionId: string, text: string): void {
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
+      pendingTurn.pending.push(() => { this.appendSteer(sessionId, text) })
+      return
+    }
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (handle === undefined || turn === undefined || turn.closed) return
+
+    this.commitAssistantStream(handle.session, turn)
+    if (turn.openToolIds.size === 0) {
+      this.advanceStep(handle.session, turn)
+    }
+    handle.session.append([
+      ['user/message', {
+        id: randomUUID(),
+        role: 'user',
+        source: { kind: 'user', acpProfile: turn.profileId, acpSteer: true },
+        content: [{ type: 'text', text }],
+      }, { surfaceOp: 'append' }],
+    ])
+  }
+
+  /**
+   * Advertise or settle an ACP tool call using strictly V4-valid relationships.
+   *
+   * Advertises `{ type: 'tool-call', id, name, arguments }` inside an
+   * `assistant/message` before `tool/call`, and settles via `tool/result`
+   * once status reaches `completed` or `failed`.
+   */
+  upsertTool(
+    sessionId: string,
+    acpToolCallId: string,
+    fields: ExtractedToolFields,
+    nextStatus: AcpToolStatus | undefined,
+  ): void {
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
+      pendingTurn.pending.push(() => { this.upsertTool(sessionId, acpToolCallId, fields, nextStatus) })
+      return
+    }
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (handle === undefined || turn === undefined || turn.closed) return
+
+    let state = turn.tools.get(acpToolCallId)
+    if (state === undefined) {
+      state = {
+        acpToolCallId,
+        dshCallId: `call-${randomUUID()}`,
+        name: 'acp_tool',
+        arguments: '{}',
+        title: fields.title ?? acpToolCallId,
+        status: nextStatus ?? 'in_progress',
+        advertised: false,
+        settled: false,
+        cwd: turn.cwd,
+      }
+      turn.tools.set(acpToolCallId, state)
+    }
+    this.mergeToolFields(state, fields, nextStatus)
+
+    if (!state.advertised) {
+      if (turn.stepHadToolAdvertisement && turn.openToolIds.size === 0) {
+        this.commitAssistantStream(handle.session, turn)
+        this.advanceStep(handle.session, turn)
+      }
+      const spec = this.classifyToolForAdvertisement(state)
+      state.name = spec.name
+      state.arguments = spec.arguments
+      state.filePath = spec.filePath
+      state.offset = spec.offset
+      state.limit = spec.limit
+
+      this.commitAssistantStream(handle.session, turn, [
+        { type: 'tool-call', id: state.dshCallId, name: state.name, arguments: state.arguments },
+      ])
+      handle.session.append([
+        ['tool/call', {
+          turn: turn.turn,
+          step: turn.step,
+          callId: state.dshCallId,
+          name: state.name,
+          arguments: state.arguments,
+        }],
+      ])
+      state.advertised = true
+      turn.stepHadToolAdvertisement = true
+      turn.openToolIds.add(state.dshCallId)
+    }
+
+    if (state.advertised && !state.settled && (state.status === 'completed' || state.status === 'failed')) {
+      this.appendToolResult(handle.session, turn, state)
+    }
+  }
+
+  /** Record a plan update as a native `todo/write` event. */
+  writeTodos(sessionId: string, entries: readonly AcpPlanItem[]): void {
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
+      pendingTurn.pending.push(() => { this.writeTodos(sessionId, entries) })
+      return
+    }
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (handle === undefined || turn === undefined || turn.closed) return
+    const todos = entries.map(entry => ({
+      content: entry.content,
+      status: normalizeTodoStatus(entry.status),
+    }))
+    handle.session.append([['todo/write', { todos }]])
+  }
+
+  /** Persist a user/session title on the native `Session` (`messageSeqs: []`). */
+  async writeTitle(sessionId: string, cwd: string, title: string): Promise<void> {
+    const trimmed = title.trim()
+    if (trimmed === '' || !this.available) return
+    const handle = await this.ensureSession(sessionId, cwd)
+    if (handle === undefined) return
+    handle.session.append([
+      ['session/title', { title: trimmed, messageSeqs: [], source: { kind: 'user' } }],
+    ])
+    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+    await sessions?.flush(handle.session)
+  }
+
+  /** Commit pending stream output, settle open tools, close step/turn, and flush. */
+  async settleTurn(sessionId: string, reason: NativeTurnEndReason, skipPendingWait = false): Promise<void> {
+    if (!skipPendingWait) {
+      const pendingTurn = this.openingTurns.get(sessionId)
+      if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
+    }
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (turn !== undefined && !turn.closed && handle !== undefined) {
+      this.commitAssistantStream(handle.session, turn)
+      for (const state of turn.tools.values()) {
+        if (state.advertised && !state.settled) {
+          this.appendInterruptedToolResult(handle.session, turn, state, reason)
+        }
+      }
+      const turnEndReason = this.toTurnEndReason(reason)
+      handle.session.append([
+        ['step/end', { turn: turn.turn, step: turn.step }],
+        ['turn/end', { turn: turn.turn, reason: turnEndReason }],
+      ])
+      turn.closed = true
+    }
+    this.turns.delete(sessionId)
+    emitEvent(this.ctx, 'api-session/status', sessionId, false)
+    if (handle !== undefined) {
+      const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+      await sessions?.flush(handle.session)
+    }
+  }
+
+  /**
+   * Flush and release an owned write handle in strict teardown order:
+   * `flush` -> `data.close()` -> `detach()`.
+   * Borrowed (Agent-owned) handles are flushed without closing or detaching.
+   */
+  async hibernate(sessionId: string): Promise<void> {
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
+    if (this.hasOpenTurn(sessionId)) {
+      await this.settleTurn(sessionId, { kind: 'interrupted' }, true)
+    }
+    const pendingClose = this.closing.get(sessionId)
+    if (pendingClose !== undefined) {
+      await pendingClose
+      return
+    }
+    const handle = this.handles.get(sessionId)
+    if (handle === undefined) return
+    this.handles.delete(sessionId)
+
+    const work = (async () => {
+      const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+      if (handle.borrowed) {
+        await sessions?.flush(handle.session).catch(() => {})
+        return
+      }
+      await sessions?.flush(handle.session).catch(() => {})
+      await handle.data?.close().catch(() => {})
+      handle.detach?.()
+    })().finally(() => {
+      if (this.closing.get(sessionId) === work) this.closing.delete(sessionId)
+    })
+    this.closing.set(sessionId, work)
+    await work
+  }
+
+  /**
+   * Hand an interactive ACP session back to DSH in place with zero copy.
+   * Hibernates the ACP write handle and immediately wakes the native Agent
+   * (zero LLM calls) so `api-session/added` restores the sidebar row and composer.
+   */
+  async releaseToDsh(sessionId: string): Promise<void> {
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
+    if (this.hasOpenTurn(sessionId)) {
+      await this.settleTurn(sessionId, { kind: 'cancelled' }, true)
+    }
+    await this.hibernate(sessionId)
+    const controller = getService<NativeSessionControllerService>(this.ctx, 'sessionController')
+    if (typeof controller?.resolveAgent === 'function') {
+      await controller.resolveAgent(sessionId)
+    }
+  }
+
+  /** Forget a deleted session's handle cleanly. */
+  async forget(sessionId: string): Promise<void> {
+    await this.hibernate(sessionId)
+  }
+
+  /** Settle all active turns and close all owned native handles on plugin dispose. */
+  async dispose(): Promise<void> {
+    const ids = new Set([...this.turns.keys(), ...this.handles.keys()])
+    await Promise.allSettled([...ids].map(id => this.hibernate(id)))
+  }
+
+  private async attachWorkspace(sessionId: string, cwd: string, workspaceId?: string): Promise<void> {
+    const registry = getService<NativeWorkspaceRegistryService>(this.ctx, 'workspaceRegistry')
+    if (registry === undefined) return
+    let workspace = workspaceId !== undefined ? registry.get?.(workspaceId) : undefined
+    if (workspace === undefined && typeof registry.list === 'function') {
+      const list = registry.list()
+      workspace = list.find(entry => entry.path === cwd)
+    }
+    if (workspace !== undefined) {
+      await workspace.attachSession(sessionId).catch(error => {
+        this.ctx.logger?.warn?.(
+          `acp-agents: could not attach session ${sessionId} to workspace: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+    }
+  }
+
+  private ensureStreamStarted(session: NativeSessionLike, turn: TurnState): void {
+    if (turn.streamStarted) return
+    turn.attemptId = `attempt-${randomUUID()}`
+    turn.revision = 0
+    turn.chunkIndex = 0
+    turn.activeBlockIndex = -1
+    turn.activeBlockType = undefined
+    turn.blocks = []
+    turn.streamStarted = true
+    turn.revision += 1
+    emitEvent(this.ctx, 'agent/assistant-stream', {
+      agent: { session },
+      frame: {
+        type: 'start',
+        attemptId: turn.attemptId,
+        revision: turn.revision,
+        turn: turn.turn,
+        step: turn.step,
+      },
+    })
+  }
+
+  private emitChunk(session: NativeSessionLike, turn: TurnState, chunk: Record<string, unknown>): void {
+    if (!turn.streamStarted || turn.attemptId === undefined) return
+    turn.revision += 1
+    const index = turn.chunkIndex
+    turn.chunkIndex += 1
+    emitEvent(this.ctx, 'agent/assistant-stream', {
+      agent: { session },
+      frame: {
+        type: 'chunk',
+        attemptId: turn.attemptId,
+        revision: turn.revision,
+        index,
+        time: Date.now(),
+        chunk,
+      },
+    })
+  }
+
+  private closeActiveBlock(session: NativeSessionLike, turn: TurnState): void {
+    if (turn.activeBlockType === undefined || turn.activeBlockIndex < 0) return
+    const block = turn.blocks.at(-1)
+    if (block !== undefined) {
+      const closedBlock = block.type === 'reasoning'
+        ? { type: 'reasoning', text: block.text }
+        : { type: 'text', text: block.text }
+      this.emitChunk(session, turn, {
+        type: 'block-end',
+        index: turn.activeBlockIndex,
+        block: closedBlock,
+      })
+    }
+    turn.activeBlockType = undefined
+  }
+
+  private commitAssistantStream(
+    session: NativeSessionLike,
+    turn: TurnState,
+    extraToolCalls: readonly { readonly type: 'tool-call'; readonly id: string; readonly name: string; readonly arguments: string }[] = [],
+  ): void {
+    if (turn.streamStarted) {
+      this.closeActiveBlock(session, turn)
+    }
+    const content: Record<string, unknown>[] = []
+    for (const block of turn.blocks) {
+      if (block.text === '') continue
+      content.push(block.type === 'reasoning'
+        ? { type: 'reasoning', text: block.text }
+        : { type: 'text', text: block.text })
+    }
+    for (const call of extraToolCalls) {
+      content.push({ ...call })
+    }
+
+    const attemptId = turn.attemptId
+    const wasStarted = turn.streamStarted
+    const chunkIndex = turn.chunkIndex
+    turn.streamStarted = false
+    turn.attemptId = undefined
+    turn.activeBlockType = undefined
+    turn.activeBlockIndex = -1
+    turn.blocks = []
+    turn.chunkIndex = 0
+
+    if (content.length === 0) {
+      if (wasStarted && attemptId !== undefined) {
+        turn.revision += 1
+        emitEvent(this.ctx, 'agent/assistant-stream', {
+          agent: { session },
+          frame: {
+            type: 'end',
+            attemptId,
+            revision: turn.revision,
+            index: chunkIndex,
+            outcome: { kind: 'abandoned' },
+          },
+        })
+      }
+      return
+    }
+
+    const [committed] = session.append([
+      ['assistant/message', {
+        turn: turn.turn,
+        step: turn.step,
+        stream: [],
+        message: {
+          id: randomUUID(),
+          role: 'assistant',
+          source: { kind: 'model', provider: 'acp', model: turn.profileId },
+          content,
+        },
+      }, { surfaceOp: 'append' }],
+    ])
+
+    if (wasStarted && attemptId !== undefined) {
+      turn.revision += 1
+      emitEvent(this.ctx, 'agent/assistant-stream', {
+        agent: { session },
+        frame: {
+          type: 'end',
+          attemptId,
+          revision: turn.revision,
+          index: chunkIndex,
+          outcome: committed !== undefined
+            ? { kind: 'committed', eventType: 'assistant/message', seq: committed.seq }
+            : { kind: 'abandoned' },
+        },
+      })
+    }
+  }
+
+  private advanceStep(session: NativeSessionLike, turn: TurnState): void {
+    session.append([
+      ['step/end', { turn: turn.turn, step: turn.step }],
+      ['step/start', { turn: turn.turn, step: turn.step + 1 }],
+    ])
+    turn.step += 1
+    turn.stepHadToolAdvertisement = false
+  }
+
+  private mergeToolFields(state: ToolState, fields: ExtractedToolFields, nextStatus: AcpToolStatus | undefined): void {
+    if (fields.title !== undefined) state.title = fields.title
+    if (fields.toolKind !== undefined) state.toolKind = fields.toolKind
+    if (fields.command !== undefined) state.command = fields.command
+    if (fields.output !== undefined) state.output = fields.output
+    if (fields.exitCode !== undefined) state.exitCode = fields.exitCode
+    if (fields.diffs !== undefined) state.diffs = [...fields.diffs]
+    if (fields.locations !== undefined) state.locations = [...fields.locations]
+    if (fields.rawInput !== undefined) state.rawInput = fields.rawInput
+    if (fields.detail !== undefined) state.detail = fields.detail
+    if (nextStatus !== undefined) state.status = nextStatus
+  }
+
+  private classifyToolForAdvertisement(state: ToolState): {
+    readonly name: string
+    readonly arguments: string
+    readonly filePath?: string
+    readonly offset?: number
+    readonly limit?: number
+  } {
+    const kind = state.toolKind?.toLowerCase()
+    const locPath = resolveFilePath(state.locations?.[0]?.path, state.cwd)
+    const inputPath = resolveFilePath(
+      rawInputString(state.rawInput, ['file_path', 'path', 'filePath']),
+      state.cwd,
+    )
+    const diffPath = resolveFilePath(state.diffs?.[0]?.path, state.cwd)
+    const filePath = diffPath ?? locPath ?? inputPath
+
+    if ((kind === 'edit' || (state.diffs !== undefined && state.diffs.length > 0)) && filePath !== undefined) {
+      const firstDiff = state.diffs?.[0]
+      if (firstDiff !== undefined && firstDiff.oldText === null) {
+        return {
+          name: 'write',
+          arguments: safeJsonStringify({ file_path: filePath, content: firstDiff.newText }),
+          filePath,
+        }
+      }
+      // Omit old_string/new_string when not yet known so diffCardModel falls
+      // through cleanly to appliedDiffs(block.meta) on settle.
+      return {
+        name: 'edit',
+        arguments: safeJsonStringify({ file_path: filePath }),
+        filePath,
+      }
+    }
+
+    if (kind === 'read' && filePath !== undefined) {
+      const offset = rawInputNumber(state.rawInput, ['offset', 'startLine', 'start_line'])
+        ?? state.locations?.[0]?.line
+      const limit = rawInputNumber(state.rawInput, ['limit', 'lineCount'])
+      const args: Record<string, unknown> = { file_path: filePath }
+      if (offset !== undefined && offset >= 1) args.offset = offset
+      if (limit !== undefined && limit >= 1) args.limit = limit
+      return {
+        name: 'read',
+        arguments: safeJsonStringify(args),
+        filePath,
+        ...offset === undefined ? {} : { offset },
+        ...limit === undefined ? {} : { limit },
+      }
+    }
+
+    if (kind === 'execute' || state.command !== undefined) {
+      const command = state.command ?? state.title
+      const description = state.title.trim() !== '' ? state.title.trim() : command
+      const workdir = resolveFilePath(
+        rawInputString(state.rawInput, ['workdir', 'cwd']),
+        state.cwd,
+      ) ?? state.cwd
+      return {
+        name: 'bash',
+        arguments: safeJsonStringify({ command, description, workdir }),
+      }
+    }
+
+    if (kind === 'search') {
+      const pattern = rawInputString(state.rawInput, ['pattern', 'query', 'regex']) ?? state.title
+      const searchPath = resolveFilePath(rawInputString(state.rawInput, ['path', 'dir', 'directory']), state.cwd)
+      return {
+        name: 'grep',
+        arguments: safeJsonStringify({
+          pattern,
+          ...searchPath === undefined ? {} : { path: searchPath },
+        }),
+      }
+    }
+
+    if (kind === 'fetch') {
+      const url = rawInputString(state.rawInput, ['url', 'uri'])
+      if (url !== undefined) {
+        return {
+          name: 'web_fetch',
+          arguments: safeJsonStringify({ url }),
+        }
+      }
+    }
+
+    return {
+      name: 'acp_tool',
+      arguments: safeJsonStringify({
+        title: state.title,
+        ...state.toolKind === undefined ? {} : { kind: state.toolKind },
+        ...state.rawInput === undefined ? {} : { input: toJsonSafe(state.rawInput) },
+      }),
+    }
+  }
+
+  private appendToolResult(session: NativeSessionLike, turn: TurnState, state: ToolState): void {
+    const failed = state.status === 'failed'
+    let meta: Record<string, unknown> | undefined
+    let text = ''
+    let isError = failed
+
+    if (state.name === 'bash') {
+      // terminalCardModel requires isError: false and parses trailing `[exit code: N]`.
+      isError = false
+      const workdir = resolveFilePath(rawInputString(state.rawInput, ['workdir', 'cwd']), state.cwd) ?? state.cwd
+      meta = { cwd: workdir }
+      const rawOutput = state.output ?? state.detail ?? ''
+      const exitSuffix = state.exitCode !== undefined && state.exitCode !== null && state.exitCode !== 0
+        ? `\n[exit code: ${state.exitCode}]`
+        : failed && (state.exitCode === undefined || state.exitCode === null)
+          ? '\n[exit code: 1]'
+          : ''
+      text = `${rawOutput}${exitSuffix}`.trimStart()
+      if (text === '') text = failed ? '[exit code: 1]' : '(no output)'
+    } else if ((state.name === 'edit' || state.name === 'write') && state.diffs !== undefined && state.diffs.length > 0) {
+      const targetPath = resolveFilePath(state.filePath ?? state.diffs[0]?.path, state.cwd) ?? state.diffs[0]!.path
+      isError = false
+      meta = {
+        path: targetPath,
+        diffs: state.diffs.map(diff => ({
+          path: resolveFilePath(diff.path, state.cwd) ?? diff.path,
+          oldText: diff.oldText,
+          newText: diff.newText,
+        })),
+      }
+      text = state.detail ?? state.output ?? `Updated ${targetPath}`
+    } else if (state.name === 'read' && state.filePath !== undefined && !failed) {
+      const rawText = state.detail ?? state.output ?? ''
+      const payload = buildReadPayload(state.filePath, state.offset, rawText)
+      meta = payload.meta
+      text = payload.body
+    } else {
+      text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+      if (state.locations !== undefined && state.locations.length > 0) {
+        meta = { locations: state.locations.map(loc => ({ path: loc.path, ...loc.line === undefined ? {} : { line: loc.line } })) }
+      }
+    }
+
+    const resultData: Record<string, unknown> = {
+      turn: turn.turn,
+      step: turn.step,
+      ...meta === undefined ? {} : { meta },
+      ...isError ? { error: { name: 'AcpToolError', code: 'TOOL_FAILED', reason: text.slice(0, 500) } } : {},
+      message: {
+        id: randomUUID(),
+        role: 'tool',
+        source: { kind: 'tool', callId: state.dshCallId },
+        toolCallId: state.dshCallId,
+        isError,
+        content: [{ type: 'text', text }],
+      },
+    }
+    session.append([['tool/result', resultData, { surfaceOp: 'append' }]])
+    state.settled = true
+    turn.openToolIds.delete(state.dshCallId)
+  }
+
+  private appendInterruptedToolResult(
+    session: NativeSessionLike,
+    turn: TurnState,
+    state: ToolState,
+    reason: NativeTurnEndReason,
+  ): void {
+    const label = reason.kind === 'cancelled'
+      ? 'Cancelled before completion'
+      : reason.kind === 'error'
+        ? reason.message
+        : 'Interrupted before completion'
+    if (state.name === 'bash') {
+      state.output = state.output ? `${state.output}\n${label}` : label
+      state.exitCode = -1
+      state.status = 'failed'
+      this.appendToolResult(session, turn, state)
+      return
+    }
+    const resultData: Record<string, unknown> = {
+      turn: turn.turn,
+      step: turn.step,
+      error: {
+        name: 'AcpToolInterrupted',
+        code: reason.kind === 'cancelled' ? 'CANCELLED' : 'INTERRUPTED',
+        reason: label.slice(0, 500),
+      },
+      message: {
+        id: randomUUID(),
+        role: 'tool',
+        source: { kind: 'tool', callId: state.dshCallId },
+        toolCallId: state.dshCallId,
+        isError: true,
+        content: [{ type: 'text', text: label }],
+      },
+    }
+    session.append([['tool/result', resultData, { surfaceOp: 'append' }]])
+    state.settled = true
+    turn.openToolIds.delete(state.dshCallId)
+  }
+
+  private toTurnEndReason(reason: NativeTurnEndReason): Record<string, unknown> {
+    switch (reason.kind) {
+      case 'completed':
+        return { kind: 'completed' }
+      case 'cancelled':
+        return { kind: 'aborted', reason: { kind: 'user' } }
+      case 'interrupted':
+        return { kind: 'interrupted' }
+      case 'error':
+        return {
+          kind: 'error',
+          error: {
+            message: reason.message,
+            code: reason.code ?? 'ACP_ERROR',
+          },
+        }
+    }
+  }
+}

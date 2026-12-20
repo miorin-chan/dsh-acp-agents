@@ -1,6 +1,26 @@
 # 实现与验证
 
-## 2026-12-20 交接协议清理
+## 2026-12-20 路线二：原生会话实时写入与零拷贝原位接管
+
+环境：DSH `0.3.0-rc.4`、Electron `44.11.5`、Node.js `24.15.0`、一次性工作区与无头 Chrome。
+本轮彻底退场路线一（`acp_session` v1 转录副本、`/transfer`、`native-handoff.ts`、
+`session-handoff.ts`、专用聊天面板与 `dsh-session-list` 侧栏混排），
+改由[原生会话桥](../src/lib/native-session-bridge.ts)实时写入 DSH 原生 v4 `Session`（`session-<uuid>`），
+并通过[原生接管槽位](../src/client/native-takeover.tsx)接管输入区。
+
+- `npm test` / `npm run check`：236 项单元测试全部通过（包含新增的[桥接测试](../test/native-session-bridge.test.mts)
+  及[客户端测试](../test/client-session.test.mts)），构建产物检查与 TypeScript 类型检查均通过。
+- `node tasks/2026-12-20-acp-native-session-and-distill/verify-phase2-live.mts`：
+  真实加载构建后的本插件与本地假 stdio ACP agent，验证 Hero 新建直达原生 `main.conversation`、实时流式与工具卡片、
+  右栏文件预览、中控台活跃进程行、点击「由 DSH 接管」零拷贝交回原生输入区且下一轮 LLM 请求包含完整 ACP 历史。
+
+---
+
+## 历史记录（路线一，已于 2026-12-20 退场）
+
+以下为历史版本的验证记录存档，涉及的旧文件与旧夹具已随路线二落地移除。
+
+### 2026-12-20 交接协议清理
 
 沿用下节环境与复现命令。`npm test` 和 `npm run check` 各通过 371 项，无跳过。
 宿主只注册 `POST /transfer` 处理交接。
@@ -51,7 +71,7 @@ npm pack --dry-run --json
 直到用户确认，原生会话日志和工作区成员均无新增。
 标题、厂商编号和候选编号均不足以认领原生会话。
 
-[宿主](../src/lib/session-manager.ts)和[写入器](../src/lib/native-handoff.ts)在写入前保存接管操作与原件，
+[宿主](../src/lib/session-manager.ts)和写入器（已退场的 `src/lib/native-handoff.ts`）在写入前保存接管操作与原件，
 固定来源修订、工作区、档位、语言、转换版本和选取摘要。
 重试按同一次操作核验目标头、完整导入段与 `session/end-seed`，先记下已核验，再补关联和完成记录。
 部分写入、同名异源或无法判断时拒绝覆盖，不追加第二份。
@@ -65,16 +85,17 @@ npm pack --dry-run --json
 第五轮目标策略独立拒绝新工具，实际执行为零。再次冷读得到五个已结束回合。
 导入、恢复与回读时模型调用均为零。
 
-[宿主回归](../test/takeover.test.mts)与[转换回归](../test/native-handoff.test.mts)覆盖八语三档、跨轮同名工具、
-插话、后台唤醒、工作区变化、与接管并发的唤醒、直接子进程及后代退出核验失败、丢失回执、部分前缀和已核验目标被移除。
+宿主回归（已退场的 `test/takeover.test.mts`）与转换回归（已退场的 `test/native-handoff.test.mts`）覆盖八语三档、
+跨轮同名工具、插话、后台唤醒、工作区变化、与接管并发的唤醒、直接子进程及后代退出核验失败、
+丢失回执、部分前缀和已核验目标被移除。
 分支先截到当前上下文的已结束回合，再执行预算选取，之后的内容和标题均不能进入分支。
 长回合按约一秒的间隔保存变化。异常退出后以最后成功保存的记录为准，最后一次写入以后的内容可能丢失。
 没有模拟机器断电，也不能证明在宿主外删除了日志和工作区索引且从未留下核验凭据的目标曾经存在。
 
 ### 双客户端与多插件
 
-[真实 Web 夹具](../fixtures/check-live-projection.mts)使用 `local` 配置档、
-[本地 ACP 子进程](../fixtures/projection-agent.mts) 与 `mock/fixture` 模型。
+真实 Web 夹具（已退场的 `fixtures/check-live-projection.mts`）使用 `local` 配置档、
+本地 ACP 子进程（已退场的 `fixtures/projection-agent.mts`）与 `mock/fixture` 模型。
 两个独立浏览器客户端覆盖深浅主题与 1366、390、320 像素宽度。
 打开休眠历史没有唤醒进程。工具运行中切换详细、骨架再回到详细，摘录不丢失，运行中不能确认接管。
 到达失败结果后需重新核对，重新打开的按轮预览与更新结果一致。
@@ -88,9 +109,9 @@ npm pack --dry-run --json
 这些文字只在当前标签的 `sessionStorage` 临时保存，没有进入 `localStorage`、原生输入、历史或模型请求。
 [客户端回归](../test/client-ownership.test.mts)另测增量缺口、重连时回到较早检查点、
 过期响应、另一端主动停止和错过撤销的窗口。
-[未发内容回归](../test/session-unsent.test.mts)覆盖迟到的拒绝响应、撤销后恢复编辑与临时存储不可用。
+未发内容回归（已退场的 `test/session-unsent.test.mts`）覆盖迟到的拒绝响应、撤销后恢复编辑与临时存储不可用。
 
-[组合夹具](../fixtures/projection-combined.mts)分别按 ACP、中控台、归档、常驻及逆序加载。
+组合夹具（已退场的 `fixtures/projection-combined.mts`）分别按 ACP、中控台、归档、常驻及逆序加载。
 两组都只有一份工作区列表。普通会话可以常驻、归档和只读打开。
 中控台同一进程的两项审批可以翻页，按 Esc 不答复。
 依次拒绝后原行从两项变成一项，再转为执行、空闲，接管后消失。
@@ -111,8 +132,8 @@ Web 尺寸及点击检查基于 DOM 与真实键鼠事件。
 
 客户端提交选中的轮次、摘录说明、档位、来源修订与目标工作区。
 宿主读取来源并按同一档位重算，逐项核对顺序、消息、活动、时间和省略统计后，
-只用宿主的[选取结果](../src/lib/session-handoff.ts)创建历史。
-[转换逻辑](../src/lib/native-handoff.ts)按已收录的顺序重新编号，保留原序号和已知时间。
+只用宿主的选取结果（已退场的 `src/lib/session-handoff.ts`）创建历史。
+转换逻辑（已退场的 `src/lib/native-handoff.ts`）按已收录的顺序重新编号，保留原序号和已知时间。
 来源中的用量快照不计入目标模型用量。
 每条收录的助手消息或工具组形成一个原生步骤，无法复原厂商的模型调用边界。
 工具汇总位于该组首次出现的位置。历史调用使用未注册执行器的 `acp_history`，结果与调用一一配对。
@@ -182,7 +203,7 @@ DSH Web `0.3.0-rc.4`、插件提交 `3ac0ed1`、无头 Chrome 159、中文界面
 调试器在重试时捕获到 `SessionManager.resolveTarget` 抛出的 `sessions.retain: unknown session <回执 ID>`。
 目标工作区已有该 ID，当前页面侧栏缺少对应行。
 [打开逻辑](../src/client/index.tsx#L346-L352)直接调用 `uiWorkspace.openSession`，
-[回执按钮](../src/client/session-page.tsx#L836-L841)捕获同步异常并显示提示。
+回执按钮（已退场的 `src/client/session-page.tsx#L836-L841`）捕获同步异常并显示提示。
 
 刷新后可从目标工作区按回执 ID 打开，来源和档位可见，原生代码块正文与确认文字逐字一致，ACP 原摘要不变。
 **刷新会丢失未发送草稿。** 另用浅色桌面保留原页，在同一浏览器新标签页打开同一 DSH Web 站点，
@@ -211,7 +232,7 @@ Esc 先关闭选择器并返回选择按钮。再次 Esc 关闭弹窗后焦点�
 
 1. 写入合成 ACP 记录，含「保持接口不变」插话、已选 `allow_always`、失败的执行、文件位置和时区待办。
    通过原生 Connection 的进程内 Fetch 分发，非所有者请求返回 403，所有者确认后只在目标工作区新增一个会话。
-   [创建逻辑](../src/lib/native-handoff.ts)调用 `agents.create` 写入一轮已结束的历史，
+   创建逻辑（已退场的 `src/lib/native-handoff.ts`）调用 `agents.create` 写入一轮已结束的历史，
    保留空系统消息位置，以来源记录和标明 `acp-handoff` 的文本块承载预览。
    没有父会话、待发送消息、模型选择或工具事件。
 2. 新进程从目标工作区取回同一 ID，经 `sessionQuery.observeSession` 核对工作目录和 `ACP · Fix export` 标题。
@@ -224,8 +245,8 @@ Esc 先关闭选择器并返回选择按钮。再次 Esc 关闭弹窗后焦点�
    唯一的原生工具调用属于新探针，结果为错误。
    每次重启都能回读 ACP 原条目，厂商会话标识、命令参数和输出未进入新历史。
 
-[宿主回归](../test/native-handoff.test.mts)覆盖八语三档逐字校验、无确认、伪造内容、
-来源变化、目标失效、服务缺失和创建失败。
+宿主回归（已退场的 `test/native-handoff.test.mts`）覆盖八语三档逐字校验、无确认、
+伪造内容、来源变化、目标失效、服务缺失和创建失败。
 会话已保存但关联失败时返回原 ID，避免重试打开时重复创建。
 这些检查验证历史确实进入下一次模型请求和权限判断路径。
 真实模型对历史的理解仍取决于模型及用户的新指令。
@@ -242,13 +263,13 @@ Esc 先关闭选择器并返回选择按钮。再次 Esc 关闭弹窗后焦点�
 
 ## 2026-12-19 交接预览与分级摘录
 
-按[多轮交接设计](../DESIGN.md)，[正式提取函数](../src/lib/session-handoff.ts)直接处理当前会话快照。
+按[多轮交接设计](../DESIGN.md)，正式提取函数（已退场的 `src/lib/session-handoff.ts`）直接处理当前会话快照。
 只处理最后一次全新开始后的记录。沿用第一阶段三轮存储回读夹具，三档都保留「保持接口不变」、
 后台取消、时区待办和最后一次失败，排除 30,000 字符的日志和唤醒提示原文。
 摘要按轮统计相同动作、状态和退出码的调用，标明读取位置与差异路径。
 详细档按原顺序展开插话和过程消息。
 
-- [内容测试](../test/client-handoff.test.mts)覆盖连续助手消息、末尾计划更新、已完成计划覆盖待办、
+- 内容测试（已退场的 `test/client-handoff.test.mts`）覆盖连续助手消息、末尾计划更新、已完成计划覆盖待办、
   非零退出码与工具完成状态同时出现、历史字段缺失、静默、流式和截断消息。
   101 轮合成记录在八种语言和三档上限内都保留首问、早期插话、最近用户要求、最后答复、计划与后台失败。
   仅摘要和详细档带文件线索。预算按 Unicode 码点计算，含标题、换行和省略统计。

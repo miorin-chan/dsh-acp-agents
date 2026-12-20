@@ -4,9 +4,8 @@
  * Exposes same-origin routes under `/api/acp-agents/sessions`:
  * - `GET  /events`: Server-Sent Events pushing `state`, `conversation`, and `deleted`
  * - `GET  /state`: snapshot (supports `?sinceRevision=N` returning 204)
- * - `GET  /conversation`: full transcript (supports `?sinceRevision=N` returning 204)
- * - `POST /action`: JSON-validated lifecycle and turn mutations
- * - `POST /transfer`: confirmed takeover, recovery, copy or branch
+ * - `GET  /conversation`: binding metadata (supports `?sinceRevision=N` returning 204)
+ * - `POST /action`: JSON-validated lifecycle, prompt, permission, release, and delete mutations
  *
  * @module @miorin/dsh-acp-agents/session-routes
  */
@@ -14,11 +13,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { AcpError } from './acp-core.js'
-import { createIndependentSession } from './native-handoff.js'
 import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
 import { AcpOwnershipError, type AcpSessionManager, type SessionChange } from './session-manager.js'
 import { SETTINGS_API_PATH } from './session-protocol.js'
-import { actionSchema, transferSchema } from './session-schema.js'
+import { actionSchema } from './session-schema.js'
 
 export const SESSION_API_PREFIX = '/api/acp-agents/sessions'
 const HEADERS = { 'Cache-Control': 'no-store' }
@@ -60,8 +58,6 @@ function streamEvents(
       let closed = false
       let lastStateRevision = -1
       let lastConvRevision = -1
-      let needsFullConv = true
-      const dirtyEntryIds = new Set<string>()
       let deletedSent = false
       let coalesceTimer: ReturnType<typeof setTimeout> | undefined
       let keepaliveTimer: ReturnType<typeof setInterval> | undefined
@@ -89,40 +85,20 @@ function streamEvents(
               const payload = encoder.encode(`event: deleted\ndata: ${JSON.stringify({ id: watchId })}\n\n`)
               if (enqueue(payload)) {
                 deletedSent = true
-                needsFullConv = true
-                dirtyEntryIds.clear()
               }
             }
           } else if (conversation.revision !== lastConvRevision) {
-            if (!needsFullConv && lastConvRevision !== -1 && dirtyEntryIds.size > 0) {
-              const deltaEntries = conversation.entries.filter(entry => dirtyEntryIds.has(entry.id))
-              if (deltaEntries.length === dirtyEntryIds.size) {
-                const payload = encoder.encode(
-                  `event: entries\ndata: ${JSON.stringify({ id: watchId, baseRevision: lastConvRevision,
-                    revision: conversation.revision, entries: deltaEntries })}\n\n`,
-                )
-                if (enqueue(payload)) {
-                  lastConvRevision = conversation.revision
-                  dirtyEntryIds.clear()
-                  deletedSent = false
-                }
-                return
-              }
-            }
             const payload = encoder.encode(
               `event: conversation\ndata: ${JSON.stringify({ revision: conversation.revision, conversation })}\n\n`,
             )
             if (enqueue(payload)) {
               lastConvRevision = conversation.revision
-              needsFullConv = false
-              dirtyEntryIds.clear()
               deletedSent = false
             }
           }
         }
       }
-      // enqueue() can synchronously request another pull. Commit each revision and its dirty set
-      // before a pull can compute the next delta, including when a reader is already waiting.
+
       let sending = false
       const flush = (): void => {
         if (closed || sending || (controller.desiredSize ?? 0) <= 0) return
@@ -133,21 +109,8 @@ function streamEvents(
 
       const onChange = (change: SessionChange): void => {
         if (closed) return
-        if (change.kind === 'entries') {
-          if (watchId === undefined || change.id !== watchId) return
-          for (const entryId of change.entryIds) dirtyEntryIds.add(entryId)
-        } else if (change.kind === 'conversation') {
-          if (watchId !== undefined && change.id === watchId) {
-            needsFullConv = true
-            dirtyEntryIds.clear()
-          } else if (manager.stateRevision === lastStateRevision) {
-            return
-          }
-        } else if (change.kind === 'deleted') {
-          if (watchId !== undefined && change.id === watchId) {
-            needsFullConv = true
-            dirtyEntryIds.clear()
-          }
+        if (change.kind === 'conversation' && watchId !== change.id && manager.stateRevision === lastStateRevision) {
+          return
         }
         if (change.immediate) {
           if (coalesceTimer !== undefined) {
@@ -213,7 +176,7 @@ function streamEvents(
  * Register the interactive session routes on `ctx.connection`.
  * @param scope - Host context already holding `connection`.
  * @param manager - interactive ACP session manager.
- * @param ready - resolves once persisted conversations have been restored.
+ * @param ready - resolves once persisted bindings have been restored.
  */
 export function registerSessionRoutes(
   scope: Context,
@@ -239,25 +202,34 @@ export function registerSessionRoutes(
     await Promise.allSettled(disposers.map(dispose => dispose()))
   }, 'acp-agents: interactive session routes')
 
+  const wrap = (handler: (request: Request) => Promise<Response>) => async (request: Request): Promise<Response> => {
+    try {
+      return await handler(request)
+    } catch (error) {
+      scope.logger.warn(`acp-agents: interactive session route failed: ${error instanceof Error ? error.message : String(error)}`)
+      return failure('internal', 'the ACP request failed', 500)
+    }
+  }
+
   disposers.push(scope.connection.fetch.register({
     path: `${SESSION_API_PREFIX}/events`,
     methods: ['GET'],
     requestBody: 'buffered',
-    async fetch(request) {
+    fetch: wrap(async request => {
       await ready
       if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
       const signal = AbortSignal.any([request.signal, lifetime.signal, sessionsAbort.signal])
       const idParam = new URL(request.url).searchParams.get('id')
       const watchId = idParam !== null && idParam.trim() !== '' ? idParam : undefined
       return streamEvents(manager, watchId, signal)
-    },
+    }),
   }))
 
   disposers.push(scope.connection.fetch.register({
     path: `${SESSION_API_PREFIX}/state`,
     methods: ['GET'],
     requestBody: 'buffered',
-    async fetch(request) {
+    fetch: wrap(async request => {
       await ready
       if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
       const since = parseRevision(new URL(request.url))
@@ -266,14 +238,14 @@ export function registerSessionRoutes(
         return new Response(null, { status: 204, headers: HEADERS })
       }
       return json(state)
-    },
+    }),
   }))
 
   disposers.push(scope.connection.fetch.register({
     path: `${SESSION_API_PREFIX}/conversation`,
     methods: ['GET'],
     requestBody: 'buffered',
-    async fetch(request) {
+    fetch: wrap(async request => {
       await ready
       if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
       const url = new URL(request.url)
@@ -286,14 +258,14 @@ export function registerSessionRoutes(
         return new Response(null, { status: 204, headers: HEADERS })
       }
       return json({ revision: conversation.revision, conversation })
-    },
+    }),
   }))
 
   disposers.push(scope.connection.fetch.register({
     path: `${SESSION_API_PREFIX}/action`,
     methods: ['POST'],
     requestBody: 'buffered',
-    async fetch(request) {
+    fetch: wrap(async request => {
       await ready
       if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
       let body: unknown
@@ -308,7 +280,7 @@ export function registerSessionRoutes(
         const id = await manager.act(parsed.data)
         return json({ ok: true, ...id === undefined ? {} : { id } })
       } catch (error) {
-        if (error instanceof AcpOwnershipError) return failure('takeover-conflict', error.message, 409)
+        if (error instanceof AcpOwnershipError) return failure('released', error.message, 409)
         if (error instanceof AcpError) {
           const status = error.stage === 'session' ? 409 : 400
           return failure(error.stage, error.message, status)
@@ -316,32 +288,7 @@ export function registerSessionRoutes(
         scope.logger.warn(`acp-agents: interactive session action failed: ${error instanceof Error ? error.message : String(error)}`)
         return failure('internal', 'the ACP action failed', 500)
       }
-    },
-  }))
-
-  // Exact Connection fetch routes are owner-only. No agent tool can confirm an import.
-  disposers.push(scope.connection.fetch.register({
-    path: `${SESSION_API_PREFIX}/transfer`, methods: ['POST'], requestBody: 'buffered',
-    async fetch(request) {
-      const signal = AbortSignal.any([request.signal, lifetime.signal, sessionsAbort.signal])
-      await ready
-      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
-      if (request.method !== 'POST' || !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) {
-        return failure('invalid-body', 'expected a JSON POST', 400)
-      }
-      const parsed = transferSchema.safeParse(await request.json().catch(() => null))
-      if (!parsed.success) return failure('invalid-body', 'a confirmed handoff is required', 400)
-      try {
-        const input = parsed.data
-        const result = input.mode === 'copy' || input.mode === 'branch'
-          ? await createIndependentSession(scope, () => manager.conversation(input.id), input, signal)
-          : await manager.takeover(input, signal)
-        if (result.ok) return json(result)
-        return failure(result.code, result.code, result.code === 'handoff-unavailable' ? 503 : 409)
-      } catch {
-        return failure('internal', 'could not create the native session', 500)
-      }
-    },
+    }),
   }))
 
   if (runtimeSettings !== undefined) {
@@ -349,7 +296,7 @@ export function registerSessionRoutes(
       path: SETTINGS_API_PATH,
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
-      async fetch(request) {
+      fetch: wrap(async request => {
         await ready
         if (request.method === 'GET') {
           return json({ ok: true, settings: runtimeSettings.view() })
@@ -370,7 +317,7 @@ export function registerSessionRoutes(
           scope.logger.warn(`acp-agents: runtime settings update failed: ${error instanceof Error ? error.message : String(error)}`)
           return failure('internal', 'the settings update failed', 500)
         }
-      },
+      }),
     }))
   }
 }

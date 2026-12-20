@@ -1,6 +1,7 @@
 /**
  * Wire types shared by the Host interactive session manager, HTTP/SSE routes,
- * and the browser UI (`main` panel and activity hub).
+ * and the browser UI (native conversation takeover, ACP Hero launcher, and
+ * activity hub).
  *
  * Kept strictly pure TypeScript types (no Node runtime imports) so browser
  * bundles can import types safely under `verbatimModuleSyntax`.
@@ -9,23 +10,6 @@
  */
 
 export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-/** The confirmed transfer survives process restarts and loss of its HTTP receipt. */
-export interface AcpTakeover {
-  readonly version: 1
-  readonly phase: 'pending' | 'complete'
-  /** The Host has already read the entire native prefix back, even if workspace attachment failed. */
-  readonly historyVerified?: true
-  readonly operationId: string
-  readonly targetId: string
-  readonly workspaceId: string
-  readonly workspacePath: string
-  readonly level: 'brief' | 'summary' | 'detailed'
-  readonly locale: 'en' | 'zh' | 'ja' | 'de' | 'es' | 'fr' | 'pt' | 'ru'
-  readonly revision: number
-  readonly createdAt: number
-  readonly previewDigest: string
-}
 
 /** One selectable ACP session configuration value. */
 export type AcpConfigValue = string | boolean
@@ -56,7 +40,7 @@ export interface AcpConfigOption {
   readonly groups?: readonly AcpConfigOptionGroup[]
 }
 
-/** Tool call state exposed to the transcript. */
+/** Tool call state reported by ACP updates. */
 export type AcpToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
 
 /** One file mutation block extracted from an ACP tool call or permission. */
@@ -79,36 +63,33 @@ export interface AcpPermissionOption {
   readonly kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always' | string
 }
 
-/** Structured notice codes translated on the Client, with `message` fallback. */
-export type AcpNoticeCode =
-  | 'restarted_new'
-  | 'restarted_resumed'
-  | 'cancelling'
-  | 'closed'
-  | 'interrupted'
-
-interface EntryBase {
-  readonly id: string
-  /** Milliseconds since the Unix epoch, assigned by the Host. */
+/** Slim summary of a pending permission request safe for catalog subscribers. */
+export interface AcpPendingPermissionSummary {
+  readonly requestId: string
+  readonly title: string
   readonly at: number
 }
 
-interface TurnEntry extends EntryBase {
-  /** Milliseconds since the Unix epoch when this turn settled. */
-  readonly endedAt?: number
-  /** ACP reason or Host settlement (error, interrupted, cancelled, quiet). Missing means unknown.
-   * Even end_turn does not guarantee a final answer or successful work. */
-  readonly stopReason?: string
-  /** Snapshot of agent-reported usage captured when this turn settled. */
-  readonly turnUsage?: AcpUsage
+/** Full pending permission request rendered inside the active composer dock. */
+export interface AcpPendingPermission extends AcpPendingPermissionSummary {
+  readonly toolKind?: string
+  readonly command?: string
+  readonly diffs?: readonly AcpToolDiff[]
+  readonly detail?: string
+  readonly options: readonly AcpPermissionOption[]
 }
 
-/** A message typed by the user. */
-export interface AcpUserEntry extends TurnEntry {
-  readonly kind: 'user'
-  readonly text: string
-  /** True when injected mid-turn via ACP `_session/steering` rather than opening a new turn. */
-  readonly steered?: boolean
+/** One entry in the latest ACP agent plan snapshot. */
+export interface AcpPlanItem {
+  readonly content: string
+  readonly status: string
+  readonly priority?: string
+}
+
+/** Latest ACP plan snapshot mirrored into the native composer overlay dock. */
+export interface AcpPlanSnapshot {
+  readonly entries: readonly AcpPlanItem[]
+  readonly updatedAt: number
 }
 
 /** Metadata describing what triggered an autonomous wake turn. */
@@ -118,98 +99,8 @@ export interface AcpWakeMeta {
   readonly summary: string
 }
 
-/** An autonomous turn initiated by an external agent or companion rather than a human user message. */
-export interface AcpWakeEntry extends TurnEntry, AcpWakeMeta {
-  readonly kind: 'wake'
-}
-
-/** A committed or still-streaming assistant message. */
-export interface AcpAssistantEntry extends EntryBase {
-  readonly kind: 'assistant'
-  readonly text: string
-  readonly messageId?: string
-  readonly streaming: boolean
-  readonly truncated?: boolean
-}
-
-/** A reasoning block reported by the agent. */
-export interface AcpThoughtEntry extends EntryBase {
-  readonly kind: 'thought'
-  readonly text: string
-  readonly streaming: boolean
-  readonly truncated?: boolean
-}
-
-/** A tool call or one of its updates. */
-export interface AcpToolEntry extends EntryBase {
-  readonly kind: 'tool'
-  readonly toolCallId: string
-  readonly title: string
-  readonly toolKind?: string
-  readonly status: AcpToolStatus
-  readonly command?: string
-  readonly output?: string
-  readonly exitCode?: number | null
-  readonly diffs?: readonly AcpToolDiff[]
-  readonly locations?: readonly AcpToolLocation[]
-  readonly rawInput?: unknown
-  readonly detail?: string
-  /** At least one update exceeded a local preview limit. */
-  readonly truncated?: boolean
-}
-
-/** An agent plan snapshot. */
-export interface AcpPlanEntry extends EntryBase {
-  readonly kind: 'plan'
-  readonly entries: readonly {
-    readonly content: string
-    readonly status: string
-    readonly priority?: string
-  }[]
-}
-
-/** A permission prompt waiting for the user, or its settled state. */
-export interface AcpPermissionEntry extends EntryBase {
-  readonly kind: 'permission'
-  readonly requestId: string
-  readonly title: string
-  readonly toolKind?: string
-  readonly command?: string
-  readonly diffs?: readonly AcpToolDiff[]
-  readonly detail?: string
-  readonly options: readonly AcpPermissionOption[]
-  readonly status: 'pending' | 'selected' | 'cancelled'
-  readonly selectedOptionId?: string
-}
-
-/** A lifecycle notice, such as a restart, resume, or process close. */
-export interface AcpNoticeEntry extends EntryBase {
-  readonly kind: 'notice'
-  readonly code?: AcpNoticeCode
-  readonly message: string
-}
-
-/** A terminal failure surfaced in the conversation. */
-export interface AcpErrorEntry extends EntryBase {
-  readonly kind: 'error'
-  readonly code?: string
-  readonly message: string
-}
-
-/** Everything the panel can draw in one conversation. */
-export type AcpEntry =
-  | AcpUserEntry
-  | AcpWakeEntry
-  | AcpAssistantEntry
-  | AcpThoughtEntry
-  | AcpToolEntry
-  | AcpPlanEntry
-  | AcpPermissionEntry
-  | AcpNoticeEntry
-  | AcpErrorEntry
-
 /** Conversation lifecycle as the UI sees it. */
-export type AcpConversationStatus = 'starting' | 'idle' | 'running' | 'error' | 'closed'
+export type AcpConversationStatus = 'starting' | 'idle' | 'running' | 'error' | 'closed' | 'released'
 
 /** Token and cost facts reported by the agent. */
 export interface AcpUsage {
@@ -218,14 +109,12 @@ export interface AcpUsage {
   readonly cost?: { readonly amount: number; readonly currency: string }
 }
 
-/** One conversation shared by the panel switcher and the activity hub. */
+/** Thin binding summary shared by the native composer takeover and activity hub. */
 export interface AcpConversationSummary {
   readonly id: string
   readonly workspaceId?: string
-  /** Changes on explicit cancellation, so a disconnected client cannot replay pre-transfer writes. */
-  readonly ownerToken?: string
-  /** Absent until confirmation. Neither phase accepts ACP mutations. */
-  readonly takeover?: Readonly<AcpTakeover>
+  /** True once ownership has been released in place to DSH's native agent loop. */
+  readonly released?: true
   readonly title: string
   readonly profileId: string
   readonly profileLabel: string
@@ -241,23 +130,23 @@ export interface AcpConversationSummary {
   /** Whether the agent advertised top-level `_meta.steering.supported: true` (undefined until known). */
   readonly canSteer?: boolean
   readonly pendingPermission: boolean
-  /** Pending requests in transcript order. Full permission details stay in the conversation. */
-  readonly pendingPermissions?: readonly Pick<AcpPermissionEntry, 'requestId' | 'title' | 'at'>[]
+  /** Pending requests in arrival order. Full permission details stay in the conversation view. */
+  readonly pendingPermissions?: readonly AcpPendingPermissionSummary[]
   readonly cancelling: boolean
-  /** The catalog only publishes cancellation so background clients can suppress automatic follow-ups. */
+  /** Published on cancellation so background clients suppress automatic follow-ups. */
   readonly stopReason?: string
   readonly updatedAt: number
   readonly revision: number
 }
 
-/** A full conversation, including its transcript. */
+/** Full binding metadata for one ACP-backed native conversation. */
 export interface AcpConversationView extends AcpConversationSummary {
   readonly createdAt: number
-  readonly acpSessionId?: string
   readonly lastError?: string
-  readonly entries: readonly AcpEntry[]
   readonly configOptions: readonly AcpConfigOption[]
   readonly usage?: AcpUsage
+  readonly plan?: AcpPlanSnapshot
+  readonly pendingPermissionRequests: readonly AcpPendingPermission[]
 }
 
 /** Stable facts the UI needs before creating a conversation. */
@@ -307,14 +196,6 @@ export interface AcpConversationDetail {
   readonly conversation: AcpConversationView
 }
 
-/** Incremental entry updates pushed over SSE for an active conversation. */
-export interface AcpEntriesDelta {
-  readonly id: string
-  readonly baseRevision: number
-  readonly revision: number
-  readonly entries: readonly AcpEntry[]
-}
-
 /** Requests the browser sends to the Host action route. */
 export type AcpActionRequest =
   | {
@@ -330,7 +211,7 @@ export type AcpActionRequest =
   | { readonly action: 'stop_process'; readonly id: string }
   | { readonly action: 'unstage'; readonly id?: string }
   | { readonly action: 'stage_config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
-  | ({ readonly id: string; readonly ownerToken?: string } & (
+  | ({ readonly id: string } & (
     | { readonly action: 'prompt'; readonly text: string }
     | { readonly action: 'steer'; readonly text: string }
     | { readonly action: 'cancel'; readonly force?: boolean }
@@ -339,6 +220,7 @@ export type AcpActionRequest =
     | { readonly action: 'disconnect' }
     | { readonly action: 'restart'; readonly fresh?: boolean }
     | { readonly action: 'rename'; readonly title: string }
+    | { readonly action: 'release' }
     | { readonly action: 'delete' }
   ))
 

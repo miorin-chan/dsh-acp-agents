@@ -84,7 +84,6 @@ export function AcpCollapsedNewButton({
                 data-layout={anchor.mode}
                 aria-label={label}
                 onClick={() => {
-                  void store.select(undefined)
                   onOpenPanel()
                 }}
               >

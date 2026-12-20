@@ -1,0 +1,493 @@
+/**
+ * Pure ACP Hero launcher page registered into DSH's `main` slot.
+ *
+ * Lets the user pick a workspace, ACP profile, optional client pre-load &
+ * config options, and enter the opening prompt (with optional voice dictation).
+ * Once the Host creates the native DSH `Session` (`session-<uuid>`), this page
+ * navigates straight into DSH's native `main.conversation` view.
+ *
+ * @module @miorin/dsh-acp-agents/client/hero-page
+ */
+
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  FishLogo,
+  IconAgentPresetOutlineRegular,
+  IconChevronDownOutlineRegular,
+  IconFolderCloseRegular,
+  IconFolderOpenRegular,
+  IconLoadingOutlineRegular,
+  IconPlayOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconSendOutlineRegular,
+  Menu,
+  Toast,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { AcpConfigValue, AcpProfileView, AcpStagedSessionView } from '../lib/session-protocol.js'
+import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
+import type { ConversationT, SessionT } from './locale.js'
+import { AcpComposerRow } from './session-composer.js'
+import type { AcpSessionStore } from './session-store.js'
+import { useVoiceInput } from './voice/voice-control.js'
+
+type WorkspacePickId = NonNullable<EmptyWorkspaceOwnerProps['selectedId']>
+type UseWorkspacesHook = PropsRuntime<'main'>['useWorkspaces']
+
+interface WorkspaceItemView {
+  readonly workspaceId: WorkspacePickId
+  readonly title: string
+  readonly path: string
+}
+
+interface WorkspaceListSnapshot {
+  readonly items: readonly WorkspaceItemView[]
+  readonly phase: 'pending' | 'ready'
+}
+
+const EMPTY_WORKSPACES: readonly WorkspaceItemView[] = []
+const EMPTY_WORKSPACES_SNAPSHOT = {
+  items: EMPTY_WORKSPACES,
+  phase: 'ready',
+} as unknown as Parameters<Parameters<UseWorkspacesHook>[0]>[0]
+const fallbackWorkspaces: UseWorkspacesHook = selector => selector(EMPTY_WORKSPACES_SNAPSHOT)
+
+export function workspaceLabel(cwd: string): string {
+  let clean = cwd.trim()
+  while (clean.length > 1 && (clean.endsWith('/') || clean.endsWith('\\'))) {
+    if (clean.length === 3 && /^[A-Za-z]:\\$/.test(clean)) break
+    clean = clean.slice(0, -1)
+  }
+  if (/^[A-Za-z]:[\\/]?$/.test(clean)) return clean
+  const parts = clean.split(/[/\\]/).filter(part => part !== '')
+  const last = parts[parts.length - 1]
+  return last !== undefined && last !== '' ? last : clean
+}
+
+function initialWorkspace(items: readonly WorkspaceItemView[], cwd: string, workspaceId?: string) {
+  if (workspaceId) return items.find(item => item.workspaceId === workspaceId && item.path === cwd)
+  const matches = items.filter(item => item.path === cwd)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactorySlot, onPick, tConv }: {
+  readonly open: boolean
+  readonly setOpen: (open: boolean) => void
+  readonly selected?: WorkspaceItemView
+  readonly cwd: string
+  readonly disabled: boolean
+  readonly renderFactorySlot?: RenderFactorySlot
+  readonly onPick: (id: WorkspacePickId) => void
+  readonly tConv: ConversationT
+}) {
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  const label = selected?.title === 'default-workspace' ? tConv('workspace.defaultName')
+    : selected?.title.trim() || (cwd ? workspaceLabel(cwd) : tConv('hero.chooseWorkspace'))
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        className="acp-hero-workspace"
+        disabled={disabled || !renderFactorySlot}
+        aria-label={tConv('hero.chooseWorkspace')}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={cwd || tConv('hero.chooseWorkspace')}
+        onClick={() => setOpen(!open)}
+      >
+        {cwd ? <IconFolderOpenRegular className="acp-hero-folder" size={16} />
+          : <IconFolderCloseRegular className="acp-hero-folder" size={16} />}
+        <span className="acp-hero-workspace-label">{label}</span>
+        <IconChevronDownOutlineRegular className="acp-hero-chevron" size={12} />
+      </button>
+      {renderFactorySlot?.('workspace.picker', {
+        open,
+        anchorRef,
+        selectedId: selected?.workspaceId,
+        onPick: id => { onPick(id); setOpen(false) },
+        onClose: () => setOpen(false),
+      }, { fallback: null })}
+    </>
+  )
+}
+
+interface HeroPageProps {
+  readonly store: AcpSessionStore
+  readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
+  readonly voiceRuntime?: VoiceRuntime | undefined
+  readonly t: SessionT
+  readonly tConv: ConversationT
+  readonly useWorkspaces?: UseWorkspacesHook
+  readonly renderFactorySlot?: RenderFactorySlot
+}
+
+/** Main-stage launcher that starts a fresh ACP-backed native DSH `Session`. */
+export function AcpHeroPage({
+  store,
+  openNativeSession,
+  voiceRuntime,
+  t,
+  tConv,
+  useWorkspaces,
+  renderFactorySlot,
+}: HeroPageProps) {
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const [toastSeq, setToastSeq] = useState(0)
+  const navigation = useRef<AbortController | null>(null)
+  const syncHeroContext = useCallback((profileId: string | undefined, cwd: string | undefined) => {
+    store.setHeroResolvedContext(profileId, cwd)
+  }, [store])
+
+  useEffect(() => store.start(true), [store])
+  useEffect(() => () => { navigation.current?.abort() }, [])
+
+  useEffect(() => {
+    if (snapshot.errorSeq > 0 && snapshot.error !== undefined && snapshot.error !== '') {
+      setToastSeq(snapshot.errorSeq)
+    }
+  }, [snapshot.error, snapshot.errorSeq])
+
+  const profiles = snapshot.state?.profiles ?? []
+  const defaultCwd = snapshot.state?.defaultCwd ?? ''
+
+  const handleCreate = (
+    profileId: string,
+    cwd: string,
+    initialPrompt: string,
+    stagedId?: string,
+    workspaceId?: string,
+  ): void => {
+    navigation.current?.abort()
+    const controller = new AbortController()
+    navigation.current = controller
+    void store.create(profileId, cwd, initialPrompt, undefined, stagedId, workspaceId).then(id => {
+      if (id === undefined || controller.signal.aborted) return
+      return openNativeSession(id as SessionId, controller.signal)
+    })
+  }
+
+  return (
+    <div className="acp-main" data-phase="hero">
+      <div className="acp-body">
+        {snapshot.error !== undefined && toastSeq > 0 ? (
+          <Toast
+            key={toastSeq}
+            text={snapshot.error}
+            onDone={() => {
+              setToastSeq(0)
+              store.clearError()
+            }}
+          />
+        ) : null}
+
+        {snapshot.unavailable ? (
+          <div className="acp-hero">
+            <div className="acp-loading-row">{t('sessionsDisabled')}</div>
+          </div>
+        ) : !snapshot.loaded ? (
+          <div className="acp-hero">
+            <div className="acp-loading-row">{t('loading')}</div>
+          </div>
+        ) : (
+          <HeroForm
+            profiles={profiles}
+            defaultCwd={defaultCwd}
+            selectedProfileId={snapshot.heroProfileId}
+            prefilledCwd={snapshot.heroCwd}
+            prefilledWorkspaceId={snapshot.heroWorkspaceId}
+            lastWorkspaceId={snapshot.lastWorkspaceId}
+            staged={snapshot.state?.staged}
+            staging={snapshot.heroStageBusy}
+            configuringStaged={snapshot.heroConfigBusy}
+            draft={snapshot.heroDraft}
+            creating={snapshot.heroBusy}
+            voiceRuntime={voiceRuntime}
+            useWorkspaces={useWorkspaces}
+            renderFactorySlot={renderFactorySlot}
+            t={t}
+            tConv={tConv}
+            onProfileChange={profileId => store.setHeroProfile(profileId)}
+            onWorkspacePick={(id, nextCwd) => store.pickHeroWorkspace(id, nextCwd)}
+            onResolvedContext={syncHeroContext}
+            onStage={(profileId, cwd) => { void store.stageHero(profileId, cwd) }}
+            onUnstage={id => { void store.unstageHero(id) }}
+            onStageConfig={(id, optionId, value) => { void store.setHeroConfig(id, optionId, value) }}
+            onDraftChange={text => store.setHeroDraft(text)}
+            onCreate={handleCreate}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function HeroForm({
+  profiles,
+  defaultCwd,
+  selectedProfileId,
+  prefilledCwd,
+  prefilledWorkspaceId,
+  lastWorkspaceId,
+  staged,
+  staging,
+  configuringStaged,
+  draft,
+  creating,
+  voiceRuntime,
+  useWorkspaces,
+  renderFactorySlot,
+  t,
+  tConv,
+  onProfileChange,
+  onWorkspacePick,
+  onResolvedContext,
+  onStage,
+  onUnstage,
+  onStageConfig,
+  onDraftChange,
+  onCreate,
+}: {
+  readonly profiles: readonly AcpProfileView[]
+  readonly defaultCwd: string
+  readonly selectedProfileId: string | undefined
+  readonly prefilledCwd: string | undefined
+  readonly prefilledWorkspaceId: string | undefined
+  readonly lastWorkspaceId: string | undefined
+  readonly staged: AcpStagedSessionView | undefined
+  readonly staging: boolean
+  readonly configuringStaged: boolean
+  readonly draft: string
+  readonly creating: boolean
+  readonly voiceRuntime?: VoiceRuntime | undefined
+  readonly useWorkspaces?: UseWorkspacesHook
+  readonly renderFactorySlot?: RenderFactorySlot
+  readonly t: SessionT
+  readonly tConv: ConversationT
+  readonly onProfileChange: (profileId: string) => void
+  readonly onWorkspacePick: (id: WorkspacePickId, nextCwd: string | undefined) => void
+  readonly onResolvedContext?: (profileId: string | undefined, cwd: string | undefined) => void
+  readonly onStage: (profileId: string, cwd: string) => void
+  readonly onUnstage: (id: string | undefined) => void
+  readonly onStageConfig: (id: string, optionId: string, value: AcpConfigValue) => void
+  readonly onDraftChange: (text: string) => void
+  readonly onCreate: (profileId: string, cwd: string, initialPrompt: string, stagedId?: string, workspaceId?: string) => void
+}) {
+  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  const areaRef = useRef<HTMLTextAreaElement>(null)
+
+  const { items: workspaces, phase: workspacePhase } = (useWorkspaces ?? fallbackWorkspaces)(
+    state => state as unknown as WorkspaceListSnapshot,
+  )
+
+  useEffect(() => {
+    const element = areaRef.current
+    if (element === null) return
+    element.style.height = 'auto'
+    element.style.height = `${Math.min(element.scrollHeight, 336)}px`
+  }, [draft])
+
+  const rememberedWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
+    ? workspaces.find(w => w.workspaceId === lastWorkspaceId)
+    : undefined
+  const awaitingWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
+    && rememberedWorkspace === undefined && workspacePhase === 'pending'
+  const effectiveCwd = awaitingWorkspace ? '' : (prefilledCwd ?? rememberedWorkspace?.path ?? defaultCwd.trim())
+  const selectedWorkspace = rememberedWorkspace ?? initialWorkspace(workspaces, effectiveCwd, prefilledWorkspaceId)
+  const stagedMatchingCwdProfile = selectedProfileId === undefined && staged !== undefined && staged.cwd === effectiveCwd
+    ? profiles.find(p => p.id === staged.profileId)
+    : undefined
+  const selectedProfile = (selectedProfileId !== undefined
+    ? profiles.find(p => p.id === selectedProfileId)
+    : undefined) ?? stagedMatchingCwdProfile ?? profiles[0]
+  const activeStaged = staged !== undefined
+    && selectedProfile !== undefined
+    && staged.profileId === selectedProfile.id
+    && staged.cwd === effectiveCwd
+    ? staged
+    : undefined
+  const stagedReady = activeStaged?.status === 'ready'
+  const stagedLoading = activeStaged?.status === 'starting' || (staging && !stagedReady)
+  const stageButtonLabel = stagedReady
+    ? t('closeLoadedClient')
+    : stagedLoading
+      ? t('cancelLoadingClient')
+      : t('loadClient')
+  const canSubmit = selectedProfile !== undefined && effectiveCwd !== '' && !creating
+
+  useEffect(() => {
+    onResolvedContext?.(selectedProfile?.id, effectiveCwd !== '' ? effectiveCwd : undefined)
+  }, [effectiveCwd, onResolvedContext, selectedProfile?.id])
+
+  const voice = useVoiceInput({
+    runtime: voiceRuntime,
+    draft,
+    onDraftChange,
+    textareaRef: areaRef,
+    locked: creating || selectedProfile === undefined,
+    sessionKey: `${selectedProfile?.id ?? ''}:${effectiveCwd}`,
+    t,
+  })
+
+  const launch = (): void => {
+    const prompt = draft.trim()
+    if (!canSubmit || selectedProfile === undefined || voice.busy || prompt === '') return
+    voice.clearAction()
+    onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id, selectedWorkspace?.workspaceId)
+  }
+
+  return (
+    <div className="acp-hero" onKeyDown={event => {
+      if (event.key === 'Escape' && (workspacePickerOpen || profileMenuOpen || voice.expanded)) event.stopPropagation()
+    }}>
+      <div className="acp-composer-hero-stack">
+        <div className="acp-hero-headline">
+          <span className="acp-fish-hitbox">
+            <FishLogo size={34} className="acp-fish" />
+          </span>
+          <span className="acp-hero-title-group">
+            <span>{tConv('hero.headline')}</span>
+            <span className="acp-hero-badge">{t('navLabel')}</span>
+          </span>
+        </div>
+
+        {profiles.length === 0 ? (
+          <div className="acp-loading-row">{t('noProfiles')}</div>
+        ) : (
+          <div className="acp-hero-body">
+            <div className="acp-hero-workspace-row">
+              <WorkspacePicker
+                open={workspacePickerOpen}
+                setOpen={setWorkspacePickerOpen}
+                selected={selectedWorkspace}
+                cwd={effectiveCwd}
+                disabled={creating}
+                renderFactorySlot={renderFactorySlot}
+                tConv={tConv}
+                onPick={id => onWorkspacePick(id, workspaces.find(w => w.workspaceId === id)?.path)}
+              />
+
+              <div className="acp-hero-options">
+                {profiles.length === 1 ? (
+                  <span className="acp-hero-profile-static" title={profiles[0]!.label}>
+                    <IconAgentPresetOutlineRegular className="acp-hero-folder" size={15} />
+                    <span className="acp-hero-workspace-label">{profiles[0]!.label}</span>
+                  </span>
+                ) : (
+                  <Menu
+                    open={profileMenuOpen}
+                    onClose={() => setProfileMenuOpen(false)}
+                    portal
+                    align="end"
+                    selectedId={selectedProfile?.id}
+                    items={profiles.map(p => ({
+                      id: p.id,
+                      label: p.label,
+                      icon: <IconAgentPresetOutlineRegular size={14} />,
+                    }))}
+                    onSelect={next => {
+                      setProfileMenuOpen(false)
+                      onProfileChange(next)
+                    }}
+                    anchor={(
+                      <button
+                        type="button"
+                        className="acp-hero-workspace"
+                        disabled={creating}
+                        aria-label={t('profile')}
+                        aria-haspopup="menu"
+                        aria-expanded={profileMenuOpen}
+                        onClick={() => setProfileMenuOpen(open => !open)}
+                      >
+                        <IconAgentPresetOutlineRegular className="acp-hero-folder" size={15} />
+                        <span className="acp-hero-workspace-label">
+                          {selectedProfile?.label ?? t('profile')}
+                        </span>
+                        <IconChevronDownOutlineRegular className="acp-hero-chevron" size={12} />
+                      </button>
+                    )}
+                  />
+                )}
+                <Tooltip label={stageButtonLabel} side="top" portal>
+                  <button
+                    type="button"
+                    className={stagedReady ? 'acp-hero-stage-btn acp-hero-stage-btn-loaded' : 'acp-hero-stage-btn'}
+                    data-acp-hero-stage={stagedReady ? 'loaded' : stagedLoading ? 'loading' : 'idle'}
+                    disabled={creating || selectedProfile === undefined || effectiveCwd === ''}
+                    aria-label={stageButtonLabel}
+                    title={stageButtonLabel}
+                    onClick={() => {
+                      if (stagedReady || stagedLoading) {
+                        onUnstage(activeStaged?.id)
+                      } else if (selectedProfile !== undefined && effectiveCwd !== '') {
+                        onStage(selectedProfile.id, effectiveCwd)
+                      }
+                    }}
+                  >
+                    {stagedLoading ? (
+                      <IconLoadingOutlineRegular size={14} className="acp-spin-icon" />
+                    ) : stagedReady ? (
+                      <IconRefreshOutlineRegular size={14} />
+                    ) : (
+                      <IconPlayOutlineRegular size={14} />
+                    )}
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+
+            <div className="acp-composer-card acp-composer-hero" data-composer-card="">
+              <div className="acp-composer-scroll">
+                <textarea
+                  ref={areaRef}
+                  rows={2}
+                  value={draft}
+                  disabled={creating}
+                  placeholder={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
+                  aria-label={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
+                  onChange={event => onDraftChange(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' || event.shiftKey) return
+                    if (event.nativeEvent.isComposing || voice.busy) return
+                    event.preventDefault()
+                    launch()
+                  }}
+                />
+              </div>
+              <AcpComposerRow
+                controls={stagedReady && activeStaged !== undefined ? {
+                  scopeKey: `staged:${activeStaged.id}`,
+                  configOptions: activeStaged.configOptions,
+                  disabled: creating || configuringStaged,
+                  onSelectValue: (optionId, value) => onStageConfig(activeStaged.id, optionId, value),
+                } : undefined}
+                voice={voice}
+                voiceDisabled={creating || selectedProfile === undefined}
+                t={t}
+              >
+                <Tooltip label={creating ? t('creating') : tConv('input.send')} side="top" portal>
+                  <button
+                    type="button"
+                    className="acp-send"
+                    data-sending={creating ? '' : undefined}
+                    aria-label={creating ? t('creating') : tConv('input.send')}
+                    disabled={!canSubmit || draft.trim() === '' || voice.busy}
+                    onClick={launch}
+                  >
+                    {creating
+                      ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
+                      : <IconSendOutlineRegular size={16} />}
+                  </button>
+                </Tooltip>
+              </AcpComposerRow>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

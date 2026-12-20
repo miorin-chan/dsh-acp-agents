@@ -7,6 +7,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
+import { createMemoryNativeSessions } from '../fixtures/session-harness.mts'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import { normalizeConfig, type ProfileConfig } from '../lib/config.js'
 import { createProvider } from '../lib/provider.js'
@@ -89,6 +90,7 @@ function makeHarness(
   })
   ctx.provide('workingDirectory', { defaultDirectory: process.cwd() })
   const store = createMemoryStorage(ctx)
+  const native = createMemoryNativeSessions(ctx)
   if (options.existingStorage !== undefined) {
     for (const [key, val] of options.existingStorage) store.domains.set(key, structuredClone(val))
   }
@@ -139,7 +141,7 @@ function makeHarness(
     return route.fetch(new Request(url, init))
   }
 
-  return { ctx, config, settingsStore, manager, ready, routes, store, spawn, callRoute, callRouteUrl }
+  return { ctx, config, settingsStore, manager, ready, routes, store, native, spawn, callRoute, callRouteUrl }
 }
 
 test('GET/POST /api/acp-agents/settings persists overrides, clears with null/reset, and rejects invalid patches atomically', async t => {
@@ -507,24 +509,29 @@ test('live per-profile permission overrides apply immediately to delegation and 
 
   // Baseline sessionPermission is 'ask', so turn 1 pauses for manual permission approval.
   await waitUntil(() => h.manager.conversation(id)?.pendingPermission === true)
-  const pendingEntry = h.manager.conversation(id)?.entries.find(e => e.kind === 'permission' && e.status === 'pending')
-  assert.ok(pendingEntry !== undefined && pendingEntry.kind === 'permission')
-  await h.manager.act({ action: 'permission', id, requestId: pendingEntry.requestId, optionId: 'opt-allow' })
+  const pendingReq = h.manager.conversation(id)?.pendingPermissionRequests[0]
+  assert.ok(pendingReq !== undefined)
+  await h.manager.act({ action: 'permission', id, requestId: pendingReq.requestId, optionId: 'opt-allow' })
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
   assert.equal(h.manager.conversation(id)?.live, true)
+
+  const assistantContains = (needle: string): boolean =>
+    (h.native.stored.get(id)?.events ?? []).some(ev =>
+      ev.type === 'assistant/message'
+      && ((ev.data.message as { content?: { type: string; text?: string }[] })?.content ?? [])
+        .some(block => block.type === 'text' && block.text?.includes(needle)),
+    )
 
   // Switch codex sessionPermission to 'allow' live — turn 2 runs on the SAME live child without asking.
   await h.settingsStore.applyPatch({ profiles: { codex: { sessionPermission: 'allow' } } })
   await h.manager.act({ action: 'prompt', id, text: 'turn2' })
-  await waitUntil(() => h.manager.conversation(id)?.status === 'idle'
-    && h.manager.conversation(id)?.entries.some(e => e.kind === 'assistant' && e.text.includes('perm:opt-allow')))
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle' && assistantContains('perm:opt-allow'))
   assert.equal(h.manager.conversation(id)?.pendingPermission, false)
 
   // Switch codex sessionPermission to 'reject' live — turn 3 auto-rejects on the SAME live child.
   await h.settingsStore.applyPatch({ profiles: { codex: { sessionPermission: 'reject' } } })
   await h.manager.act({ action: 'prompt', id, text: 'turn3' })
-  await waitUntil(() => h.manager.conversation(id)?.status === 'idle'
-    && h.manager.conversation(id)?.entries.some(e => e.kind === 'assistant' && e.text.includes('perm:opt-reject')))
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle' && assistantContains('perm:opt-reject'))
 })
 
 test('settingsLabels maintains complete key parity across all 8 locales', () => {

@@ -5,11 +5,213 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { createFakeAcp, type FakeAgentOptions } from './fake-agent.mts'
 import { normalizeConfig, type ProfileConfig } from '../lib/config.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
-import type { AcpConversationView } from '../lib/session-protocol.js'
 import { registerSessionRoutes } from '../lib/session-routes.js'
 
+export interface RecordedNativeEvent {
+  readonly seq: number
+  readonly type: string
+  readonly data: Record<string, unknown>
+  readonly surfaceOp?: unknown
+}
+
+export interface MemoryNativeSession {
+  readonly id: string
+  readonly cwd: string
+  readonly events: RecordedNativeEvent[]
+  flushedCount: number
+  closedCount: number
+  detachedCount: number
+  append(batch: readonly unknown[]): RecordedNativeEvent[]
+}
+
+export function assertV4ToolInvariants(events: readonly RecordedNativeEvent[]): void {
+  let openTurn: number | null = null
+  let openStep: number | null = null
+  const tools = new Map<string, { name: string; arguments: string; started: boolean }>()
+
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      if (openTurn !== null) throw new Error(`turn/start while turn ${openTurn} still open`)
+      openTurn = event.data.turn as number
+    } else if (event.type === 'step/start') {
+      if (openTurn === null || event.data.turn !== openTurn) throw new Error('step/start turn mismatch')
+      if (openStep !== null) throw new Error(`step/start while step ${openStep} still open`)
+      openStep = event.data.step as number
+    } else if (event.type === 'assistant/message') {
+      if (event.data.turn !== openTurn || event.data.step !== openStep) {
+        throw new Error('assistant/message outside open step')
+      }
+      const message = event.data.message as { content?: readonly Record<string, unknown>[] }
+      for (const block of message.content ?? []) {
+        if (block.type !== 'tool-call') continue
+        const id = String(block.id)
+        if (tools.has(id)) throw new Error(`duplicate advertised tool call ${id}`)
+        tools.set(id, { name: String(block.name), arguments: String(block.arguments), started: false })
+      }
+    } else if (event.type === 'tool/call') {
+      const id = String(event.data.callId)
+      const pending = tools.get(id)
+      if (!pending) throw new Error(`tool/call ${id} has no advertised tool-call block`)
+      if (pending.started || pending.name !== event.data.name || pending.arguments !== event.data.arguments) {
+        throw new Error(`tool/call ${id} does not match advertised tool-call`)
+      }
+      pending.started = true
+    } else if (event.type === 'tool/result') {
+      const message = event.data.message as { toolCallId?: string }
+      const id = String(message.toolCallId)
+      const pending = tools.get(id)
+      if (!pending || !pending.started) throw new Error(`tool/result ${id} without started tool/call`)
+      tools.delete(id)
+    } else if (event.type === 'step/end') {
+      if (tools.size > 0) throw new Error(`step/end leaves unsettled tools: ${[...tools.keys()].join(', ')}`)
+      if (event.data.turn !== openTurn || event.data.step !== openStep) throw new Error('step/end mismatch')
+      openStep = null
+    } else if (event.type === 'turn/end') {
+      if (tools.size > 0) throw new Error(`turn/end leaves unsettled tools: ${[...tools.keys()].join(', ')}`)
+      if (openStep !== null) throw new Error('turn/end while step still open')
+      if (event.data.turn !== openTurn) throw new Error('turn/end mismatch')
+      openTurn = null
+    } else if (event.type === 'session/title') {
+      const seqs = event.data.messageSeqs as unknown[]
+      const source = event.data.source as { kind?: string }
+      if (source?.kind === 'user' && seqs.length !== 0) {
+        throw new Error('user session/title must have empty messageSeqs')
+      }
+    }
+  }
+}
+
+export function createMemoryNativeSessions(ctx: Context) {
+  const stored = new Map<string, MemoryNativeSession>()
+  const live = new Map<string, MemoryNativeSession>()
+  const attached = new Map<string, string[]>()
+  const streams: { sessionId: string; frame: Record<string, unknown> }[] = []
+  const statuses: { sessionId: string; running: boolean }[] = []
+  const resolvedAgents: string[] = []
+  const callLog: string[] = []
+
+  const makeSessionObj = (id: string, cwd: string, existingEvents: RecordedNativeEvent[] = []): MemoryNativeSession => {
+    const events = existingEvents
+    const obj: MemoryNativeSession = {
+      id,
+      cwd,
+      events,
+      flushedCount: 0,
+      closedCount: 0,
+      detachedCount: 0,
+      append(batch) {
+        const added: RecordedNativeEvent[] = []
+        for (const item of batch) {
+          const tuple = item as [string, Record<string, unknown>, { surfaceOp?: unknown }?]
+          const event: RecordedNativeEvent = {
+            seq: events.length,
+            type: tuple[0],
+            data: structuredClone(tuple[1]),
+            ...tuple[2]?.surfaceOp === undefined ? {} : { surfaceOp: tuple[2].surfaceOp },
+          }
+          events.push(event)
+          added.push(event)
+        }
+        return added
+      },
+    }
+    return obj
+  }
+
+  ctx.provide('sessionData', {
+    async create(id: string, meta: { cwd: string }) {
+      callLog.push(`create:${id}`)
+      const rec = makeSessionObj(id, meta.cwd)
+      stored.set(id, rec)
+      return {
+        session: rec,
+        async flush() { callLog.push(`data.flush:${id}`) },
+        async close() { rec.closedCount += 1; callLog.push(`data.close:${id}`) },
+      }
+    },
+    async open(id: string) {
+      callLog.push(`open:${id}`)
+      const existing = stored.get(id)
+      if (!existing) throw new Error(`missing session ${id}`)
+      return {
+        session: existing,
+        async flush() { callLog.push(`data.flush:${id}`) },
+        async close() { existing.closedCount += 1; callLog.push(`data.close:${id}`) },
+      }
+    },
+  })
+
+  ctx.provide('sessions', {
+    get(id: string) { return live.get(id) },
+    prepare(data: { session: MemoryNativeSession }) {
+      callLog.push(`prepare:${data.session.id}`)
+      return data.session
+    },
+    enter(session: MemoryNativeSession) {
+      callLog.push(`enter:${session.id}`)
+      live.set(session.id, session)
+      return () => {
+        session.detachedCount += 1
+        callLog.push(`detach:${session.id}`)
+        if (live.get(session.id) === session) live.delete(session.id)
+      }
+    },
+    announce(session: MemoryNativeSession) {
+      callLog.push(`announce:${session.id}`)
+    },
+    async flush(session: MemoryNativeSession) {
+      session.flushedCount += 1
+      callLog.push(`sessions.flush:${session.id}`)
+    },
+  })
+
+  const workspacePath = process.cwd()
+  const ws = {
+    id: 'ws-default',
+    path: workspacePath,
+    async attachSession(sessionId: string) {
+      const list = attached.get(ws.id) ?? []
+      if (!list.includes(sessionId)) list.push(sessionId)
+      attached.set(ws.id, list)
+    },
+  }
+  ctx.provide('workspaceRegistry', {
+    get(id: string) { return id === ws.id ? ws : undefined },
+    list() { return [ws] },
+  })
+  ctx.provide('sessionController', {
+    async resolveAgent(sessionId: string) {
+      resolvedAgents.push(sessionId)
+      callLog.push(`resolveAgent:${sessionId}`)
+      const rec = stored.get(sessionId)
+      if (rec) live.set(sessionId, rec)
+      return { agent: { id: sessionId, session: rec } }
+    },
+  })
+  ctx.provide('agents', {
+    turnBoundaryOf(session: MemoryNativeSession) {
+      let lastTurn = 0
+      for (const ev of session.events) {
+        if ((ev.type === 'turn/start' || ev.type === 'turn/end') && typeof ev.data.turn === 'number') {
+          if (ev.data.turn > lastTurn) lastTurn = ev.data.turn
+        }
+      }
+      return { lastTurn }
+    },
+  })
+
+  ctx.on('agent/assistant-stream', ((payload: { agent: { session: { id: string } }; frame: Record<string, unknown> }) => {
+    streams.push({ sessionId: payload.agent.session.id, frame: payload.frame })
+  }) as never)
+  ctx.on('api-session/status', ((sessionId: string, running: boolean) => {
+    statuses.push({ sessionId, running })
+  }) as never)
+
+  return { stored, live, attached, streams, statuses, resolvedAgents, callLog, workspace: ws }
+}
+
 export function createMemoryStorage(ctx: Context) {
-  const faults = { refusePhase: '' }
+  const faults = { refusePut: false }
   const domains = new Map<string, { tables: Record<string, Record<string, unknown>>; global: unknown }>()
   const kv = {
     async open(descriptor: { name?: string }) {
@@ -24,7 +226,7 @@ export function createMemoryStorage(ctx: Context) {
           return structuredClone(bucket)
         },
         async putRecord(table: string, key: string, value: unknown) {
-          if ((value as AcpConversationView).takeover?.phase === faults.refusePhase) throw Error('simulated storage loss')
+          if (faults.refusePut) throw Error('simulated storage loss')
           bucket.tables[table] ??= {}
           bucket.tables[table][key] = structuredClone(value)
         },
@@ -68,6 +270,7 @@ export function makeHarness(
   })
   ctx.provide('workingDirectory', { defaultDirectory: process.cwd() })
   const store = createMemoryStorage(ctx)
+  const native = createMemoryNativeSessions(ctx)
   if (existingStorage !== undefined) {
     for (const [key, val] of existingStorage) store.domains.set(key, structuredClone(val))
   }
@@ -105,5 +308,5 @@ export function makeHarness(
     await ctx.fiber.dispose()
   })
 
-  return { ctx, manager, ready, routes, acps, domains: store.domains, faults: store.faults }
+  return { ctx, manager, ready, routes, acps, native, domains: store.domains, faults: store.faults }
 }

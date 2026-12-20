@@ -1,0 +1,511 @@
+/**
+ * Native DSH conversation takeover registrations for interactive ACP sessions.
+ *
+ * Contributes four lightweight slot integrations directly inside DSH's native
+ * `main.conversation` view:
+ * 1. Dynamic per-session `conversation.composer` chain entries replacing only
+ *    ACP-owned sessions with the ACP composer stack (approval, plan, queue,
+ *    notices, composer card, and `"由 DSH 接管"` zero-copy release).
+ * 2. `conversation.session.header.actions` entry offering the `ACP · <profile>`
+ *    action menu while owned and a subtle provenance badge after release.
+ * 3. `conversation.chat.user.before` chain entry rendering autonomous wake
+ *    banners from `source.acpWake`.
+ * 4. `conversation.hero.options` entry adding a compact `ACP` launcher button
+ *    on DSH's blank-session Hero.
+ *
+ * @module @miorin/dsh-acp-agents/client/native-takeover
+ */
+
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { Context } from '@deepseek-ai/cordis'
+import {
+  Button,
+  IconAgentPresetOutlineRegular,
+  IconChevronDownOutlineRegular,
+  IconInfoOutlineRegular,
+  IconNewChatOutlineRegular,
+  IconWarningOutlineRegular,
+  Input,
+  Menu,
+  Modal,
+  StateDot,
+  Toast,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
+import type {
+  AcpConversationSummary,
+  AcpConversationView,
+  AcpWakeMeta,
+} from '../lib/session-protocol.js'
+import type { ConversationT, SessionT } from './locale.js'
+import { PermissionNotice } from './permission-review.js'
+import { createSubmissionRuntime, type SubmissionRuntime } from './presentation-policy.js'
+import { buildConversationActionItems, summaryDotState } from './session-actions.js'
+import { AcpComposer } from './session-composer.js'
+import { AcpApprovalDock, AcpPlanDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
+import { currentConversation, type AcpSessionStore } from './session-store.js'
+
+interface NativeTakeoverOptions {
+  readonly t: SessionT
+  readonly tConv: ConversationT
+  readonly openMainPanel: () => void
+  readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
+  readonly submissionRuntime?: SubmissionRuntime | undefined
+  readonly voiceRuntime?: VoiceRuntime | undefined
+}
+
+function viewFromSummary(summary: AcpConversationSummary): AcpConversationView {
+  return {
+    ...summary,
+    createdAt: summary.updatedAt,
+    configOptions: [],
+    pendingPermissionRequests: [],
+  }
+}
+
+function isWakeMeta(value: unknown): value is AcpWakeMeta {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as AcpWakeMeta).source === 'string'
+    && (value as AcpWakeMeta).source.trim() !== ''
+}
+
+interface DynamicSlotHost {
+  inject(slot: string, callback: () => () => void): () => void
+  register(
+    options: {
+      readonly name: string
+      readonly key?: string
+      readonly id?: string
+      readonly order?: number
+      readonly priority?: number
+      readonly select?: (owner: Record<string, unknown>) => unknown
+    },
+    component: (props: Record<string, unknown>) => unknown,
+  ): () => void
+}
+
+/**
+ * Attach all native-conversation takeover slots for ACP-backed sessions.
+ * Returns a disposer that tears down every dynamic and static registration.
+ */
+export function attachNativeTakeover(
+  scope: Context,
+  store: AcpSessionStore,
+  options: NativeTakeoverOptions,
+): () => void {
+  const { t, tConv, openMainPanel, voiceRuntime } = options
+  const fallbackSubmission = createSubmissionRuntime()
+  const activeSubmission = options.submissionRuntime ?? fallbackSubmission
+  const slots = scope.slots as unknown as DynamicSlotHost
+  const stopStore = store.start(false)
+  let disposed = false
+
+  function AcpNativeComposer(props: Record<string, unknown>) {
+    const sessionId = props.matched as string
+    const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    const busyEnter = useSyncExternalStore(activeSubmission.subscribe, activeSubmission.getSnapshot)
+    const [toastSeq, setToastSeq] = useState(0)
+    const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
+
+    useEffect(() => store.watchConversation(sessionId), [sessionId])
+
+    useEffect(() => {
+      if (snapshot.errorSeq > 0 && snapshot.error !== undefined && snapshot.error !== '') {
+        setToastSeq(snapshot.errorSeq)
+      }
+    }, [snapshot.error, snapshot.errorSeq])
+
+    const summary = currentConversation(snapshot, sessionId)
+    if (summary === undefined || summary.released) return null
+    const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
+    const view = detail ?? viewFromSummary(summary)
+    const profiles = snapshot.state?.profiles ?? []
+    const profileMissing = profiles.length > 0 && !profiles.some(profile => profile.id === view.profileId)
+    const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
+    const readOnly = profileMissing || noLoadStopped
+    const resumeFailed = !readOnly && !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
+    const pending = view.pendingPermissionRequests
+    const queuedItems = snapshot.queues[sessionId] ?? []
+    const convBusy = snapshot.busyIds.includes(sessionId)
+    const sending = snapshot.sendingIds.includes(sessionId)
+    const steering = snapshot.steeringIds.includes(sessionId)
+    const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
+    const canSteerNow = view.live && view.canSteer === true && view.status === 'running' && !cancelling && pending.length === 0
+
+    const openNewSame = (): void => {
+      store.openHeroWith(view.profileId, view.cwd, view.workspaceId)
+      openMainPanel()
+    }
+
+    const releaseNow = (): void => {
+      void store.release(sessionId)
+    }
+
+    return (
+      <div className="acp-composer-seat acp-native-composer-seat" data-acp-native-composer={sessionId}>
+        <div className="acp-composer-stack">
+          {snapshot.error !== undefined && toastSeq > 0 ? (
+            <Toast
+              key={toastSeq}
+              text={snapshot.error}
+              onDone={() => {
+                setToastSeq(0)
+                store.clearError()
+              }}
+            />
+          ) : null}
+
+          {!snapshot.activityHub && pending.length > 0 ? (
+            <AcpApprovalDock
+              pending={pending}
+              answeringPermissions={snapshot.answeringPermissions}
+              diffLabels={diffLabels}
+              onAnswer={(requestId, optionId) => {
+                const entry = pending[0]
+                if (entry?.requestId === requestId) void store.answerPermission(sessionId, entry, optionId)
+              }}
+              t={t}
+              tConv={tConv}
+            />
+          ) : null}
+
+          {view.plan !== undefined && view.plan.entries.length > 0 ? (
+            <AcpPlanDock conversationId={sessionId} plan={view.plan} tConv={tConv} />
+          ) : null}
+
+          {queuedItems.length > 0 && !readOnly ? (
+            <AcpQueueDock
+              items={queuedItems}
+              canSendNow={view.status !== 'running' && view.status !== 'starting' && pending.length === 0}
+              canSteerNow={canSteerNow}
+              sending={sending}
+              steering={steering}
+              onEdit={(itemId, text) => store.updateQueued(itemId, text, sessionId)}
+              onRemove={itemId => store.removeQueued(itemId, sessionId)}
+              onSendNow={itemId => { void store.sendQueuedNow(itemId, sessionId) }}
+              onSteerNow={itemId => { void store.steerQueued(itemId, sessionId) }}
+              tConv={tConv}
+            />
+          ) : null}
+
+          {resumeFailed ? (
+            <div className="acp-readonly-wrap">
+              <div className="acp-resume-error-strip" role="status">
+                <span className="acp-readonly-lead">
+                  <IconWarningOutlineRegular size={15} />
+                  <span>{view.lastError ?? t('resumeFailedHint')}</span>
+                </span>
+                <div className="acp-readonly-actions">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    icon={<IconNewChatOutlineRegular size={13} />}
+                    onClick={openNewSame}
+                  >
+                    {t('newSameConfig')}
+                  </Button>
+                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={releaseNow}>
+                    {t('takeover.action')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {readOnly ? (
+            <div className="acp-readonly-wrap">
+              <div className="acp-readonly-banner">
+                <span className="acp-readonly-lead">
+                  <IconInfoOutlineRegular size={15} />
+                  <span>
+                    {profileMissing
+                      ? t('profileMissingHint', { profile: view.profileLabel })
+                      : t('noLoadSessionHint')}
+                  </span>
+                </span>
+                <div className="acp-readonly-actions">
+                  {!profileMissing ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon={<IconNewChatOutlineRegular size={13} />}
+                      onClick={openNewSame}
+                    >
+                      {t('newSameConfig')}
+                    </Button>
+                  ) : null}
+                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={releaseNow}>
+                    {t('takeover.action')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <AcpComposer
+              conversation={view}
+              draft={snapshot.drafts[sessionId] ?? ''}
+              onDraftChange={text => store.setDraft(sessionId, text)}
+              sending={sending || convBusy}
+              steering={steering}
+              cancelling={cancelling}
+              busyEnter={busyEnter}
+              canSteer={canSteerNow}
+              queuedCount={queuedItems.length}
+              onSend={text => { void store.send(text, sessionId) }}
+              onQueue={text => { store.enqueue(text, sessionId) }}
+              onSteer={text => { void store.steer(text, sessionId) }}
+              onSteerQueue={() => { void store.steerAllQueued(sessionId) }}
+              onStop={force => { void store.cancel(sessionId, force) }}
+              onConfig={(optionId, value) => { void store.setConfig(optionId, value, sessionId) }}
+              onRelease={releaseNow}
+              releasing={convBusy}
+              voiceRuntime={voiceRuntime}
+              t={t}
+              tConv={tConv}
+            />
+          )}
+
+          {snapshot.activityHub && pending.length > 0 ? (
+            <PermissionNotice key={sessionId} store={store} conversation={view} pending={pending} t={t} tConv={tConv} />
+          ) : null}
+        </div>
+      </div>
+    )
+  }
+
+  function AcpHeaderActions(props: Record<string, unknown>) {
+    const { sessionId } = props as unknown as PropsRuntime<'conversation.session.header.actions'>
+    const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    const [menuOpen, setMenuOpen] = useState(false)
+    const [dialog, setDialog] = useState<'rename' | 'delete'>()
+    const [draft, setDraft] = useState('')
+    const inputRef = useRef<HTMLInputElement>(null)
+
+    const conv = snapshot.state?.conversations.find(item => item.id === sessionId)
+    useEffect(() => {
+      if (dialog === 'rename') inputRef.current?.select()
+    }, [dialog])
+
+    if (conv === undefined) return null
+
+    if (conv.released) {
+      return (
+        <span className="acp-header-badge" data-acp-provenance={conv.profileId} title={t('takeover.complete')}>
+          <IconAgentPresetOutlineRegular size={13} />
+          <span>{`${t('navLabel')} · ${conv.profileLabel}`}</span>
+        </span>
+      )
+    }
+
+    const profiles = snapshot.state?.profiles ?? []
+    const process = snapshot.state?.processes.find(item => item.conversationId === sessionId)
+    const items = buildConversationActionItems({
+      conversation: conv,
+      process,
+      profileMissing: profiles.length > 0 && !profiles.some(profile => profile.id === conv.profileId),
+      busy: snapshot.busyIds.includes(sessionId),
+      sending: snapshot.sendingIds.includes(sessionId),
+      t,
+    })
+
+    const commit = (): void => {
+      const deleting = dialog === 'delete'
+      if (!deleting && draft.trim() === '') return
+      setDialog(undefined)
+      if (deleting) {
+        void store.remove(sessionId)
+      } else if (draft.trim() !== conv.title.trim()) {
+        void store.rename(draft.trim(), sessionId)
+      }
+    }
+
+    return (
+      <>
+        <Menu
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          portal
+          align="start"
+          items={items}
+          onSelect={action => {
+            setMenuOpen(false)
+            if (action === 'rename' || action === 'delete') {
+              setDraft(conv.title)
+              setDialog(action)
+            } else if (action === 'newSame') {
+              store.openHeroWith(conv.profileId, conv.cwd, conv.workspaceId)
+              openMainPanel()
+            } else if (action === 'release') {
+              void store.release(sessionId)
+            } else if (action === 'wake') {
+              void store.restart(false, sessionId)
+            } else if (action === 'disconnect') {
+              void store.disconnect(sessionId)
+            }
+          }}
+          anchor={(
+            <button
+              type="button"
+              className="acp-header-badge acp-header-menu-btn"
+              data-acp-header-menu=""
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(open => !open)}
+            >
+              <StateDot state={summaryDotState(conv)} size={6} />
+              <span>{`${t('navLabel')} · ${conv.profileLabel}`}</span>
+              <IconChevronDownOutlineRegular size={11} />
+            </button>
+          )}
+        />
+        {dialog !== undefined ? (
+          <Modal
+            open
+            onClose={() => setDialog(undefined)}
+            title={dialog === 'delete' ? t('deleteConversation') : t('rename')}
+            closeLabel={tConv('close')}
+            tone={dialog === 'delete' ? 'warning' : undefined}
+            footer={(
+              <div className="acp-modal-footer">
+                <Button variant="outline" size="sm" onClick={() => setDialog(undefined)}>{tConv('cancel')}</Button>
+                <Button
+                  variant={dialog === 'delete' ? 'outline' : 'primary'}
+                  size="sm"
+                  className={dialog === 'delete' ? 'acp-danger' : undefined}
+                  disabled={dialog !== 'delete' && draft.trim() === ''}
+                  onClick={commit}
+                >
+                  {dialog === 'delete' ? t('deleteConversation') : tConv('save')}
+                </Button>
+              </div>
+            )}
+          >
+            {dialog === 'delete' ? (
+              <div>{t('deleteConfirm')} <bdi>{conv.title}</bdi></div>
+            ) : (
+              <div className="acp-rename-form">
+                <Input
+                  ref={inputRef}
+                  data-modal-autofocus=""
+                  value={draft}
+                  maxLength={200}
+                  aria-label={t('rename')}
+                  onChange={event => setDraft(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+                    if (event.key === 'Enter') { event.preventDefault(); commit() }
+                    if (event.key === 'Escape') { event.preventDefault(); setDialog(undefined) }
+                  }}
+                />
+              </div>
+            )}
+          </Modal>
+        ) : null}
+      </>
+    )
+  }
+
+  function AcpWakeBanner(props: Record<string, unknown>) {
+    const wake = props.matched as AcpWakeMeta
+    return (
+      <div className="acp-wake-banner" data-acp-wake-banner={wake.source}>
+        <IconAgentPresetOutlineRegular size={12} />
+        <span>
+          {`${t('autonomousWake')} · ${wake.source}${wake.summary ? ` · ${wake.summary}` : ''}`}
+        </span>
+      </div>
+    )
+  }
+
+  function AcpHeroLauncher() {
+    const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    if (snapshot.unavailable) return null
+    return (
+      <button
+        type="button"
+        className="acp-hero-launcher-btn"
+        data-acp-hero-open=""
+        onClick={() => {
+          store.openHeroWith(undefined, undefined, undefined)
+          openMainPanel()
+        }}
+      >
+        <IconAgentPresetOutlineRegular size={14} />
+        <span>{t('navLabel')}</span>
+      </button>
+    )
+  }
+
+  const registrations = new Map<string, () => void>()
+  const clearComposers = (): void => {
+    for (const stop of registrations.values()) stop()
+    registrations.clear()
+  }
+
+  const syncComposers = (): void => {
+    if (disposed) return
+    const nextIds = new Set<string>()
+    for (const conv of store.getSnapshot().state?.conversations ?? []) {
+      if (!conv.released) nextIds.add(conv.id)
+    }
+    for (const [id, stop] of [...registrations]) {
+      if (!nextIds.has(id)) {
+        registrations.delete(id)
+        stop()
+      }
+    }
+    for (const id of nextIds) {
+      if (registrations.has(id)) continue
+      const stop = slots.register({
+        name: 'conversation.composer',
+        priority: 10,
+        select: owner => (owner.sessionId === id ? id : null),
+      }, AcpNativeComposer)
+      registrations.set(id, stop)
+    }
+  }
+
+  const stopComposerSlot = slots.inject('conversation.composer', () => {
+    syncComposers()
+    const unsubscribe = store.subscribe(syncComposers)
+    return () => {
+      unsubscribe()
+      clearComposers()
+    }
+  })
+
+  const stopHeaderSlot = slots.inject('conversation.session.header.actions', () => slots.register({
+    name: 'conversation.session.header.actions',
+    id: 'acp-session-header',
+    order: 20,
+  }, AcpHeaderActions))
+
+  const stopWakeSlot = slots.inject('conversation.chat.user.before', () => slots.register({
+    name: 'conversation.chat.user.before',
+    priority: 10,
+    select: owner => {
+      const source = owner.source as Record<string, unknown> | undefined
+      return isWakeMeta(source?.acpWake) ? source.acpWake : null
+    },
+  }, AcpWakeBanner))
+
+  const stopHeroOptionSlot = slots.inject('conversation.hero.options', () => slots.register({
+    name: 'conversation.hero.options',
+    id: 'acp-hero-launcher',
+    order: 20,
+  }, AcpHeroLauncher))
+
+  return () => {
+    if (disposed) return
+    disposed = true
+    stopComposerSlot()
+    stopHeaderSlot()
+    stopWakeSlot()
+    stopHeroOptionSlot()
+    clearComposers()
+    stopStore()
+  }
+}

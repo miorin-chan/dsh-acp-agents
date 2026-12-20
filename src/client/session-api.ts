@@ -4,9 +4,6 @@
  * @module @miorin/dsh-acp-agents/client/session-api
  */
 
-import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { HandoffRequest, TransferRequest } from '../lib/session-schema.js'
-import { NATIVE_TARGET_ID } from '../lib/session-protocol.js'
 import type {
   AcpActionRequest,
   AcpActionResult,
@@ -68,7 +65,7 @@ export async function loadState(signal: AbortSignal, sinceRevision?: number): Pr
   return data as AcpStateView
 }
 
-/** Load one interactive conversation with its full transcript. */
+/** Load binding metadata (config, usage, plan, pending permissions) for one session. */
 export async function loadConversation(
   id: string,
   signal: AbortSignal,
@@ -114,39 +111,4 @@ export async function runAction(request: AcpActionRequest, signal: AbortSignal):
     )
   }
   return data.id
-}
-
-export type HandoffMode = HandoffRequest['mode']
-
-export interface HandoffReceipt {
-  readonly id: SessionId
-  readonly attached: boolean
-}
-
-/** Saving history and attaching it to a workspace can have different outcomes. */
-export async function submitHandoff(request: TransferRequest): Promise<HandoffReceipt | undefined> {
-  const response = await fetch(endpoint('transfer'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-    credentials: 'same-origin',
-    cache: 'no-store',
-  })
-  const data = await readJson(response)
-  if (typeof data === 'object' && data !== null && 'ok' in data) {
-    if (response.ok && data.ok === true) {
-      if (request.mode === 'cancel') {
-        if (!('id' in data) && !('attached' in data)) return undefined
-      } else if ('id' in data && typeof data.id === 'string' && NATIVE_TARGET_ID.test(data.id)
-        && 'attached' in data && typeof data.attached === 'boolean'
-        && (data.attached || request.mode === 'copy' || request.mode === 'branch')) {
-        return { id: data.id as SessionId, attached: data.attached }
-      }
-    }
-    if (data.ok === false && 'error' in data && typeof data.error === 'object' && data.error !== null
-      && 'code' in data.error && typeof data.error.code === 'string') {
-      throw new AcpApiError(data.error.code, messageOf(data) ?? data.error.code, response.status)
-    }
-  }
-  throw new AcpApiError('handoff', `Invalid handoff response (${response.status})`, response.status)
 }

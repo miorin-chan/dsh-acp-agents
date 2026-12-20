@@ -1,13 +1,13 @@
 /**
  * Native docked panels anchored above the ACP composer card inside `.acp-composer-stack`.
  *
- * - `AcpApprovalDock` mirrors DSH's `ApprovalCard` / `ApprovalPanel` (`dsh-client-ui-approval`):
- *   amber-accented warning strip with live `StateDot`, bounded body with `CommandText` /
- *   `DiffBlock` / `CodeBlock`, queue counter, `aria-busy`, and `Enter` / `Esc` shortcuts.
- * - `AcpPlanDock` mirrors DSH's `TodoPanel`: collapsed-by-default glassmorphic strip with
- *   per-status `·`-joined native progress counts (`todo.progress.*`) and `StateDot` items.
- * - `AcpQueueDock` mirrors DSH's `QueueDock`: tucked glassmorphic queue card above the
- *   composer holding follow-up prompts typed while an ACP turn is running.
+ * - `AcpApprovalDock`: amber-accented warning strip with live `StateDot`,
+ *   bounded body with `CommandText` / `DiffBlock` / `CodeBlock`, queue counter,
+ *   `aria-busy`, and `Enter` / `Esc` shortcuts.
+ * - `AcpPlanDock`: collapsed-by-default glassmorphic strip displaying ACP plan
+ *   progress while the native `conversation.input.dock` fallback is hidden.
+ * - `AcpQueueDock`: tucked glassmorphic queue card above the composer holding
+ *   follow-up prompts typed while an ACP turn is running.
  *
  * @module @miorin/dsh-acp-agents/client/session-docks
  */
@@ -29,12 +29,34 @@ import {
   isBehindModal,
   StateDot,
   Tooltip,
+  type CodeToolbarLabels,
   type DiffBlockLabels,
   type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AcpPermissionEntry, AcpPlanEntry } from '../lib/session-protocol.js'
+import type { AcpPendingPermission, AcpPlanSnapshot } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import type { QueuedPrompt } from './session-store.js'
+
+function codeToolbarLabels(tConv: ConversationT): CodeToolbarLabels {
+  return {
+    codeLabel: tConv('codeBlock.title'),
+    wrapLabel: tConv('codeBlock.wrap'),
+    unwrapLabel: tConv('codeBlock.unwrap'),
+  }
+}
+
+/** Shared `DiffBlockLabels` factory reused by `AcpApprovalDock` and `PermissionReview`. */
+export function buildDiffLabels(tConv: ConversationT): DiffBlockLabels {
+  return {
+    ...codeToolbarLabels(tConv),
+    copy: tConv('copy'),
+    copied: tConv('copied'),
+    collapseAria: tConv('diff.collapseAria'),
+    expandAria: (count) => tConv('diff.expandAria', { count }),
+    collapse: tConv('collapse'),
+    expand: (count) => tConv('diff.expandRest', { count }),
+  }
+}
 
 function planItemDotState(status: string): StateDotState {
   switch (status) {
@@ -53,7 +75,7 @@ function planStatusLabel(status: string, tConv: ConversationT): string {
   }
 }
 
-function formatPlanProgress(entries: AcpPlanEntry['entries'], tConv: ConversationT): string {
+function formatPlanProgress(entries: AcpPlanSnapshot['entries'], tConv: ConversationT): string {
   const done = entries.filter(item => item.status === 'completed').length
   const active = entries.filter(item => item.status === 'in_progress').length
   const pending = entries.length - done - active
@@ -65,7 +87,7 @@ function formatPlanProgress(entries: AcpPlanEntry['entries'], tConv: Conversatio
 }
 
 function pickShortcutOption(
-  entry: AcpPermissionEntry,
+  entry: AcpPendingPermission,
   intent: 'allow' | 'reject',
 ): { readonly matched: boolean; readonly optionId: string | undefined } {
   if (intent === 'allow') {
@@ -91,7 +113,7 @@ function isInteractiveButtonTarget(target: EventTarget | null): boolean {
 }
 
 interface ApprovalDockProps {
-  readonly pending: readonly AcpPermissionEntry[]
+  readonly pending: readonly AcpPendingPermission[]
   readonly answeringPermissions: readonly string[]
   readonly diffLabels: DiffBlockLabels
   readonly onAnswer: (requestId: string, optionId: string | undefined) => void
@@ -100,7 +122,7 @@ interface ApprovalDockProps {
 }
 
 interface PermissionDetailsProps {
-  readonly entry: AcpPermissionEntry
+  readonly entry: AcpPendingPermission
   readonly tConv: ConversationT
   readonly diffLabels: DiffBlockLabels
 }
@@ -136,7 +158,7 @@ export function PermissionDetails({ entry, tConv, diffLabels }: PermissionDetail
 }
 
 interface PermissionActionsProps {
-  readonly entry: AcpPermissionEntry
+  readonly entry: AcpPendingPermission
   readonly answering: boolean
   readonly onAnswer: ApprovalDockProps['onAnswer']
   readonly tConv: ConversationT
@@ -282,7 +304,7 @@ export function AcpApprovalDock({
 
 interface PlanDockProps {
   readonly conversationId: string
-  readonly plan: AcpPlanEntry
+  readonly plan: AcpPlanSnapshot
   readonly tConv: ConversationT
 }
 
@@ -323,7 +345,7 @@ export function AcpPlanDock({ conversationId, plan, tConv }: PlanDockProps) {
           <ul className="acp-todo-list">
             {plan.entries.map((item, index) => (
               <li
-                key={`${plan.id}-${index}`}
+                key={`${plan.updatedAt}-${index}`}
                 className="acp-todo-item"
                 data-status={item.status}
                 title={item.content}

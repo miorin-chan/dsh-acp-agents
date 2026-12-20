@@ -1,11 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ComposerNotice, InteractionPanel, InteractionSource, type PanelTrigger } from '@miorin/dsh-interaction-ui'
-import type { AcpConversationSummary, AcpPermissionEntry } from '../lib/session-protocol.js'
+import type { AcpConversationSummary, AcpPendingPermission } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { loadConversation } from './session-api.js'
-import { PermissionActions, PermissionDetails } from './session-docks.js'
+import { buildDiffLabels, PermissionActions, PermissionDetails } from './session-docks.js'
 import type { AcpSessionStore } from './session-store.js'
-import { buildDiffLabels } from './session-transcript.js'
 
 interface Props {
   store: AcpSessionStore
@@ -18,10 +17,10 @@ interface Selection {
   requestId: string
   anchor: HTMLButtonElement
   trigger?: PanelTrigger
-  entry?: AcpPermissionEntry
+  entry?: AcpPendingPermission
 }
 
-export function PermissionNotice({ pending, ...props }: Props & { pending: readonly AcpPermissionEntry[] }) {
+export function PermissionNotice({ pending, ...props }: Props & { pending: readonly AcpPendingPermission[] }) {
   const [selected, select] = useState<Selection>()
   const { store, conversation, t } = props
   const current = pending.filter(p => store.isPending(conversation.id, p.requestId))
@@ -68,8 +67,8 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
     const controller = new AbortController()
     void loadConversation(id, controller.signal).then(detail => {
       if (controller.signal.aborted) return
-      const match = detail?.id === id && !detail.takeover && !detail.cancelling && detail.entries.find(
-        (p): p is AcpPermissionEntry => p.kind === 'permission' && p.requestId === requestId && p.status === 'pending',
+      const match = detail?.id === id && !detail.released && !detail.cancelling && detail.pendingPermissionRequests.find(
+        p => p.requestId === requestId,
       )
       if (match) setEntry(match)
       else setMissing(true)
@@ -88,7 +87,6 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
   }
 
   const title = conversation.title.trim() || t('newConversation')
-  // Only an unambiguous one-time decision can use the separate, safer-first action bar.
   const deny = entry?.options.find(option => option.kind === 'reject_once')
   const allow = entry?.options.find(option => option.kind === 'allow_once')
   const pair = entry?.options.length === 2 && deny && allow ? [deny, allow] : undefined

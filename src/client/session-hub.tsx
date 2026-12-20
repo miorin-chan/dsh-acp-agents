@@ -3,7 +3,7 @@ import type { AcpConversationSummary, AcpProcessView } from '../lib/session-prot
 import type { ConversationT, SessionT } from './locale.js'
 import { PermissionReview } from './permission-review.js'
 import { SessionMenu, type ProcessMenuTarget } from './session-menu.js'
-import { processStatusText } from './session-page.js'
+import { processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
 
 interface Row {
@@ -60,7 +60,8 @@ interface ActivityHub {
 }
 
 export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t: SessionT, tConv: ConversationT,
-  openPanel: () => void, onLocale: (listener: () => void) => (() => void) | undefined,
+  openPanel: () => void, openConversation: (id: string) => void,
+  onLocale: (listener: () => void) => (() => void) | undefined,
   dismissMenus: () => void) {
   const hub = candidate as Partial<ActivityHub> | undefined
   if (hub?.version !== 1 || typeof hub.registerSource !== 'function') return () => {}
@@ -90,7 +91,7 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
       const conversation = conversationId === undefined ? undefined : conversations.get(conversationId)
       const stopping = status === 'stopping'
       const cancelling = !stopping && conversation?.cancelling
-      const pending = stopping || cancelling || conversation?.takeover ? undefined : conversation?.pendingPermissions
+      const pending = stopping || cancelling || conversation?.released ? undefined : conversation?.pendingPermissions
       const first = pending?.[0]
       const attention = !!first
       const title = conversationId === undefined ? t('processPreload')
@@ -120,8 +121,7 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
   function navigate(id: string, overlay: Pick<Overlay, 'closePopover'>) {
     if (disposed || !store.getSnapshot().state?.conversations.some(item => item.id === id)) return
     overlay.closePopover()
-    void store.select(id)
-    openPanel()
+    openConversation(id)
   }
   const stop = store.start(false)
   const unsubscribe = store.subscribe(() => {
@@ -190,7 +190,8 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
         const current = useSyncExternalStore(subscribe, () => selected)
         const target = useSyncExternalStore(subscribe, () => menu)
         if (target) return <SessionMenu key={target.processId} store={store} t={t} tConv={tConv}
-          target={target} openPanel={openPanel} close={() => { if (menu === target) { menu = undefined; publish() } }} />
+          target={target} openPanel={openPanel} openConversation={openConversation}
+          close={() => { if (menu === target) { menu = undefined; publish() } }} />
         if (!current) return null
         return <PermissionReview key={current.requestId} {...current} store={store} t={t} tConv={tConv}
           onReview={requestId => {

@@ -6,7 +6,6 @@ import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
 const { plugin, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
-// jsdom cannot dispatch a trusted click. Model it only at the stubbed DSH button boundary.
 let trusted = false
 const Button = primitives.Button
 primitives.Button = props => h(Button, { ...props, onClick: event => props.onClick?.(trusted ? { isTrusted: true } : event) })
@@ -25,16 +24,27 @@ Object.defineProperties(document.documentElement, { clientWidth: { value: 360 },
 const { createRoot } = await import('react-dom/client')
 const element = selector => document.querySelector(selector)
 const click = selector => act(async () => element(selector).click())
-const activeKey = 'dsh-acp-agents.session.active'
 const escape = () => act(async () => {
   document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
 })
 
 function session(id, requests) {
-  return { id, title: `Title ${id}`, profileId: 'agent', profileLabel: 'Agent', cwd: '/work', live: true,
-    status: 'running', createdAt: 10, updatedAt: 15, revision: 1, cancelling: false, hasSession: true,
-    pendingPermission: !!requests.length,
-    pendingPermissions: requests.map((requestId, n) => ({ requestId, at: 10 + n, title: `Review ${requestId}` })) }
+  return {
+    id,
+    title: `Title ${id}`,
+    profileId: 'agent',
+    profileLabel: 'Agent',
+    cwd: '/work',
+    live: true,
+    status: 'running',
+    createdAt: 10,
+    updatedAt: 15,
+    revision: 1,
+    cancelling: false,
+    hasSession: true,
+    pendingPermission: requests.length > 0,
+    pendingPermissions: requests.map((requestId, n) => ({ requestId, at: 10 + n, title: `Review ${requestId}` })),
+  }
 }
 
 function child({ id, profileId, profileLabel, cwd, status }) {
@@ -42,30 +52,49 @@ function child({ id, profileId, profileLabel, cwd, status }) {
 }
 
 async function mount(t) {
-  localStorage.setItem(activeKey, 'a')
   document.body.innerHTML = '<button id="row">row</button><div id="root"></div>'
   const root = createRoot(element('#root'))
-  const slots = {}, labels = {}, effects = [], actions = [], details = [], panels = []
-  let source, events, disconnect, registered = false
+  const composerRegs = new Map()
+  const labels = {}, effects = [], actions = [], details = [], panels = [], openedSessions = []
+  let source, events, disconnect, registered = false, seq = 0
   const fixtures = {
-    a: session('a', ['a1']), b: session('b', ['b1', 'b2']), c: session('c', []),
+    a: session('a', ['a1']),
+    b: session('b', ['b1', 'b2']),
+    c: session('c', []),
     d: { ...session('d', []), status: 'idle' },
   }
-  const state = { revision: 1, conversations: Object.values(fixtures), processes: Object.values(fixtures).map(child),
-    defaultCwd: '/work', profiles: [{ id: 'agent', label: 'Agent' }] }
+  const state = {
+    revision: 1,
+    conversations: Object.values(fixtures),
+    processes: Object.values(fixtures).map(child),
+    defaultCwd: '/work',
+    profiles: [{ id: 'agent', label: 'Agent' }],
+  }
   const response = {
     state: () => Response.json(state),
     action: () => Response.json({ ok: true }),
     detail: id => {
       const conv = fixtures[id]
-      return Response.json({ conversation: { ...conv, configOptions: [], entries: [
-        { kind: 'user', text: 'task', id: 'user', at: 1 },
-        ...conv.pendingPermissions.map(p => ({ ...p, id: p.requestId, kind: 'permission', status: 'pending',
-          command: `echo ${p.requestId}`, detail: 'raw detail', diffs: [{ path: 'app.ts', oldText: 'a', newText: 'b' }],
-          options: p.requestId === 'b2' ? [] : (id === 'a' ? ['allow_once', 'reject_once'] : ['reject_once', 'allow_once', 'allow_always']).map(kind => ({
-            kind, name: kind, optionId: `id-${kind}`,
-          })) })),
-      ] } })
+      return Response.json({
+        revision: conv.revision,
+        conversation: {
+          ...conv,
+          configOptions: [],
+          pendingPermissionRequests: conv.pendingPermissions.map(p => ({
+            ...p,
+            command: `echo ${p.requestId}`,
+            detail: 'raw detail',
+            diffs: [{ path: 'app.ts', oldText: 'a', newText: 'b' }],
+            options: p.requestId === 'b2'
+              ? []
+              : (id === 'a' ? ['allow_once', 'reject_once'] : ['reject_once', 'allow_once', 'allow_always']).map(kind => ({
+                  kind,
+                  name: kind,
+                  optionId: `id-${kind}`,
+                })),
+          })),
+        },
+      })
     },
   }
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -83,26 +112,51 @@ async function mount(t) {
     constructor() { super(); events = this }
     close() { this.closed = true }
   }
-  const hub = { version: 1, registerSource(feed) {
-    source = feed
-    registered = true
-    return () => { registered = false }
-  } }
+  const hub = {
+    version: 1,
+    registerSource(feed) {
+      source = feed
+      registered = true
+      return () => { registered = false }
+    },
+  }
   const effect = install => effects.push(install())
   const bind = ns => (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => args[k])
   const scope = {
     locale: { bind, getLocale: () => ({ active: 'zh' }), register(ns, locales) { labels[ns] = locales.zh; return () => {} } },
-    slots: { inject: (_, install) => install(), register(meta, component) { slots[meta.name] = component; return () => {} } },
-    layout: { selectPanel: id => panels.push(id) }, effect,
+    slots: {
+      inject: (_, install) => install(),
+      register(meta, component) {
+        if (meta.name === 'conversation.composer') {
+          const token = ++seq
+          composerRegs.set(token, { select: meta.select, component })
+          return () => { composerRegs.delete(token) }
+        }
+        return () => {}
+      },
+    },
+    layout: { selectPanel: id => panels.push(id) },
+    get(name) {
+      if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
+      if (name === 'sessions') return { list: { getSnapshot: () => ({ byId: { a: {}, b: {}, c: {}, d: {} } }) }, async refresh() {} }
+      return undefined
+    },
+    effect,
     inject([name], callback) {
       if (name === 'layout') callback(scope)
       if (name === 'sidebarActivityHub') callback({ get: () => hub, effect(install) { disconnect = install() } })
     },
   }
   const context = { rowElement: element('#row'), event: new window.MouseEvent('click'), closePopover() {}, focusHeading() {} }
+  function renderComposer(sessionId) {
+    for (const reg of composerRegs.values()) {
+      const matched = reg.select({ sessionId })
+      if (matched !== null) return h(reg.component, { matched })
+    }
+    return null
+  }
   function render() {
-    root.render(h('div', {}, h(slots.main, { t: bind('acpSessions'), renderFactorySlot: () => null }),
-      registered && h(source.renderOverlay, context)))
+    root.render(h('div', {}, renderComposer('a'), registered && h(source.renderOverlay, context)))
   }
   t.after(async () => {
     await act(async () => root.unmount())
@@ -113,17 +167,28 @@ async function mount(t) {
     delete globalThis.EventSource
   })
   await act(async () => { plugin.apply(scope); render() })
-  events.dispatchEvent(new Event('open'))
-  return { source, actions, details, response, panels, labels: labels.acpSessions,
+  await act(async () => { events.dispatchEvent(new Event('open')); render() })
+  await act(async () => { events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(state) })); render() })
+  return {
+    source,
+    actions,
+    details,
+    response,
+    panels,
+    openedSessions,
+    labels: labels.acpSessions,
     open: id => act(async () => source.onActivate(id, context)),
     disconnect: () => act(async () => { disconnect(); render() }),
-    update: (conversations, processes = conversations.map(child)) => act(async () => events.dispatchEvent(new MessageEvent('state', {
-      data: JSON.stringify({ ...state, revision: ++state.revision, conversations, processes }),
-    }))),
+    update: (conversations, processes = conversations.map(child)) => act(async () => {
+      events.dispatchEvent(new MessageEvent('state', {
+        data: JSON.stringify({ ...state, revision: ++state.revision, conversations, processes }),
+      }))
+      render()
+    }),
   }
 }
 
-test('both surfaces use a warning dialog, preserve active selection and close without answering', async t => {
+test('both surfaces use a warning dialog, preserve active session and close without answering', async t => {
   const f = await mount(t)
   assert.deepEqual(f.source.items.getSnapshot().map(row => [row.id, row.urgency]), [
     ['child-a', 'attention'], ['child-b', 'attention'], ['child-c', 'active'], ['child-d', 'info'],
@@ -150,14 +215,13 @@ test('both surfaces use a warning dialog, preserve active selection and close wi
   assert.equal(element('dialog [data-primitive="CodeBlock"]').textContent, 'raw detail')
   assert.ok(element('dialog [data-diff-count="1"]'))
   assert.equal(document.querySelectorAll('.diu-actions button').length, 3)
-  assert.equal(localStorage.getItem(activeKey), 'a')
   await click('.diu-source button')
-  assert.equal(localStorage.getItem(activeKey), 'b')
-  assert.deepEqual(f.panels, ['acp-sessions'])
+  assert.deepEqual(f.openedSessions, ['b'])
+  assert.deepEqual(f.panels, [null])
   assert.deepEqual(f.actions, [])
 })
 
-test('failed submissions can retry, concurrent clicks and reopens cannot submit twice or target the active session', async t => {
+test('failed submissions can retry, concurrent clicks and reopens cannot submit twice', async t => {
   const f = await mount(t)
   f.response.action = () => Response.json({ ok: false, error: { code: 'session', message: 'Try again' } }, { status: 400 })
   await f.open('child-b')
@@ -245,11 +309,11 @@ test('one process can review either pending request in place and empty options c
   assert.equal(f.source.items.getSnapshot().length, 4)
   assert.equal(f.source.items.getSnapshot()[1].urgency, 'active')
   await f.open('child-c')
-  assert.equal(localStorage.getItem(activeKey), 'c')
-  assert.deepEqual(f.panels, ['acp-sessions'])
+  assert.deepEqual(f.openedSessions, ['c'])
+  assert.deepEqual(f.panels, [null])
 })
 
-test('stopping and exited children cannot keep an approval active or inherit the replacement process’s approvals', async t => {
+test('stopping and exited children cannot keep an approval active or inherit the replacement process approvals', async t => {
   const f = await mount(t)
   const a = session('a', [])
   const b = { ...session('b', ['b1', 'b2']), live: false }

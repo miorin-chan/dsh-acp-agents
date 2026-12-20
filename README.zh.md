@@ -5,15 +5,16 @@
 基于同一套 ACP v1 协议内核同时提供两种外部 [ACP](https://agentclientprotocol.com) agent 使用方式：
 
 1. **单次委派（`ask_acp` 工具与 `/acp-<profile> <任务>` 斜杠命令）**，支持按 profile 与运行时配置模型及推理档位。
-2. **交互式多轮 ACP 会话**，从工作区侧栏打开 ACP 标签，查看实时历史，决定何时由 DSH 接管。
+2. **交互式多轮 ACP 会话**，直接运行于 DSH 原生会话（`session-<uuid>`）并复用整套原生聊天界面。
 
 委派模式下，调用默认在子 agent 启动后立即返回，答案稍后以完成通知到达；需要同一次调用拿到最终文本时传 `wait: true`。
 也可以直接在 Web 输入框用[斜杠命令](#斜杠命令)发起后台委派，例如 `/acp-codex <任务>`。
 
-交互式会话在进程退出后保留历史。
-ACP 面板实时显示答复、代码差异、终端输出和工具详情，支持 `session/load`，默认逐条人工审批。
-首条消息建立插件记录。只有确认接管、复制或分支时才创建原生历史。
-停用插件后，原件暂时离线，已导入的会话仍可在 DSH 续聊。
+交互式对话在首条消息时即创建 DSH 原生会话，实时流式写入无损、符合 V4 约束的结构化事件，
+直接继承 DSH 原生排版、工具卡片、右栏本地文件预览、全文搜索、置顶与归档。
+插件仅保存轻量的绑定元数据（`acp_session` v2），在中控台管理活跃进程与审批，
+并在 ACP 托管期间按会话接管底部输入区；点击「由 DSH 接管」即可原位零拷贝交回 DSH。
+停用插件后，已落盘的原生会话历史依然可以直接查阅。
 
 DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`。
 本插件保留一次性执行模型和它「先关 stdin、再逐级终止」的收尾方式，补上官方后端刻意省略的部分：一个工具覆盖多个厂商，
@@ -31,7 +32,7 @@ DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`
 ## 安装
 
 侧栏与接管流程已在 DSH `0.3.0-rc.4` 上验证。
-从源码安装时，在插件目录先构建共享交互组件、听写库和会话列表，再安装插件依赖。
+从源码安装时，在插件目录先构建共享交互组件和听写库，再安装插件依赖。
 打包后的插件已包含这些组件。
 
 ```sh
@@ -39,12 +40,8 @@ pnpm --dir ../../packages/dsh-interaction-ui install --frozen-lockfile
 pnpm --dir ../../packages/dsh-interaction-ui run build
 pnpm --dir ../../packages/dsh-voice-dictation install --frozen-lockfile
 pnpm --dir ../../packages/dsh-voice-dictation run build
-pnpm --dir ../../packages/dsh-session-list install --frozen-lockfile
-pnpm --dir ../../packages/dsh-session-list run build
 pnpm install --frozen-lockfile
 ```
-
-如果还从源码使用常驻、归档或会话列表折叠插件，请用同一份 `dsh-session-list` 重新构建这些插件，确保混排和计数一致。
 
 然后在 **插件 → 添加插件** 中选择本目录，或把目录交给 `plugin_manager` 的 `install_bundle`。
 插件显示为 **ACP 外部 agent**；在插件列表中停用后，工具与所有 provider 一起移除。

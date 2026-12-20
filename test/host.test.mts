@@ -222,7 +222,7 @@ test('built host and lib artifacts contain no runtime @deepseek-ai/* imports and
   }
 
   assert.equal(conversationDomain.name, 'acp_session')
-  assert.equal(conversationDomain.version, 1)
+  assert.equal(conversationDomain.version, 2)
   assert.equal(conversationDomain.layout, 'per-record')
   assert.equal(conversationDomain.invalidRecords, 'backup-and-skip')
   const schema = conversationDomain.tables.conversations.valueSchema
@@ -239,7 +239,6 @@ test('built host and lib artifacts contain no runtime @deepseek-ai/* imports and
     updatedAt: 1,
     revision: 0,
     status: 'idle',
-    entries: [],
     configOptions: [],
   }).success, true)
 

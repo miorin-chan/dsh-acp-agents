@@ -5,8 +5,8 @@
 Unifies external [ACP](https://agentclientprotocol.com) agents under two complementary workflows:
 
 1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
-2. **Interactive multi-turn ACP sessions** in the workspace sidebar.
-   Open an ACP tab, review the live history and decide when to continue in DSH.
+2. **Interactive multi-turn ACP sessions** running live inside DSH native sessions (`session-<uuid>`).
+   Start from the **ACP** launcher and continue inside DSH's native conversation view.
 
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
@@ -14,12 +14,12 @@ Pass `wait: true` when you want the final text in the same call.
 You can also delegate directly from the Web composer with a [slash command](#slash-commands) such
 as `/acp-codex <task>`.
 
-Interactive conversations keep their history when a process exits.
-The ACP panel streams replies, diffs, terminal activity and tool details,
-supports `session/load` and asks for approval by default.
-The first message creates a plugin record.
-DSH creates native history only when you confirm a takeover, copy or branch.
-Disabling the plugin leaves the original offline and imported sessions usable in DSH.
+Interactive conversations write lossless V4-valid structured events straight into the native DSH session log
+on the first message, reusing DSH's native layout, tool cards, file previews, search, pinning, and archiving.
+The plugin stores only thin binding metadata (`acp_session` v2), manages permissions
+and subprocesses in the Activity Hub, and overlays the bottom composer per session
+until you click **Let DSH take over** to release ownership in place with zero copy.
+If the plugin is disabled, the native history and provenance remain readable in DSH.
 
 DSH already provides an official one-shot ACP subagent backend (`@deepseek-ai/dsh-subagent-acp`).
 This bundle keeps that one-shot model and its stdin-EOF-first teardown,
@@ -39,7 +39,7 @@ The sidebar and takeover flow have been tested with DSH `0.3.0-rc.4`.
 
 ## Install
 
-For a source checkout, build the shared interaction, dictation and session list libraries first.
+For a source checkout, build the shared interaction and dictation libraries first.
 The packaged plugin includes the components.
 
 ```sh
@@ -47,13 +47,8 @@ pnpm --dir ../../packages/dsh-interaction-ui install --frozen-lockfile
 pnpm --dir ../../packages/dsh-interaction-ui run build
 pnpm --dir ../../packages/dsh-voice-dictation install --frozen-lockfile
 pnpm --dir ../../packages/dsh-voice-dictation run build
-pnpm --dir ../../packages/dsh-session-list install --frozen-lockfile
-pnpm --dir ../../packages/dsh-session-list run build
 pnpm install --frozen-lockfile
 ```
-
-When using local builds of the watched, archived or collapsible session lists,
-rebuild them against the same `dsh-session-list` checkout so the active sidebar can include ACP rows and counts.
 
 Then add this directory in **Plugins → Add plugin**, or pass it to `plugin_manager` `install_bundle`.
 The bundle appears as **ACP agent profiles**.

@@ -1,15 +1,15 @@
 /**
- * Zod schemas for persisted ACP interactive conversations and action requests.
+ * Zod schemas for persisted ACP session bindings and action requests.
  *
- * Uses the `acp_session` storage domain (`per-record`, `backup-and-skip`).
+ * Uses the `acp_session` storage domain (`version: 2`, `per-record`,
+ * `backup-and-skip`). Transcript history lives exclusively inside the DSH
+ * native `Session` log (`session-<uuid>`).
  *
  * @module @miorin/dsh-acp-agents/session-schema
  */
 
 import { z } from 'zod'
 import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domain'
-import { handoffLimits } from './session-handoff.js'
-import { NATIVE_TARGET_ID, type AcpTakeover } from './session-protocol.js'
 
 const configValue = z.union([z.string(), z.boolean()])
 
@@ -19,124 +19,20 @@ const choiceSchema = z.object({
   description: z.string().optional(),
 })
 
-const diffSchema = z.object({
-  path: z.string(),
-  oldText: z.string().nullable(),
-  newText: z.string(),
-})
-
-const locationSchema = z.object({
-  path: z.string(),
-  line: z.number().int().optional(),
-})
-
 const usageSchema = z.object({
   used: z.number().optional(),
   size: z.number().optional(),
   cost: z.object({ amount: z.number(), currency: z.string() }).optional(),
 })
 
-const turnFields = {
-  endedAt: z.number().optional(),
-  stopReason: z.string().optional(),
-  turnUsage: usageSchema.optional(),
-}
-
-const entrySchema = z.discriminatedUnion('kind', [
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('user'),
-    text: z.string(),
-    steered: z.boolean().optional(),
-    ...turnFields,
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('wake'),
-    source: z.string().min(1),
-    trigger: z.string().optional(),
-    summary: z.string(),
-    ...turnFields,
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('assistant'),
-    text: z.string(),
-    messageId: z.string().optional(),
-    streaming: z.boolean(),
-    truncated: z.boolean().optional(),
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('thought'),
-    text: z.string(),
-    streaming: z.boolean(),
-    truncated: z.boolean().optional(),
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('tool'),
-    toolCallId: z.string(),
-    title: z.string(),
-    toolKind: z.string().optional(),
-    status: z.enum(['pending', 'in_progress', 'completed', 'failed']),
-    command: z.string().optional(),
-    output: z.string().optional(),
-    exitCode: z.number().nullable().optional(),
-    diffs: z.array(diffSchema).optional(),
-    locations: z.array(locationSchema).optional(),
-    rawInput: z.unknown().optional(),
-    detail: z.string().optional(),
-    truncated: z.boolean().optional(),
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('plan'),
-    entries: z.array(z.object({
-      content: z.string(),
-      status: z.string(),
-      priority: z.string().optional(),
-    })),
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('permission'),
-    requestId: z.string(),
-    title: z.string(),
-    toolKind: z.string().optional(),
-    command: z.string().optional(),
-    diffs: z.array(diffSchema).optional(),
-    detail: z.string().optional(),
-    options: z.array(z.object({
-      optionId: z.string(),
-      name: z.string(),
-      kind: z.string(),
-    })),
-    status: z.enum(['pending', 'selected', 'cancelled']),
-    selectedOptionId: z.string().optional(),
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('notice'),
-    code: z.enum(['restarted_new', 'restarted_resumed', 'cancelling', 'closed', 'interrupted']).optional(),
-    message: z.string(),
-  }),
-  z.object({
-    id: z.string(),
-    at: z.number(),
-    kind: z.literal('error'),
-    code: z.string().optional(),
-    message: z.string(),
-  }),
-])
+const planSchema = z.object({
+  entries: z.array(z.object({
+    content: z.string(),
+    status: z.string(),
+    priority: z.string().optional(),
+  })),
+  updatedAt: z.number().int().nonnegative(),
+})
 
 const configOptionSchema = z.object({
   id: z.string(),
@@ -153,48 +49,10 @@ const configOptionSchema = z.object({
   })).optional(),
 })
 
-export const transferLocale = z.enum(['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru'])
-const selection = {
-  workspaceId: z.string().min(1),
-  workspacePath: z.string().min(1),
-  level: z.enum(['brief', 'summary', 'detailed']),
-  locale: transferLocale,
-  revision: z.int().nonnegative(),
-}
-const takeoverSchema = z.strictObject({
-  version: z.literal(1),
-  phase: z.enum(['pending', 'complete']),
-  historyVerified: z.literal(true).optional(),
-  operationId: z.uuid(),
-  targetId: z.string().regex(NATIVE_TARGET_ID),
-  ...selection,
-  createdAt: z.int().nonnegative(),
-  previewDigest: z.string().regex(/^[0-9a-f]{64}$/),
-}) satisfies z.ZodType<AcpTakeover>
-
-const confirmation = { id: z.string().min(1), confirmed: z.literal(true) }
-const review = {
-  ...confirmation, ...selection,
-  // Compare the echo with the Host projection. Never use browser input as native history.
-  notice: z.string().min(1).max(2048),
-  turns: z.array(z.unknown()).min(1).max(handoffLimits.detailed),
-}
-export const transferSchema = z.discriminatedUnion('mode', [
-  z.strictObject({ mode: z.literal('takeover'), ...review }),
-  z.strictObject({ mode: z.literal('copy'), ...review }),
-  z.strictObject({ mode: z.literal('branch'), ...review, cutId: z.string().min(1) }),
-  z.strictObject({ mode: z.enum(['retry', 'cancel']), ...confirmation, operationId: z.uuid() }),
-])
-export type TransferRequest = z.infer<typeof transferSchema>
-export type RecoveryRequest = Extract<TransferRequest, { operationId: string }>
-export type HandoffRequest = Exclude<TransferRequest, RecoveryRequest>
-export type TakeoverInput = Extract<HandoffRequest, { mode: 'takeover' }>
-
 const conversationSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1).optional(),
-  ownerToken: z.uuid().optional(),
-  takeover: takeoverSchema.optional(),
+  released: z.literal(true).optional(),
   profileId: z.string().min(1),
   profileLabel: z.string().min(1),
   title: z.string(),
@@ -203,36 +61,34 @@ const conversationSchema = z.object({
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
   revision: z.number().int().nonnegative(),
-  status: z.enum(['starting', 'idle', 'running', 'error', 'closed']),
+  status: z.enum(['starting', 'idle', 'running', 'error', 'closed', 'released']),
   acpSessionId: z.string().optional(),
   canLoadSession: z.boolean().optional(),
   canSteer: z.boolean().optional(),
   stopReason: z.string().optional(),
   lastError: z.string().optional(),
-  entries: z.array(entrySchema),
   configOptions: z.array(configOptionSchema),
   usage: usageSchema.optional(),
+  plan: planSchema.optional(),
 })
 
-/** One persisted ACP conversation. */
+/** One persisted thin binding record linking a DSH native `Session` to an ACP session. */
 export type ConversationRecord = z.infer<typeof conversationSchema>
 
 const conversationsTable: DomainTableSpec<string, ConversationRecord> = {
   valueSchema: conversationSchema,
 }
 
-/** The storage domain owned by interactive ACP sessions. */
+/** The storage domain holding thin ACP session bindings (no transcript entries). */
 export const conversationDomain = {
   name: 'acp_session',
-  version: 1,
+  version: 2,
   layout: 'per-record',
   invalidRecords: 'backup-and-skip',
   tables: {
     conversations: conversationsTable,
   },
 } as const satisfies DomainSpec
-
-const owner = { id: z.string().min(1), ownerToken: z.uuid().optional() }
 
 /** One Client action, validated before it reaches the session manager. */
 export const actionSchema = z.discriminatedUnion('action', [
@@ -249,15 +105,16 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('stop_process'), id: z.uuid() }),
   z.object({ action: z.literal('unstage'), id: z.string().min(1).optional() }),
   z.object({ action: z.literal('stage_config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
-  z.object({ action: z.literal('prompt'), ...owner, text: z.string().min(1).max(200_000) }),
-  z.object({ action: z.literal('steer'), ...owner, text: z.string().min(1).max(200_000) }),
-  z.object({ action: z.literal('cancel'), ...owner, force: z.boolean().optional() }),
-  z.object({ action: z.literal('config'), ...owner, optionId: z.string().min(1), value: configValue }),
-  z.object({ action: z.literal('permission'), ...owner, requestId: z.string().min(1), optionId: z.string().optional() }),
-  z.object({ action: z.literal('disconnect'), ...owner }),
-  z.object({ action: z.literal('restart'), ...owner, fresh: z.boolean().optional() }),
-  z.object({ action: z.literal('rename'), ...owner, title: z.string().min(1).max(200) }),
-  z.object({ action: z.literal('delete'), ...owner }),
+  z.object({ action: z.literal('prompt'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
+  z.object({ action: z.literal('steer'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
+  z.object({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),
+  z.object({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
+  z.object({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
+  z.object({ action: z.literal('disconnect'), id: z.string().min(1) }),
+  z.object({ action: z.literal('restart'), id: z.string().min(1), fresh: z.boolean().optional() }),
+  z.object({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),
+  z.object({ action: z.literal('release'), id: z.string().min(1) }),
+  z.object({ action: z.literal('delete'), id: z.string().min(1) }),
 ])
 
 /** A validated action request. */

@@ -4,8 +4,8 @@
  * Registers one subagent provider per configured ACP profile, one model-facing
  * `ask_acp` tool, optional per-profile `/acp-<profile>` slash commands, and (when
  * `connection` is present and `sessions !== false`) interactive multi-turn ACP
- * sessions served over authenticated SSE/HTTP routes. Each resource is bound to
- * Cordis effect scope so disabling the bundle removes everything cleanly.
+ * sessions backed directly by DSH native v4 `Session`s. Each resource is bound
+ * to Cordis effect scope so disabling the bundle removes everything cleanly.
  *
  * @module @miorin/dsh-acp-agents
  */
@@ -48,6 +48,53 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     if (typeof provide === 'function') {
       provide.call(scope, ACP_SESSIONS_SERVICE, manager.createCompanionService(ready))
     }
+
+    // Keep DSH's native agent loop from executing LLM steps for ACP-owned sessions.
+    const on = (scope as { on?: (event: string, listener: (...args: unknown[]) => unknown) => () => void }).on
+    if (typeof on === 'function') {
+      const offPreStep = on.call(scope, 'agent/pre-step', (payload: unknown, next: unknown) => {
+        const sessionId = (payload as { agent?: { session?: { id?: string } } })?.agent?.session?.id
+        if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
+          return Promise.resolve({ kind: 'reject' })
+        }
+        return typeof next === 'function' ? (next as () => unknown)() : undefined
+      })
+      const offSessionEvent = on.call(scope, 'session/event', (session: unknown, event: unknown) => {
+        const typedSession = session as { id?: string } | undefined
+        const typedEvent = event as { type?: string; data?: { title?: string } } | undefined
+        if (
+          typeof typedSession?.id === 'string'
+          && typedEvent?.type === 'session/title'
+          && typeof typedEvent.data?.title === 'string'
+        ) {
+          manager.syncExternalTitle(typedSession.id, typedEvent.data.title)
+        }
+      })
+      const offWorkspaceActivity = on.call(scope, 'workspace/session-activity', async (request: unknown, next: unknown) => {
+        const sessionId = (request as { sessionId?: string })?.sessionId
+        const rest = typeof next === 'function' ? await (next as () => Promise<readonly unknown[]>)() : []
+        if (typeof sessionId === 'string' && manager.isRunning(sessionId)) {
+          return [{ kind: 'turn' }, ...rest]
+        }
+        return rest
+      })
+      const stopArchivedSession = (request: unknown): void => {
+        const sessionId = (request as { sessionId?: string })?.sessionId
+        if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
+          void manager.stopForArchive(sessionId)
+        }
+      }
+      const offWorkspaceStop = on.call(scope, 'workspace/session-stop', stopArchivedSession)
+      const offWorkspaceArchived = on.call(scope, 'workspace/session-archived', stopArchivedSession)
+      scope.effect(() => () => {
+        offPreStep?.()
+        offSessionEvent?.()
+        offWorkspaceActivity?.()
+        offWorkspaceStop?.()
+        offWorkspaceArchived?.()
+      }, 'acp-agents: native session hooks')
+    }
+
     scope.effect(() => () => manager.dispose(), 'acp-agents: interactive sessions')
   })
 

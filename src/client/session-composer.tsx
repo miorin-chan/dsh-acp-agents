@@ -46,9 +46,27 @@ import {
 import type { AcpConfigOption, AcpConfigValue, AcpConversationView, AcpUsage } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { resolveBusySubmitMode, type BusyEnterBehavior } from './presentation-policy.js'
-import { formatCompactTokens, formatExactTokens } from './session-tool-view.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput, type VoiceInputController } from './voice/voice-control.js'
+
+/** Compact token count matching native `token-format.ts`: 517 / 12.2K / 517K / 1.2M. */
+function formatCompactTokens(value: number, tConv: ConversationT): string {
+  const scaled = (candidate: number): string =>
+    candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10)
+  if (value < 1_000) return String(Math.max(0, Math.round(value)))
+  if (value < 1_000_000) return tConv('number.thousand', { value: scaled(value / 1_000) })
+  return tConv('number.million', { value: scaled(value / 1_000_000) })
+}
+
+/** Exact integer token count with 3-digit comma grouping. */
+function formatExactTokens(value: number): string {
+  const digits = String(Math.max(0, Math.round(value)))
+  const groups: string[] = []
+  for (let end = digits.length; end > 0; end -= 3) {
+    groups.unshift(digits.slice(Math.max(0, end - 3), end))
+  }
+  return groups.join(',')
+}
 
 const SEP = '\u0000'
 const METER_RADIUS = 5
@@ -70,6 +88,8 @@ interface ComposerProps {
   readonly onSteerQueue?: () => void
   readonly onStop: (force: boolean) => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
+  readonly onRelease?: () => void
+  readonly releasing?: boolean
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly cardRef?: Ref<HTMLDivElement>
   readonly t: SessionT
@@ -919,6 +939,8 @@ export function AcpComposer({
   onSteerQueue,
   onStop,
   onConfig,
+  onRelease,
+  releasing = false,
   voiceRuntime,
   cardRef,
   t,
@@ -1095,6 +1117,17 @@ export function AcpComposer({
           t={t}
           tConv={tConv}
         />
+        {onRelease !== undefined ? (
+          <button
+            type="button"
+            className="acp-release-btn"
+            data-acp-release=""
+            disabled={releasing}
+            onClick={onRelease}
+          >
+            {t('takeover.action')}
+          </button>
+        ) : null}
       </div>
     </div>
   )

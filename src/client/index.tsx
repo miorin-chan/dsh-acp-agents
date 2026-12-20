@@ -6,13 +6,14 @@
  *    `conversation.session.panel.activity.icon`, and
  *    `conversation.session.panel.activity.item.content`) for the Session island
  *    and native expandable run-details drawer.
- * 2. Interactive ACP sessions inside DSH's native shell:
- *    - conversation rows in the workspace browser, live processes in the activity hub
- *    - original transcript access from confirmed native takeover targets
- *    - full-stage main panel (`main`) reusing DSH's `'conversation'` locale,
- *      `workspace.picker` Component Factory and native session navigation,
- *      and optional `remote.speech` / `pluginNavigation` voice dictation
- *    - global ACP panel launcher and collapsed-sidebar new session shortcut
+ * 2. Interactive ACP sessions running live inside DSH's native `main.conversation`:
+ *    - dynamic per-session `conversation.composer` overlay with approval, plan,
+ *      queue, notices, voice dictation, and zero-copy `"由 DSH 接管"` release
+ *    - `conversation.session.header.actions` menu/provenance badge
+ *    - `conversation.chat.user.before` autonomous wake banner
+ *    - `conversation.hero.options` compact launcher button
+ *    - pure ACP Hero launcher (`main`) opening straight into native conversations
+ *    - live child processes in the activity hub and collapsed-sidebar shortcut
  *
  * @module @miorin/dsh-acp-agents/client
  */
@@ -38,18 +39,16 @@ import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed
 import { AcpActivityItemContent } from './activity-view.js'
 import { AcpCollapsedNewButton } from './collapsed-new-session.js'
 import { registerCommandMenu } from './command-menu.js'
-import { labels, NS, SESSION_NS, sessionLabels, type ChatT, type ConversationT } from './locale.js'
+import { AcpHeroPage } from './hero-page.js'
+import { labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
+import { attachNativeTakeover } from './native-takeover.js'
 import {
-  CHAT_SETTINGS_NAMESPACE,
   CONVERSATION_SETTINGS_NAMESPACE,
-  createPresentationRuntime,
   createSubmissionRuntime,
   isChatSettingsForm,
   type ChatSettingsFormLike,
 } from './presentation-policy.js'
-import { AcpMainPage } from './session-page.js'
 import { attachActivityHub } from './session-hub.js'
-import { attachSessionList } from './session-list.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import { AcpSettingsPanel } from './settings.js'
@@ -189,8 +188,6 @@ function isSpeechRemote(value: unknown): value is SpeechRemote {
 }
 
 function readSpeechRemote(scope: OptionalServiceScope): SpeechRemote | undefined {
-  // Read via `scope.get('remote.speech')` because top-level `inject` omits
-  // `remote` and direct property access on `scope` throws in Cordis.
   const direct = scope.get?.('remote.speech')
   if (isSpeechRemote(direct)) return direct
   const viaRemote = (scope.get?.('remote') as { readonly speech?: unknown } | undefined)?.speech
@@ -281,21 +278,15 @@ export function apply(ctx: Context): void {
   const tConv: ConversationT = ctx.locale.bind
     ? ctx.locale.bind('conversation')
     : ((key: string) => key) as ConversationT
-  const tChat: ChatT = ctx.locale.bind
-    ? ctx.locale.bind('chat')
-    : ((key: string) => key) as ChatT
 
   ctx.inject(['layout'], scope => {
-    // Host and Client augment the same Cordis key with different service types.
     const nativeSessions = () => scope.get('sessions') as unknown as ISessions | undefined
-    // ACP creates the Session on the Host, bypassing the Client's create/fork list updates.
     const store = new AcpSessionStore(async () => { await nativeSessions()?.refresh() })
     activeStore = store
     const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide
     if (typeof provide === 'function') {
       provide.call(scope, ACP_ACTIVE_SESSION_SERVICE, store.activeSessionService)
     }
-    const presentationRuntime = createPresentationRuntime()
     const submissionRuntime = createSubmissionRuntime()
     const voiceRuntime = createVoiceRuntime(() => new Recording())
     scope.effect(() => () => {
@@ -309,11 +300,6 @@ export function apply(ctx: Context): void {
 
     injectOptional(['configForms'], settingsScope => {
       const typed = settingsScope as unknown as OptionalServiceScope
-      const chatForm = readSettingsForm(typed, CHAT_SETTINGS_NAMESPACE)
-      if (chatForm !== undefined) {
-        presentationRuntime.attach(chatForm)
-        typed.effect(() => () => presentationRuntime.detach(chatForm), 'acp-agents: chat presentation settings')
-      }
       const convForm = readSettingsForm(typed, CONVERSATION_SETTINGS_NAMESPACE)
       if (convForm !== undefined) {
         submissionRuntime.attach(convForm)
@@ -349,19 +335,26 @@ export function apply(ctx: Context): void {
       }, 'acp-agents: context menu coordination')
     })
 
+    const selectNativeMain = (): void => {
+      try {
+        scope.layout.selectPanel(null)
+      } catch {
+        // Layout may be tearing down concurrently.
+      }
+    }
+
     const openNativeSession = async (id: SessionId, signal: AbortSignal): Promise<boolean> => {
       const sessions = nativeSessions()
-      if (!sessions) return false
-      // refresh() can join a pull started before the import. Retry that stale baseline once.
-      if (!sessions.list.getSnapshot().byId[id]) {
+      if (sessions && !sessions.list.getSnapshot().byId[id]) {
         await sessions.refresh()
         if (!signal.aborted && !sessions.list.getSnapshot().byId[id]) await sessions.refresh()
       }
-      if (signal.aborted || !sessions.list.getSnapshot().byId[id]) return false
+      if (signal.aborted) return false
       const workspace = (scope as unknown as OptionalServiceScope).get?.('uiWorkspace') as
         { openSession?(target: SessionId): void } | undefined
       if (!workspace?.openSession) return false
       workspace.openSession(id)
+      selectNativeMain()
       return true
     }
 
@@ -373,15 +366,15 @@ export function apply(ctx: Context): void {
       }
     }
 
-    if (tSession) scope.effect(() => attachSessionList(scope, store, ACP_MAIN_KEY, tSession, tConv,
-      openMainPanel, () => closeNativeContextMenu?.()), 'acp-agents: workspace conversations and originals')
-
-    // Use the same dictionary as the panel, including the fallback of an installed language pack.
-    function sessionLocale(): keyof typeof sessionLabels {
-      const { active, locales } = ctx.locale.getLocale()
-      let id: string | undefined = active
-      while (id && !Object.hasOwn(sessionLabels, id)) id = locales.find(item => item.id === id)?.fallback
-      return (id ?? 'en') as keyof typeof sessionLabels
+    if (tSession) {
+      scope.effect(() => attachNativeTakeover(scope, store, {
+        t: tSession,
+        tConv,
+        openMainPanel,
+        openNativeSession,
+        submissionRuntime,
+        voiceRuntime,
+      }), 'acp-agents: native conversation takeover')
     }
 
     scope.effect(() => scope.slots.inject('main', () => scope.slots.register({
@@ -389,20 +382,16 @@ export function apply(ctx: Context): void {
       key: ACP_MAIN_KEY,
       locale: SESSION_NS,
     }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
-      <AcpMainPage
+      <AcpHeroPage
         store={store}
-        locale={sessionLocale()}
         openNativeSession={openNativeSession}
-        presentationRuntime={presentationRuntime}
-        submissionRuntime={submissionRuntime}
         voiceRuntime={voiceRuntime}
         t={props.t}
         tConv={tConv}
-        tChat={tChat}
         useWorkspaces={props.useWorkspaces}
         renderFactorySlot={props.renderFactorySlot}
       />
-    ))), 'acp-agents: main session panel')
+    ))), 'acp-agents: main launcher panel')
 
     scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({
       name: 'sidebar.panellist', id: ACP_PANEL_ID, order: 25, locale: SESSION_NS,
@@ -417,9 +406,16 @@ export function apply(ctx: Context): void {
     injectOptional(['sidebarActivityHub'], hubScope => {
       const typed = hubScope as unknown as OptionalServiceScope
       if (!tSession) return
-      typed.effect(() => attachActivityHub(typed.get?.('sidebarActivityHub'), store, tSession, tConv,
-        openMainPanel, listener => ctx.locale.subscribe?.(listener),
-        () => closeNativeContextMenu?.()), 'acp-agents: interactive session activities')
+      typed.effect(() => attachActivityHub(
+        typed.get?.('sidebarActivityHub'),
+        store,
+        tSession,
+        tConv,
+        openMainPanel,
+        id => { void openNativeSession(id as SessionId, new AbortController().signal) },
+        listener => ctx.locale.subscribe?.(listener),
+        () => closeNativeContextMenu?.(),
+      ), 'acp-agents: interactive session activities')
     })
   })
 }

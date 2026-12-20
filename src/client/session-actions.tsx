@@ -1,242 +1,110 @@
 /**
- * Native-aligned message chrome, turn-usage popover, and live running status
- * for interactive ACP conversations.
- *
- * Mirrors DSH's `MessageIconActions`, `TurnUsagePanel`, and `RunningStatus`
- * using `useClipboardCopy`, `Tooltip`, `TextShimmer`, and
- * `useDismissOnOutsidePointer` from `@deepseek-ai/dsh-client-ui-primitives`
- * together with DSH's `'chat'` and `'conversation'` locale dictionaries.
+ * Shared status labels and context-menu builders for ACP session bindings.
  *
  * @module @miorin/dsh-acp-agents/client/session-actions
  */
 
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  IconBranchOutlineRegular,
-  IconCheckOutlineRegular,
-  IconCopyOutlineRegular,
-  IconDatabaseOutlineRegular,
-  MenuSurface,
-  TextShimmer,
-  Tooltip,
-  useClipboardCopy,
-  useDismissOnOutsidePointer,
+  IconCloseOutlineRegular,
+  IconEditOutlineRegular,
+  IconNewChatOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconSendOutlineRegular,
+  IconTrashOutlineRegular,
+  type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AcpConfigOption, AcpUsage } from '../lib/session-protocol.js'
-import type { ChatT, ConversationT, SessionT } from './locale.js'
-import {
-  formatCompactTokens,
-  formatExactTokens,
-  formatMessageClock,
-  formatRunDuration,
-} from './session-tool-view.js'
+import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
+import type { SessionT } from './locale.js'
 
-const LIVE_RUN_CLOCK_INTERVAL_MS = 1000
-
-/** Shared copy + timestamp (+ optional usage) action bar beneath user and assistant rows. */
-export const MessageIconActions = memo(function MessageIconActions({
-  text,
-  time,
-  clock,
-  usageAction,
-  branch,
-  className,
-  tConv,
-  tChat,
-}: {
-  readonly text: string
-  readonly time?: number | undefined
-  readonly clock: 'start' | 'end'
-  readonly usageAction?: ReactNode
-  readonly branch?: { label: string; open(): void }
-  readonly className?: string | undefined
-  readonly tConv: ConversationT
-  readonly tChat: ChatT
-}) {
-  const { copied, onCopy } = useClipboardCopy(text)
-  const copyLabel = copied ? tConv('copied') : tConv('copy')
-  const clockEl = time !== undefined && time > 0 ? (
-    <span className={clock === 'start' ? 'acp-msg-time-start' : 'acp-msg-time-end'}>
-      {formatMessageClock(time, tChat)}
-    </span>
-  ) : null
-
-  return (
-    <div
-      className={className !== undefined ? `acp-msg-actions ${className}` : 'acp-msg-actions'}
-      data-clock={clock}
-    >
-      {clock === 'start' ? clockEl : null}
-      {text && <Tooltip label={copyLabel} side="bottom" portal>
-        <button
-          type="button"
-          className="acp-msg-action"
-          aria-label={copyLabel}
-          onClick={onCopy}
-        >
-          {copied ? <IconCheckOutlineRegular size={15} /> : <IconCopyOutlineRegular size={15} />}
-        </button>
-      </Tooltip>}
-      {branch && <Tooltip label={branch.label} side="bottom" portal>
-        <button type="button" className="acp-msg-action" aria-label={branch.label} onClick={branch.open}>
-          <IconBranchOutlineRegular size={15} />
-        </button>
-      </Tooltip>}
-      {clock === 'end' ? (
-        <span className="acp-msg-end-info">
-          {usageAction}
-          {clockEl}
-        </span>
-      ) : usageAction}
-    </div>
-  )
-})
-
-function activeModelName(configOptions: readonly AcpConfigOption[]): string | undefined {
-  const opt = configOptions.find(candidate => candidate.id === 'model' || candidate.category === 'model')
-  if (opt === undefined || opt.type === 'boolean') return undefined
-  const choices = [
-    ...(opt.options ?? []),
-    ...(opt.groups ?? []).flatMap(group => group.options),
-  ]
-  const match = choices.find(choice => choice.value === opt.currentValue)
-  const name = match?.name ?? String(opt.currentValue)
-  return name.trim() !== '' ? name.trim() : undefined
+export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
+  if (conv.released) return 'done'
+  if (conv.pendingPermission) return 'warning'
+  if (conv.status === 'running' || conv.status === 'starting') return 'ongoing'
+  if (conv.status === 'error') return 'error'
+  return 'idle'
 }
 
-/** Turn-usage icon pill with click-open glassmorphic breakdown dialog. */
-export const TurnUsagePanel = memo(function TurnUsagePanel({
-  usage,
-  profileLabel,
-  configOptions,
-  t,
-  tConv,
-  tChat,
-}: {
-  readonly usage: AcpUsage
-  readonly profileLabel: string
-  readonly configOptions: readonly AcpConfigOption[]
+export function runtimeSummaryText(conv: AcpConversationSummary, t: SessionT): string {
+  if (conv.released) return t('takeover.complete')
+  if (conv.status === 'starting') return conv.hasSession ? t('resuming') : t('creating')
+  if (conv.live) return conv.canLoadSession === false ? t('runtimeLiveMemoryOnly') : t('runtimeLive')
+  if (conv.hasSession) return conv.canLoadSession === false ? t('runtimeEnded') : t('runtimeSleeping')
+  return t('runtimeUnstarted')
+}
+
+export function processStatusText(process: AcpProcessView, t: SessionT): string {
+  switch (process.status) {
+    case 'starting': return t('creating')
+    case 'running': return t('working')
+    case 'idle': return t('processIdle')
+    case 'stopping': return t('processStopping')
+  }
+}
+
+export interface ConversationActionMenuOptions {
+  readonly conversation: AcpConversationSummary
+  readonly process?: AcpProcessView
+  readonly profileMissing: boolean
+  readonly busy: boolean
+  readonly sending: boolean
   readonly t: SessionT
-  readonly tConv: ConversationT
-  readonly tChat: ChatT
-}) {
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLSpanElement>(null)
+}
 
-  useDismissOnOutsidePointer(rootRef, open, setOpen)
-
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return undefined
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        setOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => { window.removeEventListener('keydown', onKeyDown, true) }
-  }, [open])
-
-  if (usage.used === undefined) return null
-
-  const used = usage.used
-  const compactTotal = tChat('message.turnUsage.count', { count: formatCompactTokens(used, tConv) })
-  const exactTotal = tChat('message.turnUsage.count', { count: formatExactTokens(used) })
-  const modelName = activeModelName(configOptions)
-  const routeText = modelName !== undefined ? `${profileLabel} / ${modelName}` : profileLabel
-  const contextText = usage.size !== undefined && usage.size > 0
-    ? `${formatExactTokens(used)} / ${formatExactTokens(usage.size)} (${Math.round((used / usage.size) * 100)}%)`
-    : undefined
-
-  return (
-    <span ref={rootRef} className="acp-usage-root">
-      <button
-        type="button"
-        className="acp-usage-trigger"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen(prev => !prev)}
-      >
-        <IconDatabaseOutlineRegular size={14} />
-        <span className="acp-usage-label">{tChat('message.turnUsage.consumed', { total: compactTotal })}</span>
-      </button>
-      {open ? (
-        <MenuSurface
-          className="acp-stat-panel"
-          role="dialog"
-          aria-label={tChat('message.turnUsage.title')}
-        >
-          <div className="acp-stat-title">
-            <span className="acp-stat-title-label">
-              <IconDatabaseOutlineRegular size={14} />
-              {tChat('message.turnUsage.title')}
-            </span>
-            <span className="acp-stat-title-value">{exactTotal}</span>
-          </div>
-          <div className="acp-stat-rule" aria-hidden="true" />
-          <dl className="acp-stat-details" data-acp-usage-details="">
-            <dt>{tChat('message.turnUsage.model')}</dt>
-            <dd className="acp-stat-route">{routeText}</dd>
-            {contextText !== undefined ? (
-              <>
-                <dt>{tConv('context.used')}</dt>
-                <dd>{contextText}</dd>
-              </>
-            ) : null}
-            {usage.cost !== undefined ? (
-              <>
-                <dt>{t('cost')}</dt>
-                <dd>{`${usage.cost.amount.toFixed(4)} ${usage.cost.currency}`}</dd>
-              </>
-            ) : null}
-          </dl>
-        </MenuSurface>
-      ) : null}
-    </span>
-  )
-})
-
-/** Keep the live region stable while the visible turn clock ticks. */
-export const AcpRunningStatus = memo(function AcpRunningStatus({
-  starting,
-  resuming,
-  startTime,
-  showDivider,
+/** Shared action menu entries for the native session header and activity hub. */
+export function buildConversationActionItems({
+  conversation,
+  process,
+  profileMissing,
+  busy,
+  sending,
   t,
-  tChat,
-}: {
-  readonly starting: boolean
-  readonly resuming?: boolean
-  readonly startTime: number | undefined
-  readonly showDivider: boolean
-  readonly t: SessionT
-  readonly tChat: ChatT
-}) {
-  const [now, setNow] = useState(Date.now)
+}: ConversationActionMenuOptions): MenuEntry[] {
+  const starting = conversation.status === 'starting'
+  const canWake = !process && !conversation.live
+    && !starting
+    && !profileMissing
+    && conversation.hasSession
+    && conversation.canLoadSession !== false
+  const canDisconnect = !!process || conversation.live || starting
 
-  useEffect(() => {
-    if (starting || startTime === undefined) return undefined
-    setNow(Date.now())
-    const timer = setInterval(() => { setNow(Date.now()) }, LIVE_RUN_CLOCK_INTERVAL_MS)
-    return () => { clearInterval(timer) }
-  }, [starting, startTime])
-
-  const status = starting ? (resuming ? t('resuming') : t('creating')) : tChat('chat.deepDiving')
-  const label = starting || startTime === undefined ? status : tChat('chat.deepDivingFor', {
-    duration: formatRunDuration(Math.max(1000, now - startTime), tChat).map(part => part.text).join(''),
-  })
-
-  return (
-    <div className="acp-running" data-flow-part="running">
-      <span className="acp-running-status" role="status" aria-atomic="true">{status}</span>
-      {showDivider ? <div className="acp-running-divider" aria-hidden="true" /> : null}
-      <div className="acp-running-content" aria-hidden="true">
-        <svg className="acp-running-whale" viewBox="0 0 20 20" fill="none" stroke="currentColor"
-          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 17Q10 13 8 10C4 10 2 7 1 3Q7 3 10 7Q13 3 19 3C18 7 16 10 12 10Q10 13 13 17" />
-        </svg>
-        <TextShimmer active className="acp-running-text">{label}</TextShimmer>
-      </div>
-    </div>
-  )
-})
+  const metadata: MenuEntry[] = [
+    { type: 'label', id: 'meta-cwd', text: conversation.cwd },
+    { type: 'label', id: 'meta-runtime', text: process ? processStatusText(process, t) : runtimeSummaryText(conversation, t) },
+  ]
+  if (conversation.released) return metadata
+  return [
+    ...metadata,
+    { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
+    {
+      id: 'release',
+      label: t('takeover.action'),
+      icon: <IconSendOutlineRegular size={14} />,
+      disabled: busy || sending,
+    },
+    ...!profileMissing ? [{
+      id: 'newSame',
+      label: t('newSameConfig'),
+      icon: <IconNewChatOutlineRegular size={14} />,
+    }] : [],
+    ...canWake || canDisconnect ? [{ type: 'separator' as const, id: 'sep-1' }] : [],
+    ...canWake ? [{
+      id: 'wake',
+      label: t('wakeProcess'),
+      icon: <IconRefreshOutlineRegular size={14} />,
+      disabled: busy || sending,
+    }] : [],
+    ...canDisconnect ? [{
+      id: 'disconnect',
+      label: t('disconnectProcess'),
+      icon: <IconCloseOutlineRegular size={14} />,
+      disabled: busy || process?.status === 'stopping',
+    }] : [],
+    { type: 'separator', id: 'sep-2' },
+    {
+      id: 'delete',
+      label: t('deleteConversation'),
+      icon: <IconTrashOutlineRegular size={14} />,
+      danger: true,
+    },
+  ]
+}

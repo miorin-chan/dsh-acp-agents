@@ -152,12 +152,13 @@ function mountClient(t, initialState, opts = {}) {
     close() { this.closed = true }
   }
 
+  const localeId = opts.locale ?? 'zh'
   const bind = ns => (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => String(args?.[k] ?? ''))
   const scope = {
     locale: {
       bind,
-      getLocale: () => ({ active: 'zh', locales: [{ id: 'zh' }] }),
-      register(ns, locales) { labels[ns] = locales.zh; return () => {} },
+      getLocale: () => ({ active: localeId, locales: [{ id: localeId }] }),
+      register(ns, locales) { labels[ns] = locales[localeId]; return () => {} },
     },
     slots: {
       inject: (_, install) => install(),
@@ -357,7 +358,8 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
   })
 
   assert.equal(f.slots.has('conversation.hero.options'), false)
-  assert.ok(document.querySelector('[data-acp-header-menu]'))
+  assert.equal(f.slots.get('sidebar.panellist')?.meta.label(), '新 ACP 会话')
+  assert.equal(document.querySelector('[data-acp-header-menu]').textContent, 'ACP · Codex')
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector(`[data-acp-native-composer="${id}"]`))
   assert.ok(document.querySelector('.acp-todo-header'))
@@ -857,4 +859,22 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
   assert.ok(confirmBtn)
   await act(async () => { confirmBtn.click() })
   assert.equal(localStorage.getItem(`dsh.conversation.${orphanId}`), null)
+})
+
+test('sidebar global panel uses the localized New ACP Session label while Hero badge stays ACP', async t => {
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [],
+    processes: [],
+  }, { locale: 'en' })
+
+  await act(async () => {
+    plugin.apply(f.scope)
+    f.root.render(f.renderHero())
+  })
+
+  assert.equal(f.slots.get('sidebar.panellist')?.meta.label(), 'New ACP Session')
+  assert.equal(document.querySelector('.acp-hero-badge')?.textContent, 'ACP')
 })

@@ -140,7 +140,7 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
   长回复中断时保留最近保存的内容并标明中断。
   其他窗口手动停止生成也会暂停本页排队的追问。
 - **全局入口**。主面板入口与收起态快捷新建按钮独立于中控台的加载状态。
-  面板入口（`sidebar.panellist`）使用 `IconAgentPresetOutlineRegular` 图标。
+  面板入口（`sidebar.panellist`）显示「新 ACP 会话」并使用 `IconAgentPresetOutlineRegular` 图标。
   左侧栏收起且交互式 ACP 会话可用时，经 `shell.overlay` 在左上方全局常驻展示「新建 ACP 对话」按钮（原生
   `IconNewChatOutlineRegular` 主图标叠加经径向透明镂空隔离的右下角 `IconAgentPresetOutlineRegular` 角标）：
   在 macOS Desktop 与窄屏抽屉中紧随原生收起态控件并排插入 `[data-shell-leading]`（位于 `dsh-collapsed-sidebar-status`

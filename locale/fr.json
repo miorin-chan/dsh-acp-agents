@@ -49,6 +49,7 @@
   },
   "session": {
     "navLabel": "ACP",
+    "navNewSession": "Nouvelle session ACP",
     "title": "Sessions ACP",
     "newConversation": "Nouvelle conversation ACP",
     "noProfiles": "Aucun profil ACP configuré. Ajoutez-en un dans les réglages du plugin.",

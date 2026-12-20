@@ -6,7 +6,7 @@ Unifies external [ACP](https://agentclientprotocol.com) agents under two complem
 
 1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
 2. **Interactive multi-turn ACP sessions** running live inside DSH native sessions (`session-<uuid>`).
-   Start from the **ACP** launcher and continue inside DSH's native conversation view.
+   Start from **New ACP Session** and continue inside DSH's native conversation view.
 
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
@@ -281,7 +281,8 @@ Unrecognized text may be sent as a chat message.
 
 ### Interactive ACP sessions (native shell panel)
 
-Open **ACP** in the upper left. Select **+** on the tab bar to start a conversation or press `Esc` to return.
+Open **New ACP Session** in the upper left.
+Select **+** on the tab bar to start a conversation or press `Esc` to return.
 Find existing ACP conversations alongside native sessions by workspace or title in the sidebar.
 Opening history leaves the agent asleep. Right-click a row or press `Shift+F10` for session actions.
 Older conversations without a unique workspace match appear in the ungrouped section.

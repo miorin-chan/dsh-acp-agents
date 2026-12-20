@@ -49,6 +49,7 @@
   },
   "session": {
     "navLabel": "ACP",
+    "navNewSession": "新規 ACP セッション",
     "title": "ACP セッション",
     "newConversation": "新しい ACP 会話",
     "noProfiles": "ACP プロファイルが設定されていません。プラグイン設定で追加してください。",

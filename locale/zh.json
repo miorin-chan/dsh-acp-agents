@@ -50,6 +50,7 @@
   },
   "session": {
     "navLabel": "ACP",
+    "navNewSession": "新 ACP 会话",
     "title": "ACP 会话",
     "newConversation": "新建 ACP 对话",
     "noProfiles": "还没有配置 ACP profile，请先在插件设置中添加。",

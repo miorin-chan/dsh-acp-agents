@@ -5,7 +5,7 @@ For standalone delegation, `ask_acp` returns as soon as the child starts (or pas
 for the final text inline), and each profile also registers a `/acp-<profile> <task>` slash command.
 Use `title` to name delegated runs, then expand the ACP card in the root session's subagent menu to follow progress.
 
-Open **ACP** to start a conversation backed directly by a native DSH session (`session-<uuid>`).
+Open **New ACP Session** to start a conversation backed directly by a native DSH session (`session-<uuid>`).
 Read history in the native conversation view, manage live processes and approvals in Activity hub,
 and click **Let DSH take over** to release ownership in place with zero copy.
 

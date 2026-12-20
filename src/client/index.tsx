@@ -419,7 +419,7 @@ export function apply(ctx: Context): void {
 
     scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({
       name: 'sidebar.panellist', id: ACP_PANEL_ID, order: 25, locale: SESSION_NS,
-      label: () => tSession ? tSession('navLabel') : 'ACP',
+      label: () => tSession ? tSession('navNewSession') : 'New ACP Session',
     }, ({ size }) => <IconAgentPresetOutlineRegular size={size} />)), 'acp-agents: global session panel')
 
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({

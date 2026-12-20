@@ -74,16 +74,22 @@ interface EntryBase {
   readonly at: number
 }
 
+interface TurnEntry extends EntryBase {
+  /** Milliseconds since the Unix epoch when this turn settled. */
+  readonly endedAt?: number
+  /** ACP reason or Host settlement (error, interrupted, cancelled, quiet). Missing means unknown.
+   * Even end_turn does not guarantee a final answer or successful work. */
+  readonly stopReason?: string
+  /** Snapshot of agent-reported usage captured when this turn settled. */
+  readonly turnUsage?: AcpUsage
+}
+
 /** A message typed by the user. */
-export interface AcpUserEntry extends EntryBase {
+export interface AcpUserEntry extends TurnEntry {
   readonly kind: 'user'
   readonly text: string
   /** True when injected mid-turn via ACP `_session/steering` rather than opening a new turn. */
   readonly steered?: boolean
-  /** Milliseconds since the Unix epoch when this turn settled. */
-  readonly endedAt?: number
-  /** Snapshot of agent-reported usage captured when this turn settled. */
-  readonly turnUsage?: AcpUsage
 }
 
 /** Metadata describing what triggered an autonomous wake turn. */
@@ -94,15 +100,8 @@ export interface AcpWakeMeta {
 }
 
 /** An autonomous turn initiated by an external agent or companion rather than a human user message. */
-export interface AcpWakeEntry extends EntryBase {
+export interface AcpWakeEntry extends TurnEntry, AcpWakeMeta {
   readonly kind: 'wake'
-  readonly source: string
-  readonly trigger?: string
-  readonly summary: string
-  /** Milliseconds since the Unix epoch when this turn settled. */
-  readonly endedAt?: number
-  /** Snapshot of agent-reported usage captured when this turn settled. */
-  readonly turnUsage?: AcpUsage
 }
 
 /** A committed or still-streaming assistant message. */
@@ -111,6 +110,7 @@ export interface AcpAssistantEntry extends EntryBase {
   readonly text: string
   readonly messageId?: string
   readonly streaming: boolean
+  readonly truncated?: boolean
 }
 
 /** A reasoning block reported by the agent. */
@@ -118,6 +118,7 @@ export interface AcpThoughtEntry extends EntryBase {
   readonly kind: 'thought'
   readonly text: string
   readonly streaming: boolean
+  readonly truncated?: boolean
 }
 
 /** A tool call or one of its updates. */
@@ -134,6 +135,8 @@ export interface AcpToolEntry extends EntryBase {
   readonly locations?: readonly AcpToolLocation[]
   readonly rawInput?: unknown
   readonly detail?: string
+  /** At least one update exceeded a local preview limit. */
+  readonly truncated?: boolean
 }
 
 /** An agent plan snapshot. */

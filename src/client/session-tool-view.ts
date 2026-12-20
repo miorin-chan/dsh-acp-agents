@@ -430,7 +430,7 @@ export interface AcpTurn {
   readonly hasNonReplyProcess: boolean
   readonly hasInterleavedInput: boolean
   readonly closingAssistants: readonly AcpAssistantEntry[]
-  readonly tailEntries: readonly (AcpErrorEntry | AcpNoticeEntry)[]
+  readonly tailEntries: readonly (AcpErrorEntry | AcpNoticeEntry | AcpPlanEntry)[]
   readonly closingText: string
   readonly closingAt: number | undefined
   readonly usage: AcpUsage | undefined
@@ -644,7 +644,11 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
     while (tailStart > 0 && isLifecycleTail(body[tailStart - 1]!)) {
       tailStart -= 1
     }
-    const tailEntries = body.slice(tailStart) as (AcpErrorEntry | AcpNoticeEntry)[]
+    // A final plan refresh must not hide the answer or remove its copy action.
+    if (body[tailStart - 1]?.kind === 'plan' && body[tailStart - 2]?.kind === 'assistant') {
+      tailStart -= 1
+    }
+    const tailEntries = body.slice(tailStart) as AcpTurn['tailEntries']
 
     let closingStart = tailStart
     while (closingStart > 0 && body[closingStart - 1]!.kind === 'assistant') {
@@ -654,11 +658,12 @@ export function groupConversationTurns(conversation: AcpConversationView): Group
     const leadingBody = body.slice(0, closingStart)
     const processSegments = buildSegments(leadingBody)
 
-    const hasError = body.some(entry => entry.kind === 'error')
-      || (isLast && conversation.status === 'error')
+    const reason = user.stopReason ?? (isLast ? conversation.stopReason : undefined)
+    const hasError = reason === 'error' || reason === 'interrupted' || body.some(entry => entry.kind === 'error')
+      || (isLast && user.stopReason === undefined && conversation.status === 'error')
     const hasStopped = body.some(entry =>
       entry.kind === 'notice' && (entry.code === 'cancelling' || entry.code === 'interrupted'),
-    ) || (isLast && conversation.stopReason === 'cancelled')
+    ) || reason === 'cancelled'
 
     const outcome: TurnOutcome = hasError ? 'error' : hasStopped ? 'stopped' : 'completed'
 

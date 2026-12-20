@@ -16,7 +16,7 @@ as `/acp-codex <task>`.
 In interactive session mode, each conversation owns a long-lived ACP v1 child process
 over the shared `acp-core` transport, streams live Markdown, diffs, terminals,
 and JSON tool inputs via Server-Sent Events (`/api/acp-agents/sessions/events`),
-supports `session/load` context resume on restart (with safe fallback to `session/new` and a fresh-start action),
+supports `session/load` context resume on restart and an explicit fresh-start action,
 and presents per-request permission approvals (`sessionPermission: ask` by default).
 
 DSH already provides an official one-shot ACP subagent backend (`@deepseek-ai/dsh-subagent-acp`).
@@ -319,9 +319,13 @@ wake or disconnect its process, or confirm deletion.
   in FIFO order on empty-draft `Cmd/Ctrl+Enter`.
   Requests opt into `idleBehavior: 'promptRequired'` so an idle race falls back cleanly
   to a Host-owned `session/prompt`, while agents without steering capability or turns awaiting approval stay queue-only.
-- **Resume & restart**: Closing or restarting a conversation resumes prior ACP context
-  via `session/load` when the agent advertises `loadSession`, suppresses duplicate replay notifications,
-  and falls back to `session/new` when rejected; use **Start fresh** when you want a clean slate.
+- **Resume & restart**. Reconnecting uses `session/load` when supported and suppresses duplicate replay.
+  A rejected resume reports an error.
+  **Start fresh** keeps the visible history and starts a new context.
+- **Turn history**. New turns retain their reported stop reason, tool activity and latest plan across reconnects.
+  Companion plugins can read these facts and local truncation flags via `acpSessions.getConversation(id)`.
+  A turn can end without a final answer.
+  Older entries may lack these fields.
 - **Autonomous wake turns & companion plugin seams**: Supports proactive turns anchored
   by `kind: 'wake'` entries (rendered as a compact autonomous header rather than a user bubble) triggered either
   by an idle long-lived ACP child or by an in-process companion plugin.

@@ -137,7 +137,30 @@ test('groupConversationTurns separates preface, settled turns with folded proces
   assert.equal(seg.summary.runningDetail, 'npm test')
 })
 
+test('a trailing plan update leaves the final reply visible and copyable, followed by the plan and notices', () => {
+  const [turn] = groupConversationTurns(baseConversation({ entries: [
+    { id: 'u', at: 1, kind: 'user', text: 'Check', endedAt: 4, stopReason: 'end_turn' },
+    { id: 'a', at: 2, kind: 'assistant', text: 'One case failed', streaming: false },
+    { id: 'p', at: 3, kind: 'plan', entries: [{ content: 'Retry', status: 'pending' }] },
+    { id: 'n', at: 5, kind: 'notice', code: 'restarted_new', message: 'New context' },
+  ] })).turns
+  assert.equal(turn?.closingText, 'One case failed')
+  assert.deepEqual(turn?.closingAssistants.map(e => e.id), ['a'])
+  assert.deepEqual(turn?.tailEntries.map(e => e.id), ['p', 'n'])
+})
+
 test('groupConversationTurns classifies stopped/error turns and falls back to conversation usage for legacy records', () => {
+  const history = groupConversationTurns(baseConversation({
+    stopReason: 'end_turn',
+    entries: [
+      { id: 'u', at: 1, kind: 'user', text: 'Stop', endedAt: 2, stopReason: 'cancelled' },
+      { id: 'w', at: 3, kind: 'wake', source: 'ci', summary: 'Check', endedAt: 4, stopReason: 'interrupted' },
+      { id: 'v', at: 5, kind: 'user', text: 'Retry', endedAt: 7, stopReason: 'end_turn' },
+      { id: 'a', at: 6, kind: 'assistant', text: 'Done', streaming: false },
+    ],
+  }))
+  assert.deepEqual(history.turns.map(t => t.outcome), ['stopped', 'error', 'completed'])
+
   const stopped = groupConversationTurns(baseConversation({
     status: 'idle',
     stopReason: 'cancelled',

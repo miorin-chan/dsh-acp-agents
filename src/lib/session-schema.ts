@@ -36,6 +36,12 @@ const usageSchema = z.object({
   cost: z.object({ amount: z.number(), currency: z.string() }).optional(),
 })
 
+const turnFields = {
+  endedAt: z.number().optional(),
+  stopReason: z.string().optional(),
+  turnUsage: usageSchema.optional(),
+}
+
 const entrySchema = z.discriminatedUnion('kind', [
   z.object({
     id: z.string(),
@@ -43,8 +49,7 @@ const entrySchema = z.discriminatedUnion('kind', [
     kind: z.literal('user'),
     text: z.string(),
     steered: z.boolean().optional(),
-    endedAt: z.number().optional(),
-    turnUsage: usageSchema.optional(),
+    ...turnFields,
   }),
   z.object({
     id: z.string(),
@@ -53,8 +58,7 @@ const entrySchema = z.discriminatedUnion('kind', [
     source: z.string().min(1),
     trigger: z.string().optional(),
     summary: z.string(),
-    endedAt: z.number().optional(),
-    turnUsage: usageSchema.optional(),
+    ...turnFields,
   }),
   z.object({
     id: z.string(),
@@ -63,6 +67,7 @@ const entrySchema = z.discriminatedUnion('kind', [
     text: z.string(),
     messageId: z.string().optional(),
     streaming: z.boolean(),
+    truncated: z.boolean().optional(),
   }),
   z.object({
     id: z.string(),
@@ -70,6 +75,7 @@ const entrySchema = z.discriminatedUnion('kind', [
     kind: z.literal('thought'),
     text: z.string(),
     streaming: z.boolean(),
+    truncated: z.boolean().optional(),
   }),
   z.object({
     id: z.string(),
@@ -86,6 +92,7 @@ const entrySchema = z.discriminatedUnion('kind', [
     locations: z.array(locationSchema).optional(),
     rawInput: z.unknown().optional(),
     detail: z.string().optional(),
+    truncated: z.boolean().optional(),
   }),
   z.object({
     id: z.string(),

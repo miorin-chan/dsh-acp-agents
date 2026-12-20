@@ -112,6 +112,24 @@ function isTurnAnchor(
   return (entry.kind === 'user' && entry.steered !== true) || entry.kind === 'wake'
 }
 
+function openTurn(record: ConversationRecord) {
+  const anchor = findLastEntry(record.entries, isTurnAnchor)
+  return anchor && isTurnAnchor(anchor) && anchor.endedAt === undefined ? anchor : undefined
+}
+
+// Tool ids are scoped to the turn. A steering message does not open a new one.
+function findTurnEntryIndex(
+  record: ConversationRecord,
+  matches: (entry: ConversationRecord['entries'][number]) => boolean,
+): number {
+  for (let i = record.entries.length - 1; i >= 0; i--) {
+    const entry = record.entries[i]!
+    if (isTurnAnchor(entry) || (entry.kind === 'notice' && entry.code === 'restarted_new')) break
+    if (matches(entry)) return i
+  }
+  return -1
+}
+
 function hasPendingPermission(record: ConversationRecord): boolean {
   return record.entries.some(entry => entry.kind === 'permission' && entry.status === 'pending')
 }
@@ -121,16 +139,11 @@ function firstLine(text: string): string {
   return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line
 }
 
-function appendBoundedText(entry: { text: string }, chunk: string): void {
-  if (chunk === '' || entry.text.length >= TEXT_LIMIT) return
+function appendBoundedText(entry: { text: string; truncated?: boolean }, chunk: string): void {
+  if (chunk === '' || entry.truncated) return
   const remaining = TEXT_LIMIT - entry.text.length
-  if (chunk.length <= remaining) {
-    entry.text += chunk
-    return
-  }
-  let cut = remaining
-  if (cut > 0 && /[\uD800-\uDBFF]/u.test(chunk[cut - 1] ?? '')) cut -= 1
-  entry.text += `${chunk.slice(0, cut)}\n…`
+  if (chunk.length > remaining) entry.truncated = true
+  if (remaining > 0) entry.text += truncateSafe(chunk, remaining)
 }
 
 function toolStatus(value: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' | undefined {
@@ -322,16 +335,14 @@ export class AcpSessionManager {
         if (this.records.has(id)) continue
         loadedAny = true
         if (record.status === 'running' || record.status === 'starting') {
-          const lastAnchor = findLastEntry(record.entries, isTurnAnchor)
-          const unfinishedTurn = record.status === 'running'
-            || ((lastAnchor?.kind === 'user' || lastAnchor?.kind === 'wake') && lastAnchor.endedAt === undefined)
+          const unfinishedTurn = record.status === 'running' || openTurn(record) !== undefined
           this.cancelPendingPermissions(record)
           this.finishStreaming(record)
           if (unfinishedTurn) {
             record.status = 'error'
             record.lastError = 'DSH closed while this turn was running'
             record.entries = [...record.entries, this.errorEntry(record.lastError, 'interrupted')]
-            this.finishTurn(record)
+            this.finishTurn(record, 'interrupted')
           } else {
             record.status = 'idle'
           }
@@ -1201,7 +1212,7 @@ export class AcpSessionManager {
     record.stopReason = undefined
     this.bump(record, { touchTime: false, immediate: true })
     try {
-      return await this.startRuntime(record, profile, { announceFresh: false, resumeSessionId: resumeId })
+      return await this.startRuntime(record, profile, { announceFresh: resumeId === undefined, resumeSessionId: resumeId })
     } catch (error) {
       const userCancelled = this.startCancelled.delete(id)
       this.cancelling.delete(id)
@@ -1371,22 +1382,30 @@ export class AcpSessionManager {
     if (active === undefined || active.origin !== 'companion' || active.turnId !== turnId) {
       throw new AcpError('session', 'autonomous turn is not active or turnId does not match')
     }
+    await this.settleAutonomousTurn(record, outcome ?? {})
+  }
+
+  private settleAutonomousTurn(record: ConversationRecord, outcome: AcpAutonomousTurnOutcome | 'quiet'): Promise<void> {
+    const id = record.id
     this.clearAutonomousTurn(id)
-    this.cancelling.delete(id)
+    const cancelled = this.cancelling.delete(id)
     this.cancelPendingPermissions(record)
     this.finishStreaming(record)
-    if (outcome?.error !== undefined) {
+    if (outcome !== 'quiet' && outcome.error !== undefined) {
       record.status = 'error'
       record.lastError = outcome.error
       record.entries.push(this.errorEntry(record.lastError, outcome.errorCode))
+      this.finishTurn(record)
     } else {
-      record.stopReason = outcome?.stopReason ?? 'end_turn'
       record.status = 'idle'
+      record.stopReason = cancelled ? 'cancelled' : outcome === 'quiet' ? undefined : outcome.stopReason
+      this.finishTurn(record, outcome === 'quiet' && !cancelled ? 'quiet' : record.stopReason)
+      // Preserve the queue's fallback without inventing an agent confirmation on the anchor.
+      record.stopReason ??= 'end_turn'
     }
-    this.finishTurn(record)
     this.bump(record, { touchTime: true, immediate: true })
     this.settleIdleOrHibernate(record)
-    await this.persist(id)
+    return this.persist(id)
   }
 
   private async prompt(id: string, text: string): Promise<void> {
@@ -1566,11 +1585,11 @@ export class AcpSessionManager {
     }
 
     const settlement = process.prompt(trimmed, timeoutMs).then(async stopReason => {
-      this.cancelling.delete(id)
       if (this.runtimes.get(id) !== process) return
+      const cancelled = this.cancelling.delete(id)
       process.cancelPermissions()
       this.cancelPendingPermissions(record)
-      record.stopReason = stopReason
+      record.stopReason = cancelled ? 'cancelled' : stopReason
       record.status = 'idle'
       this.finishStreaming(record)
       this.finishTurn(record)
@@ -1578,8 +1597,8 @@ export class AcpSessionManager {
       this.settleIdleOrHibernate(record)
       await this.persist(id)
     }).catch(async error => {
-      this.cancelling.delete(id)
       if (this.runtimes.get(id) !== process) return
+      this.cancelling.delete(id)
       process.cancelPermissions()
       this.cancelPendingPermissions(record)
       if (process.isClosed) void this.stopRuntime(id)
@@ -1787,15 +1806,15 @@ export class AcpSessionManager {
     const record = this.records.get(id)
     if (record === undefined) return
     this.clearIdleTimer(id)
+    const hadAutonomous = this.autonomousTurns.has(id)
     this.clearAutonomousTurn(id)
     const hadStart = this.starts.has(id)
     const hadRuntime = this.runtimes.has(id)
-    if (!hadStart && !hadRuntime) return
+    if (!hadStart && !hadRuntime && !hadAutonomous) return
     if (hadStart) this.startCancelled.add(id)
-    const wasRunning = record.status === 'running'
     this.cancelPendingPermissions(record)
     this.finishStreaming(record)
-    if (wasRunning) {
+    if (record.status === 'running' || (hadStart && openTurn(record) !== undefined)) {
       record.stopReason = 'cancelled'
       this.finishTurn(record)
     }
@@ -1938,27 +1957,12 @@ export class AcpSessionManager {
 
   private settleAcpAutonomousTurn(
     record: ConversationRecord,
-    outcome?: { readonly stopReason?: string; readonly error?: string; readonly errorCode?: string },
+    outcome: AcpAutonomousTurnOutcome | 'quiet',
   ): void {
     const id = record.id
     const active = this.autonomousTurns.get(id)
     if (active === undefined || active.origin !== 'acp' || this.records.get(id) !== record) return
-    this.clearAutonomousTurn(id)
-    this.cancelling.delete(id)
-    this.cancelPendingPermissions(record)
-    this.finishStreaming(record)
-    if (outcome?.error !== undefined) {
-      record.status = 'error'
-      record.lastError = outcome.error
-      record.entries.push(this.errorEntry(record.lastError, outcome.errorCode))
-    } else {
-      record.stopReason = outcome?.stopReason ?? 'end_turn'
-      record.status = 'idle'
-    }
-    this.finishTurn(record)
-    this.bump(record, { touchTime: true, immediate: true })
-    this.settleIdleOrHibernate(record)
-    void this.persist(id)
+    void this.settleAutonomousTurn(record, outcome)
   }
 
   private scheduleAutonomousQuietSettle(record: ConversationRecord): void {
@@ -1987,7 +1991,7 @@ export class AcpSessionManager {
     active.quietTimer = setTimeout(() => {
       active.quietTimer = undefined
       if (this.disposal !== undefined || this.records.get(id) !== record) return
-      this.settleAcpAutonomousTurn(record, { stopReason: this.cancelling.has(id) ? 'cancelled' : 'end_turn' })
+      this.settleAcpAutonomousTurn(record, 'quiet')
     }, delayMs)
     active.quietTimer.unref?.()
   }
@@ -2027,7 +2031,7 @@ export class AcpSessionManager {
     } else if (method === 'session/autonomous_end') {
       if (this.autonomousTurns.get(record.id)?.origin === 'acp') {
         const data = isRecord(params) ? params : undefined
-        const stopReason = typeof data?.stopReason === 'string' ? data.stopReason : 'end_turn'
+        const stopReason = typeof data?.stopReason === 'string' ? data.stopReason : undefined
         const error = typeof data?.error === 'string' ? data.error : undefined
         const errorCode = typeof data?.errorCode === 'string' ? data.errorCode : undefined
         this.settleAcpAutonomousTurn(record, {
@@ -2116,7 +2120,7 @@ export class AcpSessionManager {
 
     if (kind === 'autonomous_turn_end' || kind === 'wake_turn_end') {
       if (this.autonomousTurns.get(record.id)?.origin === 'acp') {
-        const stopReason = typeof update.stopReason === 'string' ? update.stopReason : 'end_turn'
+        const stopReason = typeof update.stopReason === 'string' ? update.stopReason : undefined
         const error = typeof update.error === 'string' ? update.error : undefined
         const errorCode = typeof update.errorCode === 'string' ? update.errorCode : undefined
         this.settleAcpAutonomousTurn(record, {
@@ -2208,6 +2212,7 @@ export class AcpSessionManager {
             at: Date.now(),
             kind: 'assistant' as const,
             text: truncateSafe(text, TEXT_LIMIT),
+            ...text.length > TEXT_LIMIT ? { truncated: true } : {},
             ...messageId === undefined ? {} : { messageId },
             streaming: true,
           }
@@ -2230,6 +2235,7 @@ export class AcpSessionManager {
             at: Date.now(),
             kind: 'thought' as const,
             text: truncateSafe(text, TEXT_LIMIT),
+            ...text.length > TEXT_LIMIT ? { truncated: true } : {},
             streaming: true,
           }
           record.entries.push(created)
@@ -2243,8 +2249,10 @@ export class AcpSessionManager {
         if (toolCallId === undefined) return true
         const fields = extractToolFields(update)
         const nextStatus = toolStatus(update.status)
-        const existing = findLastEntry(record.entries, entry => entry.kind === 'tool' && entry.toolCallId === toolCallId)
+        const index = findTurnEntryIndex(record, entry => entry.kind === 'tool' && entry.toolCallId === toolCallId)
+        const existing = record.entries[index]
         if (existing !== undefined && existing.kind === 'tool') {
+          if (fields.truncated) existing.truncated = true
           if (fields.title !== undefined) existing.title = fields.title
           if (nextStatus !== undefined) existing.status = nextStatus
           if (fields.toolKind !== undefined) existing.toolKind = fields.toolKind
@@ -2263,6 +2271,7 @@ export class AcpSessionManager {
             at: Date.now(),
             kind: 'tool' as const,
             toolCallId,
+            ...fields.truncated ? { truncated: true } : {},
             title: fields.title ?? toolCallId,
             ...fields.toolKind === undefined ? {} : { toolKind: fields.toolKind },
             status: nextStatus ?? 'in_progress',
@@ -2288,14 +2297,17 @@ export class AcpSessionManager {
               ...typeof item.priority === 'string' ? { priority: item.priority } : {},
             }]
           : [])
-        const existing = findLastEntry(record.entries, entry => entry.kind === 'plan')
-        if (existing !== undefined && existing.kind === 'plan') {
-          existing.entries = entries
-          this.bumpEntries(record, [existing.id], { immediate: true })
+        const index = findTurnEntryIndex(record, entry => entry.kind === 'plan')
+        const plan = { id: record.entries[index]?.id ?? newId(), at: Date.now(), kind: 'plan' as const, entries }
+        if (index >= 0 && index !== record.entries.length - 1) {
+          // A delta replaces entries in place. Publish the new order when a snapshot moves.
+          record.entries.splice(index, 1)
+          record.entries.push(plan)
+          this.bump(record, { touchTime: false, immediate: true, catalog: false })
         } else {
-          const created = { id: newId(), at: Date.now(), kind: 'plan' as const, entries }
-          record.entries.push(created)
-          this.bumpEntries(record, [created.id], { immediate: true })
+          if (index < 0) record.entries.push(plan)
+          else record.entries[index] = plan
+          this.bumpEntries(record, [plan.id], { immediate: true })
         }
         return true
       }
@@ -2354,10 +2366,11 @@ export class AcpSessionManager {
     return sealed
   }
 
-  private finishTurn(record: ConversationRecord): void {
-    const anchor = findLastEntry(record.entries, isTurnAnchor)
-    if (anchor?.kind !== 'user' && anchor?.kind !== 'wake') return
-    if (anchor.endedAt === undefined) anchor.endedAt = Date.now()
+  private finishTurn(record: ConversationRecord, reason = record.status === 'error' ? 'error' : record.stopReason): void {
+    const anchor = openTurn(record)
+    if (!anchor) return
+    anchor.endedAt = Date.now()
+    if (reason) anchor.stopReason = reason
     if (record.usage !== undefined) {
       anchor.turnUsage = {
         ...record.usage.used === undefined ? {} : { used: record.usage.used },

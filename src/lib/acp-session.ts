@@ -131,6 +131,7 @@ export interface AcpSessionLaunch {
 /** Structured fields extracted from an ACP `tool_call`, `tool_call_update`, or `permission.toolCall`. */
 export interface ExtractedToolFields {
   readonly title?: string
+  readonly truncated?: boolean
   readonly toolKind?: string
   readonly command?: string
   readonly output?: string
@@ -154,14 +155,14 @@ function commandOf(rawInput: unknown): string | undefined {
   return undefined
 }
 
-function boundJsonValue(value: unknown): unknown {
+function boundJsonValue(value: unknown, preview: (text: string, limit: number) => string): unknown {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'object') return undefined
   try {
     const encoded = JSON.stringify(value)
     if (encoded === undefined) return undefined
     if (encoded.length <= RAW_INPUT_LIMIT) return value
-    return { preview: truncateSafe(encoded, RAW_INPUT_LIMIT) }
+    return { preview: preview(encoded, RAW_INPUT_LIMIT) }
   } catch {
     return undefined
   }
@@ -174,6 +175,11 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
 
   const diffs: AcpToolDiff[] = []
   let diffChars = 0
+  let truncated = false
+  function preview(text: string, limit: number): string {
+    if (text.length > limit) truncated = true
+    return truncateSafe(text, limit)
+  }
   const textParts: string[] = []
   let output: string | undefined
   let exitCode: number | null | undefined
@@ -184,11 +190,13 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
       if (block.type === 'diff' && typeof block.path === 'string' && typeof block.newText === 'string') {
         if (diffs.length < MAX_DIFFS_PER_TOOL && diffChars < DIFF_TOTAL_LIMIT) {
           const perOld = Math.min(DIFF_TEXT_LIMIT, Math.max(1_024, DIFF_TOTAL_LIMIT - diffChars))
-          const oldText = typeof block.oldText === 'string' ? truncateSafe(block.oldText, perOld) : null
+          const oldText = typeof block.oldText === 'string' ? preview(block.oldText, perOld) : null
           const perNew = Math.min(DIFF_TEXT_LIMIT, Math.max(1_024, DIFF_TOTAL_LIMIT - diffChars - (oldText?.length ?? 0)))
-          const newText = truncateSafe(block.newText, perNew)
+          const newText = preview(block.newText, perNew)
           diffChars += (oldText?.length ?? 0) + newText.length
           diffs.push({ path: block.path, oldText, newText })
+        } else {
+          truncated = true
         }
       } else if (block.type === 'content' && isRecord(block.content)) {
         const text = textOf(block.content, false)
@@ -204,7 +212,7 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
     }
   }
 
-  const rawInput = boundJsonValue(payload.rawInput)
+  const rawInput = boundJsonValue(payload.rawInput, preview)
   let command = commandOf(payload.rawInput)
 
   if (isRecord(payload.rawOutput)) {
@@ -246,10 +254,11 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
     textParts.length = 0
   }
 
-  const boundedOutput = output === undefined ? undefined : truncateSafe(output, TOOL_OUTPUT_LIMIT)
-  const detail = textParts.length > 0 ? truncateSafe(textParts.join('\n'), TOOL_DETAIL_LIMIT) : undefined
+  const boundedOutput = output === undefined ? undefined : preview(output, TOOL_OUTPUT_LIMIT)
+  const detail = textParts.length > 0 ? preview(textParts.join('\n'), TOOL_DETAIL_LIMIT) : undefined
 
   return {
+    ...truncated ? { truncated } : {},
     ...title === undefined ? {} : { title },
     ...toolKind === undefined ? {} : { toolKind },
     ...command === undefined ? {} : { command },

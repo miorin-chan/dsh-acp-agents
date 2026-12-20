@@ -158,6 +158,12 @@ ACP 不再注册独立列表或占用右侧栏标签页。
     前端 `groupConversationTurns` 将 `kind: 'wake'` 独立成轮，
     由 `WakeTurnHeader` 以原生 `IconSparkleRegular` 与 `Tag` 渲染紧凑唤醒回合头（绝不伪装成蓝色 `UserMessageBubble`），
     并完整复用 `TurnProcessBar`、`StepProcessGroup`、工具视图与 `TurnUsagePanel`。
+  - **交接时可核对的历史**。接手者要能按轮找到用户最新要求、插话、助手答复、工作依据和未完成项。
+    后续回合复用工具编号或更新计划时，先前回合的结果应保留。
+    后台触发保留来源和摘要，不充当用户原话。
+    恢复沿用同一段上下文，全新开始后仍可查阅旧历史，但旧要求和计划不自动进入新的交接范围。
+    交接只需已有的动作、结果和文件线索，不额外收集完整工具载荷。
+    仅有路径、审批回执或回合结束信号时，不能据此认定文件已修改、用户再次授权或任务成功。
   - **非标准扩展通知透传与轻量伴侣服务契约（`@miorin/dsh-acp-agents/companion`）**：
     Host 在内存里按 `profileId` 向订阅观察者只读透传非 `session/update` 的 JSON-RPC 通知以及未被标准分支消费
     或附带 `_meta` 的 `session/update` 载荷（绝不写入 `acp_session` 持久记录，且隔离观察者同步/异步异常）；
@@ -294,6 +300,7 @@ ACP 不再注册独立列表或占用右侧栏标签页。
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
 | 自主唤醒轮次（`kind: 'wake'`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入 `kind: 'wake'` 独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` 维持 `version: 1` 向后兼容 |
 | 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 在 `acp-sessions` 面板挂载/卸载、会话切换与 Hero 上下文变更时零轮询同步快照，停用插件时随作用域清理 |
+| 多轮工作交接 | 重新打开历史后，用户修正仍在原轮次，能区分自主唤醒、取消、错误和中断。缺少答复或文本被截断时，接手者能辨认信息缺口，仍可从最近计划和失败记录找到下一步。 |
 
 ## 不在范围内
 

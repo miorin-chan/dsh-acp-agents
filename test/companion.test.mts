@@ -449,6 +449,7 @@ test('companion autonomous turn API streams updates, validates turnId ownership,
   const errored = h.service.getConversation(id)!
   assert.equal(errored.status, 'error')
   assert.ok(errored.entries.some(e => e.kind === 'error' && e.message === 'upstream 503'))
+  assert.deepEqual(errored.entries.filter(e => e.kind === 'wake').map(e => e.stopReason), ['end_turn', 'cancelled', 'error'])
 })
 
 test('unsolicited live ACP child push while idle auto-creates an acp:autonomous wake turn, handles permissions, cancel, and quiet convergence', async t => {
@@ -519,6 +520,7 @@ test('unsolicited live ACP child push while idle auto-creates an acp:autonomous 
   const wakes = afterQuiet.entries.filter(e => e.kind === 'wake')
   assert.equal(wakes.length, 1)
   assert.equal(wakes[0]?.source, 'acp:autonomous')
+  assert.equal(wakes[0]?.stopReason, 'quiet')
   assert.equal(typeof wakes[0]?.endedAt, 'number')
   // Confirm proactive text sits after the `wake` anchor and did NOT get appended onto the preceding user turn's reply.
   const wakeIndex = afterQuiet.entries.findIndex(e => e.kind === 'wake')
@@ -548,6 +550,7 @@ test('unsolicited live ACP child push while idle auto-creates an acp:autonomous 
   const wakesAfterExplicit = h.manager.conversation(id)!.entries.filter(e => e.kind === 'wake')
   assert.equal(wakesAfterExplicit.length, 2)
   assert.equal(wakesAfterExplicit[1]?.source, 'acp:watchdog')
+  assert.equal(wakesAfterExplicit[1]?.stopReason, 'end_turn')
   assert.equal(wakesAfterExplicit[1]?.trigger, 'fs/change')
   assert.equal(wakesAfterExplicit[1]?.summary, 'File changed on disk')
 

@@ -190,12 +190,6 @@ export const SESSION_STYLES = `
   margin: 2px;
 }
 
-.acp-main[data-phase='hero'] .acp-scroll-body,
-.acp-main[data-phase='loading'] .acp-scroll-body,
-.acp-main[data-phase='unavailable'] .acp-scroll-body {
-  justify-content: center;
-}
-
 .acp-view-area {
   display: flex;
   flex: 1 0 auto;
@@ -2183,8 +2177,10 @@ export const SESSION_STYLES = `
 }
 
 /* --- Native Hero Stage (mirrors HeroShell.module.css) --- */
+/* Fill the scrollport to center like the native root; grow past it in short windows so the top stays reachable. */
 .acp-hero {
   display: flex;
+  flex: 1 0 auto;
   align-items: center;
   justify-content: center;
   min-width: 0;

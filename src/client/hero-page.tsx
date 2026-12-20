@@ -184,42 +184,44 @@ export function AcpHeroPage({
           />
         ) : null}
 
-        {snapshot.unavailable ? (
-          <div className="acp-hero">
-            <div className="acp-loading-row">{t('sessionsDisabled')}</div>
-          </div>
-        ) : !snapshot.loaded ? (
-          <div className="acp-hero">
-            <div className="acp-loading-row">{t('loading')}</div>
-          </div>
-        ) : (
-          <HeroForm
-            profiles={profiles}
-            defaultCwd={defaultCwd}
-            selectedProfileId={snapshot.heroProfileId}
-            prefilledCwd={snapshot.heroCwd}
-            prefilledWorkspaceId={snapshot.heroWorkspaceId}
-            lastWorkspaceId={snapshot.lastWorkspaceId}
-            staged={snapshot.state?.staged}
-            staging={snapshot.heroStageBusy}
-            configuringStaged={snapshot.heroConfigBusy}
-            draft={snapshot.heroDraft}
-            creating={snapshot.heroBusy}
-            voiceRuntime={voiceRuntime}
-            useWorkspaces={useWorkspaces}
-            renderFactorySlot={renderFactorySlot}
-            t={t}
-            tConv={tConv}
-            onProfileChange={profileId => store.setHeroProfile(profileId)}
-            onWorkspacePick={(id, nextCwd) => store.pickHeroWorkspace(id, nextCwd)}
-            onResolvedContext={syncHeroContext}
-            onStage={(profileId, cwd) => { void store.stageHero(profileId, cwd) }}
-            onUnstage={id => { void store.unstageHero(id) }}
-            onStageConfig={(id, optionId, value) => { void store.setHeroConfig(id, optionId, value) }}
-            onDraftChange={text => store.setHeroDraft(text)}
-            onCreate={handleCreate}
-          />
-        )}
+        <div className="acp-scroll-body">
+          {snapshot.unavailable ? (
+            <div className="acp-hero">
+              <div className="acp-loading-row">{t('sessionsDisabled')}</div>
+            </div>
+          ) : !snapshot.loaded ? (
+            <div className="acp-hero">
+              <div className="acp-loading-row">{t('loading')}</div>
+            </div>
+          ) : (
+            <HeroForm
+              profiles={profiles}
+              defaultCwd={defaultCwd}
+              selectedProfileId={snapshot.heroProfileId}
+              prefilledCwd={snapshot.heroCwd}
+              prefilledWorkspaceId={snapshot.heroWorkspaceId}
+              lastWorkspaceId={snapshot.lastWorkspaceId}
+              staged={snapshot.state?.staged}
+              staging={snapshot.heroStageBusy}
+              configuringStaged={snapshot.heroConfigBusy}
+              draft={snapshot.heroDraft}
+              creating={snapshot.heroBusy}
+              voiceRuntime={voiceRuntime}
+              useWorkspaces={useWorkspaces}
+              renderFactorySlot={renderFactorySlot}
+              t={t}
+              tConv={tConv}
+              onProfileChange={profileId => store.setHeroProfile(profileId)}
+              onWorkspacePick={(id, nextCwd) => store.pickHeroWorkspace(id, nextCwd)}
+              onResolvedContext={syncHeroContext}
+              onStage={(profileId, cwd) => { void store.stageHero(profileId, cwd) }}
+              onUnstage={id => { void store.unstageHero(id) }}
+              onStageConfig={(id, optionId, value) => { void store.setHeroConfig(id, optionId, value) }}
+              onDraftChange={text => store.setHeroDraft(text)}
+              onCreate={handleCreate}
+            />
+          )}
+        </div>
       </div>
     </div>
   )

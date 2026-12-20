@@ -26,6 +26,7 @@ import {
   IconSendOutlineRegular,
   IconTrashOutlineRegular,
   InlineEditor,
+  isBehindModal,
   StateDot,
   Tooltip,
   type DiffBlockLabels,
@@ -184,6 +185,7 @@ export function AcpApprovalDock({
   t,
   tConv,
 }: ApprovalDockProps) {
+  const dock = useRef<HTMLDivElement>(null)
   const entry = pending[0]
   const answering = entry !== undefined && answeringPermissions.includes(entry.requestId)
 
@@ -194,7 +196,7 @@ export function AcpApprovalDock({
     prevent: () => void,
     stop: () => void,
   ): void => {
-    if (entry === undefined || answering) return
+    if (entry === undefined || answering || isBehindModal(dock.current)) return
     if (key !== 'Enter' && key !== 'Escape') return
     if (meta.ctrl || meta.meta || meta.alt || meta.shift || meta.repeat || meta.composing) return
     if (isEditableTarget(target)) return
@@ -250,7 +252,7 @@ export function AcpApprovalDock({
   }
 
   return (
-    <div className="acp-approval-dock" role="region" aria-label={t('permission')}>
+    <div ref={dock} className="acp-approval-dock" role="region" aria-label={t('permission')}>
       <div
         className="acp-approval-card"
         data-acp-permission={entry.requestId}

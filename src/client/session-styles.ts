@@ -2365,6 +2365,68 @@ export const SESSION_STYLES = `
   gap: 8px;
 }
 
+.acp-handoff[role="dialog"] {
+  width: min(680px, 100%);
+  max-height: 100%;
+}
+
+.acp-handoff .acp-handoff-content {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.acp-handoff-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.acp-handoff-body [role="tab"] {
+  padding-inline: 4px;
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.acp-handoff-body textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: clamp(140px, 40vh, 440px);
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  font: inherit;
+  resize: none;
+  user-select: text;
+}
+
+.acp-handoff-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.acp-handoff-footer {
+  flex-wrap: wrap;
+}
+
+.acp-handoff-footer button {
+  max-width: 100%;
+  min-height: 28px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .acp-rename-form {
   display: grid;
 }

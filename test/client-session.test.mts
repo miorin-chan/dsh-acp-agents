@@ -789,6 +789,63 @@ test('repeated plus reuses a temporary tab, closing it returns to the prior tab 
   assert.deepEqual(h.actionCalls, [])
 })
 
+test('handoff preview copies exactly the selected snapshot and leaves tabs, drafts and host actions alone', async t => {
+  const { h, page, hub, state } = tabFixture(t)
+  const writes: string[] = []
+  t.mock.method(primitives, 'writeClipboard', async (text: string) => {
+    writes.push(text)
+    return writes.length > 1
+  })
+  const entries = [
+    { id: 'u', kind: 'user', at: 1, text: 'original request', endedAt: 4, stopReason: 'end_turn' },
+    { id: 'a', kind: 'assistant', at: 2, text: 'progress update', streaming: false },
+    { id: 't', kind: 'tool', at: 3, title: 'Read', toolKind: 'read', toolCallId: 't', status: 'completed',
+      locations: [{ path: 'proof.ts' }] },
+    { id: 'r', kind: 'assistant', at: 4, text: 'final answer', streaming: false },
+  ]
+  const open = async () => {
+    await act(async () => page.tree.root.findByProps({ 'aria-label': 'More actions' }).props.onClick())
+    await act(async () => page.tree.root.findByProps({ 'data-menu-item': 'handoff' }).props.onClick())
+  }
+  const dialog = () => page.tree.root.findByProps({ 'data-primitive': 'Modal', 'aria-label': h.labels.handoffTitle })
+  const preview = () => dialog().findByType('textarea').props.value
+  const footer = () => dialog().findAllByProps({ 'data-primitive': 'Button' })
+  const choose = (level: string) => act(async () => dialog().findByProps({ 'data-segment': level }).props.onClick())
+  await page.render()
+  await hub.open('a')
+  await act(async () => page.tree.root.findByType('textarea').props.onChange({ target: { value: 'private draft' } }))
+  await act(async () => h.emitSse('conversation', { revision: 2, conversation: { ...state.conversations[0], revision: 2, entries } }))
+  await open()
+  assert.equal(dialog().findByType('textarea').props.readOnly, true)
+  assert.equal(dialog().findByProps({ 'data-segment': 'summary' }).props['data-selected'], true)
+  assert.match(preview(), /original request.*proof.ts/s)
+  assert.doesNotMatch(preview(), /private draft|progress update/)
+  await act(async () => h.emitSse('conversation', { revision: 3, conversation: { ...state.conversations[0], revision: 3, entries: [] } }))
+  await choose('brief')
+  assert.match(preview(), /final answer/)
+  assert.doesNotMatch(preview(), /proof.ts/)
+  await choose('detailed')
+  assert.match(preview(), /progress update.*proof.ts.*final answer/s)
+  const exact = preview()
+  assert.deepEqual(writes, [])
+  await act(async () => footer()[1].props.onClick())
+  assert.equal(textContent(dialog().findByProps({ role: 'alert' })), h.labels.handoffCopyFailed)
+  await act(async () => footer()[1].props.onClick())
+  assert.equal(textContent(footer()[1]), 'Copied')
+  assert.deepEqual(writes, [exact, exact])
+  await choose('brief')
+  assert.equal(textContent(footer()[1]), h.labels.handoffCopy)
+  await act(async () => footer()[0].props.onClick())
+  assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
+  await open()
+  assert.equal(footer()[1].props.disabled, true)
+  assert.ok(textContent(dialog()).includes(h.labels.handoffEmpty))
+  await hub.open('b')
+  assert.equal(page.tree.root.findAllByProps({ 'data-primitive': 'Modal' }).length, 0)
+  assert.deepEqual(h.actionCalls, [])
+  assert.equal(writes.length, 2)
+})
+
 test('failed deletion leaves the selected tab and its draft intact', async t => {
   const { h, page, hub, selected } = tabFixture(t, {}, () => Response.json({ error: 'Delete failed' }, { status: 409 }))
   await page.render()
@@ -1642,6 +1699,12 @@ test('supports busy prompt queuing with edit/remove/auto-flush/cancel-preserve a
 
   // Approval card ignores shortcut from editable target or with modifiers, then honors Escape -> reject_once and Enter -> allow_once.
   const approvalCard = page.tree.root.findByProps({ className: 'acp-approval-card' })
+  const modal = t.mock.method(primitives, 'isBehindModal', () => true)
+  for (const key of ['Enter', 'Escape']) {
+    await act(async () => approvalCard.props.onKeyDown({ key, target: null, preventDefault: assert.fail, stopPropagation: assert.fail }))
+  }
+  modal.mock.restore()
+  assert.deepEqual(h.actionCalls, [])
   await act(async () => {
     approvalCard.props.onKeyDown({
       key: 'Enter',
@@ -2454,6 +2517,10 @@ test('integrates optional remote.speech voice dictation in Hero and active Compo
       assert.equal(trigger.props['aria-expanded'], true)
       await escape()
       assert.equal(trigger.props['aria-expanded'], false)
+      assert.equal(phase(), 'recording')
+      const modal = t.mock.method(primitives, 'isBehindModal', () => true)
+      await escape()
+      modal.mock.restore()
       assert.equal(phase(), 'recording')
       assert.equal(row.props.style.minHeight, toolbar.offsetHeight)
       await escape()

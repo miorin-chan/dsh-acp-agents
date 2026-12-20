@@ -326,6 +326,15 @@ wake or disconnect its process, or confirm deletion.
   Companion plugins can read these facts and local truncation flags via `acpSessions.getConversation(id)`.
   A turn can end without a final answer.
   Older entries may lack these fields.
+- **Handoff preview**. In an ACP conversation, open **… → Handoff preview** at the top right.
+  Choose **Outline** for requests, corrections, replies and open items (up to 2,000 characters),
+  **Summary** (default) for tool counts, exit codes and file references as well (6,000 characters),
+  or **Details** for progress messages and individual tool reports in recorded order (16,000 characters).
+  Check omissions, excerpts and paths before sharing.
+  Select **Copy handoff** to copy exactly the preview.
+  Reopen it to include later updates.
+  The read-only preview uses local rules on the current context, skips reasoning and raw tool payloads,
+  and never calls a model, sends a message or creates a session.
 - **Autonomous wake turns & companion plugin seams**: Supports proactive turns anchored
   by `kind: 'wake'` entries (rendered as a compact autonomous header rather than a user bubble) triggered either
   by an idle long-lived ACP child or by an in-process companion plugin.

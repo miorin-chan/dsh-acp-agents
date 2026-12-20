@@ -21,6 +21,7 @@ import {
   IconSparkleRegular,
   IconStopFillRegular,
   IconWarningTriangleOutlineRegular,
+  isBehindModal,
   StateDot,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -112,7 +113,7 @@ function readTextareaSelection(element: HTMLTextAreaElement | null, textLength: 
 }
 
 function focusTextareaAt(element: HTMLTextAreaElement | null, caret?: number): void {
-  if (element === null) return
+  if (element === null || isBehindModal(element)) return
   try {
     element.focus({ preventScroll: true })
   } catch {
@@ -285,7 +286,7 @@ export function useVoiceInput({
       return undefined
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || isBehindModal(textareaRef.current)) return
       event.preventDefault()
       event.stopPropagation()
       resetToIdle(true)
@@ -293,7 +294,7 @@ export function useVoiceInput({
     const target = textareaRef.current?.ownerDocument ?? document
     target.addEventListener('keydown', onKeyDown, { capture: true })
     return () => { target.removeEventListener('keydown', onKeyDown, { capture: true }) }
-  }, [phase, resetToIdle])
+  }, [phase, resetToIdle, textareaRef])
 
   const commitTranscript = useCallback((
     rawText: string,

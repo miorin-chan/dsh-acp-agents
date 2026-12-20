@@ -391,6 +391,8 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     Menu,
     MenuSurface,
     Modal,
+    isBehindModal: () => false,
+    writeClipboard: async () => false,
     Input,
     Switch,
     SegmentedControl,

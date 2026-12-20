@@ -18,6 +18,7 @@ import {
   IconAgentPresetOutlineRegular,
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
+  IconCopyOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFlatListOutlineRegular,
@@ -34,10 +35,12 @@ import {
   InlineEditor,
   Menu,
   Modal,
+  SegmentedControl,
   StateDot,
   TextShimmer,
   Toast,
   Tooltip,
+  writeClipboard,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -61,6 +64,7 @@ import {
 import { AcpComposer, AcpComposerRow } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import { PermissionNotice } from './permission-review.js'
+import { buildHandoff, type HandoffLevel } from './session-handoff.js'
 import { SessionTabs, type SessionTab } from './session-tabs.js'
 import type { AcpSessionStore } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
@@ -131,6 +135,7 @@ export function runtimeSummaryText(conv: AcpConversationSummary, t: SessionT): s
 
 export interface ConversationActionMenuOptions {
   readonly conversation: AcpConversationSummary
+  readonly hasTranscript?: boolean
   readonly profileMissing: boolean
   readonly busy: boolean
   readonly sending: boolean
@@ -140,6 +145,7 @@ export interface ConversationActionMenuOptions {
 /** Shared action menu entries for the conversation header and the activity hub. */
 export function buildConversationActionItems({
   conversation,
+  hasTranscript,
   profileMissing,
   busy,
   sending,
@@ -158,6 +164,7 @@ export function buildConversationActionItems({
     { type: 'label', id: 'meta-cwd', text: conversation.cwd },
     { type: 'label', id: 'meta-runtime', text: runtimeSummaryText(conversation, t) },
     { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
+    ...hasTranscript ? [{ id: 'handoff', label: t('handoffTitle'), icon: <IconCopyOutlineRegular size={14} /> }] : [],
     ...!profileMissing ? [{
       id: 'newSame',
       label: t('newSameConfig'),
@@ -216,6 +223,7 @@ export function AcpMainPage({
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [handoff, setHandoff] = useState<AcpConversationView>()
   const [atBottom, setAtBottom] = useState(true)
   const [widthPref, setWidthPref] = useState<number | null>(readWidthPreference)
 
@@ -283,6 +291,7 @@ export function AcpMainPage({
     setEditingTitle(false)
     setActionsOpen(false)
     setConfirmDelete(false)
+    setHandoff(undefined)
     setSwitcherOpen(false)
     setWidthPref(readWidthPreference())
   }, [snapshot.activeId])
@@ -350,6 +359,7 @@ export function AcpMainPage({
     ? []
     : buildConversationActionItems({
         conversation: active,
+        hasTranscript: true,
         profileMissing,
         busy: convBusy,
         sending,
@@ -436,6 +446,8 @@ export function AcpMainPage({
                   setActionsOpen(false)
                   if (id === 'rename') {
                     beginRename()
+                  } else if (id === 'handoff') {
+                    setHandoff(active)
                   } else if (id === 'newSame') {
                     void store.openHeroWith(active.profileId, active.cwd)
                   } else if (id === 'wake') {
@@ -683,6 +695,9 @@ export function AcpMainPage({
         </div>
       </div>
 
+      {handoff && handoff.id === active?.id && (
+        <HandoffPreview snapshot={handoff} t={t} tConv={tConv} close={() => setHandoff(undefined)} />
+      )}
       <Modal
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
@@ -709,6 +724,68 @@ export function AcpMainPage({
         <div>{t('deleteConfirm')}</div>
       </Modal>
     </div>
+  )
+}
+
+function HandoffPreview({ snapshot, t, tConv, close }: {
+  snapshot: AcpConversationView
+  t: SessionT
+  tConv: ConversationT
+  close(): void
+}) {
+  const id = useId()
+  const [level, setLevel] = useState<HandoffLevel>('summary')
+  const [copy, setCopy] = useState<'idle' | 'writing' | 'copied' | 'failed'>('idle')
+  const field = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (copy === 'failed') {
+      field.current?.focus?.()
+      field.current?.select?.()
+    }
+    if (copy !== 'copied') return
+    const timer = setTimeout(() => setCopy('idle'), 1000)
+    return () => clearTimeout(timer)
+  }, [copy])
+  const preview = useMemo(() => buildHandoff(snapshot, level, t), [snapshot, level, t])
+  const options = [
+    { value: 'brief', label: t('handoffBrief'), title: t('handoffBriefHint') },
+    { value: 'summary', label: t('handoffSummary'), title: t('handoffSummaryHint') },
+    { value: 'detailed', label: t('handoffDetailed'), title: t('handoffDetailedHint') },
+  ] as const
+  const current = options.find(option => option.value === level)!
+  async function copyPreview() {
+    if (!preview.text || copy === 'writing') return
+    setCopy('writing')
+    try {
+      setCopy(await writeClipboard(preview.text) ? 'copied' : 'failed')
+    } catch {
+      setCopy('failed')
+    }
+  }
+  return (
+    <Modal open title={t('handoffTitle')} closeLabel={tConv('close')} onClose={close}
+      className="acp-handoff" contentClassName="acp-handoff-content"
+      footer={<div className="acp-modal-footer acp-handoff-footer">
+        <Button variant="outline" size="sm" onClick={close}>{tConv('close')}</Button>
+        <Button variant="primary" size="sm" disabled={!preview.text || copy === 'writing'} onClick={copyPreview}>
+          <span aria-live="polite">{copy === 'copied' ? tConv('copied') : t('handoffCopy')}</span>
+        </Button>
+      </div>}>
+      <div className="acp-handoff-body">
+        <SegmentedControl id={id} value={level} label={t('handoffTitle')} options={options}
+          disabled={copy === 'writing'} onChange={next => { setCopy('idle'); setLevel(next) }} />
+        <div role="tabpanel" id={`${id}-${level}-panel`} aria-labelledby={`${id}-${level}`}>
+          <div className="acp-handoff-meta" role="status">
+            <span>{current.title}</span>
+            <span>{t('handoffSize', { count: preview.count, limit: preview.limit })}</span>
+          </div>
+          {preview.text ? <textarea key={level} ref={field} readOnly aria-label={t('handoffTitle')} value={preview.text} />
+            : <div>{t('handoffEmpty')}</div>}
+        </div>
+        {copy === 'failed' && <div role="alert" className="acp-danger">{t('handoffCopyFailed')}</div>}
+        <div>{t('handoffScope')}</div>
+      </div>
+    </Modal>
   )
 }
 

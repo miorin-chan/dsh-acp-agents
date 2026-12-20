@@ -8,7 +8,9 @@ import { AcpError } from '../lib/acp-core.js'
 import { AcpSessionProcess, extractToolFields } from '../lib/acp-session.js'
 import { normalizeConfig, type ProfileConfig } from '../lib/config.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
-import type { AcpConversationView, AcpEntry } from '../lib/session-protocol.js'
+import type { AcpConversationView } from '../lib/session-protocol.js'
+import { buildHandoff, type HandoffLevel } from '../src/client/session-handoff.ts'
+import zh from '../locale/zh.json' with { type: 'json' }
 import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes.js'
 
 function createMemoryStorage(ctx: Context) {
@@ -257,55 +259,12 @@ test('manages multi-turn conversation, initialPrompt, rename, persistence restor
   assert.equal(restored.manager.state().conversations.some(c => c.id === id), false)
 })
 
-// Two test-only readings of the same snapshot. Keep excerpts separate from tool evidence.
-function handoffSample(view: AcpConversationView, detail: 'brief' | 'detailed') {
-  const boundary = view.entries.findLastIndex(e => e.kind === 'notice' && e.code === 'restarted_new')
-  const context = view.entries.slice(boundary + 1)
-  const latestPlan = context.findLast(e => e.kind === 'plan')
-  const turns: { anchor: Extract<AcpEntry, { kind: 'user' | 'wake' }>; body: AcpEntry[] }[] = []
-  for (const entry of context) {
-    if (entry.kind === 'wake' || (entry.kind === 'user' && !entry.steered)) {
-      turns.push({ anchor: entry, body: [] })
-    } else {
-      turns.at(-1)?.body.push(entry)
-    }
-  }
-  return turns.map(({ anchor, body }) => {
-    const last = body.findLast(e => e.kind !== 'notice' && e.kind !== 'plan')
-    const reply = anchor.endedAt !== undefined && anchor.stopReason === 'end_turn'
-      && last?.kind === 'assistant' && !last.streaming && !last.truncated && last.text.trim() !== ''
-      ? last.text : undefined
-    const facts: string[] = []
-    for (const entry of body) {
-      if (entry.kind === 'user') facts.push(`steer ${entry.text}`)
-      if (entry.kind === 'assistant' && detail === 'detailed' && (entry !== last || !reply)) {
-        facts.push(`fragment ${entry.text}`)
-      }
-      if (entry.kind === 'tool' && (detail === 'detailed' || entry.status !== 'completed' || entry.exitCode)) {
-        facts.push(`${entry.toolKind ?? 'tool'} ${entry.status} exit=${entry.exitCode ?? '?'}`)
-        if (detail === 'detailed') {
-          if (entry.truncated) facts.push('preview truncated')
-          for (const loc of entry.locations ?? []) facts.push(`location ${loc.path}`)
-          for (const diff of entry.diffs ?? []) facts.push(`diff ${diff.path}`)
-        }
-      }
-      if (entry === latestPlan) {
-        for (const item of entry.entries) if (item.status !== 'completed') facts.push(`todo ${item.content}`)
-      }
-      if (entry.kind === 'error') facts.push(`error ${entry.message}`)
-      if (entry.kind === 'permission') {
-        const choice = entry.options.find(o => o.optionId === entry.selectedOptionId)
-        facts.push(`historical request ${choice?.kind ?? entry.status}`)
-      }
-    }
-    return {
-      input: anchor.kind === 'wake' ? `wake ${anchor.source} ${anchor.summary}` : anchor.text,
-      reason: anchor.stopReason ?? 'unknown', facts, reply,
-    }
-  })
+function handoff(view: AcpConversationView, level: HandoffLevel = 'brief') {
+  return buildHandoff(view, level, (key, args) => zh.session[key].replace(/\{(\w+)\}/g,
+    (_, name) => String(args?.[name]))).text
 }
 
-test('handoff samples preserve steering, reused tool ids and unfinished work across load and reset', async t => {
+test('handoff preserves steering, reused tool ids and unfinished work across load and reset', async t => {
   const proceed = Promise.withResolvers<void>()
   let round = 0
   const h = makeHarness(t, {
@@ -368,24 +327,29 @@ test('handoff samples preserve steering, reused tool ids and unfinished work acr
     ['read', 'completed'], ['edit', 'completed'], ['execute', 'failed'], ['execute', 'failed'],
   ])
   assert.ok(!JSON.stringify(view).includes('PRIVATE'))
-  const brief = handoffSample(view, 'brief')
-  assert.deepEqual(brief, [
-    { input: 'Fix export', reason: 'end_turn', facts: ['steer Keep API'], reply: 'Handled empty dates' },
-    { input: 'wake ci Check export', reason: 'cancelled', facts: ['execute failed exit=1', 'todo Check timezone case'], reply: undefined },
-    { input: 'Recheck', reason: 'end_turn', facts: ['execute failed exit=?'], reply: undefined },
-  ])
-  const detailed = handoffSample(view, 'detailed')
-  assert.deepEqual(detailed[0]?.facts, ['fragment Inspecting dates', 'steer Keep API', 'read completed exit=?',
-    'location api.ts', 'edit completed exit=?', 'diff parser.ts'])
-  assert.deepEqual(detailed[1]?.facts, ['execute failed exit=1', 'preview truncated', 'todo Check timezone case', 'fragment Retrying'])
-  assert.deepEqual(detailed[2]?.facts, ['fragment Running checks', 'execute failed exit=?'])
-  assert.doesNotMatch(JSON.stringify([brief, detailed]), /LOG/)
+  const brief = handoff(view)
+  const summary = handoff(view, 'summary')
+  const detailed = handoff(view, 'detailed')
+  for (const text of [brief, summary, detailed]) {
+    assert.match(text, /#1 .*end_turn\n用户  Fix export.*用户插话  Keep API.*助手答复  Handled empty dates/s)
+    assert.match(text, /#2 · 结束原因 cancelled · 无可确认的最终答复\n后台唤醒  \[ci\] Check export/)
+    assert.match(text, /最近计划未完成项  \[pending\] Check timezone case/)
+    assert.match(text, /execute · failed · 退出码 1.*原记录已截断/)
+    assert.match(text, /#3 · 结束原因 end_turn · 无可确认的最终答复\n用户  Recheck.*execute · failed · 退出码 未知/s)
+    assert.doesNotMatch(text, /LOG|PRIVATE|Run tests|date \?\? null/)
+  }
+  assert.doesNotMatch(brief, /api\.ts|parser\.ts|completed/)
+  assert.doesNotMatch(summary, /Inspecting dates|Retrying|Running checks/)
+  assert.match(summary, /工具 ×1 read · completed  位置 api.ts.*工具 ×1 edit · completed  差异路径 parser.ts/s)
+  assert.match(detailed, /助手片段  Inspecting dates.*Keep API.*位置 api.ts.*差异路径 parser.ts.*Handled empty dates/s)
+  assert.match(detailed, /原记录已截断.*Check timezone case.*助手片段  Retrying.*助手片段  Running checks.*failed/s)
   await h.manager.act({ action: 'restart', id, fresh: true })
   await h.manager.act({ action: 'prompt', id, text: 'New task' })
   await idle()
   const fresh = service.getConversation(id)!
   assert.equal(fresh.entries[0]?.id, view.entries[0]?.id)
-  assert.deepEqual(handoffSample(fresh, 'brief'), [{ input: 'New task', reason: 'end_turn', facts: [], reply: undefined }])
+  assert.match(handoff(fresh), /已排除重新开始前的历史.*#1 · 结束原因 end_turn · 无可确认的最终答复\n用户  New task$/s)
+  assert.doesNotMatch(handoff(fresh, 'detailed'), /Keep API|Fix export|timezone|Recheck/)
 })
 
 test('handoff keeps failed, interrupted and unknown turns distinct after reopening and continuing', async t => {
@@ -422,11 +386,10 @@ test('handoff keeps failed, interrupted and unknown turns distinct after reopeni
   const again = makeHarness(t, {}, {}, {}, recovered.domains)
   await again.ready
   const view = again.manager.createCompanionService().getConversation(id)!
-  const brief = handoffSample(view, 'brief')
-  assert.deepEqual(brief.map(turn => turn.reason), ['error', 'interrupted', 'end_turn', 'unknown'])
-  assert.ok(brief.every(turn => turn.reply === undefined))
-  assert.match(brief[0]!.facts[0]!, /prompt failed/)
-  assert.deepEqual(brief[1]?.facts, ['historical request cancelled', 'error DSH closed while this turn was running'])
+  const brief = handoff(view)
+  assert.match(brief, /结束原因 error.*prompt failed.*结束原因 interrupted.*历史审批  cancelled.*DSH closed while this turn was running.*结束原因 end_turn.*结束原因 未知/s)
+  assert.equal(brief.match(/无可确认的最终答复/g)?.length, 4)
+  assert.doesNotMatch(brief, /助手答复|Unconfirmed|Partial answer/)
   assert.equal(view.entries.filter(e => e.kind === 'error' && e.code === 'interrupted').length, 1)
   assert.equal(view.stopReason, 'end_turn') // The session-level queue fallback is not evidence about a turn.
 })
@@ -456,10 +419,10 @@ test('handoff distinguishes exact-length replies, clipping, token limits and a f
   await restored.ready
   const view = restored.manager.createCompanionService().getConversation(id)!
   assert.deepEqual(view.entries.filter(e => e.kind === 'assistant').map(e => e.truncated), [undefined, true, true, undefined])
-  const brief = handoffSample(view, 'brief')
-  assert.deepEqual(brief.map(e => e.reason), ['max_tokens', 'end_turn', 'end_turn', 'end_turn', 'cancelled'])
-  assert.deepEqual(brief.map(e => e.reply?.length), [undefined, undefined, undefined, 400_000, undefined])
-  assert.deepEqual(handoffSample(view, 'detailed').at(-1)?.facts, ['edit failed exit=?', 'location unconfirmed.ts'])
+  const brief = handoff(view)
+  assert.match(brief, /max_tokens.*#2 .*end_turn · 无可确认.*#3 .*end_turn · 无可确认.*#4 · 结束原因 end_turn\n.*助手答复  xxx.*#5 · 结束原因 cancelled/s)
+  assert.equal(brief.match(/助手答复/g)?.length, 1)
+  assert.match(handoff(view, 'detailed'), /edit · failed · 退出码 未知  位置 unconfirmed.ts/)
 })
 
 test('handles strict session/load resume, lazy wake on prompt, error without silent fallback, and explicit fresh restart', async t => {
@@ -624,7 +587,7 @@ test('handles permission policies (ask, allow, reject), duplicate resolution, an
   const idReject = (await rejectHarness.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'no' }))!
   await waitUntil(() => rejectHarness.manager.conversation(idReject)?.status === 'idle')
   assert.deepEqual(rejectOutcomes[0], { outcome: { outcome: 'selected', optionId: 'reject-1' } })
-  assert.deepEqual(handoffSample(rejectHarness.manager.conversation(idReject)!, 'brief')[0]?.facts, ['historical request reject_once'])
+  assert.match(handoff(rejectHarness.manager.conversation(idReject)!), /历史审批  reject_once/)
 
   const cancelOutcomes: unknown[] = []
   const cancelHarness = makeHarness(t, {
@@ -780,7 +743,7 @@ test('enforces TEXT_LIMIT across chunks, protocolVersion v1, auth hint, prompt t
     assert.ok(assistant.text.length <= 400_005)
     assert.ok(assistant.text.endsWith('\n…'))
     assert.equal(assistant.truncated, true)
-    assert.equal(handoffSample(chunkHarness.manager.conversation(boundedId)!, 'brief')[0]?.reply, undefined)
+    assert.match(handoff(chunkHarness.manager.conversation(boundedId)!), /无可确认的最终答复/)
   }
 
   // 4. EOF-first cooperative dispose
@@ -1365,7 +1328,7 @@ test('cancels in-flight startup immediately and supports two-stage force stop on
   await hangStart.manager.act({ action: 'cancel', id: startId })
   await waitUntil(() => hangStart.manager.conversation(startId)?.status === 'idle')
   assert.equal(hangStart.manager.conversation(startId)?.stopReason, 'cancelled')
-  assert.equal(handoffSample(hangStart.manager.conversation(startId)!, 'brief')[0]?.reason, 'cancelled')
+  assert.match(handoff(hangStart.manager.conversation(startId)!), /结束原因 cancelled/)
   assert.equal(hangStart.manager.conversation(startId)?.hasSession, false)
 
   // 2. Two-stage cancel: first cancel sends session/cancel without polluting transcript; second/force stops hung process.
@@ -1393,7 +1356,7 @@ test('cancels in-flight startup immediately and supports two-stage force stop on
   await hungTurn.manager.act({ action: 'cancel', id: turnId, force: true })
   assert.equal(hungTurn.manager.conversation(turnId)?.status, 'idle')
   assert.equal(hungTurn.manager.conversation(turnId)?.stopReason, 'cancelled')
-  assert.equal(handoffSample(hungTurn.manager.conversation(turnId)!, 'brief')[0]?.reason, 'cancelled')
+  assert.match(handoff(hungTurn.manager.conversation(turnId)!), /结束原因 cancelled/)
   assert.equal(hungTurn.manager.conversation(turnId)?.live, false)
 })
 

@@ -44,7 +44,7 @@ import {
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConfigOption, AcpConfigValue, AcpConversationView, AcpUsage } from '../lib/session-protocol.js'
-import type { ConversationT, SessionT } from './locale.js'
+import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
 import { resolveBusySubmitMode, type BusyEnterBehavior } from './presentation-policy.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput, type VoiceInputController } from './voice/voice-control.js'
@@ -118,41 +118,62 @@ function optionLabel(option: AcpConfigOption, t: SessionT): string {
   return option.name
 }
 
+type ModeGlyph = 'plan' | 'readOnly' | 'workspaceWrite' | 'autoReview' | 'fullAccess'
+
+interface KnownMode {
+  readonly glyph: ModeGlyph
+  /** Product label for a mode value with a shared meaning; values without one keep the agent's name. */
+  readonly label?: SessionLocaleKey
+}
+
+/**
+ * ACP adapters expose permission modes as `category: "mode"` config values (see
+ * docs/VERIFICATION.md, "会话模式"). Keys are values lowercased with `-`, `_`,
+ * and spaces removed, so `accept-edits`, `accept_edits`, and `acceptEdits` meet.
+ */
+const KNOWN_MODES = new Map<string, KnownMode>([
+  ['plan', { glyph: 'plan', label: 'modeValue.plan' }],
+  ['readonly', { glyph: 'readOnly', label: 'modeValue.readOnly' }],
+  ['ask', { glyph: 'readOnly' }],
+  ['default', { glyph: 'workspaceWrite', label: 'modeValue.default' }],
+  ['acceptedits', { glyph: 'workspaceWrite', label: 'modeValue.acceptEdits' }],
+  ['workspacewrite', { glyph: 'workspaceWrite', label: 'modeValue.workspaceWrite' }],
+  ['agent', { glyph: 'workspaceWrite', label: 'modeValue.agent' }],
+  ['code', { glyph: 'workspaceWrite' }],
+  ['auto', { glyph: 'autoReview', label: 'modeValue.auto' }],
+  ['autoreview', { glyph: 'autoReview' }],
+  ['fullaccess', { glyph: 'fullAccess', label: 'modeValue.fullAccess' }],
+  ['agentfullaccess', { glyph: 'fullAccess', label: 'modeValue.agentFullAccess' }],
+  ['bypasspermissions', { glyph: 'fullAccess', label: 'modeValue.bypassPermissions' }],
+  ['dontask', { glyph: 'fullAccess', label: 'modeValue.dontAsk' }],
+  ['yolo', { glyph: 'fullAccess' }],
+  ['allow', { glyph: 'fullAccess' }],
+])
+
+function knownMode(rawValue: string): KnownMode | undefined {
+  return KNOWN_MODES.get(rawValue.trim().toLowerCase().replace(/[-_\s]/gu, ''))
+}
+
 /** Resolve DSH's native permission/mode glyph for an ACP `mode` option value. */
 export function modeGlyphForValue(rawValue: string): ReactNode {
-  const normalized = rawValue.trim().toLowerCase()
-  if (normalized === 'plan') return <IconPlanOutlineRegular size={15} />
-  if (normalized === 'read-only' || normalized === 'readonly' || normalized === 'ask') {
-    return <PermissionIconReadOnlyRegular size={15} />
+  switch (knownMode(rawValue)?.glyph) {
+    case 'plan': return <IconPlanOutlineRegular size={15} />
+    case 'readOnly': return <PermissionIconReadOnlyRegular size={15} />
+    case 'workspaceWrite': return <PermissionIconWorkspaceWriteRegular size={15} />
+    case 'autoReview': return <PermissionIconAutoReviewRegular size={15} />
+    case 'fullAccess': return <PermissionIconFullAccessRegular size={15} />
+    case undefined: return <IconShieldOutlineRegular size={15} />
   }
-  if (
-    normalized === 'workspace-write'
-    || normalized === 'agent'
-    || normalized === 'acceptedits'
-    || normalized === 'accept_edits'
-    || normalized === 'accept-edits'
-    || normalized === 'code'
-    || normalized === 'default'
-  ) {
-    return <PermissionIconWorkspaceWriteRegular size={15} />
-  }
-  if (normalized === 'auto' || normalized === 'auto-review' || normalized === 'auto_review') {
-    return <PermissionIconAutoReviewRegular size={15} />
-  }
-  if (
-    normalized === 'full-access'
-    || normalized === 'full_access'
-    || normalized === 'bypasspermissions'
-    || normalized === 'bypass_permissions'
-    || normalized === 'bypass-permissions'
-    || normalized === 'dontask'
-    || normalized === 'dont_ask'
-    || normalized === 'yolo'
-    || normalized === 'allow'
-  ) {
-    return <PermissionIconFullAccessRegular size={15} />
-  }
-  return <IconShieldOutlineRegular size={15} />
+}
+
+/** Localized name of one choice: known mode values use product copy, everything else the agent's name. */
+function choiceName(
+  option: AcpConfigOption,
+  choice: { readonly value: string; readonly name: string },
+  t: SessionT,
+): string {
+  const label = isModeOption(option) ? knownMode(choice.value)?.label : undefined
+  return label === undefined ? choice.name : t(label)
 }
 
 function leadingOptionIcon(option: AcpConfigOption): ReactNode {
@@ -171,15 +192,16 @@ function allChoicesOf(option: AcpConfigOption) {
 
 function currentDisplayName(option: AcpConfigOption, t: SessionT): string {
   if (option.type === 'boolean') return option.currentValue === true ? t('on') : t('off')
+  const value = String(option.currentValue)
   const match = allChoicesOf(option).find(choice => choice.value === option.currentValue)
-  return match?.name ?? String(option.currentValue)
+  return choiceName(option, match ?? { value, name: value }, t)
 }
 
-function menuEntriesForOption(option: AcpConfigOption, withModeIcons = false): MenuEntry[] {
+function menuEntriesForOption(option: AcpConfigOption, t: SessionT, withModeIcons = false): MenuEntry[] {
   const entries: MenuEntry[] = []
   const toItem = (choice: { readonly value: string; readonly name: string }): MenuEntry => ({
     id: `${option.id}${SEP}${choice.value}`,
-    label: choice.name,
+    label: choiceName(option, choice, t),
     ...(withModeIcons ? { icon: modeGlyphForValue(choice.value) } : {}),
   })
   for (const choice of option.options ?? []) {
@@ -229,7 +251,7 @@ function ToolbarSelector({
     )
   }
 
-  const items = menuEntriesForOption(option, isMode)
+  const items = menuEntriesForOption(option, t, isMode)
   const selectedId = `${option.id}${SEP}${String(option.currentValue)}`
 
   return (
@@ -769,7 +791,7 @@ function AcpModeExtraControls({
       id: `${option.id}${SEP}current`,
       label: `${label}: ${valueText}`,
       icon: <IconSlidersTwoOutlineRegular size={14} />,
-      submenu: menuEntriesForOption(option),
+      submenu: menuEntriesForOption(option, t),
     }
   })
 

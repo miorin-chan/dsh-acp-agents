@@ -22,6 +22,9 @@
   Hosts without this integration retain the command catalog.
 - Reject unsupported leading `--model`, `--effort`, `--wait` and `--cwd` options before starting an ACP task.
   Keep failed drafts in the Web composer and include the retry command in standalone host error receipts.
+- Localize the composer's mode (permission) chip and menu for known ACP mode values in all eight languages,
+  reusing DSH's permission wording where it applies; unknown modes keep the agent's own name.
+  `agent-full-access` now shows the full-access glyph.
 
 ## 0.2.2 — 2026-12-19
 

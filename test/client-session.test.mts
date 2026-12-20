@@ -311,3 +311,85 @@ test('header menu reports the conversation runtime like the composer dock, not t
   assert.notEqual(runtime.textContent, '空闲保活')
   assert.ok(document.querySelector('[data-menu-item="disconnect"]'), 'the live process still offers disconnect')
 })
+
+test('composer mode chip and menu localize known ACP mode values and keep agent names otherwise', async t => {
+  const id = 'session-33333333-3333-4333-8333-333333333333'
+  const conv = {
+    id,
+    title: 'Mode ACP',
+    profileId: 'antigravity',
+    profileLabel: 'Antigravity',
+    cwd: '/work',
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'antigravity', label: 'Antigravity' }],
+    conversations: [conv],
+    processes: [],
+  })
+  // Value spellings as the verified adapters send them (docs/VERIFICATION.md, 会话模式).
+  const mode = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    currentValue: 'auto',
+    options: [
+      { value: 'default', name: 'Default' },
+      { value: 'accept-edits', name: 'Accept edits' },
+      { value: 'bypassPermissions', name: 'Bypass Permissions' },
+      { value: 'agent-full-access', name: 'Agent (full access)' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'vendor-review', name: 'Vendor review' },
+    ],
+  }
+  // A non-mode option whose value collides with a mode value keeps the agent's name.
+  const sandbox = {
+    id: 'sandbox',
+    name: 'Sandbox',
+    type: 'select',
+    currentValue: 'default',
+    options: [{ value: 'default', name: 'Vendor default' }],
+  }
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [mode, sandbox], pendingPermissionRequests: [] }
+
+  const rerender = () => f.root.render(h('div', {}, f.renderComposer(id)))
+  await act(async () => {
+    plugin.apply(f.scope)
+    rerender()
+  })
+  await act(async () => {
+    f.events().dispatchEvent(new Event('open'))
+    rerender()
+  })
+
+  const trigger = document.querySelector('button.acp-chip-btn[aria-haspopup="menu"]')
+  assert.equal(trigger.querySelector('.acp-chip-label').textContent, '自动')
+  assert.equal(trigger.getAttribute('aria-label'), '模式: 自动')
+
+  await act(async () => { trigger.click() })
+  // Menu ids join option and value with NUL, which CSS selectors cannot match.
+  const byAttr = (attr, value) => [...document.querySelectorAll(`[${attr}]`)].find(el => el.getAttribute(attr) === value)
+  const item = value => byAttr('data-menu-item', `mode\u0000${value}`).textContent
+  assert.equal(item('default'), '默认')
+  assert.equal(item('accept-edits'), '自动接受编辑')
+  assert.equal(item('bypassPermissions'), '跳过权限确认')
+  assert.equal(item('agent-full-access'), '智能体（完全权限）')
+  assert.equal(item('vendor-review'), 'Vendor review')
+
+  await act(async () => { byAttr('data-menu-item', 'mode\u0000vendor-review').click() })
+  assert.deepEqual(f.actions.at(-1), { action: 'config', id, optionId: 'mode', value: 'vendor-review' })
+
+  await act(async () => { document.querySelector('[aria-label="配置"]').click() })
+  const extra = byAttr('data-submenu', 'sandbox\u0000current')
+  assert.ok([...extra.children].some(child => child.textContent === 'Sandbox: Vendor default'))
+  assert.equal(byAttr('data-menu-item', 'sandbox\u0000default').textContent, 'Vendor default')
+})

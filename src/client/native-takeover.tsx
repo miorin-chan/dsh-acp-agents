@@ -47,6 +47,43 @@ import { AcpComposer } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
 import { currentConversation, type AcpSessionStore } from './session-store.js'
 
+/**
+ * Write `text` into the retained native `SessionInput` for `id`, or drop the
+ * persisted draft key when clearing an unretained conversation.
+ */
+export function syncNativeDraft(scope: Context, id: string, text: string): void {
+  const getter = (scope as { get?(name: string): unknown }).get
+  const sessions = getter?.call(scope, 'sessions') as
+    | {
+      scope?(sessionId: SessionId): Context | undefined
+      binding?(sessionId: SessionId): { readonly ctx: Context } | undefined
+    }
+    | undefined
+  const actx = sessions?.scope?.(id as SessionId) ?? sessions?.binding?.(id as SessionId)?.ctx
+  const conversation = getter?.call(scope, 'conversation') as
+    | {
+      readonly input?: {
+        for?(ctx: Context): {
+          readonly state: { getSnapshot(): { readonly draft: string } }
+          setDraft(next: string): void
+        }
+      }
+    }
+    | undefined
+  if (actx !== undefined && typeof conversation?.input?.for === 'function') {
+    const input = conversation.input.for(actx)
+    if (input.state.getSnapshot().draft !== text) input.setDraft(text)
+    return
+  }
+  if (text === '' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(`dsh.conversation.${id}`)
+    } catch {
+      // Ignore blocked browser storage.
+    }
+  }
+}
+
 interface NativeTakeoverOptions {
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -547,7 +584,6 @@ export function attachNativeTakeover(
     }
   }
   syncRunning()
-  const stopRunningStore = sessionsHost === undefined ? undefined : store.subscribe(syncRunning)
   const stopRunningList = sessionsHost === undefined ? undefined : sessionsHost.list.subscribe(syncRunning)
 
   const pendingHost = readPendingInteractionHost(scope)
@@ -587,7 +623,12 @@ export function attachNativeTakeover(
     }
   }
   syncApprovals()
-  const stopApprovalStore = publishPending === undefined ? undefined : store.subscribe(syncApprovals)
+  const stopStatusStore = sessionsHost === undefined && publishPending === undefined
+    ? undefined
+    : store.subscribe(() => {
+        syncRunning()
+        syncApprovals()
+      })
 
   const stopComposerSlot = slots.inject('conversation.composer', () => {
     syncComposers()
@@ -622,9 +663,8 @@ export function attachNativeTakeover(
   return () => {
     if (disposed) return
     disposed = true
-    stopRunningStore?.()
+    stopStatusStore?.()
     stopRunningList?.()
-    stopApprovalStore?.()
     clearApprovals()
     if (sessionsHost !== undefined) {
       const { byId } = sessionsHost.list.getSnapshot()

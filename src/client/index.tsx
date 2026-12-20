@@ -376,6 +376,14 @@ export function apply(ctx: Context): void {
     if (tSession) scope.effect(() => attachSessionList(scope, store, ACP_MAIN_KEY, tSession, tConv,
       openMainPanel, () => closeNativeContextMenu?.()), 'acp-agents: workspace conversations and originals')
 
+    // Use the same dictionary as the panel, including the fallback of an installed language pack.
+    function sessionLocale(): keyof typeof sessionLabels {
+      const { active, locales } = ctx.locale.getLocale()
+      let id: string | undefined = active
+      while (id && !Object.hasOwn(sessionLabels, id)) id = locales.find(item => item.id === id)?.fallback
+      return (id ?? 'en') as keyof typeof sessionLabels
+    }
+
     scope.effect(() => scope.slots.inject('main', () => scope.slots.register({
       name: 'main',
       key: ACP_MAIN_KEY,
@@ -383,6 +391,7 @@ export function apply(ctx: Context): void {
     }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
       <AcpMainPage
         store={store}
+        locale={sessionLocale()}
         openNativeSession={openNativeSession}
         presentationRuntime={presentationRuntime}
         submissionRuntime={submissionRuntime}

@@ -19,7 +19,7 @@ const wake = { source: 'test', summary: 'wake request' }
 
 function confirmation(view: AcpConversationView) {
   const { turns, notice } = buildHandoff(view, 'summary', tSession)
-  return { mode: 'takeover', id: view.id, revision: view.revision, level: 'summary', turns, notice,
+  return { mode: 'takeover', id: view.id, revision: view.revision, level: 'summary', locale: 'zh', turns, notice,
     workspaceId, workspacePath: cwd, confirmed: true } as const
 }
 
@@ -70,7 +70,7 @@ async function setup(t: TestContext, native = nativeStore(), storage?: ReturnTyp
     return { async dispose() {} }
   } })
   await h.ready
-  async function post(body: unknown, path: 'handoff' | 'action' = 'handoff', signal?: AbortSignal) {
+  async function post(body: unknown, path: 'transfer' | 'action' = 'transfer', signal?: AbortSignal) {
     const route = h.routes.get(`${SESSION_API_PREFIX}/${path}`)!
     const result = await route.fetch(new Request(`http://localhost${route.path}`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
@@ -101,7 +101,7 @@ test('takeover is single-owner across clients, process restarts and missing ackn
   const creating = Promise.withResolvers<void>()
   h.native.beforeCreate = async () => { creating.resolve(); await paused.promise }
   const abort = new AbortController()
-  const first = h.post(input, 'handoff', abort.signal)
+  const first = h.post(input, 'transfer', abort.signal)
   await Promise.race([creating.promise, first.then(result => assert.fail(JSON.stringify(result)))])
   try {
     abort.abort()

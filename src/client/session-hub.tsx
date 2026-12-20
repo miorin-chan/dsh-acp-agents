@@ -90,13 +90,13 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
       const conversation = conversationId === undefined ? undefined : conversations.get(conversationId)
       const stopping = status === 'stopping'
       const cancelling = !stopping && conversation?.cancelling
-      const attention = !stopping && !cancelling && !conversation?.takeover && conversation?.pendingPermission
-      const pending = attention ? conversation.pendingPermissions : undefined
+      const pending = stopping || cancelling || conversation?.takeover ? undefined : conversation?.pendingPermissions
       const first = pending?.[0]
+      const attention = !!first
       const title = conversationId === undefined ? t('processPreload')
         : conversation ? conversation.title.trim() || t('newConversation') : profileLabel
       const meta = first ? t('processPending', { count: pending.length })
-        : attention ? t('permission') : cancelling ? t('cancelling') : processStatusText(process, t)
+        : cancelling ? t('cancelling') : processStatusText(process, t)
       owners.set(id, { process, conversation, pending })
       rows.push({
         id, title, meta, kindLabel: attention ? t('permissionTag') : t('navLabel'),

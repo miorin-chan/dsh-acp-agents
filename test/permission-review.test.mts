@@ -91,7 +91,7 @@ async function mount(t) {
   const effect = install => effects.push(install())
   const bind = ns => (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => args[k])
   const scope = {
-    locale: { bind, register(ns, locales) { labels[ns] = locales.zh; return () => {} } },
+    locale: { bind, getLocale: () => ({ active: 'zh' }), register(ns, locales) { labels[ns] = locales.zh; return () => {} } },
     slots: { inject: (_, install) => install(), register(meta, component) { slots[meta.name] = component; return () => {} } },
     layout: { selectPanel: id => panels.push(id) }, effect,
     inject([name], callback) {

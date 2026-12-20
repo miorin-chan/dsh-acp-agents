@@ -10,6 +10,8 @@ import type { AcpConversationView, AcpProcessView, AcpStateView } from '../src/l
 import { ACP_ACTIVE_SESSION_SERVICE, type AcpActiveSessionService, type AcpActiveSessionSnapshot } from '../src/lib/companion.ts'
 
 const appRequire = createRequire(import.meta.url)
+const nativeId = `session-${crypto.randomUUID()}`
+const storedId = `session-${crypto.randomUUID()}`
 const globals = globalThis as Record<string, unknown>
 const { plugin, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
 
@@ -327,12 +329,12 @@ function harness(t: TestContext, options: {
       if (options.onAction !== undefined) return options.onAction(body)
       return Response.json({ ok: true })
     }
-    if (url.href === 'https://host.invalid/harness/api/acp-agents/sessions/handoff') {
+    if (url.href === 'https://host.invalid/harness/api/acp-agents/sessions/transfer') {
       assert.equal(init?.method, 'POST')
       assert.equal(init?.credentials, 'same-origin')
       assert.equal(new Headers(init?.headers).get('content-type'), 'application/json')
       handoffCalls.push(JSON.parse(String(init?.body)))
-      return options.onHandoff?.() ?? Response.json({ ok: true, id: 'native' })
+      return options.onHandoff?.() ?? Response.json({ ok: true, id: nativeId, attached: true })
     }
     return new Response(null, { status: 404 })
   })
@@ -370,6 +372,7 @@ function harness(t: TestContext, options: {
   const ctx = {
     effect: runEffect,
     locale: {
+      getLocale: () => ({ active: 'en' }),
       register(ns: string, bundle: Record<string, Labels>) {
         translationsByNs[ns] = bundle
         return () => { delete translationsByNs[ns] }
@@ -942,6 +945,7 @@ async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Pa
   'onHandoff' | 'onOpenSession' | 'nativeSessions'> & { sameWorkspace?: boolean } = {}) {
   const hub = navigationHub()
   const conversations = ['a', 'b'].map(id => ({ id, title: `Source ${id}`,
+    workspaceId: options.sameWorkspace ? 'ws' : undefined,
     cwd: options.sameWorkspace ? '/registered/target' : '/unregistered',
     profileId: 'codex', profileLabel: 'Codex', status: 'idle' as const, live: true, hasSession: true,
     createdAt: 1, updatedAt: 2, revision: 7, pendingPermission: false, cancelling: false, configOptions: [],
@@ -951,7 +955,7 @@ async function nativeHandoffFixture(t: TestContext, options: Pick<NonNullable<Pa
   const byId: Record<string, unknown> = {}
   const nativeSessions = options.nativeSessions ?? {
     list: { getSnapshot: () => ({ byId }) },
-    async refresh() { byId.native = {}; byId.stored = {} },
+    async refresh() { byId[nativeId] = {}; byId[storedId] = {} },
   }
   const h = harness(t, { ...options, nativeSessions, activityHub: hub, workspaces,
     initialState: { revision: 10, profiles: [{ id: 'codex', label: 'Codex' }], defaultCwd: '/repo', conversations,
@@ -1025,13 +1029,13 @@ test('native handoff needs an explicit registered target and confirmation and se
   assert.ok(Array.isArray(turns) && turns.length === 1)
   assert.deepEqual(turns[0].rows.map(row => row.text), ['Request a', 'Saved answer'])
   assert.ok(typeof notice === 'string' && text.startsWith(notice))
-  assert.deepEqual(h.handoffCalls, [{ mode: 'copy', id: 'a', revision: 7, level: 'detailed', turns, notice,
+  assert.deepEqual(h.handoffCalls, [{ mode: 'copy', id: 'a', revision: 7, level: 'detailed', locale: 'en', turns, notice,
     workspaceId: 'ws', workspacePath: '/moved', confirmed: true }])
   assert.deepEqual(h.actionCalls, [])
   assert.deepEqual(opened, [])
   assert.ok(textContent(dialog()).includes(h.labels.handoffSaved))
   await click(h.labels.handoffOpen)
-  assert.deepEqual(opened, ['native'])
+  assert.deepEqual(opened, [nativeId])
   assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
   assert.equal(h.storage.getItem('dsh-acp-agents.session.last-workspace'), null)
 })
@@ -1046,7 +1050,7 @@ test('opening a handoff awaits a known native identity even when the initial cat
       list: { getSnapshot: () => ({ byId }) },
       refresh() {
         if (pulls++ < 2) return pending.promise
-        byId.native = {}
+        byId[nativeId] = {}
         return Promise.resolve()
       },
     },
@@ -1059,7 +1063,7 @@ test('opening a handoff awaits a known native identity even when the initial cat
   assert.equal(button(h.labels.handoffOpen).props.disabled, true)
   assert.deepEqual(opened, [])
   await act(async () => pending.resolve())
-  assert.deepEqual(opened, ['native'])
+  assert.deepEqual(opened, [nativeId])
   assert.equal(h.handoffCalls.length, 1)
   assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
 })
@@ -1076,7 +1080,7 @@ test('closing a handoff while catalog refresh is pending cancels navigation but 
   await click(h.labels.handoffConfirm)
   await act(async () => { void button(h.labels.handoffOpen).props.onClick() })
   await click('Close')
-  byId.native = {}
+  byId[nativeId] = {}
   await act(async () => pending.resolve())
   assert.deepEqual(opened, [])
   assert.equal(h.handoffCalls.length, 1)
@@ -1094,11 +1098,11 @@ test('catalog failure keeps the saved receipt and prevents navigation to an unkn
   await click(h.labels.handoffConfirm)
   await click(h.labels.handoffOpen)
   assert.ok(textContent(dialog()).includes(h.labels.handoffOpenFailed))
-  assert.equal(dialog().findByType('code').children[0], 'native')
+  assert.equal(dialog().findByType('code').children[0], nativeId)
   assert.deepEqual(opened, [])
-  byId.native = {}
+  byId[nativeId] = {}
   await click(h.labels.handoffOpen)
-  assert.deepEqual(opened, ['native'])
+  assert.deepEqual(opened, [nativeId])
   assert.equal(h.handoffCalls.length, 1)
 })
 
@@ -1120,7 +1124,7 @@ test('a late handoff receipt stays with its source and retries opening without a
   assert.ok(textContent(dialog()).includes(h.labels.handoffSaving))
   await hub.open('b')
   await open()
-  await act(async () => pending.resolve(Response.json({ ok: true, id: 'stored', attached: false })))
+  await act(async () => pending.resolve(Response.json({ ok: true, id: storedId, attached: false })))
   assert.match(textContent(dialog().findByType('section')), /Request b/)
   assert.deepEqual(opened, [])
   await hub.open('a')
@@ -1128,9 +1132,9 @@ test('a late handoff receipt stays with its source and retries opening without a
   assert.ok(textContent(dialog()).includes(h.labels.handoffDetached))
   await click(h.labels.handoffOpen)
   assert.ok(textContent(dialog()).includes(h.labels.handoffOpenFailed))
-  assert.equal(dialog().findByType('code').children[0], 'stored')
+  assert.equal(dialog().findByType('code').children[0], storedId)
   await click(h.labels.handoffOpen)
-  assert.deepEqual(opened, ['stored', 'stored'])
+  assert.deepEqual(opened, [storedId, storedId])
   assert.equal(h.handoffCalls.length, 1)
   assert.deepEqual(h.actionCalls, [])
 })
@@ -1151,7 +1155,8 @@ test('handoff receipt loss still warns to check for a saved session when the pre
 
 test('handoff failures keep the preview and draft and explain how to recover', async t => {
   const reject = (code: string) => Response.json({ ok: false, error: { code, message: 'raw host error' } }, { status: 409 })
-  const responses = [reject('invalid-workspace'), reject('internal'), Response.json({ ok: true, id: '' }),
+  const responses = [reject('invalid-workspace'), reject('internal'), Response.json({ ok: true, id: '', attached: true }),
+    Response.json({ ok: true, id: nativeId }), Response.json({ ok: true, id: nativeId, attached: 'true' }),
     reject('handoff-unavailable'), reject('stale-preview')]
   const { h, page, dialog, button, click, open, pick } = await nativeHandoffFixture(t, { onHandoff: () => responses.shift()! })
   await click(h.labels.handoffPlain)
@@ -1165,8 +1170,7 @@ test('handoff failures keep the preview and draft and explain how to recover', a
   await pick()
   await failure(h.labels.handoffWorkspaceInvalid, true)
   await pick()
-  await failure(h.labels.handoffFailed, false)
-  await failure(h.labels.handoffFailed, false)
+  for (let i = 0; i < 4; i++) await failure(h.labels.handoffFailed, false)
   await failure(h.labels.handoffUnavailable, true)
   await click('Close')
   await open()
@@ -1177,14 +1181,42 @@ test('handoff failures keep the preview and draft and explain how to recover', a
   await click('Close')
   assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
   assert.deepEqual(h.actionCalls, [])
-  assert.equal(h.handoffCalls.length, 5)
+  assert.equal(h.handoffCalls.length, 7)
+})
+
+test('matching a path alone never enables takeover, even if only one workspace uses it', async t => {
+  const { h, page, dialog, workspaces, button } = await nativeHandoffFixture(t)
+  workspaces[0].path = '/unregistered'
+  await page.render()
+  assert.equal(button(h.labels['takeover.confirm']).props.disabled, true)
+  assert.ok(textContent(dialog()).includes(h.labels['takeover.workspace']))
+  assert.deepEqual(h.handoffCalls, [])
+})
+
+test('takeover refuses malformed or detached receipts and offers copy if the original workspace disappears', async t => {
+  const responses = [Response.json({ ok: true, id: 'bad', attached: true }),
+    Response.json({ ok: true, id: nativeId, attached: false }),
+    Response.json({ ok: false, error: { code: 'invalid-workspace' } }, { status: 409 })]
+  const opened: string[] = []
+  const { h, page, dialog, click, choose } = await nativeHandoffFixture(t, { sameWorkspace: true,
+    onOpenSession(id) { opened.push(id) }, onHandoff: () => responses.shift()! })
+  for (const error of ['handoffFailed', 'handoffFailed', 'takeover.workspace']) {
+    await click(h.labels['takeover.confirm'])
+    const strip = page.tree.root.findByProps({ className: 'acp-resume-error-strip' })
+    assert.equal(textContent(strip.findByProps({ role: 'alert' })), h.labels[error])
+    assert.deepEqual(opened, [])
+    await act(async () => strip.findAllByProps({ 'data-primitive': 'Button' }).find(b => textContent(b) === h.labels.handoffTitle)!.props.onClick())
+    await click(h.labels.handoffCreate)
+  }
+  await choose('copy')
+  assert.ok(dialog().findByProps({ 'aria-label': 'Choose workspace' }))
 })
 
 test('takeover requires a fresh confirmation, locks the original and opens its single destination', async t => {
   const opened: string[] = []
   const { h, page, dialog, button, conversations, click } = await nativeHandoffFixture(t, {
     sameWorkspace: true, onOpenSession(id) { opened.push(id) },
-    onHandoff: () => Response.json({ ok: true, id: 'native', attached: true }),
+    onHandoff: () => Response.json({ ok: true, id: nativeId, attached: true }),
   })
   const confirm = () => button(h.labels['takeover.confirm'])
   assert.equal(confirm().props.disabled, false)
@@ -1218,13 +1250,13 @@ test('takeover requires a fresh confirmation, locks the original and opens its s
   assert.equal(request.workspacePath, conversations[0].cwd)
   assert.equal(request.turns.at(-1).anchorId, 'next')
   assert.doesNotMatch(JSON.stringify(request), /private draft/)
-  assert.deepEqual(opened, ['native'])
+  assert.deepEqual(opened, [nativeId])
   assert.equal(page.tree.root.findAllByType('textarea').length, 0)
   assert.equal(page.tree.root.findAllByProps({ 'aria-label': 'More actions' }).length, 0)
   assert.ok(textContent(page.tree.root).includes(h.labels['takeover.readOnly']))
   assert.match(textContent(page.tree.root.findByProps({ className: 'acp-unsent' })), /private draft/)
   await act(async () => page.tree.root.findByProps({ role: 'tab', 'aria-selected': true }).props.onClick())
-  assert.deepEqual(opened, ['native', 'native'])
+  assert.deepEqual(opened, [nativeId, nativeId])
   assert.deepEqual(h.actionCalls, [])
 })
 
@@ -1238,7 +1270,7 @@ test('takeover never steals a different tab and arrow navigation can still reach
   assert.equal(page.tree.root.findAllByType('textarea').length, 0)
   assert.ok(textContent(page.tree.root).includes(h.labels['takeover.pending']))
   await hub.open('b')
-  await act(async () => pending.resolve(Response.json({ ok: true, id: 'native', attached: true })))
+  await act(async () => pending.resolve(Response.json({ ok: true, id: nativeId, attached: true })))
   const selected = () => page.tree.root.findByProps({ role: 'tab', 'aria-selected': true })
   assert.equal(tabTitle(selected()), 'Source b')
   await act(async () => selected().props.onKeyDown({ key: 'ArrowLeft', nativeEvent: {}, preventDefault() {}, stopPropagation() {} }))
@@ -1246,7 +1278,7 @@ test('takeover never steals a different tab and arrow navigation can still reach
   assert.ok(textContent(page.tree.root).includes(h.labels['takeover.readOnly']))
   assert.deepEqual(opened, [])
   await act(async () => selected().props.onClick())
-  assert.deepEqual(opened, ['native'])
+  assert.deepEqual(opened, [nativeId])
   assert.equal(h.handoffCalls.length, 1)
 })
 
@@ -1287,12 +1319,12 @@ for (const saved of [false, true]) {
     const { h, conversations, page } = await nativeHandoffFixture(t, {
       sameWorkspace: true, onOpenSession(id) { opened.push(id) },
       onHandoff() {
-        if (saved) return Response.json({ ok: true, id: 'native', attached: true })
+        if (saved) return Response.json({ ok: true, id: nativeId, attached: true })
         Object.assign(conversations[0], { revision: 9, ownerToken: 'original-operation' })
         return Response.json({ ok: true })
       },
     })
-    const takeover = { phase: 'pending', operationId: 'original-operation', targetId: 'native', level: 'detailed',
+    const takeover = { phase: 'pending', operationId: 'original-operation', targetId: nativeId, level: 'detailed',
       workspaceId: 'ws', workspacePath: '/registered/target', revision: 7, ...(saved ? { historyVerified: true } : {}) }
     await act(async () => h.emitSse('conversation', { revision: 8, conversation: { ...conversations[0], revision: 8, takeover } }))
     assert.equal(page.tree.root.findAllByType('textarea').length, 0)
@@ -1308,7 +1340,7 @@ for (const saved of [false, true]) {
     assert.deepEqual(h.handoffCalls, [])
     await act(async () => controls(action).at(-1)!.props.onClick())
     assert.deepEqual(h.handoffCalls, [{ mode: saved ? 'retry' : 'cancel', id: 'a', operationId: 'original-operation', confirmed: true }])
-    assert.deepEqual(opened, saved ? ['native'] : [])
+    assert.deepEqual(opened, saved ? [nativeId] : [])
     if (!saved) assert.equal(page.tree.root.findByType('textarea').props.value, 'private draft')
     assert.deepEqual(h.actionCalls, [])
   })
@@ -1320,7 +1352,7 @@ test('takeover recovery keeps the original workspace fixed and gives actionable 
     sameWorkspace: true,
     onHandoff: () => Response.json({ ok: false, error: { code: errors.shift() } }, { status: 409 }),
   })
-  const takeover = { phase: 'pending', operationId: 'original-operation', targetId: 'native', historyVerified: true,
+  const takeover = { phase: 'pending', operationId: 'original-operation', targetId: nativeId, historyVerified: true,
     level: 'brief', workspaceId: 'ws', workspacePath: '/registered/target', revision: 7 }
   await act(async () => h.emitSse('conversation', { revision: 8, conversation: { ...conversations[0], revision: 8, takeover } }))
   const retry = () => act(async () => page.tree.root.findAllByProps({ 'data-primitive': 'Button' })
@@ -3228,6 +3260,7 @@ test('mounts and withdraws remote.speech and pluginNavigation on a real Cordis C
 
   const root = new Context()
   root.provide('locale', {
+    getLocale: () => ({ active: 'en' }),
     register(ns: string, bundle: Record<string, Labels>) {
       translationsByNs[ns] = bundle
       return () => { delete translationsByNs[ns] }
@@ -4483,6 +4516,7 @@ test('attaches to real Cordis configForms Service via scope.get without uninject
 
   const root = new Context()
   root.provide('locale', {
+    getLocale: () => ({ active: 'en' }),
     register(ns: string, bundle: Record<string, Labels>) {
       translationsByNs[ns] = bundle
       return () => { delete translationsByNs[ns] }
@@ -5637,6 +5671,7 @@ test('Client provides acpActiveSession via Cordis with synchronous mainRefs, Her
 
   const root = new Context()
   root.provide('locale', {
+    getLocale: () => ({ active: 'en' }),
     register(ns: string, bundle: Record<string, Labels>) {
       translationsByNs[ns] = bundle
       return () => { delete translationsByNs[ns] }

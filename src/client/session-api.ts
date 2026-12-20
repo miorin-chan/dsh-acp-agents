@@ -5,7 +5,8 @@
  */
 
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { HandoffLevel, PreviewTurn } from '../lib/session-handoff.js'
+import type { HandoffRequest, TransferRequest } from '../lib/session-schema.js'
+import { NATIVE_TARGET_ID } from '../lib/session-protocol.js'
 import type {
   AcpActionRequest,
   AcpActionResult,
@@ -115,25 +116,7 @@ export async function runAction(request: AcpActionRequest, signal: AbortSignal):
   return data.id
 }
 
-export type HandoffMode = 'takeover' | 'copy' | 'branch'
-
-export type HandoffRequest = {
-  readonly id: string
-  readonly revision: number
-  readonly level: HandoffLevel
-  readonly turns: readonly PreviewTurn[]
-  readonly notice: string
-  readonly workspaceId: string
-  readonly workspacePath: string
-  readonly confirmed: true
-} & ({ readonly mode: 'takeover' | 'copy' } | { readonly mode: 'branch'; readonly cutId: string })
-
-export interface TakeoverRecovery {
-  readonly mode: 'retry' | 'cancel'
-  readonly id: string
-  readonly operationId: string
-  readonly confirmed: true
-}
+export type HandoffMode = HandoffRequest['mode']
 
 export interface HandoffReceipt {
   readonly id: SessionId
@@ -141,8 +124,8 @@ export interface HandoffReceipt {
 }
 
 /** Saving history and attaching it to a workspace can have different outcomes. */
-export async function submitHandoff(request: HandoffRequest | TakeoverRecovery): Promise<HandoffReceipt | undefined> {
-  const response = await fetch(endpoint('handoff'), {
+export async function submitHandoff(request: TransferRequest): Promise<HandoffReceipt | undefined> {
+  const response = await fetch(endpoint('transfer'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
@@ -151,9 +134,14 @@ export async function submitHandoff(request: HandoffRequest | TakeoverRecovery):
   })
   const data = await readJson(response)
   if (typeof data === 'object' && data !== null && 'ok' in data) {
-    if (response.ok && data.ok === true && request.mode === 'cancel') return undefined
-    if (response.ok && data.ok === true && 'id' in data && typeof data.id === 'string' && data.id.trim()) {
-      return { id: data.id as SessionId, attached: !('attached' in data) || data.attached === true }
+    if (response.ok && data.ok === true) {
+      if (request.mode === 'cancel') {
+        if (!('id' in data) && !('attached' in data)) return undefined
+      } else if ('id' in data && typeof data.id === 'string' && NATIVE_TARGET_ID.test(data.id)
+        && 'attached' in data && typeof data.attached === 'boolean'
+        && (data.attached || request.mode === 'copy' || request.mode === 'branch')) {
+        return { id: data.id as SessionId, attached: data.attached }
+      }
     }
     if (data.ok === false && 'error' in data && typeof data.error === 'object' && data.error !== null
       && 'code' in data.error && typeof data.error.code === 'string') {

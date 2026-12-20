@@ -33,7 +33,7 @@ import type {
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import {
-  canCancelTakeover, commitTakeover, nativeCandidate, prepareTakeover, type TakeoverInput,
+  canCancelTakeover, commitTakeover, nativeCandidate, prepareTakeover, type Refusal,
 } from './native-handoff.js'
 import type { AcpRuntimeSettingsStore } from './runtime-settings.js'
 import {
@@ -49,7 +49,7 @@ import {
   type AcpTakeover,
   type AcpWakeMeta,
 } from './session-protocol.js'
-import { conversationDomain, type ActionRequest, type ConversationRecord, type RecoveryRequest } from './session-schema.js'
+import { conversationDomain, type ActionRequest, type ConversationRecord, type RecoveryRequest, type TakeoverInput } from './session-schema.js'
 
 const TITLE_LIMIT = 80
 const TEXT_LIMIT = 400_000
@@ -89,10 +89,7 @@ interface ManagedChild {
   stopping: boolean
 }
 
-type TransferResult = { ok: true; id: string; attached: true } | { ok: true } | {
-  ok: false
-  code: 'takeover-busy' | 'takeover-pending' | 'takeover-conflict' | 'handoff-unavailable' | 'invalid-workspace' | 'stale-preview'
-}
+type TransferResult = { ok: true; id: string; attached: true } | { ok: true } | Refusal
 
 interface StagedSink {
   record: ConversationRecord | undefined
@@ -509,7 +506,7 @@ export class AcpSessionManager {
       if (!prepared.ok) return prepared
       if (op) {
         if (op.previewDigest !== prepared.previewDigest || op.workspaceId !== input.workspaceId
-          || op.workspacePath !== input.workspacePath || op.level !== input.level || op.locale !== prepared.locale) {
+          || op.workspacePath !== input.workspacePath || op.level !== input.level || op.locale !== input.locale) {
           return { ok: false, code: 'stale-preview' }
         }
       } else {
@@ -521,7 +518,7 @@ export class AcpSessionManager {
         if (record.revision !== input.revision) return { ok: false, code: 'stale-preview' }
         op = { version: 1, phase: 'pending', operationId: newId(), targetId, createdAt: Date.now(),
           workspaceId: input.workspaceId, workspacePath: input.workspacePath, revision: input.revision,
-          locale: prepared.locale, previewDigest: prepared.previewDigest, level: input.level }
+          locale: input.locale, previewDigest: prepared.previewDigest, level: input.level }
         // Revoking the runtime also unbinds its callbacks, including autonomous starts and approvals.
         await this.stopRuntime(id)
         try {

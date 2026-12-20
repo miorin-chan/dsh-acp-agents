@@ -8,31 +8,12 @@ import type { ContentBlock, MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionId, SessionSeq, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
 import type en from '../../locale/en.json'
-import { selectHandoff, handoffLimits, type HandoffLevel, type HandoffSelection, type PreviewTurn } from './session-handoff.js'
+import { handoffBusy, hasOpenTurn, selectHandoff, type HandoffLevel, type HandoffSelection, type PreviewTurn } from './session-handoff.js'
 import type { AcpConversationView, AcpTakeover } from './session-protocol.js'
+import { transferLocale, type HandoffRequest, type TakeoverInput } from './session-schema.js'
 
-const confirmation = {
-  confirmed: z.literal(true),
-  id: z.string().min(1),
-  revision: z.int().nonnegative(),
-  level: z.enum(['brief', 'summary', 'detailed']),
-  notice: z.string().min(1).max(2048),
-  // Only compare this untrusted echo. The seed is built exclusively from the Host's own selection.
-  turns: z.array(z.unknown()).min(1).max(handoffLimits.detailed),
-  workspaceId: z.string().min(1),
-  workspacePath: z.string().min(1),
-}
-
-export const handoffSchema = z.discriminatedUnion('mode', [
-  z.strictObject({ ...confirmation, mode: z.literal('copy') }),
-  z.strictObject({ ...confirmation, mode: z.literal('branch'), cutId: z.string().min(1) }),
-  z.strictObject({ ...confirmation, mode: z.literal('takeover') }),
-])
-
-type Handoff = z.infer<typeof handoffSchema>
-export type TakeoverInput = Extract<Handoff, { mode: 'takeover' }>
-type IndependentInput = Exclude<Handoff, TakeoverInput>
-type Refusal = { ok: false; code: 'invalid-workspace' | 'stale-preview' | 'handoff-unavailable'
+type IndependentInput = Exclude<HandoffRequest, TakeoverInput>
+export type Refusal = { ok: false; code: 'invalid-workspace' | 'stale-preview' | 'handoff-unavailable'
   | 'takeover-busy' | 'takeover-pending' | 'takeover-conflict' }
 type Locale = AcpTakeover['locale']
 type Destination = Pick<AcpTakeover, 'workspaceId' | 'workspacePath'>
@@ -41,8 +22,6 @@ type TakeoverSeed = Policy & Pick<AcpTakeover, 'operationId' | 'targetId' | 'cre
 type Transfer = { mode: 'copy'; level: HandoffLevel } | { mode: 'branch'; level: HandoffLevel; cutId: string }
   | ({ mode: 'takeover'; version: 1 } & TakeoverSeed)
 
-// The first line is a fixed localized notice, never a path supplied by the browser.
-const languages: readonly Locale[] = ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']
 const locales = new Map<Locale, typeof en.session>()
 function labelsFor(locale: Locale): typeof en.session {
   const labels = locales.get(locale)
@@ -56,17 +35,13 @@ function selection(view: AcpConversationView, level: HandoffLevel, labels: typeo
     labels[key].replace(/\{(\w+)\}/g, (_, name) => String(params?.[name])), cutId)
 }
 
-function reviewedHistory(view: AcpConversationView, input: Handoff) {
-  const { id, notice, turns, level, revision } = input
+function reviewedHistory(view: AcpConversationView, input: HandoffRequest) {
+  const { id, notice, turns, level, revision, locale } = input
   if (!input.confirmed || view.id !== id || view.revision !== revision) return
-  for (const locale of languages) {
-    const labels = labelsFor(locale)
-    if (!notice.startsWith(`${labels.handoffSource}\n`)) continue
-    const preview = selection(view, level, labels, input.mode === 'branch' ? input.cutId : undefined)
-    if (!preview.turns.length || (input.mode === 'branch' && preview.turns.at(-1)?.anchorId !== input.cutId)) return
-    // The wire format omits absent optional properties.
-    if (preview.notice === notice && isDeepStrictEqual(JSON.parse(JSON.stringify(preview.turns)), turns)) return { preview, locale }
-  }
+  const preview = selection(view, level, labelsFor(locale), input.mode === 'branch' ? input.cutId : undefined)
+  if (!preview.turns.length || (input.mode === 'branch' && preview.turns.at(-1)?.anchorId !== input.cutId)) return
+  // The wire format omits absent optional properties.
+  if (preview.notice === notice && isDeepStrictEqual(JSON.parse(JSON.stringify(preview.turns)), turns)) return preview
 }
 
 function nativeTitle(title: string, mode: Transfer['mode']): string {
@@ -105,6 +80,7 @@ declare module '@deepseek-ai/dsh-llm' {
 function turnEnd(turn: PreviewTurn): TurnEndReason {
   switch (turn.stopReason) {
     case 'end_turn': return { kind: 'completed' }
+    // DSH's TurnEndCancelCause for an import where ACP did not say who cancelled.
     case 'cancelled': return { kind: 'aborted', reason: { kind: 'legacy' } }
     case 'max_tokens': return { kind: 'max-tokens' }
     case 'refusal': return { kind: 'blocked' }
@@ -234,15 +210,11 @@ async function checkedWorkspace(registry: Host['registry'], input: Destination) 
 }
 
 function sameWorkspace(view: AcpConversationView, target: Destination) {
-  return view.cwd === target.workspacePath && (view.workspaceId === undefined || view.workspaceId === target.workspaceId)
+  return view.cwd === target.workspacePath && view.workspaceId === target.workspaceId
 }
 
 function unsettled(view: AcpConversationView) {
-  // Legacy closed turns can lack endedAt. A historical tool may also have no recorded outcome.
-  return view.status === 'starting' || view.status === 'running' || view.cancelling || view.pendingPermission
-    || !!view.pendingPermissions?.length || view.entries.some(entry =>
-      (entry.kind === 'permission' && entry.status === 'pending')
-      || ((entry.kind === 'assistant' || entry.kind === 'thought') && entry.streaming))
+  return handoffBusy(view) || hasOpenTurn(view)
 }
 
 async function publish(ctx: Context, agents: Context['agents'], options: Parameters<Context['agents']['create']>[0]) {
@@ -255,7 +227,7 @@ async function publish(ctx: Context, agents: Context['agents'], options: Paramet
   }
 }
 
-export async function createNativeHandoff(ctx: Context, read: () => AcpConversationView | undefined,
+export async function createIndependentSession(ctx: Context, read: () => AcpConversationView | undefined,
   input: IndependentInput, signal: AbortSignal): Promise<{ ok: true; id: SessionId; attached: boolean } | Refusal> {
   if (input.mode !== 'copy' && input.mode !== 'branch') return { ok: false, code: 'stale-preview' }
   const host = services(ctx)
@@ -273,7 +245,7 @@ export async function createNativeHandoff(ctx: Context, read: () => AcpConversat
   const source: Transfer = input.mode === 'branch' ? { mode: 'branch', cutId: input.cutId, level: input.level }
     : { mode: 'copy', level: input.level }
   await publish(ctx, host.agents, { sessionId: id, meta: { cwd: workspace.path },
-    seed: history(view, source, reviewed.preview, Date.now()), signal })
+    seed: history(view, source, reviewed, Date.now()), signal })
   try {
     await workspace.attachSession(id)
     return { ok: true, id, attached: true }
@@ -309,7 +281,7 @@ function previewDigest(view: AcpConversationView, preview: HandoffSelection, pol
 }
 
 export async function prepareTakeover(ctx: Context, view: AcpConversationView, input: TakeoverInput,
-  signal: AbortSignal): Promise<{ ok: true; locale: Locale; previewDigest: string } | Refusal> {
+  signal: AbortSignal): Promise<{ ok: true; previewDigest: string } | Refusal> {
   if (input.mode !== 'takeover' || view.id !== input.id || view.revision !== input.revision) {
     return { ok: false, code: 'stale-preview' }
   }
@@ -321,10 +293,9 @@ export async function prepareTakeover(ctx: Context, view: AcpConversationView, i
     return { ok: false, code: 'invalid-workspace' }
   }
   signal.throwIfAborted()
-  const reviewed = reviewedHistory(view, input)
-  if (!reviewed) return { ok: false, code: 'stale-preview' }
-  const { preview, locale } = reviewed
-  return { ok: true, locale, previewDigest: previewDigest(view, preview, { ...input, locale }) }
+  const preview = reviewedHistory(view, input)
+  if (!preview) return { ok: false, code: 'stale-preview' }
+  return { ok: true, previewDigest: previewDigest(view, preview, input) }
 }
 
 /** Only the durable log can prove completion. SessionData read views can synthesize missing turn closers. */
@@ -350,7 +321,7 @@ export async function commitTakeover(ctx: Context, view: AcpConversationView, op
   signal: AbortSignal, onVerified?: () => Promise<void>): Promise<{ ok: true; id: SessionId; attached: true } | Refusal> {
   const host = services(ctx)
   if (!host || !host.persistence.stat || !host.persistence.open) return { ok: false, code: 'handoff-unavailable' }
-  if (operation.version !== 1 || !languages.includes(operation.locale) || view.revision !== operation.revision) {
+  if (operation.version !== 1 || !transferLocale.safeParse(operation.locale).success || view.revision !== operation.revision) {
     return { ok: false, code: 'stale-preview' }
   }
   if (unsettled(view)) return { ok: false, code: 'takeover-busy' }

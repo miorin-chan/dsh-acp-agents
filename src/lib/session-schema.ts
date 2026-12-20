@@ -2,15 +2,14 @@
  * Zod schemas for persisted ACP interactive conversations and action requests.
  *
  * Uses the `acp_session` storage domain (`per-record`, `backup-and-skip`).
- * Every newly added field is optional so records written by earlier releases
- * load cleanly without migration failure.
  *
  * @module @miorin/dsh-acp-agents/session-schema
  */
 
 import { z } from 'zod'
 import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domain'
-import type { AcpTakeover } from './session-protocol.js'
+import { handoffLimits } from './session-handoff.js'
+import { NATIVE_TARGET_ID, type AcpTakeover } from './session-protocol.js'
 
 const configValue = z.union([z.string(), z.boolean()])
 
@@ -154,28 +153,42 @@ const configOptionSchema = z.object({
   })).optional(),
 })
 
+export const transferLocale = z.enum(['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru'])
+const selection = {
+  workspaceId: z.string().min(1),
+  workspacePath: z.string().min(1),
+  level: z.enum(['brief', 'summary', 'detailed']),
+  locale: transferLocale,
+  revision: z.int().nonnegative(),
+}
 const takeoverSchema = z.strictObject({
   version: z.literal(1),
   phase: z.enum(['pending', 'complete']),
   historyVerified: z.literal(true).optional(),
   operationId: z.uuid(),
-  targetId: z.string().regex(/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
-  workspaceId: z.string().min(1),
-  workspacePath: z.string().min(1),
-  level: z.enum(['brief', 'summary', 'detailed']),
-  locale: z.enum(['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']),
-  revision: z.int().nonnegative(),
+  targetId: z.string().regex(NATIVE_TARGET_ID),
+  ...selection,
   createdAt: z.int().nonnegative(),
   previewDigest: z.string().regex(/^[0-9a-f]{64}$/),
 }) satisfies z.ZodType<AcpTakeover>
 
-export const recoverySchema = z.strictObject({
-  mode: z.enum(['retry', 'cancel']),
-  id: z.string().min(1),
-  operationId: z.uuid(),
-  confirmed: z.literal(true),
-})
-export type RecoveryRequest = z.infer<typeof recoverySchema>
+const confirmation = { id: z.string().min(1), confirmed: z.literal(true) }
+const review = {
+  ...confirmation, ...selection,
+  // Compare the echo with the Host projection. Never use browser input as native history.
+  notice: z.string().min(1).max(2048),
+  turns: z.array(z.unknown()).min(1).max(handoffLimits.detailed),
+}
+export const transferSchema = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('takeover'), ...review }),
+  z.strictObject({ mode: z.literal('copy'), ...review }),
+  z.strictObject({ mode: z.literal('branch'), ...review, cutId: z.string().min(1) }),
+  z.strictObject({ mode: z.enum(['retry', 'cancel']), ...confirmation, operationId: z.uuid() }),
+])
+export type TransferRequest = z.infer<typeof transferSchema>
+export type RecoveryRequest = Extract<TransferRequest, { operationId: string }>
+export type HandoffRequest = Exclude<TransferRequest, RecoveryRequest>
+export type TakeoverInput = Extract<HandoffRequest, { mode: 'takeover' }>
 
 const conversationSchema = z.object({
   id: z.string().min(1),

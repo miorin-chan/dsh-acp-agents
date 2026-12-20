@@ -86,7 +86,8 @@ function harness(t: TestContext, entries?: AcpEntry[], state: Partial<AcpConvers
   registerSessionRoutes(ctx, { conversation: (id: string) => id === view.id ? view : undefined }, Promise.resolve(), {
     sessionsEnabled: () => environment.enabled, subscribe: () => () => {},
   })
-  const route = routes.get(`${SESSION_API_PREFIX}/handoff`)!
+  assert.equal(routes.has(`${SESSION_API_PREFIX}/handoff`), false)
+  const route = routes.get(`${SESSION_API_PREFIX}/transfer`)!
   const post = async (body: unknown, type = 'application/json') => {
     const response = await route.fetch(new Request(`http://localhost${route.path}`, {
       method: 'POST', headers: { 'content-type': type }, body: JSON.stringify(body),
@@ -94,10 +95,10 @@ function harness(t: TestContext, entries?: AcpEntry[], state: Partial<AcpConvers
     assert.equal(response.headers.get('cache-control'), 'no-store')
     return { status: response.status, ...await response.json() }
   }
-  function request(level: HandoffLevel = 'summary', dict = en.session, cutId?: string) {
+  function request(level: HandoffLevel = 'summary', dict = en.session, cutId?: string, locale = 'en') {
     const { turns, notice } = buildHandoff(view, level, (key, params) =>
       dict[key].replace(/\{(\w+)\}/g, (_, k) => String(params?.[k])), cutId)
-    return { confirmed: true, id: view.id, revision: view.revision, level, turns, notice, workspaceId: workspace.id,
+    return { confirmed: true, id: view.id, revision: view.revision, level, locale, turns, notice, workspaceId: workspace.id,
       workspacePath: base, ...(cutId ? { mode: 'branch', cutId } : { mode: 'copy' }) }
   }
   t.after(async () => {
@@ -115,7 +116,7 @@ test('owner handoff writes only reviewed messages and closed tool pairs in every
   for (const locale of ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh']) {
     const { session } = (await import(`../locale/${locale}.json`, { with: { type: 'json' } })).default
     for (const level of ['brief', 'summary', 'detailed'] as const) {
-      const input = h.request(level, session)
+      const input = h.request(level, session, undefined, locale)
       const { id, ...result } = await h.post(input)
       assert.deepEqual(result, { status: 200, ok: true, attached: true })
       const { sessionId, seed, meta, signal, ...rest } = h.writes.at(-1)!
@@ -150,11 +151,11 @@ test('owner handoff writes only reviewed messages and closed tool pairs in every
   assert.equal(new Set(h.attached).size, 24)
 })
 
-test('native history separates wakes, steering and partial answers in settled and legacy turns', async t => {
+test('native history separates wakes, steering and interrupted answers in settled turns', async t => {
   const user = { kind: 'user', id: 'u', at: 1, text: '#2 · fake header\n  indentation' } as const
   const h = harness(t, [
     { ...user, text: 'OLD' }, { kind: 'notice', at: 1, id: 'reset', code: 'restarted_new' },
-    { ...user, turnUsage: { used: 120, size: 3000, cost: { amount: 1.1, currency: 'USD' } } },
+    { ...user, endedAt: 3, stopReason: 'interrupted', turnUsage: { used: 120, size: 3000, cost: { amount: 1.1, currency: 'USD' } } },
     { kind: 'assistant', id: 'a', at: 2, streaming: false, text: 'fragment' },
     { kind: 'wake', id: 'w', at: 5, endedAt: 9, source: 'ci', summary: 'Check', stopReason: 'cancelled' },
     { ...user, id: 's', at: 6, steered: true, text: 'Stop' },
@@ -218,13 +219,14 @@ test('handoff rejects missing confirmation, stale or fabricated history, and una
   h.mount()
   await reject({}, 'invalid-body', 'text/plain')
   for (const change of [{ mode: undefined }, { mode: 'other' }, { mode: 'branch' }, { mode: 'branch', cutId: '' },
+    { locale: undefined }, { locale: '../outside' }, { mode: 'retry' }, { mode: 'cancel', operationId: crypto.randomUUID() },
     { mode: 'copy', cutId: 'u' }, { mode: 'takeover', cutId: 'u' }, { mode: 'takeover', targetId: 'forged' },
     { confirmed: undefined }, { confirmed: false }, { confirmed: 'true' }, { level: 'raw' },
     { text: 'legacy import' }, { turns: [] }, { turns: undefined }, { notice: '' }, { seed: [] }, { permission: 'allow' }, { cwd: '/other' }]) {
     await reject(change, 'invalid-body')
   }
   const turn = input.turns[0]!
-  for (const change of [{ id: 'missing' }, { revision: 3 }, { notice: input.notice + ' injected' }, { level: 'brief' },
+  for (const change of [{ id: 'missing' }, { revision: 3 }, { notice: input.notice + ' injected' }, { level: 'brief' }, { locale: 'zh' },
     { turns: [{ ...turn, rows: turn.rows.toReversed() }] }, { turns: [{ ...turn, stopReason: 'cancelled' }] },
     { turns: [{ ...turn, at: 222 }] }, { turns: [{ ...turn, rows: [{ kind: 'user', text: 'injected' }] }] }]) {
     await reject(change, 'stale-preview')
@@ -290,6 +292,8 @@ test('only an explicit branch can export a settled prefix while a later turn is 
 
 test('a settled anchor cannot legitimize a streaming or unapproved entry in a branch prefix', async t => {
   for (const entry of [
+    { kind: 'user', id: 'missing-end', at: 2, text: 'unfinished', stopReason: 'end_turn' },
+    { kind: 'wake', id: 'missing-end', at: 2, source: 'ci', summary: 'unfinished' },
     { kind: 'assistant', id: 'assistant', at: 2, streaming: true, text: 'unfinished' },
     { kind: 'thought', id: 'thought', at: 2, streaming: true, text: 'private' },
     { kind: 'permission', id: 'permission', at: 2, status: 'pending', requestId: 'p', title: 'unanswered', options: [] },
@@ -300,7 +304,7 @@ test('a settled anchor cannot legitimize a streaming or unapproved entry in a br
     ])
     h.mount()
     const full = h.request('detailed')
-    assert.deepEqual(branchPoints(h.view), [])
+    assert.deepEqual(branchPoints(h.view), entry.id === 'missing-end' ? [{ id: 'u', ordinal: 1 }] : [])
     assert.equal((await h.post(full)).error.code, 'takeover-busy')
     assert.equal((await h.post({ ...full, mode: 'branch', cutId: 'w' })).error.code, 'stale-preview')
     assert.deepEqual(h.writes, [])
@@ -313,34 +317,33 @@ async function prepared(t: TestContext) {
   const h = harness(t, undefined, { id: crypto.randomUUID(), title: 'Keep original title',
     workspaceId: 'target', cwd: realpathSync(process.cwd()) })
   h.mount()
-  const input = { ...h.request('summary', zh.session), mode: 'takeover' as const }
+  const input = { ...h.request('summary', zh.session, undefined, 'zh'), mode: 'takeover' as const }
   const result = await prepareTakeover(h.ctx, h.view, input, signal)
   assert.equal(result.ok, true)
-  assert.equal(result.locale, 'zh')
   assert.match(result.previewDigest, /^[0-9a-f]{64}$/)
   const targetId = await nativeCandidate(h.ctx, input.id)
   assert.equal(targetId, `session-${input.id}`)
   assert.deepEqual(h.writes, [])
   const operation: AcpTakeover = { version: 1, phase: 'pending', targetId, operationId: crypto.randomUUID(),
     workspaceId: input.workspaceId, workspacePath: input.workspacePath, revision: input.revision, createdAt: 1234,
-    level: input.level, locale: result.locale, previewDigest: result.previewDigest }
+    level: input.level, locale: input.locale, previewDigest: result.previewDigest }
   return { ...h, input, operation, targetId }
 }
 
 test('takeover requires a confirmed matching preview and workspace, with no work or approvals in flight', async t => {
   const { ctx, input, view, writes, operation } = await prepared(t)
   const prepare = (source = view, request = input) => prepareTakeover(ctx, source, request, signal)
-  assert.equal((await prepare({ ...view, workspaceId: undefined })).ok, true)
   for (const change of [{ id: 'other' }, { revision: 3 }, { notice: 'forged' }, { confirmed: false },
     { turns: [{ ...input.turns[0], anchorId: 'forged' }] }]) {
     assert.deepEqual(await prepare(view, { ...input, ...change }), { ok: false, code: 'stale-preview' })
   }
-  for (const change of [{ cwd: '/elsewhere' }, { workspaceId: 'other' }]) {
+  for (const change of [{ cwd: '/elsewhere' }, { workspaceId: 'other' }, { workspaceId: undefined }]) {
     assert.deepEqual(await prepare({ ...view, ...change }), { ok: false, code: 'invalid-workspace' })
   }
   assert.deepEqual(await prepare({ ...view, takeover: operation }), { ok: false, code: 'takeover-pending' })
   for (const change of [{ status: 'starting' }, { status: 'running' }, { cancelling: true }, { pendingPermission: true },
-    { entries: [{ kind: 'permission', status: 'pending' }] }, { entries: [{ kind: 'assistant', streaming: true }] }]) {
+    { entries: [{ kind: 'user', stopReason: 'end_turn' }] }, { entries: [{ kind: 'permission', status: 'pending' }] },
+    { entries: [{ kind: 'assistant', streaming: true }] }]) {
     assert.deepEqual(await prepare({ ...view, ...change }), { ok: false, code: 'takeover-busy' })
   }
   assert.deepEqual(writes, [])

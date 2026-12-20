@@ -1,4 +1,4 @@
-import type { AcpConversationView, AcpEntry, AcpToolEntry, AcpUserEntry, AcpWakeEntry } from './session-protocol.js'
+import type { AcpConversationSummary, AcpConversationView, AcpEntry, AcpToolEntry, AcpUserEntry, AcpWakeEntry } from './session-protocol.js'
 import type en from '../../locale/en.json'
 
 type HandoffKey = Extract<keyof typeof en.session, `handoff${string}`>
@@ -200,6 +200,22 @@ function isAnchor(entry: AcpEntry): entry is AcpUserEntry | AcpWakeEntry {
   return entry.kind === 'wake' || (entry.kind === 'user' && !entry.steered)
 }
 
+export function handoffBusy(conversation: AcpConversationSummary): boolean {
+  return conversation.status === 'running' || conversation.status === 'starting' || conversation.cancelling
+    || conversation.pendingPermission || !!conversation.pendingPermissions?.length
+}
+
+function isOpen(entry: AcpEntry) {
+  if (isAnchor(entry)) return entry.endedAt === undefined
+  if (entry.kind === 'permission') return entry.status === 'pending'
+  return (entry.kind === 'assistant' || entry.kind === 'thought') && entry.streaming
+}
+
+export function hasOpenTurn({ entries }: Snapshot) {
+  for (let i = contextStart(entries); i < entries.length; i++) if (isOpen(entries[i]!)) return true
+  return false
+}
+
 /** Enumerate exclusive prefix ends. A damaged open body must never become a completed native turn. */
 function* settledPrefixes(entries: readonly AcpEntry[], from: number) {
   let ordinal = 0
@@ -207,11 +223,11 @@ function* settledPrefixes(entries: readonly AcpEntry[], from: number) {
   for (let i = from; i <= entries.length; i++) {
     const entry = entries[i]
     if (!entry || isAnchor(entry)) {
-      if (anchor?.endedAt !== undefined) yield { id: anchor.id, ordinal, end: i }
+      if (anchor) yield { id: anchor.id, ordinal, end: i }
       anchor = entry
       ordinal++
-    } else if ((entry.kind === 'permission' && entry.status === 'pending')
-      || ((entry.kind === 'assistant' || entry.kind === 'thought') && entry.streaming)) return
+    }
+    if (entry && isOpen(entry)) return
   }
 }
 

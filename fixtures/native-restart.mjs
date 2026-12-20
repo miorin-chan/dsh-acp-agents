@@ -201,8 +201,8 @@ async function run(root) {
       registerSessionRoutes(ctx, manager, Promise.resolve())
       const route = ctx.connection.createSharedFetchHandler('/api')
       const confirmation = { mode, id: record.id, revision: record.revision, turns: preview.turns, notice: preview.notice,
-        level: 'summary', confirmed: true, workspaceId: workspace.id, workspacePath: workspace.path }
-      const post = (kind, input) => route.fetch(new Request(`http://fixture.local${SESSION_API_PREFIX}/handoff`, {
+        level: 'summary', locale: 'en', confirmed: true, workspaceId: workspace.id, workspacePath: workspace.path }
+      const post = (kind, input) => route.fetch(new Request(`http://fixture.local${SESSION_API_PREFIX}/transfer`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(input),
       }), ctx.connection.createPeer({ principal: { kind } }))

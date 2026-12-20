@@ -79,6 +79,7 @@ for (const first of [hub, acp]) {
   const ctx = new Context()
   const slots = new Set(), labels = {}, panels = []
   ctx.provide('locale', {
+    getLocale: () => ({ active: 'en' }),
     register(ns, locales) { labels[ns] = locales.en; return () => { delete labels[ns] } },
     bind(ns) { return (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => args[k]) },
   })

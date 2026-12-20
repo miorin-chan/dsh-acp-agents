@@ -6,7 +6,7 @@
  * - `GET  /state`: snapshot (supports `?sinceRevision=N` returning 204)
  * - `GET  /conversation`: full transcript (supports `?sinceRevision=N` returning 204)
  * - `POST /action`: JSON-validated lifecycle and turn mutations
- * - `POST /handoff`: confirmed import into a registered native workspace
+ * - `POST /transfer`: confirmed takeover, recovery, copy or branch
  *
  * @module @miorin/dsh-acp-agents/session-routes
  */
@@ -14,11 +14,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { AcpError } from './acp-core.js'
-import { createNativeHandoff, handoffSchema } from './native-handoff.js'
+import { createIndependentSession } from './native-handoff.js'
 import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
 import { AcpOwnershipError, type AcpSessionManager, type SessionChange } from './session-manager.js'
 import { SETTINGS_API_PATH } from './session-protocol.js'
-import { actionSchema, recoverySchema } from './session-schema.js'
+import { actionSchema, transferSchema } from './session-schema.js'
 
 export const SESSION_API_PREFIX = '/api/acp-agents/sessions'
 const HEADERS = { 'Cache-Control': 'no-store' }
@@ -321,7 +321,7 @@ export function registerSessionRoutes(
 
   // Exact Connection fetch routes are owner-only. No agent tool can confirm an import.
   disposers.push(scope.connection.fetch.register({
-    path: `${SESSION_API_PREFIX}/handoff`, methods: ['POST'], requestBody: 'buffered',
+    path: `${SESSION_API_PREFIX}/transfer`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
       const signal = AbortSignal.any([request.signal, lifetime.signal, sessionsAbort.signal])
       await ready
@@ -329,12 +329,12 @@ export function registerSessionRoutes(
       if (request.method !== 'POST' || !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) {
         return failure('invalid-body', 'expected a JSON POST', 400)
       }
-      const parsed = handoffSchema.or(recoverySchema).safeParse(await request.json().catch(() => null))
+      const parsed = transferSchema.safeParse(await request.json().catch(() => null))
       if (!parsed.success) return failure('invalid-body', 'a confirmed handoff is required', 400)
       try {
         const input = parsed.data
         const result = input.mode === 'copy' || input.mode === 'branch'
-          ? await createNativeHandoff(scope, () => manager.conversation(input.id), input, signal)
+          ? await createIndependentSession(scope, () => manager.conversation(input.id), input, signal)
           : await manager.takeover(input, signal)
         if (result.ok) return json(result)
         return failure(result.code, result.code, result.code === 'handoff-unavailable' ? 503 : 409)

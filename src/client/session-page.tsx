@@ -67,10 +67,11 @@ import {
 import { AcpComposer, AcpComposerRow } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock } from './session-docks.js'
 import { PermissionNotice } from './permission-review.js'
-import { branchPoints, buildHandoff, type HandoffLevel } from '../lib/session-handoff.js'
-import type { HandoffMode, HandoffReceipt, TakeoverRecovery } from './session-api.js'
+import { branchPoints, buildHandoff, handoffBusy, hasOpenTurn, type HandoffLevel } from '../lib/session-handoff.js'
+import type { RecoveryRequest } from '../lib/session-schema.js'
+import type { HandoffMode, HandoffReceipt } from './session-api.js'
 import { SessionTabs, type SessionTab } from './session-tabs.js'
-import { currentConversation, handoffBusy, takeoverLocked, type AcpSessionStore, type HandoffState } from './session-store.js'
+import { currentConversation, takeoverLocked, type AcpSessionStore, type HandoffState } from './session-store.js'
 import { workspaceLabel } from './session-tool-view.js'
 import { AcpTranscript, buildDiffLabels } from './session-transcript.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
@@ -113,6 +114,7 @@ function readWidthPreference(): number | null {
 
 interface PageProps {
   readonly store: AcpSessionStore
+  readonly locale: AcpTakeover['locale']
   readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
   readonly presentationRuntime?: PresentationRuntime | undefined
   readonly submissionRuntime?: SubmissionRuntime | undefined
@@ -223,6 +225,7 @@ function titleOf(conv: AcpConversationSummary | AcpConversationView | undefined,
 /** Main-stage global panel for interactive ACP sessions. */
 export function AcpMainPage({
   store,
+  locale,
   openNativeSession,
   presentationRuntime,
   submissionRuntime,
@@ -728,10 +731,10 @@ export function AcpMainPage({
                     </div>
                   ) : null}
 
-                  {unsent.length > 0 && <UnsentMessages key={active.id} messages={unsent} t={t} tConv={tConv} />}
+                  {unsent.length > 0 && <UnsentMessages key={`unsent:${active.id}`} messages={unsent} t={t} tConv={tConv} />}
                   {!locked && !handoff && submission?.mode === 'takeover' && submission.phase === 'failed' && (
                     <div className="acp-readonly-wrap"><div className="acp-resume-error-strip">
-                      <span role="alert">{handoffError(submission.code, t)}</span>
+                      <span role="alert">{handoffError(submission.code, submission.mode, t)}</span>
                       <div className="acp-readonly-actions">
                         <Button size="sm" variant="ghost" onClick={() => store.dismissHandoff(active.id)}>{tConv('close')}</Button>
                         <Button size="sm" variant="outline" onClick={() => {
@@ -808,7 +811,7 @@ export function AcpMainPage({
 
       {handoff && handoff.id === active?.id && !locked && (
         <HandoffPreview key={handoff.id} snapshot={active} store={store} submission={submission} initialCut={handoff.cutId}
-          busy={handoffBusy(summary ?? active) || sending || steering || cancelling || convBusy || pendingPermissions.length > 0}
+          locale={locale} busy={handoffBusy(summary ?? active) || sending || steering || cancelling || convBusy || hasOpenTurn(active)}
           updated={summary?.revision !== active.revision} openNativeSession={openNativeSession}
           onTakeover={result => { void navigate(result) }}
           inspect={anchorId => {
@@ -851,9 +854,9 @@ export function AcpMainPage({
   )
 }
 
-function handoffError(code: string, t: SessionT) {
+function handoffError(code: string, mode: HandoffMode, t: SessionT) {
   switch (code) {
-    case 'invalid-workspace': return t('handoffWorkspaceInvalid')
+    case 'invalid-workspace': return t(mode === 'takeover' ? 'takeover.workspace' : 'handoffWorkspaceInvalid')
     case 'stale-preview': return t('handoffStale')
     case 'handoff-unavailable': return t('handoffUnavailable')
     case 'takeover-pending': return t('takeover.interrupted')
@@ -896,9 +899,9 @@ function TakeoverBanner({ takeover, submission, t, tConv, opening, navigate, rec
   tConv: ConversationT
   opening: boolean
   navigate(id: string): void
-  recover(mode: TakeoverRecovery['mode']): void
+  recover(mode: RecoveryRequest['mode']): void
 }) {
-  const [confirmation, setConfirmation] = useState<TakeoverRecovery['mode']>()
+  const [confirmation, setConfirmation] = useState<RecoveryRequest['mode']>()
   const saved = submission?.phase === 'saved' && submission.mode === 'takeover' ? submission : undefined
   const destination = saved?.receipt.id ?? (takeover?.phase === 'complete' ? takeover.targetId : undefined)
   const path = saved?.path ?? takeover?.workspacePath
@@ -941,8 +944,8 @@ function TakeoverBanner({ takeover, submission, t, tConv, opening, navigate, rec
   </div>
 }
 
-/** An explicit workspace identity must still name the same path. Legacy paths must be unambiguous. */
-function sourceWorkspace(items: readonly WorkspaceItemView[], cwd: string, workspaceId?: string) {
+/** Only a new conversation can suggest a workspace from its initial directory. */
+function initialWorkspace(items: readonly WorkspaceItemView[], cwd: string, workspaceId?: string) {
   if (workspaceId) return items.find(item => item.workspaceId === workspaceId && item.path === cwd)
   const matches = items.filter(item => item.path === cwd)
   return matches.length === 1 ? matches[0] : undefined
@@ -1017,9 +1020,9 @@ function HandoffStructure({ preview, t, inspect }: {
   </div>
 }
 
-function HandoffPreview({ snapshot, store, submission, initialCut, busy, updated, onTakeover, inspect, openNativeSession,
+function HandoffPreview({ snapshot, store, locale, submission, initialCut, busy, updated, onTakeover, inspect, openNativeSession,
   useWorkspaces, renderFactorySlot, t, tConv, close }: Pick<PageProps,
-    'store' | 'openNativeSession' | 'useWorkspaces' | 'renderFactorySlot' | 't' | 'tConv'> & {
+    'store' | 'locale' | 'openNativeSession' | 'useWorkspaces' | 'renderFactorySlot' | 't' | 'tConv'> & {
   snapshot: AcpConversationView
   submission?: HandoffState
   initialCut?: string
@@ -1039,7 +1042,7 @@ function HandoffPreview({ snapshot, store, submission, initialCut, busy, updated
   const missingCut = mode === 'branch' && !cut
   const openingRevision = useRef(snapshot.revision)
   const [plain, setPlain] = useState(false)
-  const [review, setReview] = useState<{ revision: number; sourceLabel: string; workspaceId?: string }>()
+  const [review, setReview] = useState<{ revision: number; locale: string }>()
   const confirming = !!review
   const body = useRef<HTMLDivElement>(null)
   const reviewPointer = useRef<{ at: number; x: number; y: number } | null>(null)
@@ -1053,20 +1056,18 @@ function HandoffPreview({ snapshot, store, submission, initialCut, busy, updated
   const navigation = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => navigation.current?.abort(), [])
   const { items, phase } = (useWorkspaces ?? fallbackWorkspaces)(state => state as unknown as WorkspaceListSnapshot)
-  const same = phase === 'ready' ? sourceWorkspace(items, snapshot.cwd, snapshot.workspaceId) : undefined
-  const workspace = mode === 'takeover' ? same : phase === 'ready' && target
-    ? items.find(item => item.workspaceId === target.id && item.path.trim()
-      && (target.path === undefined || target.path === item.path)) : undefined
+  const destination = mode === 'takeover' ? { id: snapshot.workspaceId, path: snapshot.cwd } : target
+  const workspace = phase === 'ready' && destination
+    ? items.find(item => item.workspaceId === destination.id && item.path === destination.path) : undefined
   const code = submission?.phase === 'failed' ? submission.code : undefined
-  const sourceLabel = t('handoffSource')
   const expired = updated || code === 'stale-preview' || (review && (review.revision !== snapshot.revision
-    || review.sourceLabel !== sourceLabel || (mode === 'takeover' && same && review.workspaceId !== same.workspaceId)))
+    || review.locale !== locale))
   const invalid = code === 'invalid-workspace' || (confirming && phase === 'ready' && !workspace
     && (mode === 'takeover' || !!target))
   const unavailable = !useWorkspaces || (mode !== 'takeover' && !renderFactorySlot) || code === 'handoff-unavailable'
   const waiting = mode !== 'branch' && busy
-  const feedback = code ? handoffError(code, t) : expired ? t('handoffStale')
-    : unavailable ? t('handoffUnavailable') : invalid ? t(mode === 'takeover' ? 'takeover.workspace' : 'handoffWorkspaceInvalid')
+  const feedback = code ? handoffError(code, mode, t) : expired ? t('handoffStale')
+    : unavailable ? t('handoffUnavailable') : invalid ? handoffError('invalid-workspace', mode, t)
       : waiting ? t('takeover.busy') : undefined
   const status = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -1085,7 +1086,7 @@ function HandoffPreview({ snapshot, store, submission, initialCut, busy, updated
   }, [copy])
   // The bound translator can keep its identity when the interface language changes.
   const preview = useMemo(() => buildHandoff(snapshot, level, t, mode === 'branch' ? cutId : undefined),
-    [snapshot, level, t, sourceLabel, mode, cutId])
+    [snapshot, level, t, locale, mode, cutId])
   useEffect(() => { setCopy(current => current === 'copied' ? 'idle' : current) }, [preview.text])
   const options = [
     { value: 'brief', label: t('handoffBrief'), title: t('handoffBriefHint') },
@@ -1102,7 +1103,7 @@ function HandoffPreview({ snapshot, store, submission, initialCut, busy, updated
   }
   const reviewLatest = () => {
     store.dismissHandoff(snapshot.id)
-    setReview({ revision: snapshot.revision, sourceLabel, workspaceId: same?.workspaceId })
+    setReview({ revision: snapshot.revision, locale })
   }
   async function copyPreview() {
     if (!preview.text || copy === 'writing') return
@@ -1170,7 +1171,7 @@ function HandoffPreview({ snapshot, store, submission, initialCut, busy, updated
           const pointer = reviewPointer.current
           if (event?.detail && pointer && event.timeStamp - pointer.at < 500
             && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 6) return
-          const result = store.handoff({ id: snapshot.id, revision: snapshot.revision, level, turns: preview.turns, notice: preview.notice,
+          const result = store.handoff({ id: snapshot.id, revision: snapshot.revision, level, locale, turns: preview.turns, notice: preview.notice,
             ...mode === 'branch' ? { mode, cutId: cut!.id } : { mode },
             workspaceId: workspace.workspaceId, workspacePath: workspace.path, confirmed: true }, preview.tools, preview.problems)
           if (mode === 'takeover') onTakeover(result)
@@ -1328,7 +1329,7 @@ function HeroNewSession({
   const awaitingWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
     && rememberedWorkspace === undefined && workspacePhase === 'pending'
   const effectiveCwd = awaitingWorkspace ? '' : (prefilledCwd ?? rememberedWorkspace?.path ?? defaultCwd.trim())
-  const selectedWorkspace = rememberedWorkspace ?? sourceWorkspace(workspaces, effectiveCwd, prefilledWorkspaceId)
+  const selectedWorkspace = rememberedWorkspace ?? initialWorkspace(workspaces, effectiveCwd, prefilledWorkspaceId)
   const stagedMatchingCwdProfile = selectedProfileId === undefined && staged !== undefined && staged.cwd === effectiveCwd
     ? profiles.find(p => p.id === staged.profileId)
     : undefined

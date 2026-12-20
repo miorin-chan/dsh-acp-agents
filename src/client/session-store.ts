@@ -13,7 +13,8 @@ import type {
   AcpActiveSessionService,
   AcpActiveSessionSnapshot,
 } from '../lib/companion.js'
-import type { HandoffLevel } from '../lib/session-handoff.js'
+import { handoffBusy, type HandoffLevel } from '../lib/session-handoff.js'
+import type { TransferRequest } from '../lib/session-schema.js'
 import type {
   AcpActionRequest,
   AcpConfigValue,
@@ -30,8 +31,6 @@ import {
   eventsUrl,
   type HandoffMode,
   type HandoffReceipt,
-  type HandoffRequest,
-  type TakeoverRecovery,
   loadConversation,
   loadState,
   runAction,
@@ -133,11 +132,6 @@ export function currentConversation(snapshot: SessionStoreSnapshot, id: string):
 export function takeoverLocked(snapshot: SessionStoreSnapshot, id: string): boolean {
   const local = snapshot.handoffs.get(id)
   return (local?.mode === 'takeover' && local.phase !== 'failed') || !!currentConversation(snapshot, id)?.takeover
-}
-
-export function handoffBusy(conversation: AcpConversationSummary): boolean {
-  return conversation.status === 'running' || conversation.status === 'starting' || conversation.cancelling
-    || conversation.pendingPermission || !!conversation.pendingPermissions?.length
 }
 
 function readStoredId(key: string): string | undefined {
@@ -315,7 +309,7 @@ export class AcpSessionStore {
     try { localStorage.setItem(LEVEL_KEY + id, level) } catch { /* Keep the in-memory selection. */ }
   }
 
-  async handoff(request: HandoffRequest | TakeoverRecovery, tools = 0, problems = 0): Promise<HandoffReceipt | undefined> {
+  async handoff(request: TransferRequest, tools = 0, problems = 0): Promise<HandoffReceipt | undefined> {
     const { id } = request
     const previous = this.snapshot.handoffs.get(id)
     const source = currentConversation(this.snapshot, id)
@@ -856,11 +850,7 @@ export class AcpSessionStore {
   isPending(id: string, requestId: string): boolean {
     if (!this.canMutate(id)) return false
     const summary = this.snapshot.state?.conversations.find(item => item.id === id)
-    if (!summary?.pendingPermission || summary.cancelling) return false
-    if (summary.pendingPermissions) return summary.pendingPermissions.some(p => p.requestId === requestId)
-    // A still-running older Host can only identify requests in the open transcript.
-    const { active } = this.snapshot
-    return active?.id === id && active.entries.some(p => p.kind === 'permission' && p.status === 'pending' && p.requestId === requestId)
+    return !summary?.cancelling && !!summary?.pendingPermissions?.some(p => p.requestId === requestId)
   }
 
   /** Request IDs are UUIDs assigned by the Host. Never infer the target from the current selection. */
@@ -1113,8 +1103,7 @@ export class AcpSessionStore {
 
     if (shouldUpdateState || this.snapshot.unavailable || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
       const answeringPermissions = this.snapshot.answeringPermissions.filter(requestId => state.conversations.some(conv =>
-        !conv.takeover && !conv.cancelling && conv.pendingPermission
-          && (conv.pendingPermissions?.some(p => p.requestId === requestId) ?? conv.id === activeId),
+        !conv.takeover && !conv.cancelling && conv.pendingPermissions?.some(p => p.requestId === requestId),
       ))
       this.update({
         loaded: true,

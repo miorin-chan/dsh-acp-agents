@@ -8,6 +8,8 @@
  * @module @miorin/dsh-acp-agents/session-protocol
  */
 
+export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 /** The confirmed transfer survives process restarts and loss of its HTTP receipt. */
 export interface AcpTakeover {
   readonly version: 1

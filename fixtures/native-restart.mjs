@@ -46,16 +46,23 @@ async function run(root) {
   const target = join(root, 'target')
   const record = {
     id: 'acp-source', profileId: 'external', profileLabel: 'External', cwd: source, acpSessionId: 'PRIVATE-vendor',
-    status: 'idle', revision: 6, createdAt: 1, updatedAt: 6, title: 'Fix export', configOptions: [],
+    status: 'idle', revision: 12, createdAt: 1, updatedAt: 12, title: 'Fix export', configOptions: [],
     entries: [
-      { kind: 'user', text: 'Fix export', endedAt: 6, stopReason: 'end_turn' },
+      { kind: 'user', text: 'Fix export', endedAt: 5, stopReason: 'end_turn' },
+      { kind: 'assistant', text: 'Inspecting dates', streaming: false },
       { kind: 'user', text: 'Keep API', steered: true },
+      { kind: 'tool', title: 'Edit', toolKind: 'edit', toolCallId: 'old', status: 'completed',
+        diffs: [{ path: 'parser.ts', oldText: 'PRIVATE-before', newText: 'PRIVATE-after' }] },
+      { kind: 'assistant', text: 'Handled empty dates', streaming: false },
+      { kind: 'wake', source: 'ci', summary: 'Check export', endedAt: 10, stopReason: 'cancelled' },
       { kind: 'permission', requestId: 'old', title: 'Execute', command: 'PRIVATE-command', status: 'selected',
         options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_always' }], selectedOptionId: 'yes' },
       { kind: 'tool', title: 'Check', toolKind: 'execute', toolCallId: 'old', command: 'PRIVATE-command',
-        status: 'failed', exitCode: 1, locations: [{ path: 'parser.ts' }], output: 'PRIVATE-log' },
+        status: 'failed', exitCode: 1, output: 'PRIVATE-log' },
       { kind: 'plan', entries: [{ status: 'pending', content: 'Check timezone case' }] },
-      { kind: 'assistant', text: 'Handled empty dates', streaming: false },
+      { kind: 'assistant', text: 'Retrying', streaming: false },
+      { kind: 'user', text: 'Recheck', endedAt: 12, stopReason: 'end_turn' },
+      { kind: 'tool', title: 'Check', toolKind: 'execute', toolCallId: 'old', status: 'failed' },
     ].map((entry, i) => ({ ...entry, id: `entry-${i}`, at: i + 1 })),
   }
   const calls = []
@@ -112,7 +119,7 @@ async function run(root) {
     assert.deepEqual(view.entries, record.entries)
     const { text } = buildHandoff(view, 'summary', (key, params) =>
       en.session[key].replace(/\{(\w+)\}/g, (_, name) => String(params?.[name])))
-    assert.match(text, /allow_always/)
+    assert.match(text, /#1 .*Keep API.*parser\.ts.*#2 .*cancelled.*allow_always.*Check timezone case.*#3 .*Recheck.*failed/s)
     if (phase === 'import') {
       registerSessionRoutes(ctx, manager, Promise.resolve())
       const route = ctx.connection.createSharedFetchHandler('/api')

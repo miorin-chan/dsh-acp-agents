@@ -94,20 +94,17 @@ importers:
         specifier: 0.3.0-rc.4
         version: 0.3.0-rc.4(8a066ff39d96fbf9b1a03f19c94adb5b)
       '@miorin/dsh-interaction-ui':
-        specifier: file:../../packages/dsh-interaction-ui
-        version: file:../../packages/dsh-interaction-ui(react@19.3.1)
+        specifier: 0.1.0
+        version: 0.1.0(react@19.3.1)
       '@miorin/dsh-plugin-knobs-ui':
         specifier: 0.1.1
         version: 0.1.1(react@19.3.1)
-      '@miorin/dsh-session-list':
-        specifier: link:../../packages/dsh-session-list
-        version: link:../../packages/dsh-session-list
       '@miorin/dsh-sidebar-anchors':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
       '@miorin/dsh-voice-dictation':
-        specifier: link:../../packages/dsh-voice-dictation
-        version: link:../../packages/dsh-voice-dictation
+        specifier: 0.2.0
+        version: 0.2.0
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -936,8 +933,9 @@ packages:
     resolution: {integrity: sha512-hloP58zRVCRSpgDxmqCWJNlizAlUgJFqG2ypq79DCvyv9tHjRYMDOcPFjzfl/A1/YxDvRCZz8wvZvmapQnKwFQ==}
     engines: {node: '>=12'}
 
-  '@miorin/dsh-interaction-ui@file:../../packages/dsh-interaction-ui':
-    resolution: {directory: ../../packages/dsh-interaction-ui, type: directory}
+  '@miorin/dsh-interaction-ui@0.1.0':
+    resolution: {integrity: sha512-VfOWqjoN6cchm5tILRrEsyoy95EHhpGZtPHKvMQm7K81VtuoKh8Pno6OIeizX6vD/Z8gG4eO2jhhzIDQNJF8Ag==}
+    engines: {node: '>=22.18.0'}
     peerDependencies:
       react: ^19.0.0
 
@@ -952,6 +950,10 @@ packages:
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
+
+  '@miorin/dsh-voice-dictation@0.2.0':
+    resolution: {integrity: sha512-avhis/0I/CPIeYkZuQJdJ3y8+xopxG2URf/Akletwplhv3+YjA+Wodl8mRx8vIN6WyMPfTdFR3gOSKrqDQTyMw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -2053,7 +2055,7 @@ snapshots:
     dependencies:
       jsbi: 4.3.2
 
-  '@miorin/dsh-interaction-ui@file:../../packages/dsh-interaction-ui(react@19.3.1)':
+  '@miorin/dsh-interaction-ui@0.1.0(react@19.3.1)':
     dependencies:
       react: 19.3.1
 
@@ -2064,6 +2066,8 @@ snapshots:
   '@miorin/dsh-sidebar-anchors@0.1.0(react@19.3.1)':
     dependencies:
       react: 19.3.1
+
+  '@miorin/dsh-voice-dictation@0.2.0': {}
 
   '@standard-schema/spec@1.1.0': {}
 

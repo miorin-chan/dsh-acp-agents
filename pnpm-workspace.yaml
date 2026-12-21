@@ -4,4 +4,5 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@miorin/dsh-sidebar-anchors@0.1.0'
-  - '@miorin/dsh-voice-dictation@0.1.0'
+  - '@miorin/dsh-voice-dictation@0.1.0 || 0.2.0'
+  - '@miorin/dsh-interaction-ui@0.1.0'

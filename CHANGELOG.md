@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 — 2026-12-21
 
 - Carry the first message from the new-session page to its place in the chat
   when the optional Sent message motion plugin is on.

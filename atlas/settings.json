@@ -5,6 +5,7 @@
     {
       "id": "detail",
       "control": "detail",
+      "group": "@miorin/dsh-atlas-profile#assistant",
       "title": {
         "de": "ACP-Agent-Profile",
         "en": "ACP agent profiles",

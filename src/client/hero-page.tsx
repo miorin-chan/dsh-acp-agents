@@ -30,6 +30,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { AcpConfigValue, AcpProfileView, AcpStagedSessionView } from '../lib/session-protocol.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import type { ConversationT, SessionT } from './locale.js'
+import type { FlyFirstMessage } from './message-motion.js'
 import { AcpComposerRow } from './session-composer.js'
 import type { AcpSessionStore } from './session-store.js'
 import { useComposerDraft } from './composer-draft.js'
@@ -148,6 +149,7 @@ interface HeroPageProps {
   readonly locale: string
   readonly store: AcpSessionStore
   readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
+  readonly flyFirstMessage?: FlyFirstMessage | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -160,6 +162,7 @@ export function AcpHeroPage({
   locale,
   store,
   openNativeSession,
+  flyFirstMessage,
   voiceRuntime,
   t,
   tConv,
@@ -195,13 +198,24 @@ export function AcpHeroPage({
     initialPrompt: string,
     stagedId?: string,
     workspaceId?: string,
+    card?: HTMLElement | null,
   ): void => {
     navigation.current?.abort()
     const controller = new AbortController()
     navigation.current = controller
-    void store.create(profileId, cwd, initialPrompt, undefined, stagedId, workspaceId).then(id => {
-      if (id === undefined || controller.signal.aborted) return
-      return openNativeSession(id as SessionId, controller.signal)
+    let cancelMotion: (() => void) | undefined
+    // The motion copies the card, so it starts before the accepted draft is cleared.
+    const onAccepted = (id: string): void => {
+      if (card && !controller.signal.aborted) cancelMotion = flyFirstMessage?.(card, id)
+    }
+    void store.create(profileId, cwd, initialPrompt, undefined, stagedId, workspaceId, onAccepted).then(async id => {
+      let opened = false
+      try {
+        if (id === undefined || controller.signal.aborted) return
+        opened = await openNativeSession(id as SessionId, controller.signal)
+      } finally {
+        if (!opened) cancelMotion?.()
+      }
     })
   }
 
@@ -315,8 +329,16 @@ function HeroForm({
   readonly onUnstage: (id: string | undefined) => void
   readonly onStageConfig: (id: string, optionId: string, value: AcpConfigValue) => void
   readonly onDraftChange: (text: string) => void
-  readonly onCreate: (profileId: string, cwd: string, initialPrompt: string, stagedId?: string, workspaceId?: string) => void
+  readonly onCreate: (
+    profileId: string,
+    cwd: string,
+    initialPrompt: string,
+    stagedId?: string,
+    workspaceId?: string,
+    card?: HTMLElement | null,
+  ) => void
 }) {
+  const cardRef = useRef<HTMLDivElement>(null)
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const { items: workspaces, phase: workspacePhase } = (useWorkspaces ?? fallbackWorkspaces)(
@@ -367,7 +389,7 @@ function HeroForm({
     const prompt = draft.trim()
     if (!canSubmit || selectedProfile === undefined || blocksSubmit || prompt === '') return
     voice.clearAction()
-    onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id, selectedWorkspace?.workspaceId)
+    onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id, selectedWorkspace?.workspaceId, cardRef.current)
   }
 
   return (
@@ -464,7 +486,7 @@ function HeroForm({
               ) : null}
             </div>
 
-            <div className="acp-composer-card acp-composer-hero" data-composer-card="">
+            <div ref={cardRef} className="acp-composer-card acp-composer-hero" data-composer-card="">
               <div className="acp-composer-scroll">
                 <textarea
                   {...fieldProps}

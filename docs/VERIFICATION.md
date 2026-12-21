@@ -1,5 +1,21 @@
 # 实现与验证
 
+## 2026-12-21 新建页接入可选的首条消息转场
+
+[message-motion.ts](../src/client/message-motion.ts) 以结构化方式读取 `dsh-first-message-motion` 的 v1 服务，
+本插件不依赖该包。
+新建页在 Host 接受消息、草稿清空之前调用一次，会话未能打开时撤销。
+对方抛错只记一条控制台警告，不影响建立和打开会话。
+
+- [client-motion.test.mts](../test/client-motion.test.mts) 覆盖服务缺失、正常、版本不符、
+  返回值异常、抛错、创建失败、会话无法打开，以及运行中启停。
+- 工作区根目录运行 `node plugins/dsh-acp-agents/fixtures/check-message-motion.mts`，先构建两个插件。
+  [真实 Web 夹具](../fixtures/check-message-motion.mts) 在两个一次性 DSH `0.3.0-rc.4` 配置档里使用本地 ACP 桩，
+  逐帧记录输入框、动画框和消息。
+  已安装的配置档依次检查短句、换行长文、减少动态效果、停用和重新启用；另一个配置档不安装转场插件。
+  每次发送都核对会话已打开、首条消息可见、草稿已清空，控制台无错误。
+- 没有使用厂商 ACP 账号，也没有在桌面版中观察。
+
 ## 2026-12-21 新建页与会话输入框共用听写和术语校对
 
 两处受控文本框共用 [composer-draft.ts](../src/client/composer-draft.ts)。

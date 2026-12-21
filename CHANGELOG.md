@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Carry the first message from the new-session page to its place in the chat
+  when the optional First message motion plugin is on.
+  Sending works the same without it.
 - Show dictation refinements as one passage with marked edits, and switch single edits in the comparison window.
   Refine selected text in new and existing sessions without a dictation.
 - Hide the collapsed-sidebar **New ACP session** shortcut in Web/mobile drawers,

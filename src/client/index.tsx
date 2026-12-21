@@ -40,6 +40,7 @@ import { AcpCollapsedNewButton } from './collapsed-new-session.js'
 import { registerCommandMenu } from './command-menu.js'
 import { AcpHeroPage } from './hero-page.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
+import { MESSAGE_MOTION_SERVICE, readMessageMotion, type FlyFirstMessage } from './message-motion.js'
 import { attachNativeTakeover, syncNativeDraft } from './native-takeover.js'
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
@@ -369,6 +370,17 @@ export function apply(ctx: Context): void {
       }, 'acp-agents: context menu coordination')
     })
 
+    let flyFirstMessage: FlyFirstMessage | undefined
+    injectOptional([MESSAGE_MOTION_SERVICE], motionScope => {
+      const typed = motionScope as unknown as OptionalServiceScope
+      const fly = readMessageMotion(typed.get?.(MESSAGE_MOTION_SERVICE))
+      if (fly === undefined) return
+      flyFirstMessage = fly
+      typed.effect(() => () => {
+        if (flyFirstMessage === fly) flyFirstMessage = undefined
+      }, 'acp-agents: optional first-message motion')
+    })
+
     const selectNativeMain = (): void => {
       try {
         scope.layout.selectPanel(null)
@@ -420,6 +432,7 @@ export function apply(ctx: Context): void {
         locale={ctx.locale.getLocale().active}
         store={store}
         openNativeSession={openNativeSession}
+        flyFirstMessage={(card, sessionId) => flyFirstMessage?.(card, sessionId)}
         voiceRuntime={voiceRuntime}
         t={props.t}
         tConv={tConv}

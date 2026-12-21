@@ -300,6 +300,7 @@ The row disappears on exit and the sidebar keeps the conversation.
 - **Launch on first message**. Choose a workspace and agent profile.
   You can preload the client to configure it before sending.
   The first message records the workspace and starts the conversation using that client if ready.
+  With the optional First message motion plugin on, the input box moves to that message’s place in the chat.
   Double-click the selected tab to rename the conversation.
 - **ACP approval**. With Activity hub enabled, select a running session to open it
   or a pending request to review its command, changes and available options in place.

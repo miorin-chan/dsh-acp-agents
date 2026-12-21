@@ -597,6 +597,7 @@ export class AcpSessionStore {
     title?: string,
     stagedId?: string,
     workspaceId?: string,
+    onAccepted?: (id: string) => void,
   ): Promise<string | undefined> {
     const cleanPrompt = initialPrompt.trim()
     if (cleanPrompt === '') return undefined
@@ -613,6 +614,7 @@ export class AcpSessionStore {
         ...stagedId === undefined || stagedId === '' ? {} : { stagedId },
       }, new AbortController().signal)
       if (id !== undefined) {
+        onAccepted?.(id)
         this.setHeroDraft('')
         await this.refresh()
       }

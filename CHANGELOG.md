@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Carry the first message from the new-session page to its place in the chat
-  when the optional First message motion plugin is on.
+  when the optional Sent message motion plugin is on.
   Sending works the same without it.
 - Compare dictation refinements over the message box itself, and switch single edits or the whole passage there.
   Refine selected text in new and existing sessions without a dictation.

@@ -370,9 +370,9 @@ test('Hero dictation reviews conflicting edits at the current selection and refi
     serial: async (event, sessionId) => {
       assert.equal(event, 'miorin/dictation-refine/plan')
       assert.equal(sessionId, '')
-      return { model: 'Model', automatic: true, async refine(text, signal, trigger) {
+      return { model: 'Model', automatic: true, termsEnabled: true, async refine(text, signal, trigger) {
         calls.push([text, trigger])
-        return { text: 'please keep it' }
+        return { status: 'polished', text: 'please keep it', termCount: 1 }
       } }
     },
   }, true)
@@ -421,7 +421,7 @@ test('session switch and submit both discard late refinement without changing th
       else document.querySelector('.acp-send').click()
     })
     assert.equal(request.signal.aborted, true)
-    await act(async () => { request.resolve({ text: 'late result' }) })
+    await act(async () => { request.resolve({ status: 'polished', text: 'late result' }) })
     assert.equal(textarea().value, '')
     assert.equal(voiceButton('undo'), null)
   }

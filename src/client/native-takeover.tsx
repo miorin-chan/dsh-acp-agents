@@ -108,10 +108,14 @@ function isWakeMeta(value: unknown): value is AcpWakeMeta {
 
 interface NativeSessionsStatusHost {
   readonly list: {
-    getSnapshot(): { readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>> }
+    getSnapshot(): {
+      readonly phase?: string
+      readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>>
+    }
     subscribe(listener: () => void): () => void
   }
   handleSessionStatus(sessionId: SessionId, running: boolean): void
+  refresh?(): Promise<void>
 }
 
 function readSessionsStatusHost(scope: Context): NativeSessionsStatusHost | undefined {
@@ -568,8 +572,39 @@ export function attachNativeTakeover(
       }
     }
   }
-  syncRunning()
-  const stopRunningList = sessionsHost === undefined ? undefined : sessionsHost.list.subscribe(syncRunning)
+  const reconciledMissing = new Set<string>()
+  let reconcileInFlight = false
+  const reconcileMissingSessions = (): void => {
+    if (disposed || reconcileInFlight || typeof sessionsHost?.refresh !== 'function') return
+    const list = sessionsHost.list.getSnapshot()
+    if (list.phase !== 'ready') return
+    const snapshot = store.getSnapshot()
+    let needsRefresh = false
+    for (const raw of snapshot.state?.conversations ?? []) {
+      const conv = currentConversation(snapshot, raw.id) ?? raw
+      if (conv.released) continue
+      if (list.byId[conv.id] !== undefined) {
+        reconciledMissing.delete(conv.id)
+      } else if (!reconciledMissing.has(conv.id)) {
+        reconciledMissing.add(conv.id)
+        needsRefresh = true
+      }
+    }
+    if (!needsRefresh) return
+    reconcileInFlight = true
+    void sessionsHost.refresh()
+      .catch(() => {})
+      .finally(() => {
+        reconcileInFlight = false
+        reconcileMissingSessions()
+      })
+  }
+  const syncNativeSessions = (): void => {
+    syncRunning()
+    reconcileMissingSessions()
+  }
+  syncNativeSessions()
+  const stopRunningList = sessionsHost === undefined ? undefined : sessionsHost.list.subscribe(syncNativeSessions)
 
   const pendingHost = readPendingInteractionHost(scope)
   const publishPending = pendingHost?.registerPendingInteraction(() => 0)
@@ -611,7 +646,7 @@ export function attachNativeTakeover(
   const stopStatusStore = sessionsHost === undefined && publishPending === undefined
     ? undefined
     : store.subscribe(() => {
-        syncRunning()
+        syncNativeSessions()
         syncApprovals()
       })
 
@@ -651,6 +686,7 @@ export function attachNativeTakeover(
         if (byId[id]?.running === true) sessionsHost.handleSessionStatus(id, false)
       }
       assertedRunning.clear()
+      reconciledMissing.clear()
     }
     stopComposerSlot()
     stopHeaderSlot()

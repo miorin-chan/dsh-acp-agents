@@ -55,8 +55,31 @@ interface NativeSessionEventLike {
 interface NativeSessionLike {
   readonly id: string
   readonly cwd?: string
+  readonly header?: {
+    readonly createdAt: number
+    readonly cwd?: string
+    readonly origin?: string
+    readonly parentSession?: string
+  }
   readonly events?: readonly NativeSessionEventLike[]
   append(events: readonly unknown[]): readonly NativeSessionEventLike[]
+}
+
+interface NativeSessionListMetadata {
+  readonly blank?: boolean
+  readonly lastPromptAt?: number
+}
+
+interface NativeSessionQueryService {
+  getListMetadata?(session: NativeSessionLike): NativeSessionListMetadata
+}
+
+interface NativeSessionProjectionsService {
+  summaryKeys?(): Iterable<string>
+  getProjections?(
+    session: NativeSessionLike,
+    keys: Iterable<string>,
+  ): { readonly asOfSeq: number; readonly values: Readonly<Record<string, unknown>> } | { readonly error: unknown }
 }
 
 interface NativeSessionDataHandle {
@@ -815,8 +838,11 @@ export class NativeSessionBridge {
    * Flush and release an owned write handle in strict teardown order:
    * `flush` -> `data.close()` -> `detach()`.
    * Borrowed (Agent-owned) handles are flushed without closing or detaching.
+   * When `preserveListing` is true (default), republishes a cold `api-session/added`
+   * summary right after `detach()` so `session/disposed` -> `api-session/removed`
+   * does not drop persisted ACP sessions from connected clients' session lists.
    */
-  async hibernate(sessionId: string): Promise<void> {
+  async hibernate(sessionId: string, preserveListing = true): Promise<void> {
     const pendingTurn = this.openingTurns.get(sessionId)
     if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
     if (this.hasOpenTurn(sessionId)) {
@@ -838,8 +864,12 @@ export class NativeSessionBridge {
         return
       }
       await sessions?.flush(handle.session).catch(() => {})
+      const coldSummary = preserveListing && handle.detach !== undefined ? this.coldSummaryOf(handle) : undefined
       await handle.data?.close().catch(() => {})
       handle.detach?.()
+      if (coldSummary !== undefined) {
+        emitEvent(this.ctx, 'api-session/added', coldSummary)
+      }
     })().finally(() => {
       if (this.closing.get(sessionId) === work) this.closing.delete(sessionId)
     })
@@ -865,15 +895,48 @@ export class NativeSessionBridge {
     }
   }
 
-  /** Forget a deleted session's handle cleanly. */
+  /** Forget a deleted session's handle cleanly without re-adding its list row. */
   async forget(sessionId: string): Promise<void> {
-    await this.hibernate(sessionId)
+    await this.hibernate(sessionId, false)
   }
 
   /** Settle all active turns and close all owned native handles on plugin dispose. */
   async dispose(): Promise<void> {
     const ids = new Set([...this.turns.keys(), ...this.handles.keys()])
     await Promise.allSettled([...ids].map(id => this.hibernate(id)))
+  }
+
+  private coldSummaryOf(handle: NativeHandle): Record<string, unknown> {
+    const header = handle.session.header
+    let metadata: NativeSessionListMetadata | undefined
+    try {
+      metadata = getService<NativeSessionQueryService>(this.ctx, 'sessionQuery')?.getListMetadata?.(handle.session)
+    } catch { /* fall back to projection metadata or defaults */ }
+
+    let projections: { readonly kind: 'cached'; readonly asOfSeq: number; readonly values: Readonly<Record<string, unknown>> } | undefined
+    try {
+      const service = getService<NativeSessionProjectionsService>(this.ctx, 'sessionProjections')
+      const keys = service?.summaryKeys?.()
+      const snapshot = keys === undefined ? undefined : service?.getProjections?.(handle.session, keys)
+      if (snapshot !== undefined && !('error' in snapshot) && Object.keys(snapshot.values).length > 0) {
+        projections = { kind: 'cached', asOfSeq: snapshot.asOfSeq, values: snapshot.values }
+      }
+    } catch { /* serve row without projection hints */ }
+
+    const listMeta = metadata ?? (projections?.values.sessionListMetadata as NativeSessionListMetadata | undefined)
+    const cwd = header?.cwd ?? handle.session.cwd ?? handle.cwd
+    return {
+      sessionId: handle.sessionId,
+      updatedAt: Math.max(header?.createdAt ?? 0, listMeta?.lastPromptAt ?? 0),
+      agentAvailable: false,
+      formatStatus: 'current',
+      running: false,
+      blank: listMeta?.blank ?? false,
+      ...header?.parentSession === undefined ? {} : { parentSessionId: header.parentSession },
+      ...header?.origin === undefined ? {} : { origin: header.origin },
+      cwd,
+      ...projections === undefined ? {} : { projections },
+    }
   }
 
   private async attachWorkspace(sessionId: string, cwd: string, workspaceId?: string): Promise<void> {

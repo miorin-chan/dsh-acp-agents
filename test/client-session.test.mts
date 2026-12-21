@@ -31,6 +31,7 @@ function mountClient(t, initialState, opts = {}) {
   const nativeDraftWrites = []
   let failNextAction = undefined
   let sessionById = { ...(opts.byId ?? {}) }
+  let sessionListPhase = opts.listPhase
   let nativeRefreshCalls = 0
   let seq = 0
   let events
@@ -42,7 +43,7 @@ function mountClient(t, initialState, opts = {}) {
   }
   const sessionsService = {
     list: {
-      getSnapshot: () => ({ byId: sessionById }),
+      getSnapshot: () => ({ ...sessionListPhase === undefined ? {} : { phase: sessionListPhase }, byId: sessionById }),
       subscribe(listener) {
         sessionListListeners.add(listener)
         return () => { sessionListListeners.delete(listener) }
@@ -63,6 +64,14 @@ function mountClient(t, initialState, opts = {}) {
     },
     async refresh() {
       nativeRefreshCalls += 1
+      if (opts.onRefresh) {
+        await opts.onRefresh({
+          setById: next => {
+            sessionById = { ...next }
+            emitSessionsList()
+          },
+        })
+      }
     },
   }
   const ensureSessionInput = (sessionId, initialDraft = '') => {
@@ -256,6 +265,10 @@ function mountClient(t, initialState, opts = {}) {
     failNextAction: action => { failNextAction = action },
     nativeRefreshCalls: () => nativeRefreshCalls,
     getSessionRow: id => sessionById[id],
+    setSessionListPhase: next => act(async () => {
+      sessionListPhase = next
+      emitSessionsList()
+    }),
     setSessionById: next => act(async () => {
       sessionById = { ...next }
       emitSessionsList()
@@ -1323,4 +1336,95 @@ test('Hero persists selected ACP profile across reloads and drops new-same-confi
     profiles: [{ id: 'codex', label: 'Codex' }],
   })
   assert.equal(document.querySelector('[data-acp-hero-profile]')?.textContent?.trim(), 'Codex')
+})
+
+test('reconciles missing non-released ACP sessions once sessions.list is ready without looping', async t => {
+  const activeId = 'session-71717171-7171-4171-8171-717171717171'
+  const releasedId = 'session-72727272-7272-4272-8272-727272727272'
+  const secondId = 'session-73737373-7373-4373-8373-737373737373'
+  const makeConv = (id, extra = {}) => ({
+    id, title: id, profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'error', live: false, hasSession: true, pendingPermission: false, cancelling: false,
+    updatedAt: 10, revision: 1, ...extra,
+  })
+  const baseState = {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [makeConv(activeId), makeConv(releasedId, { status: 'released', released: true })],
+    processes: [],
+  }
+
+  // Wait until sessions.list reaches ready; recover once; allow re-recovery if dropped again, but never loop if still absent.
+  let restoreOnRefresh = true
+  const f = mountClient(t, baseState, {
+    listPhase: 'pending',
+    byId: {},
+    onRefresh: ({ setById }) => {
+      if (restoreOnRefresh) setById({ [activeId]: { running: false } })
+    },
+  })
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+  assert.equal(f.nativeRefreshCalls(), 0)
+
+  await f.setSessionListPhase('ready')
+  assert.equal(f.nativeRefreshCalls(), 1)
+  assert.ok(f.getSessionRow(activeId))
+
+  restoreOnRefresh = false
+  await f.setSessionById({})
+  assert.equal(f.nativeRefreshCalls(), 2)
+  assert.equal(f.getSessionRow(activeId), undefined)
+
+  // Subsequent state or list updates while activeId remains absent must not trigger another refresh.
+  await f.pushState({ ...baseState, revision: 2 })
+  await f.setSessionById({})
+  assert.equal(f.nativeRefreshCalls(), 2)
+
+  // Released conversations alone never trigger refresh.
+  const fReleased = mountClient(t, {
+    ...baseState,
+    conversations: [makeConv(releasedId, { status: 'released', released: true })],
+  }, { listPhase: 'ready', byId: {} })
+  await act(async () => { plugin.apply(fReleased.scope) })
+  await act(async () => { fReleased.events().dispatchEvent(new Event('open')) })
+  assert.equal(fReleased.nativeRefreshCalls(), 0)
+
+  // A new missing session arriving while a refresh is already in flight triggers one follow-up refresh once it settles.
+  let resolveFirst
+  let calls = 0
+  const fInFlight = mountClient(t, {
+    ...baseState,
+    conversations: [makeConv(activeId)],
+  }, {
+    listPhase: 'ready',
+    byId: {},
+    onRefresh: async ({ setById }) => {
+      calls += 1
+      if (calls === 1) {
+        await new Promise(resolve => { resolveFirst = resolve })
+        setById({ [activeId]: { running: false } })
+      } else {
+        setById({ [activeId]: { running: false }, [secondId]: { running: false } })
+      }
+    },
+  })
+  await act(async () => { plugin.apply(fInFlight.scope) })
+  await act(async () => { fInFlight.events().dispatchEvent(new Event('open')) })
+  assert.equal(fInFlight.nativeRefreshCalls(), 1)
+
+  await fInFlight.pushState({
+    ...baseState,
+    revision: 2,
+    conversations: [makeConv(activeId), makeConv(secondId)],
+  })
+  assert.equal(fInFlight.nativeRefreshCalls(), 1)
+
+  await act(async () => {
+    resolveFirst()
+    await Promise.resolve()
+  })
+  assert.equal(fInFlight.nativeRefreshCalls(), 2)
+  assert.ok(fInFlight.getSessionRow(secondId))
 })

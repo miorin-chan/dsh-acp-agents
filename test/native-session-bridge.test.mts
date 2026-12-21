@@ -399,3 +399,99 @@ test('NativeSessionBridge defers mid-batch steers and settles cancelled partial 
   assert.equal(resultDError.name, 'AcpToolInterrupted')
   assert.equal(resultDMsg.isError, true)
 })
+
+test('NativeSessionBridge republishes cold api-session/added after detach on dispose, skips forget and borrowed handles', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const added: Record<string, unknown>[] = []
+  ctx.on('api-session/added', ((summary: Record<string, unknown>) => {
+    added.push(summary)
+    native.callLog.push(`added:${String(summary.sessionId)}`)
+  }) as never)
+  ctx.provide('sessionQuery', {
+    getListMetadata: () => ({ blank: false, lastPromptAt: 5000 }),
+  })
+  ctx.provide('sessionProjections', {
+    summaryKeys: () => new Set(['title', 'sessionListMetadata']),
+    getProjections: () => ({
+      asOfSeq: 7,
+      values: { title: 'Reload test', sessionListMetadata: { blank: false, lastPromptAt: 5000 } },
+    }),
+  })
+  const bridge = new NativeSessionBridge(ctx)
+  const cwd = process.cwd()
+
+  // dispose() detaches the live handle and republishes a cold summary right after detach.
+  const idA = 'session-66666666-6666-4666-8666-666666666666'
+  await bridge.createSession({ sessionId: idA, cwd, title: 'Reload test', prompt: 'Hello', profileId: 'codex' })
+  Object.assign(native.stored.get(idA)!, { header: { createdAt: 1000, cwd, origin: 'user' } })
+  await bridge.settleTurn(idA, { kind: 'completed' })
+
+  native.callLog.length = 0
+  await bridge.dispose()
+  assert.deepEqual(native.callLog, [
+    `sessions.flush:${idA}`,
+    `data.close:${idA}`,
+    `detach:${idA}`,
+    `added:${idA}`,
+  ])
+  assert.deepEqual(added, [{
+    sessionId: idA,
+    updatedAt: 5000,
+    agentAvailable: false,
+    formatStatus: 'current',
+    running: false,
+    blank: false,
+    origin: 'user',
+    cwd,
+    projections: {
+      kind: 'cached',
+      asOfSeq: 7,
+      values: { title: 'Reload test', sessionListMetadata: { blank: false, lastPromptAt: 5000 } },
+    },
+  }])
+
+  // forget() (deleted conversation) detaches without re-adding the row.
+  added.length = 0
+  const idB = 'session-77777777-7777-4777-8777-777777777777'
+  await bridge.createSession({ sessionId: idB, cwd, title: 'Delete me', prompt: 'Hi', profileId: 'codex' })
+  await bridge.settleTurn(idB, { kind: 'completed' })
+  await bridge.forget(idB)
+  assert.equal(native.stored.get(idB)!.detachedCount, 1)
+  assert.equal(added.length, 0)
+
+  // Borrowed (Agent-owned) handle is never detached or republished on dispose().
+  native.live.set(idA, native.stored.get(idA)!)
+  await bridge.openTurn({ sessionId: idA, cwd, profileId: 'codex', prompt: 'Borrowed turn' })
+  await bridge.settleTurn(idA, { kind: 'completed' })
+  await bridge.dispose()
+  assert.equal(added.length, 0)
+
+  // Failing query / projection services degrade gracefully without aborting dispose().
+  const ctxDegraded = new Context()
+  createMemoryNativeSessions(ctxDegraded)
+  const degradedAdded: Record<string, unknown>[] = []
+  ctxDegraded.on('api-session/added', ((summary: Record<string, unknown>) => {
+    degradedAdded.push(summary)
+  }) as never)
+  ctxDegraded.provide('sessionQuery', {
+    getListMetadata: () => { throw new Error('query unavailable') },
+  })
+  ctxDegraded.provide('sessionProjections', {
+    summaryKeys: () => new Set(['title']),
+    getProjections: () => ({ error: new Error('fold failed') }),
+  })
+  const degradedBridge = new NativeSessionBridge(ctxDegraded)
+  const idC = 'session-88888888-8888-4888-8888-888888888888'
+  await degradedBridge.createSession({ sessionId: idC, cwd, title: 'Degraded', prompt: 'Hi', profileId: 'codex' })
+  await degradedBridge.dispose()
+  assert.deepEqual(degradedAdded, [{
+    sessionId: idC,
+    updatedAt: 0,
+    agentAvailable: false,
+    formatStatus: 'current',
+    running: false,
+    blank: false,
+    cwd,
+  }])
+})

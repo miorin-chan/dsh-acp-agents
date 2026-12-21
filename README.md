@@ -28,14 +28,11 @@ and runtime model selection through `session/set_config_option` with profile def
 
 ## Requirements
 
-- DSH `0.3.0-alpha.1` or newer in the `0.3.0` line (`engines.dsh`: `>=0.3.0-alpha.1 <0.3.1-0`).
-  Earlier DSH release lines remain available via their published npm `dist-tag`s and `v*` Git tags.
 - At least one ACP agent installed and signed in on the host, for example `npx -y @agentclientprotocol/codex-acp`
   or `npx -y @agentclientprotocol/claude-agent-acp`.
 
 The child agent runs as your user account.
 It is not sandboxed by this plugin, and DSH's permission preset does not apply to it.
-The sidebar and takeover flow have been tested with DSH `0.3.0-rc.4`.
 
 ## Install
 
@@ -203,7 +200,7 @@ You can revisit the latest 32 outcomes for this session, including cancellations
 Running tasks keep updating history when the same plugin entry reloads.
 If storage is unavailable and the plugin stays disabled, pending history is available
 in memory for 30 seconds from the last task's completion.
-DSH 0.2.2-rc.5 exposes these cards for the root session's own delegations.
+DSH exposes these cards for the root session's own delegations.
 Its menu opens once a catalog entry or shared task is available.
 A first inline call (`wait: true`) or failed launch can therefore return its answer or error in the conversation
 before there is a menu to open.

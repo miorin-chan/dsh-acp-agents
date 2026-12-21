@@ -26,7 +26,7 @@ Check whether new behavior belongs in its own bundle.
 - Keep the plugin detail page short.
   Set `meta.title` and `meta.description` in `locale/*.json` for the DSH interface language.
   Use `meta.detail` in each locale to select a short, packaged Markdown document when needed.
-  Link to the guide with an absolute HTTPS URL and put usage entry points, compatibility, and installation steps there.
+  Link to the guide with an absolute HTTPS URL and put usage entry points and installation steps there.
   Add one localized preview when it helps explain the feature.
   Use DSH's detail page slots for interactive controls.
 
@@ -92,15 +92,6 @@ In `default-workspace`, see “插件界面设计原则” in the workspace root
 - Replace the placeholder icon with original artwork and update the title and description
   in all eight locale files before release.
 - Resolve every scaffold placeholder before release.
-
-## Version lines
-
-- Keep a single long-lived `main` branch targeting DSH `0.3.0+` (`engines.dsh`: `>=0.3.0-alpha.1 <0.3.1-0`);
-  do not keep long-lived `dsh-*` maintenance branches or extra DSH tags.
-- Earlier DSH release lines are anchored by their published `v*` Git tags and npm `dist-tag`s;
-  new features, refactors, and UI enhancements land on `main` only.
-  If an older line ever needs a critical fix, branch temporarily from its `v*` tag, release a new `v*` tag,
-  and delete the temporary branch afterward.
 
 ## Release
 

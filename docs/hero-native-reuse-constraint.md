@@ -1,6 +1,6 @@
 # 新会话 Hero 页无法直接复用原生界面的困境与权宜方案
 
-- 状态：现状记录（面向 DSH `0.3.0-rc.4`）
+- 状态：现状记录（面向当前 DSH 宿主）
 - 日期：2026-12-20
 - 范围：`plugins/dsh-acp-agents`，不修改 DSH 本体
 - 相关：[产品设计](../DESIGN.md)、[ACP 单一机制与预设目录](proposals/acp-single-mechanism-presets.md)、
@@ -13,19 +13,19 @@
 唯独「新 ACP 会话」准备页（[hero-page.tsx](../src/client/hero-page.tsx)）仍然以独立 `main` 面板的形式，
 在插件内镜像复刻 DSH 原生空白页的几何、排版、列宽同步与输入栏布局，并配套静态与实机两层回归测试来追随宿主样式。
 
-**需要明确说明：这套「插件内镜像原生 Hero + 回归测试防漂移」的做法绝非理想架构，而是受限于 DSH `0.3.0-rc.4` 公开扩展边界下的无奈之举与阶段性权宜之计。**
+**需要明确说明：这套「插件内镜像原生 Hero + 回归测试防漂移」的做法绝非理想架构，而是受限于当前 DSH 公开扩展边界下的无奈之举与阶段性权宜之计。**
 理想状态下，新建 ACP 会话应当直接复用 DSH 的原生 Hero 壳子（甚至与原生「新会话」合二为一），
 而不是由插件再维护一份高度相似的布局代码与样式镜像。
 本记录留存调研时的源码实证、已排除的复用路径、当前权宜方案的代价，以及未来撤除这套镜像实现的退场条件。
 
-## 为什么现在无法直接复用原生 Hero（DSH `0.3.0-rc.4` 实证）
+## 为什么现在无法直接复用原生 Hero（当前 DSH 实证）
 
-在 DSH `0.3.0-rc.4` 中，原生空白会话 Hero 由 `@deepseek-ai/dsh-client-ui-conversation` 内部的 `ConversationMainPanel`、
+在当前 DSH 中，原生空白会话 Hero 由 `@deepseek-ai/dsh-client-ui-conversation` 内部的 `ConversationMainPanel`、
 `ConversationHeader`、`ConversationContent`、`EmptyHero` 与 `InputBar` 协同拼装，
 其槽位边界与「一条原生空白 `Session` + DSH 自有 Agent 循环」强耦合。
 逐一核对三条可能的直接复用路径后，均存在插件侧无法绕过的硬障碍：
 
-| 尝试路径 | DSH `0.3.0-rc.4` 源码现状 | 阻塞原因 |
+| 尝试路径 | 当前 DSH 源码现状 | 阻塞原因 |
 | --- | --- | --- |
 | **直接导入原生 Hero 组件** | `@deepseek-ai/dsh-client-ui-conversation/client` 仅导出 `UiConversation`、`ConversationController`、`ConversationNodeAssembler` 等服务与类型，不导出 `HeroShell`、`WorkspaceChip`、`ConversationHeader` 或 `InputBar`。 | 没有公开 UI 组件可供导入；同时项目规范禁止静态复制或打包 `@deepseek-ai/*/src/*` 私有源码。 |
 | **调用 `conversation.content` 工厂槽位**（类似 `ReviewChat` / `SidebarChatTab`） | `conversation.content`（`scope: 'session-maybe'`）固定渲染 `HeroShell` + `heroWorkspaceRow` + `InputBar`，并将三者整体打包作为 `conversation.composer` 链的 `fallback`。 | ① 不挂真实 `SessionProvider` 时 `sessionId === undefined`，原生 `InputBar` 进入虚线禁用占位态（`inert = true`），且 `fallbackOnly: true` 会跳过 `conversation.composer` 链。<br>② 即使绑定原生空白会话，其内部挂载的全是全局单值槽（原生 `AgentPresetSeat`、`WorktreeToggle`、DeepSeek 模型与权限选择器）；一旦经 `conversation.composer` 链覆盖输入区，原生 `HeroShell` 与 `heroWorkspaceRow` 会随 `fallback` 一起被 `display: none` 隐藏。 |

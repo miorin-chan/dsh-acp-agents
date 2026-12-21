@@ -391,7 +391,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
   const named: Record<string, unknown> = {
     // Namespace imports enumerate own keys before the icon fallback proxy runs.
     ...Object.fromEntries(['IconCloseOutlineRegular', 'IconMicrophoneOutlineRegular', 'IconStopFillRegular',
-      'IconRefreshOutlineRegular', 'IconSparkleRegular', 'IconWarningTriangleOutlineRegular', 'IconCompareSplitOutlineRegular'].map(name =>
+      'IconRefreshOutlineRegular', 'IconSparkleRegular', 'IconWarningTriangleOutlineRegular', 'IconCheckOutlineRegular'].map(name =>
       [name, () => createElement('span', { 'data-primitive': name })])),
     Button,
     Menu,

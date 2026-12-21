@@ -1,10 +1,11 @@
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import * as UI from '@deepseek-ai/dsh-client-ui-primitives'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import { insertTranscript, type VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import { createVoiceControls } from '@miorin/dsh-voice-dictation/react'
 
-const { useVoiceDictation, VoiceActivity, VoiceTrigger } = createVoiceControls(React, UI)
+const { useVoiceDictation, VoiceActivity, VoiceTrigger } = createVoiceControls(React, UI, createPortal)
 export { VoiceActivity, VoiceTrigger }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {

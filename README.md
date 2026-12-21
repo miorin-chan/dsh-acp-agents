@@ -320,9 +320,10 @@ The row disappears on exit and the sidebar keeps the conversation.
 - **Voice input**. With DSH speech enabled, use the microphone in a new or existing session.
   If you edit the draft during transcription, choose **Insert** to place the result at the current cursor.
   **Dictation refinement** can polish each insertion automatically or on request with the model you choose.
-  The button beside the microphone lets you retry, undo or redo.
-  A warning dot marks changes worth checking.
-  Use the comparison button to see the model and the marked edits, and click an edit to switch only those words.
+  After a manual refinement the message box shows the edits in place.
+  Click one to switch only those words, use the curved arrow for the whole passage, or press the check button to finish.
+  The comparison button beside the microphone brings the edits back and names the model.
+  A dot on it marks changes worth checking. After a failure the same button retries.
   Selecting text in the message box also offers refinement, and only the selection is sent.
   You can keep writing around a recognizable passage.
   Editing the passage itself, sending, switching sessions or starting another recording clears the action.

@@ -137,27 +137,36 @@ createInterface({input:process.stdin}).on('line', line => {
           await voice('refine')
           await expectDraft(checked + '请先别提交。')
           if (shots) await page.shot(join(shots, `${scheme}-${target}-refined.png`))
-          await voice('compare')
-          const comparison = `[...document.querySelectorAll('dialog,[role=dialog]')].find(d =>
-            d.getClientRects().length && d.innerText.includes('查看润色详情') && d.innerText.includes('mock/fixture'))`
-          await page.waitFor(`Boolean(${comparison})`, 5000)
-          const compared = () => page.eval(`[...${comparison}.querySelector('[data-voice-diff]').querySelectorAll('ins,del')]
-            .map(e => [e.localName, e.innerText])`)
-          assert.equal(await page.eval(`${comparison}.querySelector('[data-voice-diff]').innerText`), '请先别提交。')
-          assert.deepEqual(await compared(), [['ins', '请']])
-          // One edit switches from the details window, in both directions.
-          await click('[data-voice-diff] [data-voice-edit]')
+          // The comparison covers the field exactly, on the same lines of text.
+          const review = `${target} [data-voice-review]`, change = `${review} [data-voice-edit]`
+          await wait(review)
+          const compared = () => page.eval(`(()=>{
+            const layer = document.querySelector('${review}'), field = document.querySelector('${target} textarea')
+            const a = layer.getBoundingClientRect(), b = field.getBoundingClientRect()
+            return { text: layer.innerText, edits: [...layer.querySelectorAll('[data-voice-edit]')].map(e => [e.innerText, e.getAttribute('aria-pressed')]),
+              aligned: Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1 && Math.abs(a.width - b.width) < 1 && a.height <= b.height + 1,
+              hidden: getComputedStyle(field).opacity === '0' }})()`)
+          const refined = { text: checked + '请先别提交。', edits: [['请', 'true']], aligned: true, hidden: true }
+          assert.deepEqual(await compared(), refined)
+          await click(change)
           await expectDraft(checked + '先别提交。')
-          assert.deepEqual(await compared(), [['del', '请']])
-          await click('[data-voice-diff] [data-voice-edit]')
+          assert.deepEqual(await compared(), { ...refined, edits: [['请', 'false']] })
+          await click(change)
           await expectDraft(checked + '请先别提交。')
-          await sleep(300)
-          if (shots) await page.shot(join(shots, `${scheme}-${target}-compare.png`))
-          await page.key('Escape')
-          await sleep(300)
           await voice('undo')
           await expectDraft(checked + '先别提交。')
           await voice('redo')
+          await expectDraft(checked + '请先别提交。')
+          await voice('done')
+          await page.waitFor(`!document.querySelector('${review}')`, 3000)
+          assert.equal(await page.eval(`document.querySelector('${target} textarea').style.opacity`), '')
+          assert.equal(await page.eval(`Boolean(document.querySelector('${target} [data-voice-action=undo]'))`), false)
+          if (shots) await page.shot(join(shots, `${scheme}-${target}-done.png`))
+          // Escape closes a reopened comparison and leaves the draft alone.
+          await voice('compare')
+          await wait(review)
+          await page.key('Escape')
+          await page.waitFor(`!document.querySelector('${review}')`, 3000)
           await expectDraft(checked + '请先别提交。')
           // Selected typed text offers its own refinement. Letting go brings the previous edit back.
           const highlight = (start: number, end: number) => page.eval(`(()=>{
@@ -166,12 +175,13 @@ createInterface({input:process.stdin}).on('line', line => {
           await wait(`${target} [data-voice-action=selection]`)
           if (shots) await page.shot(join(shots, `${scheme}-${target}-selection.png`))
           await highlight(2, 2)
-          await wait(`${target} [data-voice-action=undo]`)
+          await wait(`${target} [data-voice-action=compare]`)
           await highlight(0, 2)
           await voice('selection')
           await expectDraft('请先别提交。' + checked.slice(2) + '请先别提交。')
           await voice('undo')
           await expectDraft(checked + '请先别提交。')
+          await voice('done')
           console.log(scheme, target, 'glossary, recording, keyboard, refinement, selection and layout passed')
           if (target === '.acp-composer-hero') await click(`${target} .acp-send`)
         }

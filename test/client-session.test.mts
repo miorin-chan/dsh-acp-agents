@@ -8,7 +8,7 @@ import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
 const { window } = new JSDOM('<body></body>', { url: 'https://test.invalid/', pretendToBeVisual: true })
 const { document, localStorage } = window
-Object.assign(globalThis, { window, document, localStorage, IS_REACT_ACT_ENVIRONMENT: true })
+Object.assign(globalThis, { window, document, localStorage, getComputedStyle: window.getComputedStyle, IS_REACT_ACT_ENVIRONMENT: true })
 window.ResizeObserver = class { observe() {} disconnect() {} }
 window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 window.HTMLDialogElement.prototype.close = function () { this.open = false }
@@ -389,6 +389,9 @@ test('Hero dictation reviews conflicting edits at the current selection and refi
   assert.equal(textarea().value, 'before please keep it after')
   assert.equal(textarea().selectionStart, 21)
   await inputDraft('first before please keep it after')
+  assert.equal(voiceButton('undo'), null)
+  await clickVoice('compare')
+  assert.equal(document.querySelector('[data-voice-review]').textContent, textarea().value)
   await clickVoice('undo')
   assert.equal(textarea().value, 'first before keep it after')
   await clickVoice('redo')

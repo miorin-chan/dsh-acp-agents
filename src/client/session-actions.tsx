@@ -28,7 +28,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { ReleaseDialog } from './release-dialog.js'
-import type { AcpSessionStore } from './session-store.js'
+import { currentConversation, type AcpSessionStore } from './session-store.js'
 
 export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
   if (conv.released) return 'done'
@@ -419,7 +419,7 @@ export function AcpSessionDialogs({
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const conversation = request === null
     ? undefined
-    : snapshot.state?.conversations.find(item => item.id === request.sessionId)
+    : currentConversation(snapshot, request.sessionId)
   const unavailable = request !== null && (conversation === undefined || Boolean(conversation.released))
 
   useEffect(() => {
@@ -432,10 +432,9 @@ export function AcpSessionDialogs({
   const close = (): void => { dialogs.close() }
 
   if (request.kind === 'release') {
-    const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
     return (
       <ReleaseDialog
-        conversation={detail ?? conversation}
+        conversation={conversation}
         queuedPrompts={snapshot.queues[sessionId]?.length ?? 0}
         requestInFlight={
           snapshot.busyIds.includes(sessionId)

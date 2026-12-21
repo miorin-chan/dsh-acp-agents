@@ -955,6 +955,38 @@ export const SESSION_STYLES = `
   font-weight: 500;
 }
 
+.acp-dock-release {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-fill-tsp-secondary, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+@media (hover: hover) {
+  .acp-dock-release:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    border-color: var(--dsw-alias-border-l3);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.acp-dock-release:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
 .acp-runtime-dot {
   width: 6px;
   height: 6px;
@@ -1504,21 +1536,39 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
   padding-top: 4px;
 }
 
+/* Mirrors native AgentPresetLabel.module.css: quiet passive chrome beside the title. */
 .acp-header-badge {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-2, transparent);
-  color: var(--dsw-alias-label-secondary);
+  gap: 4px;
+  max-width: 180px;
+  height: 22px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-fill-tsp-secondary);
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
   font-size: 12px;
-  line-height: 1;
+  line-height: 22px;
   white-space: nowrap;
+  overflow: hidden;
+}
+
+.acp-header-badge-icon {
+  flex: none;
+}
+
+.acp-header-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 540px) {
+  .acp-header-badge {
+    display: none;
+  }
 }
 
 .acp-wake-banner {

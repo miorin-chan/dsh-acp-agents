@@ -37,6 +37,7 @@ import type {
 import type { ConversationT, SessionT } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
 import { createSubmissionRuntime, type SubmissionRuntime } from './presentation-policy.js'
+import { releaseBlockersForConversation } from './release-dialog.js'
 import { runtimeSummaryText, summaryDotState, type SessionDialogRequest } from './session-actions.js'
 import { AcpComposer } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
@@ -87,12 +88,27 @@ interface NativeTakeoverOptions {
   readonly voiceRuntime?: VoiceRuntime | undefined
 }
 
-function viewFromSummary(summary: AcpConversationSummary): AcpConversationView {
+function resolveConversationView(
+  summary: AcpConversationSummary,
+  detail: AcpConversationView | undefined,
+): AcpConversationView {
+  if (detail === undefined) {
+    return {
+      ...summary,
+      createdAt: summary.updatedAt,
+      configOptions: [],
+      pendingPermissionRequests: [],
+    }
+  }
+  if (summary.revision <= detail.revision) return detail
   return {
     ...summary,
-    createdAt: summary.updatedAt,
-    configOptions: [],
-    pendingPermissionRequests: [],
+    createdAt: detail.createdAt,
+    ...detail.lastError === undefined ? {} : { lastError: detail.lastError },
+    configOptions: detail.configOptions,
+    ...detail.usage === undefined ? {} : { usage: detail.usage },
+    ...detail.plan === undefined ? {} : { plan: detail.plan },
+    pendingPermissionRequests: summary.pendingPermission ? detail.pendingPermissionRequests : [],
   }
 }
 
@@ -207,7 +223,7 @@ export function attachNativeTakeover(
     const summary = currentConversation(snapshot, sessionId)
     if (summary === undefined || summary.released) return null
     const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
-    const view = detail ?? viewFromSummary(summary)
+    const view = resolveConversationView(summary, detail)
     const profiles = snapshot.state?.profiles ?? []
     const profileMissing = snapshot.state !== undefined && !profiles.some(profile => profile.id === view.profileId)
     const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
@@ -222,6 +238,13 @@ export function attachNativeTakeover(
     const canSteerNow = view.live && view.canSteer === true && view.status === 'running' && !cancelling && pending.length === 0
 
     const openRelease = (): void => { openDialog({ kind: 'release', sessionId }) }
+    const canDockRelease = !readOnly
+      && !resumeFailed
+      && view.hasSession
+      && releaseBlockersForConversation(view, {
+        queuedPrompts: queuedItems.length,
+        requestInFlight: convBusy || sending || steering,
+      }).length === 0
 
     return (
       <div className="acp-composer-seat acp-native-composer-seat" data-acp-native-composer={sessionId}>
@@ -321,6 +344,7 @@ export function attachNativeTakeover(
               onSteerQueue={() => { void store.steerAllQueued(sessionId) }}
               onStop={force => { void store.cancel(sessionId, force) }}
               onConfig={(optionId, value) => { void store.setConfig(optionId, value, sessionId) }}
+              onRelease={canDockRelease ? openRelease : undefined}
               voiceRuntime={voiceRuntime}
               locale={scope.locale.getLocale().active}
               renderFactorySlot={props.renderFactorySlot as RenderFactorySlot | undefined}
@@ -340,31 +364,27 @@ export function attachNativeTakeover(
   function AcpHeaderActions(props: Record<string, unknown>) {
     const { sessionId } = props as unknown as PropsRuntime<'conversation.session.header.actions'>
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
-    const conv = snapshot.state?.conversations.find(item => item.id === sessionId)
+    const conv = currentConversation(snapshot, sessionId)
     if (conv === undefined) return null
 
-    if (conv.released) {
-      return (
-        <span className="acp-header-badge" data-acp-provenance={conv.profileId} title={t('takeover.complete')}>
-          <IconAgentPresetOutlineRegular size={13} />
-          <span>{`${t('navLabel')} · ${conv.profileLabel}`}</span>
-        </span>
-      )
-    }
-
-    const runtime = runtimeSummaryText(conv, t)
-    return (
-      <Tooltip label={`${conv.cwd} · ${runtime}`} side="bottom" delayMs={200} portal>
-        <span
-          className="acp-header-badge"
-          data-acp-header-badge={conv.profileId}
-          data-acp-runtime-summary={runtime}
-        >
-          <StateDot state={summaryDotState(conv)} size={6} />
-          <span>{`${t('navLabel')} · ${conv.profileLabel}`}</span>
-        </span>
-      </Tooltip>
+    const runtime = conv.released ? undefined : runtimeSummaryText(conv, t)
+    const dotState = conv.released ? 'idle' : summaryDotState(conv)
+    const badge = (
+      <span
+        className="acp-header-badge"
+        data-acp-provenance={conv.released ? conv.profileId : undefined}
+        data-acp-header-badge={conv.released ? undefined : conv.profileId}
+        data-acp-runtime-summary={runtime}
+        title={conv.released ? t('takeover.complete') : undefined}
+      >
+        <IconAgentPresetOutlineRegular size={14} className="acp-header-badge-icon" />
+        <span className="acp-header-badge-text">{`${t('navLabel')} · ${conv.profileLabel}`}</span>
+        {dotState !== 'idle' ? <StateDot state={dotState} size={6} /> : null}
+      </span>
     )
+    return runtime === undefined
+      ? badge
+      : <Tooltip label={`${conv.cwd} · ${runtime}`} side="bottom" delayMs={200} portal>{badge}</Tooltip>
   }
 
   function AcpWakeBanner(props: Record<string, unknown>) {

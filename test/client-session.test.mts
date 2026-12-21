@@ -579,14 +579,39 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
 
   assert.equal(f.slots.has('conversation.hero.options'), false)
   assert.equal(f.slots.get('sidebar.panellist')?.meta.label(), '新 ACP 会话')
-  assert.equal(document.querySelector('[data-acp-header-badge="codex"]').textContent, 'ACP · Codex')
+  const headerBadge = document.querySelector('[data-acp-header-badge="codex"]')
+  assert.equal(headerBadge.textContent, 'ACP · Codex')
+  assert.ok(headerBadge.querySelector('[data-primitive="IconAgentPresetOutlineRegular"]'))
+  assert.equal(headerBadge.querySelector('[data-primitive="StateDot"]'), null, 'idle header badge stays quiet like AgentPresetLabel')
   assert.equal(document.querySelector('[data-acp-header-menu]'), null)
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector(`[data-acp-native-composer="${id}"]`))
-  assert.equal(document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release]`), null)
+  // Settled idle session with zero blockers surfaces the dock takeover action,
+  // while unstarted, pending-permission, or queued-prompt states keep it hidden.
+  const hasDockRelease = () => document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release="dock"]`) !== null
+  assert.equal(hasDockRelease(), true)
+  for (const blocked of [
+    { ...conv, hasSession: false, revision: 2 },
+    { ...conv, pendingPermission: true, revision: 3 },
+  ]) {
+    await f.pushState({
+      revision: blocked.revision, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+      conversations: [blocked], processes: [],
+    })
+    await act(async () => { rerender() })
+    assert.equal(hasDockRelease(), false)
+  }
+  await f.pushState({
+    revision: 4, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...conv, revision: 4 }], processes: [],
+  })
+  await act(async () => { rerender() })
+  const restoredDockRelease = document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release="dock"]`)
+  assert.ok(restoredDockRelease)
   assert.ok(document.querySelector('.acp-todo-header'))
 
-  // Native contextMenus exposes takeover in both sessionHeader and sidebar session menus.
+  // Native contextMenus exposes takeover in both sessionHeader and sidebar session menus;
+  // clicking the settled dock button opens the exact same confirmation dialog.
   assert.deepEqual(
     f.resolveMenu('sessionHeader', { sessionId: id }).map(item => item.id),
     ['release', 'disconnect', 'rename', 'delete'],
@@ -595,7 +620,7 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
     f.resolveMenu('session', { sessionId: id, displayTitle: 'Active ACP' }).map(item => item.id),
     ['release', 'disconnect'],
   )
-  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
+  await act(async () => { restoredDockRelease.click() })
   assert.ok(document.querySelector('[data-primitive="Modal"]'))
   assert.ok(document.querySelector('[data-acp-release-confirm]'))
   assert.equal(document.querySelector('[data-acp-release-force]'), null)
@@ -646,6 +671,13 @@ test('release confirmation reports blockers and requires an explicit force while
     f.events().dispatchEvent(new Event('open'))
     rerender()
   })
+
+  // Running session shows ongoing StateDot on header badge and hides the dock takeover action.
+  assert.equal(
+    document.querySelector('[data-acp-header-badge="codex"] [data-primitive="StateDot"]')?.getAttribute('data-state'),
+    'ongoing',
+  )
+  assert.equal(document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release="dock"]`), null)
 
   // Queue a follow-up while the turn is running.
   const textarea = document.querySelector('textarea')
@@ -1106,9 +1138,11 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
   assert.equal(input.getDraft(), 'Follow-up queued')
   await act(async () => { document.querySelector('.acp-send').click() })
   await act(async () => { rerender() })
+  assert.equal(document.querySelectorAll('.acp-queue-row').length, 1)
   assert.equal(input.getDraft(), '')
 
-  // Unsent draft survives release ("由 DSH 接管") inside native SessionInput.
+  // Unsent draft survives release ("由 DSH 接管") inside native SessionInput;
+  // a queued follow-up keeps the dock takeover button hidden until cleared.
   await f.pushState({
     revision: 3,
     defaultCwd: '/work',
@@ -1117,6 +1151,11 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
     processes: [],
   })
   await act(async () => { rerender() })
+  assert.equal(document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release="dock"]`) !== null, false)
+  await act(async () => { [...document.querySelectorAll('.acp-queue-action')].at(-1).click() })
+  await act(async () => { rerender() })
+  assert.equal(document.querySelectorAll('.acp-queue-row').length, 0)
+  assert.equal(document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release="dock"]`) !== null, true)
   await typeText('Carry to DSH')
   assert.equal(input.getDraft(), 'Carry to DSH')
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
@@ -1314,12 +1353,15 @@ test('native contextMenus registers icons, header/sidebar/process actions, and s
   })
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
 
-  // Read-only badge renders without custom menu chrome or stale CSS rules.
+  // Read-only badge mirrors AgentPresetLabel styling without custom menu chrome or stale CSS rules.
   const badge = document.querySelector('[data-acp-header-badge="codex"]')
   assert.ok(badge)
+  assert.ok(badge.querySelector('[data-primitive="IconAgentPresetOutlineRegular"]'))
   assert.equal(document.querySelector('[data-acp-header-menu]'), null)
   const styleText = document.querySelector('style[data-dsh-acp-agents-sessions="true"]')?.textContent ?? ''
   assert.doesNotMatch(styleText, /\.acp-header-menu/u)
+  assert.match(styleText, /\.acp-header-badge\s*\{[^}]*height:\s*22px;[^}]*--dsw-alias-fill-tsp-secondary/u)
+  assert.match(styleText, /@container\s*\(max-width:\s*540px\)\s*\{\s*\.acp-header-badge\s*\{\s*display:\s*none;\s*\}\s*\}/u)
 
   // Every ACP menu icon key is registered in `contextMenu.icon`.
   assert.deepEqual(
@@ -1401,8 +1443,9 @@ test('Hero persists selected ACP profile across reloads and drops new-same-confi
   assert.equal(localStorage.getItem('dsh-acp-agents.session.last-profile'), 'claude')
   assert.equal(document.querySelector('[data-acp-hero-profile]')?.textContent?.trim(), 'Claude Code')
 
-  // Recovery strips keep only the DSH takeover button (no new-same-config shortcut).
+  // Recovery strips keep only the DSH takeover button (no duplicate dock takeover button).
   await act(async () => { f1.root.render(h('div', {}, f1.renderComposer(failedId), f1.renderComposer(stoppedId), f1.renderOverlay())) })
+  assert.equal(document.querySelector('[data-acp-release="dock"]'), null)
   const stripButtons = [...document.querySelectorAll('.acp-readonly-actions button')]
   assert.equal(stripButtons.length, 2)
   assert.ok(stripButtons.every(btn => btn.hasAttribute('data-acp-release')))

@@ -1,5 +1,25 @@
 # 实现与验证
 
+## 2026-12-21 会话告一段落接管入口与顶栏原生 `AgentPresetLabel` 徽标
+
+- [native-takeover.tsx](../src/client/native-takeover.tsx)、[session-actions.tsx](../src/client/session-actions.tsx)、
+  [session-composer.tsx](../src/client/session-composer.tsx) 与 [session-styles.ts](../src/client/session-styles.ts)：
+  - 当 ACP 会话告一段落（`hasSession` 为真、无运行/启动/取消/待审批/排队/在途阻塞项，
+    且未显示只读或恢复失败主按钮）时，输入区底栏展示可感知的「由 DSH 接管」按钮（`data-acp-release="dock"`），
+    点击复用 `AcpSessionDialogs` 的 `ReleaseDialog`；运行中、待审批、排队、未启动或已有恢复横幅时自动隐藏不重复。
+  - `AcpNativeComposer`（`resolveConversationView`）、
+    `AcpHeaderActions` 与 `AcpSessionDialogs` 统一按 `currentConversation` 取最新 `revision`，
+    避免 `state` 推送先于 `conversation` 详情到达时被旧 `active` 遮盖。
+  - 顶栏 `ACP · <profile>` 对齐原生 `AgentPresetLabel` 视觉结构（22px 高度、
+    无边框 `var(--dsw-alias-fill-tsp-secondary)`、`var(--dsw-radius-xs)`、`var(--dsw-alias-label-tertiary)`、
+    `IconAgentPresetOutlineRegular` 14px、180px 省略与 `@container (max-width: 540px)` 自动隐藏，空闲静默、
+    仅在运行/待审批/出错时附加 6px `StateDot`），并合并已接管/活跃态渲染路径。
+- [client-session.test.mts](../test/client-session.test.mts) 补齐空闲显示/点击确认、
+  运行中/未启动/待审批/恢复横幅隐藏与顶栏原生样式及 `StateDot` 显隐用例；
+  一次性重新构建后执行 `npm run check`（284 项单元测试、`tsc`、`build.mjs --check`、`sync-types.mjs --check`）、
+  `node tools/new-dsh-plugin/cli.mts --check`、`node tools/check-md-links.mts` 与 `reflow md --check` 全部通过。
+- 本条目未在真实浏览器/桌面端做浅深主题目视对比，UI 行为由 jsdom 组件测试验证。
+
 ## 2026-12-21 会话界面原生化改造与代码精简
 
 针对 DSH `0.3.0-rc.4` 在不修改宿主本体的前提下落地四项原生化改进，并完成一轮代码精简：

@@ -39,6 +39,7 @@ import type {
 import type { ConversationT, SessionT } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
 import { createSubmissionRuntime, type SubmissionRuntime } from './presentation-policy.js'
+import { ReleaseDialog } from './release-dialog.js'
 import { buildConversationActionItems, summaryDotState } from './session-actions.js'
 import { AcpComposer } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
@@ -186,6 +187,7 @@ export function attachNativeTakeover(
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const busyEnter = useSyncExternalStore(activeSubmission.subscribe, activeSubmission.getSnapshot)
     const [toastSeq, setToastSeq] = useState(0)
+    const [releaseOpen, setReleaseOpen] = useState(false)
     const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
 
     useEffect(() => store.watchConversation(sessionId), [sessionId])
@@ -219,9 +221,8 @@ export function attachNativeTakeover(
     const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
     const canSteerNow = view.live && view.canSteer === true && view.status === 'running' && !cancelling && pending.length === 0
 
-    const releaseNow = (): void => {
-      void store.release(sessionId)
-    }
+    const openRelease = (): void => { setReleaseOpen(true) }
+    const requestInFlight = convBusy || sending || steering
 
     return (
       <div className="acp-composer-seat acp-native-composer-seat" data-acp-native-composer={sessionId}>
@@ -278,7 +279,7 @@ export function attachNativeTakeover(
                   <span>{view.lastError ?? t('resumeFailedHint')}</span>
                 </span>
                 <div className="acp-readonly-actions">
-                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={releaseNow}>
+                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={openRelease}>
                     {t('takeover.action')}
                   </Button>
                 </div>
@@ -298,7 +299,7 @@ export function attachNativeTakeover(
                   </span>
                 </span>
                 <div className="acp-readonly-actions">
-                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={releaseNow}>
+                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={openRelease}>
                     {t('takeover.action')}
                   </Button>
                 </div>
@@ -321,8 +322,6 @@ export function attachNativeTakeover(
               onSteerQueue={() => { void store.steerAllQueued(sessionId) }}
               onStop={force => { void store.cancel(sessionId, force) }}
               onConfig={(optionId, value) => { void store.setConfig(optionId, value, sessionId) }}
-              onRelease={releaseNow}
-              releasing={convBusy}
               voiceRuntime={voiceRuntime}
               locale={scope.locale.getLocale().active}
               renderFactorySlot={props.renderFactorySlot as RenderFactorySlot | undefined}
@@ -335,6 +334,20 @@ export function attachNativeTakeover(
             <PermissionNotice key={sessionId} store={store} conversation={view} pending={pending} t={t} tConv={tConv} />
           ) : null}
         </div>
+        {releaseOpen ? (
+          <ReleaseDialog
+            conversation={view}
+            queuedPrompts={queuedItems.length}
+            requestInFlight={requestInFlight}
+            onClose={() => { setReleaseOpen(false) }}
+            onConfirm={force => {
+              setReleaseOpen(false)
+              void store.release(sessionId, force)
+            }}
+            t={t}
+            tConv={tConv}
+          />
+        ) : null}
       </div>
     )
   }
@@ -343,7 +356,7 @@ export function attachNativeTakeover(
     const { sessionId } = props as unknown as PropsRuntime<'conversation.session.header.actions'>
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const [menuOpen, setMenuOpen] = useState(false)
-    const [dialog, setDialog] = useState<'rename' | 'delete'>()
+    const [dialog, setDialog] = useState<'rename' | 'delete' | 'release'>()
     const [draft, setDraft] = useState('')
     const inputRef = useRef<HTMLInputElement>(null)
 
@@ -396,11 +409,9 @@ export function attachNativeTakeover(
           items={items}
           onSelect={action => {
             setMenuOpen(false)
-            if (action === 'rename' || action === 'delete') {
+            if (action === 'rename' || action === 'delete' || action === 'release') {
               setDraft(conv.title)
               setDialog(action)
-            } else if (action === 'release') {
-              void store.release(sessionId)
             } else if (action === 'wake') {
               void store.restart(false, sessionId)
             } else if (action === 'disconnect') {
@@ -425,7 +436,24 @@ export function attachNativeTakeover(
             </button>
           )}
         />
-        {dialog !== undefined ? (
+        {dialog === 'release' ? (
+          <ReleaseDialog
+            conversation={conv}
+            queuedPrompts={snapshot.queues[sessionId]?.length ?? 0}
+            requestInFlight={
+              snapshot.busyIds.includes(sessionId)
+              || snapshot.sendingIds.includes(sessionId)
+              || snapshot.steeringIds.includes(sessionId)
+            }
+            onClose={() => setDialog(undefined)}
+            onConfirm={force => {
+              setDialog(undefined)
+              void store.release(sessionId, force)
+            }}
+            t={t}
+            tConv={tConv}
+          />
+        ) : dialog !== undefined ? (
           <Modal
             open
             onClose={() => setDialog(undefined)}

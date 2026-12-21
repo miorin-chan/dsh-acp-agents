@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, IconCloseOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ConversationT, SessionT } from './locale.js'
+import { ReleaseDialog } from './release-dialog.js'
 import { buildConversationActionItems, processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
 
@@ -32,7 +33,7 @@ export function SessionMenu({ store, target, t, tConv, close, openConversation }
   const conversation = snapshot.state?.conversations.find(item => item.id === id)
   const processId = 'processId' in target ? target.processId : undefined
   const process = snapshot.state?.processes?.find(item => item.id === processId)
-  const [dialog, setDialog] = useState<'rename' | 'delete'>()
+  const [dialog, setDialog] = useState<'rename' | 'delete' | 'release'>()
   const [draft, setDraft] = useState('')
   const input = useRef<HTMLInputElement>(null)
   const current = () => target.isCurrent() && store.getSnapshot().state?.conversations.find(c => c.id === id)
@@ -103,7 +104,7 @@ export function SessionMenu({ store, target, t, tConv, close, openConversation }
           }
           const conv = current()
           if (!conv) return
-          if (action === 'rename' || action === 'delete') {
+          if (action === 'rename' || action === 'delete' || action === 'release') {
             returnFocus()?.focus({ preventScroll: true })
             setDraft(conv.title)
             setDialog(action)
@@ -112,8 +113,6 @@ export function SessionMenu({ store, target, t, tConv, close, openConversation }
           close()
           if (action === 'open') {
             openConversation(conv.id)
-          } else if (action === 'release') {
-            void store.release(conv.id)
           } else if (action === 'wake') {
             void store.restart(false, conv.id)
           } else if (action === 'disconnect') {
@@ -125,6 +124,26 @@ export function SessionMenu({ store, target, t, tConv, close, openConversation }
   }
 
   if (!conversation) return null
+  if (dialog === 'release') {
+    return (
+      <ReleaseDialog
+        conversation={conversation}
+        queuedPrompts={snapshot.queues[conversation.id]?.length ?? 0}
+        requestInFlight={
+          snapshot.busyIds.includes(conversation.id)
+          || snapshot.sendingIds.includes(conversation.id)
+          || snapshot.steeringIds.includes(conversation.id)
+        }
+        onClose={close}
+        onConfirm={force => {
+          close()
+          void store.release(conversation.id, force)
+        }}
+        t={t}
+        tConv={tConv}
+      />
+    )
+  }
   const deleting = dialog === 'delete'
   function commit() {
     const conv = current()

@@ -122,6 +122,19 @@
     "processPending": "{count} на проверке",
     "takeover.recipient": "Получатель — {agent}",
     "takeover.complete": "Диалог передан DSH",
-    "takeover.action": "Передать диалог DSH"
+    "takeover.action": "Передать диалог DSH",
+    "takeover.reviewAction": "Передать диалог DSH…",
+    "takeover.confirmTitle": "Передать этот диалог DSH?",
+    "takeover.confirmBody": "DSH продолжит этот диалог. Процесс ACP останавливается, исходный диалог ACP становится доступен только для чтения, и вернуть его ACP нельзя.",
+    "takeover.confirmAction": "Подтвердить передачу",
+    "takeover.blockedLead": "Сейчас диалог нельзя безопасно передать:",
+    "takeover.forceHint": "Принудительная передача прервёт текущий ход и отбросит ожидающие подтверждения и поставленные в очередь вопросы.",
+    "takeover.forceAction": "Передать принудительно",
+    "takeover.blockerStarting": "Клиент ACP запускается",
+    "takeover.blockerRunning": "Текущий ход ещё не завершён",
+    "takeover.blockerCancelling": "Текущий ход отменяется",
+    "takeover.blockerPendingPermissions": "Остаются ожидающие запросы разрешений",
+    "takeover.blockerQueuedPrompts": "Остаются вопросы в очереди",
+    "takeover.blockerRequestInFlight": "Выполняется другое действие с диалогом"
   }
 }

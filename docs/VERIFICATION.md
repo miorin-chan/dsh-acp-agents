@@ -1,5 +1,19 @@
 # 实现与验证
 
+## 2026-12-21 「由 DSH 接管」前置条件校验与确认面板
+
+[release-policy.ts](../src/lib/release-policy.ts) 定义共享的前置条件谓词与阻塞原因：
+启动中、运行中、取消中、有待审批请求、有排队追问或另一项会话操作在途时，不允许直接接管。
+Host 的 `release` 动作在非强制请求上执行同一校验，只有显式带 `force: true` 才绕过；
+Client 的底栏输入区不再显示接管按钮，顶栏菜单、中控台菜单与只读恢复提示条共用确认面板，
+不安全时仅显示阻塞列表和独立的「强制接管」操作。
+
+- `npm run check`：272 项单元测试全部通过，包含新增的前置条件策略、Host 拒绝/强制、
+  客户端强制交互与 store force 参数用例；`tsc` 类型检查、构建产物一致性与 DSH 类型钉住检查均通过。
+- `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 通过 manifest、语法、patch、8 种语言与图标检查。
+- `node tools/check-md-links.mts plugins/dsh-acp-agents` 检查 12 个 Markdown 文件，无断链。
+- 本条目未做真实浏览器中的浅色/深色主题、窄屏布局与键盘焦点目视对比；上述 UI 交互仅由 jsdom 组件测试验证。
+
 ## 2026-12-21 新建页接入可选的输入消息转场
 
 [message-motion.ts](../src/client/message-motion.ts) 以结构化方式读取 `dsh-first-message-motion`

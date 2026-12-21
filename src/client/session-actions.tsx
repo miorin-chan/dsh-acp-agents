@@ -77,7 +77,7 @@ export function buildConversationActionItems({
     { id: 'rename', label: t('rename'), icon: <IconEditOutlineRegular size={14} /> },
     {
       id: 'release',
-      label: t('takeover.action'),
+      label: t('takeover.reviewAction'),
       icon: <IconSendOutlineRegular size={14} />,
       disabled: busy || sending,
     },

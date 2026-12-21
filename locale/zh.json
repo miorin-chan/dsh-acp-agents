@@ -123,6 +123,19 @@
     "processPending": "待审批 {count} 项",
     "takeover.recipient": "发送给 {agent}",
     "takeover.complete": "已由 DSH 接管",
-    "takeover.action": "由 DSH 接管"
+    "takeover.action": "由 DSH 接管",
+    "takeover.reviewAction": "由 DSH 接管…",
+    "takeover.confirmTitle": "由 DSH 接管这段对话？",
+    "takeover.confirmBody": "接管后由 DSH 继续这条对话。ACP 进程会停止，原 ACP 对话转为只读且无法切回 ACP。",
+    "takeover.confirmAction": "确认由 DSH 接管",
+    "takeover.blockedLead": "当前状态不满足安全接管条件：",
+    "takeover.forceHint": "强制接管会立即中止当前回合，并丢弃待审批请求和排队追问。",
+    "takeover.forceAction": "强制接管",
+    "takeover.blockerStarting": "ACP 客户端正在启动",
+    "takeover.blockerRunning": "当前回合尚未结束",
+    "takeover.blockerCancelling": "正在取消当前回合",
+    "takeover.blockerPendingPermissions": "仍有待审批的权限请求",
+    "takeover.blockerQueuedPrompts": "仍有待发送的追问",
+    "takeover.blockerRequestInFlight": "会话正在处理另一项操作"
   }
 }

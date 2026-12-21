@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Guard **Let DSH take over** with a shared Host/Client precondition policy:
+  a direct handoff is accepted only when no turn is running or starting, the turn is not cancelling,
+  no permission request is pending, no follow-up is queued, and no other action is in flight.
+  Unsafe handoffs are rejected by the Host unless the request explicitly sets `force: true`.
+- Move the normal ACP composer's takeover button into the session header menu and show a confirmation dialog shared
+  by the header menu, activity-hub menu, and read-only recovery banners.
+  The dialog lists blockers by localized reason and offers a separate danger action for forced takeover.
+- Localize the new takeover confirmation, blocker reasons, and forced-handoff copy in all eight locales.
+
 ## 0.2.3 — 2026-12-21
 
 - Carry the first message from the new-session page to its place in the chat

@@ -122,6 +122,19 @@
     "processPending": "{count} en attente",
     "takeover.recipient": "Envoyer à {agent}",
     "takeover.complete": "DSH a pris le relais",
-    "takeover.action": "Confier la suite à DSH"
+    "takeover.action": "Confier la suite à DSH",
+    "takeover.reviewAction": "Confier à DSH…",
+    "takeover.confirmTitle": "Confier cette conversation à DSH ?",
+    "takeover.confirmBody": "DSH poursuivra cette conversation. Le processus ACP s'arrête et la conversation ACP d'origine devient en lecture seule, sans retour possible vers ACP.",
+    "takeover.confirmAction": "Confirmer le transfert",
+    "takeover.blockedLead": "Cette conversation ne peut pas être confiée en toute sécurité pour le moment :",
+    "takeover.forceHint": "Forcer le transfert annule le tour en cours et supprime les approbations en attente et les questions en file d'attente.",
+    "takeover.forceAction": "Forcer le transfert",
+    "takeover.blockerStarting": "Le client ACP démarre",
+    "takeover.blockerRunning": "Le tour en cours n'est pas terminé",
+    "takeover.blockerCancelling": "Le tour en cours est en cours d'annulation",
+    "takeover.blockerPendingPermissions": "Des demandes d'autorisation sont encore en attente",
+    "takeover.blockerQueuedPrompts": "Des questions sont encore en file d'attente",
+    "takeover.blockerRequestInFlight": "Une autre action de conversation est en cours"
   }
 }

@@ -5,6 +5,6 @@
 默认后台运行并在完成通知中返回最终文本（也可传 `wait: true` 同步等待），并在根会话多智能体菜单展示活动卡片。
 
 点击 **新 ACP 会话** 开始对话，首条消息即创建 DSH 原生会话（`session-<uuid>`）并流式复用原生聊天界面。
-在中控台管理活跃进程与审批；需要时点击「由 DSH 接管」即可原位零拷贝交回 DSH。
+在中控台管理活跃进程与审批；需要时从会话顶栏菜单选择「由 DSH 接管」，确认后原位零拷贝交回 DSH。
 
 [查看中文使用指南](https://github.com/miorin-chan/dsh-acp-agents/blob/main/README.zh.md)

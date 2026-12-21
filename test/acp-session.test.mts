@@ -227,6 +227,45 @@ test('zero-copy release hands session to DSH, persists released state, and block
   assert.equal(h.routes.has(`${SESSION_API_PREFIX}/action`), true)
 })
 
+test('release refuses active or pending work until an explicit force', async t => {
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      await api.requestPermission({
+        title: 'Run shell command',
+        toolKind: 'execute',
+        command: 'echo hi',
+        options: [
+          { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'reject-1', name: 'Reject once', kind: 'reject_once' },
+        ],
+      })
+      return 'end_turn'
+    },
+  })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Ask before running',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.pendingPermission === true)
+
+  await assert.rejects(
+    h.manager.act({ action: 'release', id }),
+    /cannot hand this ACP session back to DSH while .*running.*pending-permissions/,
+  )
+  assert.equal(h.manager.conversation(id)?.released, undefined)
+
+  await h.manager.act({ action: 'release', id, force: true })
+  assert.equal(h.manager.conversation(id)?.released, true)
+  assert.equal(h.manager.conversation(id)?.status, 'released')
+  assert.deepEqual(h.native.resolvedAgents, [id])
+  assertV4ToolInvariants(h.native.stored.get(id)!.events)
+})
+
 test('rename syncs session/title and external title updates mirror without loops', async t => {
   const h = makeHarness(t, {
     loadSession: true,
@@ -286,6 +325,8 @@ test('HTTP routes validate action payloads and recover interrupted active bindin
   assert.equal(recovered?.stopReason, 'interrupted')
 
   assert.equal(actionSchema.safeParse({ action: 'release', id }).success, true)
+  assert.equal(actionSchema.safeParse({ action: 'release', id, force: true }).success, true)
+  assert.equal(actionSchema.safeParse({ action: 'release', id, force: 'yes' }).success, false)
   assert.equal(actionSchema.safeParse({ action: 'invalid' }).success, false)
 })
 

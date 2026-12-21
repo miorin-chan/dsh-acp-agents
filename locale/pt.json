@@ -122,6 +122,19 @@
     "processPending": "{count} para aprovar",
     "takeover.recipient": "Enviar para {agent}",
     "takeover.complete": "O DSH assumiu a conversa",
-    "takeover.action": "Passar o controle ao DSH"
+    "takeover.action": "Passar o controle ao DSH",
+    "takeover.reviewAction": "Passar ao DSH…",
+    "takeover.confirmTitle": "Passar esta conversa ao DSH?",
+    "takeover.confirmBody": "O DSH continuará esta conversa. O processo ACP é encerrado e a conversa ACP original fica somente leitura, sem como voltar ao ACP.",
+    "takeover.confirmAction": "Confirmar passagem",
+    "takeover.blockedLead": "Esta conversa não pode ser passada com segurança agora:",
+    "takeover.forceHint": "Forçar a passagem cancela o turno atual e descarta aprovações pendentes e perguntas na fila.",
+    "takeover.forceAction": "Forçar passagem",
+    "takeover.blockerStarting": "O cliente ACP está iniciando",
+    "takeover.blockerRunning": "O turno atual ainda não terminou",
+    "takeover.blockerCancelling": "O turno atual está sendo cancelado",
+    "takeover.blockerPendingPermissions": "Ainda há solicitações de permissão pendentes",
+    "takeover.blockerQueuedPrompts": "Ainda há perguntas na fila",
+    "takeover.blockerRequestInFlight": "Outra ação da conversa está em andamento"
   }
 }

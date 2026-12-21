@@ -123,6 +123,19 @@
     "processPending": "{count} pending",
     "takeover.recipient": "Send to {agent}",
     "takeover.complete": "DSH has taken over",
-    "takeover.action": "Let DSH take over"
+    "takeover.action": "Let DSH take over",
+    "takeover.reviewAction": "Let DSH take over…",
+    "takeover.confirmTitle": "Let DSH take over this conversation?",
+    "takeover.confirmBody": "DSH will continue this conversation. The ACP process stops, and the original ACP conversation becomes read-only with no way back to ACP.",
+    "takeover.confirmAction": "Confirm takeover",
+    "takeover.blockedLead": "This conversation cannot be handed over safely right now:",
+    "takeover.forceHint": "Forcing the handoff cancels the current turn and discards pending approvals and queued prompts.",
+    "takeover.forceAction": "Force takeover",
+    "takeover.blockerStarting": "The ACP client is starting",
+    "takeover.blockerRunning": "The current turn has not finished",
+    "takeover.blockerCancelling": "The current turn is being cancelled",
+    "takeover.blockerPendingPermissions": "Permission requests are still pending",
+    "takeover.blockerQueuedPrompts": "Follow-up prompts are still queued",
+    "takeover.blockerRequestInFlight": "Another conversation action is in flight"
   }
 }

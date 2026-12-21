@@ -632,12 +632,12 @@ export class AcpSessionStore {
   }
 
   /** Hand ownership of an ACP session back to DSH in place with zero copy. */
-  async release(id = this.snapshot.activeId): Promise<boolean> {
+  async release(id = this.snapshot.activeId, force = false): Promise<boolean> {
     if (!id || !this.canMutate(id)) return false
     this.suppressedAutoFlush.add(id)
     this.addId('busyIds', id)
     try {
-      const ok = await this.act({ action: 'release', id })
+      const ok = await this.act({ action: 'release', id, ...force ? { force: true } : {} })
       if (ok && !this.disposed) {
         const nextQueues = { ...this.snapshot.queues }
         delete nextQueues[id]

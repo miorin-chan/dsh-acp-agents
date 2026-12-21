@@ -142,3 +142,9 @@ test('explicit release dispatches release action and clears the queue on success
   assert.deepEqual(actions[0], { action: 'release', id: 'a' })
   assert.equal(store.getSnapshot().queues.a, undefined)
 })
+
+test('forced release forwards the explicit force flag', async t => {
+  const { store, actions } = await fixture(t)
+  assert.equal(await store.release('a', true), true)
+  assert.deepEqual(actions, [{ action: 'release', id: 'a', force: true }])
+})

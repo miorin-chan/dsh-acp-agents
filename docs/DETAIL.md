@@ -7,6 +7,6 @@ Use `title` to name delegated runs, then expand the ACP card in the root session
 
 Open **New ACP Session** to start a conversation backed directly by a native DSH session (`session-<uuid>`).
 Read history in the native conversation view, manage live processes and approvals in Activity hub,
-and click **Let DSH take over** to release ownership in place with zero copy.
+and choose **Let DSH take over** from the session menu to release ownership in place with zero copy.
 
 [Read the English user guide](https://github.com/miorin-chan/dsh-acp-agents/blob/main/README.md)

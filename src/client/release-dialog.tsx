@@ -1,0 +1,107 @@
+import {
+  Button,
+  Modal,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { AcpConversationSummary } from '../lib/session-protocol.js'
+import { releaseBlockers, type AcpReleaseBlocker } from '../lib/release-policy.js'
+import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
+
+const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {
+  starting: 'takeover.blockerStarting',
+  running: 'takeover.blockerRunning',
+  cancelling: 'takeover.blockerCancelling',
+  'pending-permissions': 'takeover.blockerPendingPermissions',
+  'queued-prompts': 'takeover.blockerQueuedPrompts',
+  'request-in-flight': 'takeover.blockerRequestInFlight',
+}
+
+export interface ReleaseDialogProps {
+  readonly conversation: AcpConversationSummary
+  readonly queuedPrompts?: number
+  readonly requestInFlight?: boolean
+  readonly onClose: () => void
+  readonly onConfirm: (force: boolean) => void
+  readonly t: SessionT
+  readonly tConv: ConversationT
+}
+
+/** Blocker list derived from the same policy the Host release guard enforces. */
+export function releaseBlockersForConversation(
+  conversation: AcpConversationSummary,
+  options: { readonly queuedPrompts?: number; readonly requestInFlight?: boolean } = {},
+): AcpReleaseBlocker[] {
+  return releaseBlockers({
+    status: conversation.status,
+    cancelling: conversation.cancelling,
+    pendingPermissions: conversation.pendingPermissions?.length ?? (conversation.pendingPermission ? 1 : 0),
+    queuedPrompts: options.queuedPrompts ?? 0,
+    requestInFlight: options.requestInFlight ?? false,
+  })
+}
+
+/** Confirmation surface shared by the header menu, hub menu, and read-only banners. */
+export function ReleaseDialog({
+  conversation,
+  queuedPrompts = 0,
+  requestInFlight = false,
+  onClose,
+  onConfirm,
+  t,
+  tConv,
+}: ReleaseDialogProps) {
+  const blockers = releaseBlockersForConversation(conversation, { queuedPrompts, requestInFlight })
+  const unsafe = blockers.length > 0
+  const actionsDisabled = requestInFlight
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={t('takeover.confirmTitle')}
+      closeLabel={tConv('close')}
+      tone="warning"
+      footer={(
+        <div className="acp-modal-footer">
+          <Button variant="outline" size="sm" onClick={onClose}>{tConv('cancel')}</Button>
+          {unsafe ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="acp-danger"
+              data-acp-release-force=""
+              disabled={actionsDisabled}
+              onClick={() => onConfirm(true)}
+            >
+              {t('takeover.forceAction')}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              size="sm"
+              data-acp-release-confirm=""
+              disabled={actionsDisabled}
+              onClick={() => onConfirm(false)}
+            >
+              {t('takeover.confirmAction')}
+            </Button>
+          )}
+        </div>
+      )}
+    >
+      <div className="acp-release-dialog">
+        <p>{t('takeover.confirmBody')}</p>
+        {unsafe ? (
+          <div className="acp-release-blockers" role="alert">
+            <p>{t('takeover.blockedLead')}</p>
+            <ul>
+              {blockers.map(blocker => (
+                <li key={blocker}>{t(BLOCKER_LABEL[blocker])}</li>
+              ))}
+            </ul>
+            <p>{t('takeover.forceHint')}</p>
+          </div>
+        ) : null}
+      </div>
+    </Modal>
+  )
+}

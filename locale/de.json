@@ -122,6 +122,19 @@
     "processPending": "{count} ausstehend",
     "takeover.recipient": "Senden an {agent}",
     "takeover.complete": "DSH hat übernommen",
-    "takeover.action": "An DSH übergeben"
+    "takeover.action": "An DSH übergeben",
+    "takeover.reviewAction": "An DSH übergeben…",
+    "takeover.confirmTitle": "Diese Unterhaltung an DSH übergeben?",
+    "takeover.confirmBody": "DSH führt diese Unterhaltung fort. Der ACP-Prozess wird beendet, die ursprüngliche ACP-Unterhaltung bleibt schreibgeschützt und kann nicht an ACP zurückgegeben werden.",
+    "takeover.confirmAction": "Übergabe bestätigen",
+    "takeover.blockedLead": "Diese Unterhaltung kann derzeit nicht sicher übergeben werden:",
+    "takeover.forceHint": "Eine erzwungene Übergabe bricht die aktuelle Runde ab und verwirft ausstehende Genehmigungen und wartende Nachfragen.",
+    "takeover.forceAction": "Übergabe erzwingen",
+    "takeover.blockerStarting": "Der ACP-Client startet",
+    "takeover.blockerRunning": "Die aktuelle Runde ist noch nicht abgeschlossen",
+    "takeover.blockerCancelling": "Die aktuelle Runde wird abgebrochen",
+    "takeover.blockerPendingPermissions": "Es stehen noch Berechtigungsanfragen aus",
+    "takeover.blockerQueuedPrompts": "Es sind noch Nachfragen in der Warteschlange",
+    "takeover.blockerRequestInFlight": "Eine andere Unterhaltungsaktion läuft gerade"
   }
 }

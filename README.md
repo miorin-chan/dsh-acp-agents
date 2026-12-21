@@ -363,7 +363,11 @@ The row disappears on exit and the sidebar keeps the conversation.
   If the agent updates the preview during confirmation, check it again and select **I’ve reviewed the update**.
   The read-only preview uses local rules on the current context, skips reasoning and raw tool payloads,
   and never calls a model, sends a message or creates a session.
-- **Let DSH take over**. Finish active work and resolve approvals, then select **Review handoff options…**.
+- **Let DSH take over**. Finish active work and resolve approvals, then select **Let DSH take over…**
+  from the session header menu; read-only recovery banners keep the button.
+  The confirmation dialog lists any remaining blockers and only offers **Force takeover**
+  when you explicitly choose to cancel the current turn and discard pending approvals and queued prompts.
+  The normal composer does not show a takeover button.
   Check the original workspace, selected turns and omissions.
   Both the original workspace ID and directory must match.
   If either is missing or has changed, choose **Copy to DSH** to select a destination.

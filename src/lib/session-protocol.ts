@@ -220,7 +220,7 @@ export type AcpActionRequest =
     | { readonly action: 'disconnect' }
     | { readonly action: 'restart'; readonly fresh?: boolean }
     | { readonly action: 'rename'; readonly title: string }
-    | { readonly action: 'release' }
+    | { readonly action: 'release'; readonly force?: boolean }
     | { readonly action: 'delete' }
   ))
 

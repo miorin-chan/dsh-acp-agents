@@ -32,6 +32,7 @@ import type {
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import { NativeSessionBridge } from './native-session-bridge.js'
+import { releaseBlockers, type AcpReleaseBlocker } from './release-policy.js'
 import { sameProfileLaunchConfig, type AcpRuntimeSettingsStore, type SettingsChangeSource } from './runtime-settings.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -494,7 +495,7 @@ export class AcpSessionManager {
       case 'disconnect': await this.disconnect(request.id); return undefined
       case 'restart': await this.restart(request.id, request.fresh === true); return undefined
       case 'rename': await this.rename(request.id, request.title); return undefined
-      case 'release': await this.release(request.id); return undefined
+      case 'release': await this.release(request.id, request.force === true); return undefined
       case 'delete': await this.delete(request.id); return undefined
     }
   }
@@ -767,6 +768,18 @@ export class AcpSessionManager {
       || this.autonomousTurns.has(record.id)
       || (process ?? this.runtimes.get(record.id))?.isRunning === true
     )
+  }
+
+  private releaseBlockersOf(record: ConversationRecord): readonly AcpReleaseBlocker[] {
+    const id = record.id
+    return releaseBlockers({
+      status: record.status,
+      cancelling: this.cancelling.has(id),
+      pendingPermissions: this.permissions.get(id)?.length ?? 0,
+      openTurn: this.bridge.hasOpenTurn(id),
+      activeTurn: this.isTurnActive(record),
+      starting: this.starts.has(id) || this.waking.has(id),
+    })
   }
 
   private settleIdleOrHibernate(record: ConversationRecord): void {
@@ -2187,11 +2200,20 @@ export class AcpSessionManager {
   }
 
   /** Hand ownership of an interactive ACP session back to DSH in place with zero copy. */
-  private async release(id: string): Promise<void> {
+  private async release(id: string, force = false): Promise<void> {
     const record = this.records.get(id)
     if (record === undefined) throw new AcpError('session', 'conversation not found')
     if (record.released) return
     if (this.releasing.has(id)) throw new AcpError('session', 'this session is already being handed back to DSH')
+    if (!force) {
+      const blockers = this.releaseBlockersOf(record)
+      if (blockers.length > 0) {
+        throw new AcpError(
+          'session',
+          `cannot hand this ACP session back to DSH while ${blockers.join(', ')}; finish or cancel the active work and resolve approvals first, or force the handoff`,
+        )
+      }
+    }
     this.releasing.add(id)
     try {
       this.clearIdleTimer(id)

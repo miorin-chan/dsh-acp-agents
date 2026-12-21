@@ -126,7 +126,7 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('disconnect'), id: z.string().min(1) }),
   z.object({ action: z.literal('restart'), id: z.string().min(1), fresh: z.boolean().optional() }),
   z.object({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),
-  z.object({ action: z.literal('release'), id: z.string().min(1) }),
+  z.object({ action: z.literal('release'), id: z.string().min(1), force: z.boolean().optional() }),
   z.object({ action: z.literal('delete'), id: z.string().min(1) }),
 ])
 

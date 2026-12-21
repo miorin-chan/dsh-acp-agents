@@ -122,6 +122,19 @@
     "processPending": "{count} 件の承認待ち",
     "takeover.recipient": "{agent} に送信",
     "takeover.complete": "DSH に引き継ぎ済み",
-    "takeover.action": "DSH に引き継ぐ"
+    "takeover.action": "DSH に引き継ぐ",
+    "takeover.reviewAction": "DSH に引き継ぐ…",
+    "takeover.confirmTitle": "この会話を DSH に引き継ぎますか？",
+    "takeover.confirmBody": "引き継ぐと DSH がこの会話を継続します。ACP プロセスは停止し、元の ACP 会話は読み取り専用になり ACP には戻せません。",
+    "takeover.confirmAction": "引き継ぎを確認",
+    "takeover.blockedLead": "現在の状態では安全に引き継げません：",
+    "takeover.forceHint": "強制引き継ぎは現在のターンを中止し、承認待ちのリクエストと待機中の追加質問を破棄します。",
+    "takeover.forceAction": "強制引き継ぎ",
+    "takeover.blockerStarting": "ACP クライアントを起動中",
+    "takeover.blockerRunning": "現在のターンが終了していません",
+    "takeover.blockerCancelling": "現在のターンをキャンセル中",
+    "takeover.blockerPendingPermissions": "承認待ちの権限リクエストがあります",
+    "takeover.blockerQueuedPrompts": "送信待ちの追加質問があります",
+    "takeover.blockerRequestInFlight": "別の会話操作を処理中です"
   }
 }

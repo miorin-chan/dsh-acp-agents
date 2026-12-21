@@ -1365,6 +1365,34 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-state-error-primary);
 }
 
+.acp-release-dialog {
+  display: grid;
+  gap: 12px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.acp-release-dialog p {
+  margin: 0;
+}
+
+.acp-release-blockers {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2, transparent);
+}
+
+.acp-release-blockers ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+
 /* --- Collapsed-Sidebar Top-Left New ACP Session Action --- */
 /* Plain Web (including mobile) keeps only the sidebar opener in the leading
    seat; match the native New Session control, which is Desktop-only there. */
@@ -1490,32 +1518,6 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
   position: relative;
   width: 100%;
   padding-top: 4px;
-}
-
-.acp-release-btn {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  margin-left: auto;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.acp-release-btn:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-.acp-release-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .acp-header-badge {

@@ -89,8 +89,6 @@ interface ComposerProps {
   readonly onSteerQueue?: () => void
   readonly onStop: (force: boolean) => void
   readonly onConfig: (optionId: string, value: AcpConfigValue) => void
-  readonly onRelease?: () => void
-  readonly releasing?: boolean
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly locale: string
   readonly renderFactorySlot?: RenderFactorySlot
@@ -967,8 +965,6 @@ export function AcpComposer({
   onSteerQueue,
   onStop,
   onConfig,
-  onRelease,
-  releasing = false,
   voiceRuntime,
   locale,
   renderFactorySlot,
@@ -1135,17 +1131,6 @@ export function AcpComposer({
           t={t}
           tConv={tConv}
         />
-        {onRelease !== undefined ? (
-          <button
-            type="button"
-            className="acp-release-btn"
-            data-acp-release=""
-            disabled={releasing}
-            onClick={onRelease}
-          >
-            {t('takeover.action')}
-          </button>
-        ) : null}
       </div>
     </div>
   )

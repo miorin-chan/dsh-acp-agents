@@ -521,11 +521,21 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
   assert.equal(document.querySelector('[data-acp-header-menu]').textContent, 'ACP · Codex')
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector(`[data-acp-native-composer="${id}"]`))
+  assert.equal(document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release]`), null)
   assert.ok(document.querySelector('.acp-todo-header'))
 
-  // Clicking release invokes POST /action release and drops the composer overlay.
+  // The bottom composer no longer exposes takeover; the header menu confirms it first.
   await act(async () => {
-    document.querySelector('[data-acp-release]').click()
+    document.querySelector('[data-acp-header-menu]').click()
+  })
+  await act(async () => {
+    document.querySelector('[data-menu-item="release"]').click()
+  })
+  assert.ok(document.querySelector('[data-primitive="Modal"]'))
+  assert.ok(document.querySelector('[data-acp-release-confirm]'))
+  assert.equal(document.querySelector('[data-acp-release-force]'), null)
+  await act(async () => {
+    document.querySelector('[data-acp-release-confirm]').click()
   })
   await act(async () => { rerender() })
 
@@ -533,6 +543,66 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
   assert.equal(f.composerRegs.size, 0)
   assert.equal(document.querySelector(`[data-acp-native-composer="${id}"]`), null)
   assert.ok(document.querySelector('[data-acp-provenance="codex"]'))
+})
+
+test('release confirmation reports blockers and requires an explicit force while work is pending', async t => {
+  const id = 'session-66666666-6666-4666-8666-666666666666'
+  const conv = {
+    id,
+    title: 'Running ACP',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'running',
+    live: true,
+    hasSession: true,
+    pendingPermission: false,
+    pendingPermissions: [],
+    cancelling: false,
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv],
+    processes: [],
+  })
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id)))
+  await act(async () => {
+    plugin.apply(f.scope)
+    rerender()
+  })
+  await act(async () => {
+    f.events().dispatchEvent(new Event('open'))
+    rerender()
+  })
+
+  // Queue a follow-up while the turn is running.
+  const textarea = document.querySelector('textarea')
+  assert.ok(textarea)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Queued follow-up')
+    textarea.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await act(async () => { document.querySelector('.acp-send').click() })
+  await act(async () => { rerender() })
+
+  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
+  await act(async () => { document.querySelector('[data-menu-item="release"]').click() })
+
+  const blockers = document.querySelector('.acp-release-blockers')
+  assert.ok(blockers)
+  assert.match(blockers.textContent, /当前回合尚未结束/)
+  assert.match(blockers.textContent, /仍有待发送的追问/)
+  assert.equal(document.querySelector('[data-acp-release-confirm]'), null)
+  const force = document.querySelector('[data-acp-release-force]')
+  assert.ok(force)
+
+  await act(async () => { force.click() })
+  assert.deepEqual(f.actions, [{ action: 'release', id, force: true }])
 })
 
 test('header menu reports the conversation runtime like the composer dock, not the process row wording', async t => {
@@ -915,7 +985,7 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
   })
   f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
   const input = f.ensureSessionInput(id, 'Restored draft')
-  const rerender = () => f.root.render(h('div', {}, f.renderComposer(id)))
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id)))
   const typeText = async text => {
     const textarea = document.querySelector('textarea')
     await act(async () => {
@@ -981,7 +1051,9 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
   await act(async () => { rerender() })
   await typeText('Carry to DSH')
   assert.equal(input.getDraft(), 'Carry to DSH')
-  await act(async () => { document.querySelector('[data-acp-release]').click() })
+  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
+  await act(async () => { document.querySelector('[data-menu-item="release"]').click() })
+  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
   assert.equal(input.getDraft(), 'Carry to DSH')
   assert.equal(document.querySelector(`[data-acp-native-composer="${id}"]`), null)
@@ -1231,6 +1303,8 @@ test('Hero persists selected ACP profile across reloads and drops new-same-confi
   const stripButtons = [...document.querySelectorAll('.acp-readonly-actions button')]
   assert.equal(stripButtons.length, 2)
   assert.ok(stripButtons.every(btn => btn.hasAttribute('data-acp-release')))
+  await act(async () => { stripButtons[0].click() })
+  assert.ok(document.querySelector('[data-acp-release-confirm]'))
 
   // Remounting a fresh plugin instance restores the persisted profile selection.
   await act(async () => { f1.root.unmount() })

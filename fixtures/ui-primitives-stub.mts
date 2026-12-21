@@ -12,6 +12,8 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
       type: 'button',
       'data-primitive': 'Button',
       'data-acp-release': props['data-acp-release'],
+      'data-acp-release-confirm': props['data-acp-release-confirm'],
+      'data-acp-release-force': props['data-acp-release-force'],
       'data-voice-action': props['data-voice-action'],
       ref: props.ref,
       disabled: Boolean(props.disabled),

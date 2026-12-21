@@ -147,9 +147,10 @@
 
 - `npm test` / `npm run check`：236 项单元测试全部通过（包含新增的[桥接测试](../test/native-session-bridge.test.mts)
   及[客户端测试](../test/client-session.test.mts)），构建产物检查与 TypeScript 类型检查均通过。
-- `node tasks/2026-12-20-acp-native-session-and-distill/verify-phase2-live.mts`：
-  真实加载构建后的本插件与本地假 stdio ACP agent，验证 Hero 新建直达原生 `main.conversation`、实时流式与工具卡片、
-  右栏文件预览、中控台活跃进程行、点击「由 DSH 接管」零拷贝交回原生输入区且下一轮 LLM 请求包含完整 ACP 历史。
+- `node archive/tasks/2026/2026-12-20-acp-native-session-and-distill/verify-phase2-live.mts`（历史验证脚本，
+  已随任务归档）：真实加载构建后的本插件与本地假 stdio ACP agent，
+  验证 Hero 新建直达原生 `main.conversation`、实时流式与工具卡片、右栏文件预览、中控台活跃进程行、
+  点击「由 DSH 接管」零拷贝交回原生输入区且下一轮 LLM 请求包含完整 ACP 历史。
 
 ---
 

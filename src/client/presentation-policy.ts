@@ -5,6 +5,7 @@
  * Mirrors `@deepseek-ai/dsh-client-ui-chat`'s `TranscriptViewPolicy` and
  * `presentationPolicyFor` rules over the shared `configForms.get('ui-chat')`
  * handle without importing private upstream modules or mutating user settings.
+ * Copyright (c) 2026 DeepSeek. MIT License, see ../../THIRD-PARTY-NOTICES.md.
  *
  * @module @miorin/dsh-acp-agents/client/presentation-policy
  */

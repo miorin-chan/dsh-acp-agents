@@ -1,5 +1,45 @@
 # 实现与验证
 
+## 2026-12-21 会话界面原生化改造与代码精简
+
+针对 DSH `0.3.0-rc.4` 在不修改宿主本体的前提下落地四项原生化改进，并完成一轮代码精简：
+
+1. **原生 `ctx.contextMenus` 与单一弹窗宿主**：[session-actions.tsx](../src/client/session-actions.tsx) 向
+   `contextMenu.icon` 注册图标并向 `ctx.contextMenus` 注册 `sessionHeader`（接管/唤醒/断开/重命名/删除）、
+   `session`（仅 ACP 专属的接管/唤醒/断开，避免与侧栏原生重命名/归档重复）与 `acpProcess`（中控台进程行）；
+   [native-takeover.tsx](../src/client/native-takeover.tsx) 将顶栏 `ACP · <profile>` 收敛为只读状态徽标（带悬停运
+   行时提示），[session-hub.tsx](../src/client/session-hub.tsx) 经原生 `contextMenus.open` 打开进程菜单，
+   删除 `src/client/session-menu.tsx`（196 行）及两处重复的重命名/删除/接管 `<Modal>`，
+   统一收拢到 `shell.overlay` 的 `AcpSessionDialogs`。
+2. **Web/Linux 56px 收起窄栏迁入 `sidebar.session.action` HOC 槽位**：
+   [collapsed-new-session.tsx](../src/client/collapsed-new-session.tsx) 新增
+   `AcpRailNewButton` 接入官方 `sidebar.session.action` 槽位，
+   `AcpCollapsedNewButton`（`shell.overlay`）仅在 Desktop `header-seat` / `windows-caption` 激活，
+   纯 Web 路径零 `MutationObserver` 与 DOM portal。
+3. **桥接真实模型 ID、`request/context` 与 `assistant/message.usage`**：[acp-core.ts](../src/lib/acp-core.ts) 新增
+   严格校验的 `readTokenUsage`（兼容未缓存与总输入口径并满足 `dsh-token-meter` 的 `normalizeUsage` 约束，
+   拒绝负值、小数、矛盾或残缺统计）；[session-manager.ts](../src/lib/session-manager.ts)
+   与 [native-session-bridge.ts](../src/lib/native-session-bridge.ts) 同步写入实际协商模型 ID、
+   去重 `request/context` 与回合闭合 `assistant/message.usage`。
+4. **修复运行中 ACP 会话 `Esc Esc` 停机快捷键冲突 + 原生 `StateDot`**：
+   [shortcut.ts](../src/client/shortcut.ts) 的 `attachAcpStopShortcut` 在 `document` 冒泡阶段拦截运行
+   中 ACP 会话的 `Esc Esc`（先于 `window` 级 `dsh-client-shortcuts`，避免误发原生 `session/cancel`，
+   支持两段式取消/强杀并遵循 `shortcuts.stopSequenceMs`，非 ACP、空闲、待审批与弹窗打开时原样透传）；
+   [activity-view.tsx](../src/client/activity-view.tsx) 用原生 `StateDot` 替代手绘 `::before` 圆点。
+
+- 单元测试与检查：
+  - [client-session.test.mts](../test/client-session.test.mts)、
+    [client-shortcut.test.mts](../test/client-shortcut.test.mts)、
+    [client-activity.test.mts](../test/client-activity.test.mts)、
+    [native-session-bridge.test.mts](../test/native-session-bridge.test.mts) 与
+    [acp-session.test.mts](../test/acp-session.test.mts) 补齐四项正反用例。
+  - `npm test` 与 `npm run check`（钉住 `DSH 0.3.0-rc.4 / cordis 4.2.1`）：284 项单元测试全部通过，
+    `tsc` 类型检查、23 项构建产物一致性与 DSH 类型钉住检查均通过。
+  - `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与
+    `node tools/check-md-links.mts plugins/dsh-acp-agents` 均通过，`docs/scripts/reflow md --check` 无格式差异。
+- 本条目未做真实浏览器与桌面端的浅色/深色主题、窄屏布局与实机按键目视对比；
+  上述 UI 交互由 jsdom 组件测试与内存原生会话夹具验证。
+
 ## 2026-12-21 新建 ACP 会话快捷键（`acp.session.new`）
 
 [shortcut.ts](../src/client/shortcut.ts) 在宿主提供可选 `shortcuts` 服务时注册 `acp.session.new` 命令，

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { readTokenUsage } from '../lib/acp-core.js'
 import { NativeSessionBridge } from '../lib/native-session-bridge.js'
 import {
   assertDeepSeekMessagesInvariants,
@@ -494,4 +495,135 @@ test('NativeSessionBridge republishes cold api-session/added after detach on dis
     blank: false,
     cwd,
   }])
+})
+
+test('readTokenUsage validates ACP/DSH token accounting and rejects malformed or contradictory counts', () => {
+  // Uncached input + cache buckets + output === total (Anthropic/DSH convention).
+  assert.deepEqual(
+    readTokenUsage({
+      inputTokens: 700,
+      outputTokens: 200,
+      cachedReadTokens: 250,
+      cachedWriteTokens: 50,
+      thoughtTokens: 40,
+      totalTokens: 1200,
+    }),
+    {
+      inputTokens: 700,
+      outputTokens: 200,
+      totalTokens: 1200,
+      cacheReadTokens: 250,
+      cacheWriteTokens: 50,
+      reasoningTokens: 40,
+    },
+  )
+
+  // Total-prompt-inclusive inputTokens (OpenAI/ACP convention) normalizes to uncached inputTokens.
+  assert.deepEqual(
+    readTokenUsage({
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedReadTokens: 300,
+      totalTokens: 1200,
+    }),
+    {
+      inputTokens: 700,
+      outputTokens: 200,
+      totalTokens: 1200,
+      cacheReadTokens: 300,
+    },
+  )
+
+  // Omitted totalTokens is accepted only when both cache buckets are present.
+  assert.deepEqual(
+    readTokenUsage({
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 10,
+    }),
+    {
+      inputTokens: 100,
+      outputTokens: 50,
+      totalTokens: 180,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 10,
+    },
+  )
+
+  // Rejected counterparts: partial, negative, float, contradictory, or thought > output.
+  for (const invalid of [
+    null,
+    undefined,
+    'usage',
+    { inputTokens: 100, outputTokens: 50 },
+    { inputTokens: 100, outputTokens: 50, cachedReadTokens: 10 },
+    { inputTokens: -1, outputTokens: 10, totalTokens: 9 },
+    { inputTokens: 10.5, outputTokens: 10, totalTokens: 20.5 },
+    { inputTokens: 100, outputTokens: 50, totalTokens: 120 },
+    { inputTokens: 100, outputTokens: 50, cachedReadTokens: 10, cachedWriteTokens: 10, totalTokens: 200 },
+    { inputTokens: 100, outputTokens: 50, totalTokens: 150, thoughtTokens: 51 },
+    { inputTokens: 100, outputTokens: 50, totalTokens: 150, cachedReadTokens: 10, cacheReadTokens: 20 },
+  ]) {
+    assert.equal(readTokenUsage(invalid), undefined, `expected invalid usage to be rejected: ${JSON.stringify(invalid)}`)
+  }
+})
+
+test('NativeSessionBridge records real negotiated model id, deduplicated request/context, and assistant usage', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-99999999-9999-4999-8999-999999999999'
+  const cwd = process.cwd()
+  await bridge.createSession({
+    sessionId,
+    cwd,
+    title: 'Usage bridge',
+    prompt: 'Analyze',
+    profileId: 'codex',
+  })
+
+  // Negotiated model updates before assistant commit; invalid contextWindow values are ignored.
+  bridge.setTurnModel(sessionId, 'gpt-5.4')
+  bridge.recordContext(sessionId, { model: 'gpt-5.4', contextWindow: 0 })
+  bridge.recordContext(sessionId, { model: 'gpt-5.4', contextWindow: -10 })
+  bridge.recordContext(sessionId, { model: 'gpt-5.4', contextWindow: 128000.5 })
+  bridge.recordContext(sessionId, { model: 'gpt-5.4', contextWindow: 200000 })
+  bridge.recordContext(sessionId, { model: 'gpt-5.4', contextWindow: 200000 })
+  bridge.pushMessageDelta(sessionId, 'Analysis complete.', 'm1')
+  const usage = readTokenUsage({
+    inputTokens: 1000,
+    outputTokens: 250,
+    cachedReadTokens: 400,
+    thoughtTokens: 50,
+    totalTokens: 1250,
+  })
+  assert.ok(usage)
+  await bridge.settleTurn(sessionId, { kind: 'completed' }, false, usage)
+
+  const session = native.stored.get(sessionId)!
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+
+  const contextEvents = session.events.filter(ev => ev.type === 'request/context')
+  assert.deepEqual(contextEvents.map(ev => ev.data), [
+    { provider: 'acp', model: 'gpt-5.4', contextWindow: 200000 },
+  ])
+  assert.equal(contextEvents[0]!.surfaceOp, undefined)
+
+  const assistant = session.events.find(ev => ev.type === 'assistant/message')
+  assert.ok(assistant)
+  assert.deepEqual((assistant.data.message as { source: unknown }).source, {
+    kind: 'model',
+    provider: 'acp',
+    model: 'gpt-5.4',
+  })
+  assert.deepEqual(assistant.data.usage, {
+    inputTokens: 600,
+    outputTokens: 250,
+    totalTokens: 1250,
+    cacheReadTokens: 400,
+    reasoningTokens: 50,
+  })
 })

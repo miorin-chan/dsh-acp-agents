@@ -38,8 +38,10 @@ function catalogRow(overrides = {}) {
 function mountClient(t, {
   locale = 'zh', stateStatus = 200, initialCatalog = [],
   withoutShortcuts = false, failDefaultRegister = false, failAllRegister = false,
+  conversations = [], collapsedNewButton, stopSequenceMs = 500,
 } = {}) {
   document.documentElement.removeAttribute('data-platform')
+  document.documentElement.removeAttribute('data-windows-titlebar')
   document.body.innerHTML = '<div id="root"></div>'
   const root = createRoot(document.querySelector('#root'))
   const slots = new Map()
@@ -50,6 +52,15 @@ function mountClient(t, {
   const registered = []
   const disposed = []
   let rows = initialCatalog
+  let events
+  let currentState = {
+    revision: 1,
+    defaultCwd: '/work',
+    ...collapsedNewButton === undefined ? {} : { collapsedNewButton },
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations,
+    processes: [],
+  }
   const listeners = new Set()
   const catalog = {
     getSnapshot: () => rows,
@@ -62,10 +73,7 @@ function mountClient(t, {
     if (url.pathname.endsWith('/state')) {
       return stateStatus !== 200
         ? Response.json({ ok: false, error: 'disabled' }, { status: stateStatus })
-        : Response.json({
-            revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
-            conversations: [], processes: [],
-          })
+        : Response.json(currentState)
     }
     if (url.pathname.endsWith('/action')) {
       actions.push(JSON.parse(init.body))
@@ -73,11 +81,16 @@ function mountClient(t, {
     }
     throw new Error(`Unexpected fetch: ${url}`)
   })
-  globalThis.EventSource = class extends EventTarget { close() {} }
+  globalThis.EventSource = class extends EventTarget {
+    constructor() { super(); events = this }
+    close() {}
+  }
 
   let registerCalls = 0
+  let currentStopMs = stopSequenceMs
   const shortcuts = withoutShortcuts ? undefined : {
     catalog,
+    get stopSequenceMs() { return currentStopMs },
     register(command) {
       registerCalls += 1
       if (failAllRegister) throw new Error('Duplicate shortcut command: acp.session.new')
@@ -114,12 +127,19 @@ function mountClient(t, {
     disposeAll()
     localStorage.clear()
     document.documentElement.removeAttribute('data-platform')
+    document.documentElement.removeAttribute('data-windows-titlebar')
     delete globalThis.EventSource
   })
 
   return {
     root, scope, slots, panels, actions, registered, disposed, catalog, disposeAll,
-    render: name => h(slots.get(name), { t: bind('acpSessions') }),
+    events: () => events,
+    setStopSequenceMs: next => { currentStopMs = next },
+    pushState: next => act(async () => {
+      currentState = next
+      events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(next) }))
+    }),
+    render: (name, extraProps = {}) => h(slots.get(name), { t: bind('acpSessions'), ...extraProps }),
   }
 }
 
@@ -297,4 +317,188 @@ test('collapsed-sidebar New ACP button syncs Tooltip shortcutKeys and aria-keysh
     assert.equal(tooltip()?.getAttribute('data-tooltip-shortcut'), null)
     assert.equal(button()?.getAttribute('aria-keyshortcuts'), null)
   }
+})
+
+test('Web 56px collapsed rail renders via native sidebar.session.action HOC slot without shell.overlay rail portaling', async t => {
+  const f = mountClient(t, { locale: 'zh', initialCatalog: [catalogRow()] })
+  await act(async () => {
+    plugin.apply(f.scope)
+    f.root.render(h('div', {},
+      f.render('sidebar.session.action', { wide: false, children: h('button', { 'data-native-new': '' }, 'Native') }),
+      f.render('shell.overlay'),
+    ))
+  })
+
+  assert.ok(document.querySelector('[data-native-new]'))
+  const railButtons = document.querySelectorAll('[data-acp-collapsed-new]')
+  assert.equal(railButtons.length, 1, 'renders once inside sidebar.session.action without duplicate overlay portal')
+  assert.equal(railButtons[0].getAttribute('data-layout'), 'rail')
+  assert.equal(railButtons[0].getAttribute('aria-keyshortcuts'), 'Shift+Meta+N')
+  assert.equal(document.querySelector('[data-dsh-acp-collapsed-new-rail]'), null)
+
+  await act(async () => { railButtons[0].click() })
+  assert.deepEqual(f.panels, ['acp-sessions'])
+
+  // Wide sidebar returns children unchanged.
+  await act(async () => {
+    f.root.render(f.render('sidebar.session.action', { wide: true, children: h('button', { 'data-native-new': '' }, 'Native') }))
+  })
+  assert.ok(document.querySelector('[data-native-new]'))
+  assert.equal(document.querySelector('[data-acp-collapsed-new]'), null)
+
+  // macOS Desktop and Windows custom titlebar stay out of sidebar.session.action.
+  for (const attr of [['data-platform', 'darwin'], ['data-windows-titlebar', '']]) {
+    document.documentElement.removeAttribute('data-platform')
+    document.documentElement.removeAttribute('data-windows-titlebar')
+    document.documentElement.setAttribute(attr[0], attr[1])
+    await act(async () => {
+      f.root.render(f.render('sidebar.session.action', { wide: false, children: h('button', { 'data-native-new': '' }, 'Native') }))
+    })
+    assert.equal(document.querySelector('[data-acp-collapsed-new]'), null)
+  }
+
+  // Disabled setting hides the rail button too.
+  document.documentElement.removeAttribute('data-platform')
+  document.documentElement.removeAttribute('data-windows-titlebar')
+  await f.pushState({
+    revision: 2, defaultCwd: '/work', collapsedNewButton: false,
+    profiles: [{ id: 'codex', label: 'Codex' }], conversations: [], processes: [],
+  })
+  await act(async () => {
+    f.root.render(f.render('sidebar.session.action', { wide: false, children: h('button', { 'data-native-new': '' }, 'Native') }))
+  })
+  assert.equal(document.querySelector('[data-acp-collapsed-new]'), null)
+})
+
+test('Esc Esc intercepts running ACP sessions before window shortcuts, supports force stop, and passes native/idle/modal cases through', async t => {
+  const acpId = 'session-11111111-1111-4111-8111-111111111111'
+  const nativeId = 'session-22222222-2222-4222-8222-222222222222'
+  const baseConv = {
+    id: acpId, title: 'Running ACP', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'running', live: true, hasSession: true, pendingPermission: false, cancelling: false, updatedAt: 1, revision: 1,
+  }
+  const f = mountClient(t, { locale: 'en', conversations: [baseConv], stopSequenceMs: 250 })
+
+  const windowEscapes = []
+  const onWindowKeyDown = event => {
+    if (event.code === 'Escape') windowEscapes.push({ defaultPrevented: event.defaultPrevented })
+  }
+  window.addEventListener('keydown', onWindowKeyDown)
+  t.after(() => { window.removeEventListener('keydown', onWindowKeyDown) })
+
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+
+  document.body.innerHTML = `
+    <div data-conversation-session="${acpId}" data-conversation-region="chat">
+      <div id="acp-chat" tabindex="0"></div>
+      <div data-conversation-region="composer">
+        <textarea id="acp-input"></textarea>
+        <div class="xterm"><div id="acp-term" tabindex="0"></div></div>
+      </div>
+    </div>
+    <div data-conversation-session="${nativeId}" data-conversation-region="chat">
+      <div data-conversation-region="composer"><textarea id="native-input"></textarea></div>
+    </div>
+  `
+  const pressEsc = (el, init = {}) => {
+    const ev = new window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true, ...init })
+    el.dispatchEvent(ev)
+    return ev
+  }
+
+  const acpInput = document.querySelector('#acp-input')
+  const acpChat = document.querySelector('#acp-chat')
+  const acpTerm = document.querySelector('#acp-term')
+  const nativeInput = document.querySelector('#native-input')
+
+  // First Esc consumes before window listener (blocking DSH native stop-shortcut) without cancelling yet.
+  const first = pressEsc(acpInput)
+  assert.equal(first.defaultPrevented, true)
+  assert.equal(windowEscapes.at(-1)?.defaultPrevented, true)
+  assert.deepEqual(f.actions, [])
+
+  // Second Esc in the same region triggers graceful cancel (omits force when false).
+  const second = pressEsc(acpInput)
+  assert.equal(second.defaultPrevented, true)
+  assert.deepEqual(f.actions, [{ action: 'cancel', id: acpId }])
+
+  // While cancelling a running turn, another Esc Esc escalates to force stop.
+  await f.pushState({
+    revision: 2, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, cancelling: true, revision: 2 }], processes: [],
+  })
+  pressEsc(acpChat)
+  pressEsc(acpChat)
+  assert.deepEqual(f.actions.at(-1), { action: 'cancel', id: acpId, force: true })
+
+  // While starting and already cancelling, Esc Esc does not send a duplicate cancel.
+  const countAfterForce = f.actions.length
+  await f.pushState({
+    revision: 3, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'starting', cancelling: true, revision: 3 }], processes: [],
+  })
+  pressEsc(acpInput)
+  pressEsc(acpInput)
+  assert.equal(f.actions.length, countAfterForce)
+
+  // Restore running non-cancelling state for sequence-reset and expiry checks.
+  await f.pushState({
+    revision: 4, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'running', cancelling: false, revision: 4 }], processes: [],
+  })
+
+  // Expired sequence (> stopSequenceMs) resets and does not cancel.
+  f.setStopSequenceMs(10)
+  pressEsc(acpInput)
+  await new Promise(resolve => setTimeout(resolve, 25))
+  pressEsc(acpInput)
+  assert.equal(f.actions.length, countAfterForce)
+  f.setStopSequenceMs(250)
+  document.dispatchEvent(new window.Event('pointerdown', { bubbles: true }))
+
+  // Cross-region move or pointerdown resets sequence; does not trigger cancel.
+  const countBefore = f.actions.length
+  pressEsc(acpInput)
+  pressEsc(acpChat)
+  assert.equal(f.actions.length, countBefore)
+
+  pressEsc(acpInput)
+  document.dispatchEvent(new window.Event('pointerdown', { bubbles: true }))
+  pressEsc(acpInput)
+  assert.equal(f.actions.length, countBefore)
+
+  // Repeat or modified Escape and terminal target do not trigger cancel.
+  pressEsc(acpInput, { repeat: true })
+  pressEsc(acpInput, { ctrlKey: true })
+  pressEsc(acpTerm)
+  pressEsc(acpTerm)
+  assert.equal(f.actions.length, countBefore)
+
+  // Open modal guards Escape without consuming it.
+  const modal = document.createElement('div')
+  modal.setAttribute('role', 'dialog')
+  modal.setAttribute('aria-modal', 'true')
+  document.body.appendChild(modal)
+  assert.equal(pressEsc(acpInput).defaultPrevented, false)
+  assert.equal(pressEsc(acpInput).defaultPrevented, false)
+  assert.equal(f.actions.length, countBefore)
+  modal.remove()
+
+  // Non-ACP sessions are untouched so DSH native Esc Esc works normally.
+  assert.equal(pressEsc(nativeInput).defaultPrevented, false)
+  assert.equal(windowEscapes.at(-1)?.defaultPrevented, false)
+
+  // Pending permission or idle ACP sessions also pass through untouched.
+  await f.pushState({
+    revision: 5, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, pendingPermission: true, revision: 5 }], processes: [],
+  })
+  assert.equal(pressEsc(acpInput).defaultPrevented, false)
+  await f.pushState({
+    revision: 6, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...baseConv, status: 'idle', revision: 6 }], processes: [],
+  })
+  assert.equal(pressEsc(acpInput).defaultPrevented, false)
+  assert.equal(f.actions.length, countBefore)
 })

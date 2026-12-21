@@ -2,7 +2,6 @@ import { useSyncExternalStore, type ReactNode } from 'react'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { PermissionReview } from './permission-review.js'
-import { SessionMenu, type ProcessMenuTarget } from './session-menu.js'
 import { processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
 
@@ -59,10 +58,16 @@ interface ActivityHub {
   }): () => void
 }
 
-export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t: SessionT, tConv: ConversationT,
-  openPanel: () => void, openConversation: (id: string) => void,
+export function attachActivityHub(
+  candidate: unknown,
+  store: AcpSessionStore,
+  t: SessionT,
+  tConv: ConversationT,
+  openPanel: () => void,
+  openConversation: (id: string) => void,
   onLocale: (listener: () => void) => (() => void) | undefined,
-  dismissMenus: () => void) {
+  openProcessMenu: (processId: string, point: { readonly x: number; readonly y: number }) => void,
+) {
   const hub = candidate as Partial<ActivityHub> | undefined
   if (hub?.version !== 1 || typeof hub.registerSource !== 'function') return () => {}
 
@@ -72,7 +77,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     return () => { listeners.delete(listener) }
   }
   let disposed = false
-  let menu: ProcessMenuTarget | undefined
   let rows: Row[] = []
   let selected: Review | undefined
   let catalog = store.getSnapshot().state
@@ -112,10 +116,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
         ariaHasPopup: first ? 'dialog' : undefined, active: selected?.processId === id,
       })
     }
-    if (menu) {
-      const owner = owners.get(menu.processId)
-      if (!owner || owner.conversation?.id !== menu.conversationId) menu = undefined
-    }
     for (const listener of listeners) listener()
   }
   function navigate(id: string, overlay: Pick<Overlay, 'closePopover'>) {
@@ -134,7 +134,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     if (disposed) return
     disposed = true
     selected = undefined
-    menu = undefined
     owners.clear()
     rows = []
     unwatchActive()
@@ -152,25 +151,20 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
     unregister = hub.registerSource({
       id: 'acp-sessions',
       items: { subscribe, getSnapshot: () => rows },
-      keepMounted: { subscribe, getSnapshot: () => !!selected || !!menu },
-      onContextMenu(id, { rowElement, event, closePopover, focusHeading }) {
+      keepMounted: { subscribe, getSnapshot: () => !!selected },
+      onContextMenu(id, { rowElement, event, closePopover }) {
         const owner = owners.get(id)
         if (disposed || selected || !owner) return
         const rect = !event.clientX && !event.clientY ? rowElement.getBoundingClientRect() : undefined
         const x = rect?.left ?? event.clientX
         const y = rect?.bottom ?? event.clientY
-        dismissMenus()
         rowElement.focus({ preventScroll: true })
         closePopover()
-        const target: ProcessMenuTarget = { processId: id, conversationId: owner.conversation?.id, anchor: rowElement, x, y,
-          focusHeading, isCurrent: () => menu === target }
-        menu = menu?.processId === id && menu.anchor === rowElement && Math.hypot(menu.x - x, menu.y - y) <= 4 ? undefined : target
-        publish()
+        openProcessMenu(id, { x, y })
       },
       onActivate(id, context) {
         const owner = owners.get(id)
         if (disposed || selected || !owner) return
-        if (menu) { menu = undefined; publish() }
         const { process, conversation, pending } = owner
         if (!conversation) {
           if (process.conversationId !== undefined || process.status === 'stopping' || (catalog?.staged && catalog.staged.id !== id)) return
@@ -187,10 +181,6 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
       },
       renderOverlay(overlay) {
         const current = useSyncExternalStore(subscribe, () => selected)
-        const target = useSyncExternalStore(subscribe, () => menu)
-        if (target) return <SessionMenu key={target.processId} store={store} t={t} tConv={tConv}
-          target={target} openConversation={openConversation}
-          close={() => { if (menu === target) { menu = undefined; publish() } }} />
         if (!current) return null
         return <PermissionReview key={current.requestId} {...current} store={store} t={t} tConv={tConv}
           onReview={requestId => {

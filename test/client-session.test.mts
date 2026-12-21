@@ -18,7 +18,10 @@ function mountClient(t, initialState, opts = {}) {
   document.body.innerHTML = '<div id="root"></div>'
   const root = createRoot(document.querySelector('#root'))
   const slots = new Map()
+  const iconSlots = new Map()
   const composerRegs = new Map()
+  const contextMenuRegs = new Map()
+  const openedMenus = []
   const labels = {}
   const effects = []
   const actions = []
@@ -161,6 +164,19 @@ function mountClient(t, initialState, opts = {}) {
     close() { this.closed = true }
   }
 
+  const contextMenusService = {
+    register(contribution) {
+      const key = `${contribution.target}/${contribution.id}`
+      assert.equal(contextMenuRegs.has(key), false, `duplicate menu contribution ${key}`)
+      contextMenuRegs.set(key, contribution)
+      return () => { contextMenuRegs.delete(key) }
+    },
+    open(target, point) {
+      openedMenus.push({ target, point })
+    },
+    close() {},
+  }
+
   const localeId = opts.locale ?? 'zh'
   const bind = ns => (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => String(args?.[k] ?? ''))
   const scope = {
@@ -177,6 +193,10 @@ function mountClient(t, initialState, opts = {}) {
           composerRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
           return () => { composerRegs.delete(token) }
         }
+        if (meta.name === 'contextMenu.icon') {
+          iconSlots.set(meta.key, component)
+          return () => { iconSlots.delete(meta.key) }
+        }
         slots.set(meta.name, { meta, component })
         return () => { slots.delete(meta.name) }
       },
@@ -185,6 +205,7 @@ function mountClient(t, initialState, opts = {}) {
     serial: opts.serial ?? (async () => undefined),
     get(name) {
       if (name === 'remote.speech') return opts.speech
+      if (name === 'contextMenus') return contextMenusService
       if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
       if (name === 'sessions') return sessionsService
       if (name === 'conversation') {
@@ -211,7 +232,7 @@ function mountClient(t, initialState, opts = {}) {
     },
     effect: install => effects.push(install()),
     inject([name], callback) {
-      if (name === 'layout' || (name === 'remote.speech' && opts.speech)) callback(scope)
+      if (name === 'layout' || name === 'contextMenus' || (name === 'remote.speech' && opts.speech)) callback(scope)
     },
   }
 
@@ -250,11 +271,34 @@ function mountClient(t, initialState, opts = {}) {
     return entry ? h(entry.component, { t: bind('acpSessions'), renderFactorySlot: opts.renderFactorySlot }) : null
   }
 
+  const renderOverlay = () => {
+    const entry = slots.get('shell.overlay')
+    return entry ? h(entry.component, { t: bind('acpSessions') }) : null
+  }
+
+  const resolveMenu = (target, value) => {
+    const signal = new AbortController().signal
+    return [...contextMenuRegs.values()]
+      .filter(entry => entry.target === target)
+      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+      .flatMap(entry => entry.resolve(value, signal))
+  }
+
+  const runMenuAction = async (target, value, actionId) => {
+    const action = resolveMenu(target, value).find(item => item.id === actionId)
+    assert.ok(action, `expected menu action "${actionId}" on target "${target}"`)
+    assert.notEqual(action.disabled, true, `expected menu action "${actionId}" to be enabled`)
+    await act(async () => { await action.run?.() })
+  }
+
   return {
     root,
     scope,
     slots,
+    iconSlots,
     composerRegs,
+    contextMenuRegs,
+    openedMenus,
     actions,
     panels,
     openedSessions,
@@ -281,6 +325,9 @@ function mountClient(t, initialState, opts = {}) {
     renderHeader,
     renderWake,
     renderHero,
+    renderOverlay,
+    resolveMenu,
+    runMenuAction,
     pushState: next => act(async () => {
       currentState = next
       events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(next) }))
@@ -518,6 +565,7 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
     f.renderHeader(id),
     f.renderWake({ kind: 'user', acpWake: { source: 'ci-bot', summary: 'CI finished' } }),
     f.renderComposer(id),
+    f.renderOverlay(),
   ))
 
   await act(async () => {
@@ -531,19 +579,23 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
 
   assert.equal(f.slots.has('conversation.hero.options'), false)
   assert.equal(f.slots.get('sidebar.panellist')?.meta.label(), '新 ACP 会话')
-  assert.equal(document.querySelector('[data-acp-header-menu]').textContent, 'ACP · Codex')
+  assert.equal(document.querySelector('[data-acp-header-badge="codex"]').textContent, 'ACP · Codex')
+  assert.equal(document.querySelector('[data-acp-header-menu]'), null)
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector(`[data-acp-native-composer="${id}"]`))
   assert.equal(document.querySelector(`[data-acp-native-composer="${id}"] [data-acp-release]`), null)
   assert.ok(document.querySelector('.acp-todo-header'))
 
-  // The bottom composer no longer exposes takeover; the header menu confirms it first.
-  await act(async () => {
-    document.querySelector('[data-acp-header-menu]').click()
-  })
-  await act(async () => {
-    document.querySelector('[data-menu-item="release"]').click()
-  })
+  // Native contextMenus exposes takeover in both sessionHeader and sidebar session menus.
+  assert.deepEqual(
+    f.resolveMenu('sessionHeader', { sessionId: id }).map(item => item.id),
+    ['release', 'disconnect', 'rename', 'delete'],
+  )
+  assert.deepEqual(
+    f.resolveMenu('session', { sessionId: id, displayTitle: 'Active ACP' }).map(item => item.id),
+    ['release', 'disconnect'],
+  )
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
   assert.ok(document.querySelector('[data-primitive="Modal"]'))
   assert.ok(document.querySelector('[data-acp-release-confirm]'))
   assert.equal(document.querySelector('[data-acp-release-force]'), null)
@@ -556,6 +608,8 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
   assert.equal(f.composerRegs.size, 0)
   assert.equal(document.querySelector(`[data-acp-native-composer="${id}"]`), null)
   assert.ok(document.querySelector('[data-acp-provenance="codex"]'))
+  assert.deepEqual(f.resolveMenu('sessionHeader', { sessionId: id }), [])
+  assert.deepEqual(f.resolveMenu('session', { sessionId: id, displayTitle: 'Active ACP' }), [])
 })
 
 test('release confirmation reports blockers and requires an explicit force while work is pending', async t => {
@@ -583,7 +637,7 @@ test('release confirmation reports blockers and requires an explicit force while
     processes: [],
   })
   f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
-  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id)))
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
   await act(async () => {
     plugin.apply(f.scope)
     rerender()
@@ -603,8 +657,7 @@ test('release confirmation reports blockers and requires an explicit force while
   await act(async () => { document.querySelector('.acp-send').click() })
   await act(async () => { rerender() })
 
-  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
-  await act(async () => { document.querySelector('[data-menu-item="release"]').click() })
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
 
   const blockers = document.querySelector('.acp-release-blockers')
   assert.ok(blockers)
@@ -618,7 +671,7 @@ test('release confirmation reports blockers and requires an explicit force while
   assert.deepEqual(f.actions, [{ action: 'release', id, force: true }])
 })
 
-test('header menu reports the conversation runtime like the composer dock, not the process row wording', async t => {
+test('header badge tooltip matches composer runtime wording while native contextMenus offers disconnect', async t => {
   const id = 'session-22222222-2222-4222-8222-222222222222'
   const conv = {
     id,
@@ -643,7 +696,7 @@ test('header menu reports the conversation runtime like the composer dock, not t
   })
   f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
 
-  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id)))
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
   await act(async () => {
     plugin.apply(f.scope)
     rerender()
@@ -652,14 +705,16 @@ test('header menu reports the conversation runtime like the composer dock, not t
     f.events().dispatchEvent(new Event('open'))
     rerender()
   })
-  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
 
   const dock = document.querySelector('[data-acp-runtime]')
   assert.equal(dock.getAttribute('data-acp-runtime'), 'live')
-  const runtime = document.querySelector('[data-menu-label]:not([data-menu-label="/work"])')
-  assert.equal(runtime.textContent, dock.textContent)
-  assert.notEqual(runtime.textContent, '空闲保活')
-  assert.ok(document.querySelector('[data-menu-item="disconnect"]'), 'the live process still offers disconnect')
+  const badge = document.querySelector('[data-acp-header-badge="codex"]')
+  const tooltip = badge?.closest('[data-primitive="Tooltip"]')
+  assert.equal(badge?.getAttribute('data-acp-runtime-summary'), dock.textContent)
+  assert.equal(tooltip?.getAttribute('data-tooltip-label'), `/work · ${dock.textContent}`)
+  assert.notEqual(badge?.getAttribute('data-acp-runtime-summary'), '空闲保活')
+  assert.ok(f.resolveMenu('sessionHeader', { sessionId: id }).some(item => item.id === 'disconnect'))
+  assert.ok(f.resolveMenu('acpProcess', { processId: 'proc-1' }).some(item => item.id === 'disconnect'))
 })
 
 test('composer mode chip and menu localize known ACP mode values and keep agent names otherwise', async t => {
@@ -998,7 +1053,7 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
   })
   f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
   const input = f.ensureSessionInput(id, 'Restored draft')
-  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id)))
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
   const typeText = async text => {
     const textarea = document.querySelector('textarea')
     await act(async () => {
@@ -1064,8 +1119,7 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
   await act(async () => { rerender() })
   await typeText('Carry to DSH')
   assert.equal(input.getDraft(), 'Carry to DSH')
-  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
-  await act(async () => { document.querySelector('[data-menu-item="release"]').click() })
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
   await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
   assert.equal(input.getDraft(), 'Carry to DSH')
@@ -1083,7 +1137,7 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
   })
   f2.details[orphanId] = { ...orphanConv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
   localStorage.setItem(`dsh.conversation.${orphanId}`, JSON.stringify({ draft: 'stale' }))
-  const rerender2 = () => f2.root.render(h('div', {}, f2.renderHeader(orphanId), f2.renderComposer(orphanId)))
+  const rerender2 = () => f2.root.render(h('div', {}, f2.renderHeader(orphanId), f2.renderComposer(orphanId), f2.renderOverlay()))
   await act(async () => {
     plugin.apply(f2.scope)
     rerender2()
@@ -1097,8 +1151,7 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
     Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(orphanTextarea, 'Delete me')
     orphanTextarea.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
-  await act(async () => { document.querySelector('[data-acp-header-menu]').click() })
-  await act(async () => { document.querySelector('[data-menu-item="delete"]').click() })
+  await f2.runMenuAction('sessionHeader', { sessionId: orphanId }, 'delete')
   const confirmBtn = document.querySelectorAll('[data-primitive="Modal"] .acp-modal-footer button')[1]
   assert.ok(confirmBtn)
   await act(async () => { confirmBtn.click() })
@@ -1239,7 +1292,7 @@ test('AcpHeroPage aligns DOM structure with native Hero, syncs contentWidth, and
   assert.equal(f.actions.at(-1)?.action, 'unstage')
 })
 
-test('AcpHeaderActions resets portal overlay-top floor so the menu stays tucked under the pill', async t => {
+test('native contextMenus registers icons, header/sidebar/process actions, and shared rename dialog', async t => {
   const id = 'session-99999999-9999-4999-8999-999999999999'
   const f = mountClient(t, {
     revision: 1,
@@ -1247,30 +1300,67 @@ test('AcpHeaderActions resets portal overlay-top floor so the menu stays tucked 
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [{
       id, title: 'Header menu ACP', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
-      status: 'idle', live: true, hasSession: true, pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
+      status: 'idle', live: false, hasSession: true, canLoadSession: true,
+      pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
     }],
-    processes: [],
+    processes: [{
+      id: 'staged-proc', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', startedAt: 1, status: 'idle',
+    }],
   })
 
   await act(async () => {
     plugin.apply(f.scope)
-    f.root.render(f.renderHeader(id))
+    f.root.render(h('div', {}, f.renderHeader(id), f.renderOverlay()))
   })
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
 
-  assert.equal(document.querySelector('[data-primitive="Menu"]')?.getAttribute('data-list-class'), 'acp-header-menu')
-  const trigger = document.querySelector('[data-acp-header-menu]')
-  const chevron = trigger?.querySelector('.acp-chip-chevron')
-  assert.ok(trigger && chevron)
-  assert.equal(chevron.classList.contains('acp-chip-chevron-open'), false)
-
-  await act(async () => { trigger.click() })
-  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
-  assert.equal(chevron.classList.contains('acp-chip-chevron-open'), true)
-
+  // Read-only badge renders without custom menu chrome or stale CSS rules.
+  const badge = document.querySelector('[data-acp-header-badge="codex"]')
+  assert.ok(badge)
+  assert.equal(document.querySelector('[data-acp-header-menu]'), null)
   const styleText = document.querySelector('style[data-dsh-acp-agents-sessions="true"]')?.textContent ?? ''
-  assert.match(styleText, /\.acp-header-menu\[data-anchor-side\]\s*\{[^}]*--dsh-menu-window-top:\s*12px;/u)
-  assert.equal(document.querySelector('[data-menu-item="newSame"]'), null)
+  assert.doesNotMatch(styleText, /\.acp-header-menu/u)
+
+  // Every ACP menu icon key is registered in `contextMenu.icon`.
+  assert.deepEqual(
+    [...f.iconSlots.keys()].sort(),
+    ['acp.delete', 'acp.disconnect', 'acp.open', 'acp.release', 'acp.rename', 'acp.wake'],
+  )
+
+  // Sleeping resumable session offers wake + release in `session` (no duplicate rename/delete),
+  // and full actions in `sessionHeader`. Non-ACP sessions receive empty arrays.
+  const headerActions = f.resolveMenu('sessionHeader', { sessionId: id })
+  assert.deepEqual(headerActions.map(item => item.id), ['release', 'wake', 'rename', 'delete'])
+  assert.equal(headerActions[0].separatorBefore, true)
+  assert.equal(headerActions[2].separatorBefore, true)
+  assert.equal(headerActions[3].danger, true)
+  assert.deepEqual(f.resolveMenu('session', { sessionId: id, displayTitle: 'Header menu ACP' }).map(item => item.id), ['release', 'wake'])
+  assert.deepEqual(f.resolveMenu('sessionHeader', { sessionId: 'session-non-acp' }), [])
+
+  // Staged process row menu offers only stopProcess disconnect.
+  const stagedActions = f.resolveMenu('acpProcess', { processId: 'staged-proc' })
+  assert.deepEqual(stagedActions.map(item => item.id), ['disconnect'])
+  await f.runMenuAction('acpProcess', { processId: 'staged-proc' }, 'disconnect')
+  assert.deepEqual(f.actions.at(-1), { action: 'stop_process', id: 'staged-proc' })
+
+  // Rename action opens the shared modal, rejects blank titles, and submits trimmed title.
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'rename')
+  const input = document.querySelector('[data-primitive="Modal"] input')
+  assert.equal(input?.value, 'Header menu ACP')
+  const saveBtn = document.querySelectorAll('[data-primitive="Modal"] .acp-modal-footer button')[1]
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, '   ')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(saveBtn.disabled, true)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, '  Renamed natively  ')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(saveBtn.disabled, false)
+  await act(async () => { saveBtn.click() })
+  assert.deepEqual(f.actions.at(-1), { action: 'rename', id, title: 'Renamed natively' })
+  assert.equal(document.querySelector('[data-primitive="Modal"]'), null)
 })
 
 test('Hero persists selected ACP profile across reloads and drops new-same-config from recovery banners', async t => {
@@ -1312,7 +1402,7 @@ test('Hero persists selected ACP profile across reloads and drops new-same-confi
   assert.equal(document.querySelector('[data-acp-hero-profile]')?.textContent?.trim(), 'Claude Code')
 
   // Recovery strips keep only the DSH takeover button (no new-same-config shortcut).
-  await act(async () => { f1.root.render(h('div', {}, f1.renderComposer(failedId), f1.renderComposer(stoppedId))) })
+  await act(async () => { f1.root.render(h('div', {}, f1.renderComposer(failedId), f1.renderComposer(stoppedId), f1.renderOverlay())) })
   const stripButtons = [...document.querySelectorAll('.acp-readonly-actions button')]
   assert.equal(stripButtons.length, 2)
   assert.ok(stripButtons.every(btn => btn.hasAttribute('data-acp-release')))

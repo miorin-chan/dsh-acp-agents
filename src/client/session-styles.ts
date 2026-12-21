@@ -1418,16 +1418,10 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
   -webkit-app-region: no-drag;
 }
 
+/* Web/Linux 56 px rail rendering moved into native \`sidebar.session.action\`;
+   suppress any fallback rail mount node created on non-macOS Desktop. */
 [data-dsh-acp-collapsed-new-rail] {
-  display: flex;
-  justify-content: center;
-  width: 100%;
-  margin: 0 0 12px;
-  flex: none;
-}
-
-[data-dsh-acp-collapsed-new-rail]:has(+ [data-dsh-collapsed-sidebar-status-rail]) {
-  margin-bottom: 4px;
+  display: none;
 }
 
 .acp-collapsed-new-btn {
@@ -1455,16 +1449,6 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
 @media (hover: hover) {
   .acp-collapsed-new-btn:hover {
     background-color: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-[data-platform='darwin']:not([data-fullscreen]) .acp-collapsed-new-btn[data-layout='rail'] {
-  background: var(--dsw-specific-sidebar-glass-collapsed-fill);
-}
-
-@media (hover: hover) {
-  [data-platform='darwin']:not([data-fullscreen]) .acp-collapsed-new-btn[data-layout='rail']:hover {
-    background: var(--dsw-specific-sidebar-glass-collapsed-hover);
   }
 }
 
@@ -1535,23 +1519,6 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
-}
-
-.acp-header-menu-btn {
-  cursor: pointer;
-}
-
-.acp-header-menu-btn:hover,
-.acp-header-menu-btn[aria-expanded='true'] {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-/* Header pills sit inside the top titlebar strip, above \`--dsh-frame-overlay-top\`;
-   resetting the portal top floor matches \`Menu[data-context-menu]\` and keeps the
-   native 4px gap below the trigger across primary and fallback placements. */
-.acp-header-menu[data-anchor-side] {
-  --dsh-menu-window-top: 12px;
 }
 
 .acp-wake-banner {

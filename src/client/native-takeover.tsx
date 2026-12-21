@@ -6,27 +6,25 @@
  * 1. Dynamic per-session `conversation.composer` chain entries replacing only
  *    ACP-owned sessions with the ACP composer stack (approval, plan, queue,
  *    notices, composer card, and `"由 DSH 接管"` zero-copy release).
- * 2. `conversation.session.header.actions` entry offering the `ACP · <profile>`
- *    action menu while owned and a subtle provenance badge after release.
+ * 2. `conversation.session.header.actions` entry rendering a compact read-only
+ *    `ACP · <profile>` status badge while owned (with runtime tooltip; actions
+ *    live in DSH's native `contextMenus`) and a provenance badge after release.
  * 3. `conversation.chat.user.before` chain entry rendering autonomous wake
  *    banners from `source.acpWake`.
  *
  * @module @miorin/dsh-acp-agents/client/native-takeover
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   Button,
   IconAgentPresetOutlineRegular,
-  IconChevronDownOutlineRegular,
   IconInfoOutlineRegular,
   IconWarningOutlineRegular,
-  Input,
-  Menu,
-  Modal,
   StateDot,
   Toast,
+  Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -39,8 +37,7 @@ import type {
 import type { ConversationT, SessionT } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
 import { createSubmissionRuntime, type SubmissionRuntime } from './presentation-policy.js'
-import { ReleaseDialog } from './release-dialog.js'
-import { buildConversationActionItems, summaryDotState } from './session-actions.js'
+import { runtimeSummaryText, summaryDotState, type SessionDialogRequest } from './session-actions.js'
 import { AcpComposer } from './session-composer.js'
 import { AcpApprovalDock, AcpPlanDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
 import { currentConversation, type AcpSessionStore } from './session-store.js'
@@ -85,7 +82,7 @@ export function syncNativeDraft(scope: Context, id: string, text: string): void 
 interface NativeTakeoverOptions {
   readonly t: SessionT
   readonly tConv: ConversationT
-  readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
+  readonly openDialog: (request: SessionDialogRequest) => void
   readonly submissionRuntime?: SubmissionRuntime | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
 }
@@ -177,7 +174,7 @@ export function attachNativeTakeover(
   store: AcpSessionStore,
   options: NativeTakeoverOptions,
 ): () => void {
-  const { t, tConv, voiceRuntime } = options
+  const { t, tConv, openDialog, voiceRuntime } = options
   const fallbackSubmission = createSubmissionRuntime()
   const activeSubmission = options.submissionRuntime ?? fallbackSubmission
   const slots = scope.slots as unknown as DynamicSlotHost
@@ -191,7 +188,6 @@ export function attachNativeTakeover(
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const busyEnter = useSyncExternalStore(activeSubmission.subscribe, activeSubmission.getSnapshot)
     const [toastSeq, setToastSeq] = useState(0)
-    const [releaseOpen, setReleaseOpen] = useState(false)
     const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
 
     useEffect(() => store.watchConversation(sessionId), [sessionId])
@@ -225,8 +221,7 @@ export function attachNativeTakeover(
     const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
     const canSteerNow = view.live && view.canSteer === true && view.status === 'running' && !cancelling && pending.length === 0
 
-    const openRelease = (): void => { setReleaseOpen(true) }
-    const requestInFlight = convBusy || sending || steering
+    const openRelease = (): void => { openDialog({ kind: 'release', sessionId }) }
 
     return (
       <div className="acp-composer-seat acp-native-composer-seat" data-acp-native-composer={sessionId}>
@@ -338,20 +333,6 @@ export function attachNativeTakeover(
             <PermissionNotice key={sessionId} store={store} conversation={view} pending={pending} t={t} tConv={tConv} />
           ) : null}
         </div>
-        {releaseOpen ? (
-          <ReleaseDialog
-            conversation={view}
-            queuedPrompts={queuedItems.length}
-            requestInFlight={requestInFlight}
-            onClose={() => { setReleaseOpen(false) }}
-            onConfirm={force => {
-              setReleaseOpen(false)
-              void store.release(sessionId, force)
-            }}
-            t={t}
-            tConv={tConv}
-          />
-        ) : null}
       </div>
     )
   }
@@ -359,16 +340,7 @@ export function attachNativeTakeover(
   function AcpHeaderActions(props: Record<string, unknown>) {
     const { sessionId } = props as unknown as PropsRuntime<'conversation.session.header.actions'>
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
-    const [menuOpen, setMenuOpen] = useState(false)
-    const [dialog, setDialog] = useState<'rename' | 'delete' | 'release'>()
-    const [draft, setDraft] = useState('')
-    const inputRef = useRef<HTMLInputElement>(null)
-
     const conv = snapshot.state?.conversations.find(item => item.id === sessionId)
-    useEffect(() => {
-      if (dialog === 'rename') inputRef.current?.select()
-    }, [dialog])
-
     if (conv === undefined) return null
 
     if (conv.released) {
@@ -380,127 +352,18 @@ export function attachNativeTakeover(
       )
     }
 
-    const profiles = snapshot.state?.profiles ?? []
-    const process = snapshot.state?.processes.find(item => item.conversationId === sessionId)
-    const items = buildConversationActionItems({
-      conversation: conv,
-      process,
-      profileMissing: snapshot.state !== undefined && !profiles.some(profile => profile.id === conv.profileId),
-      busy: snapshot.busyIds.includes(sessionId),
-      sending: snapshot.sendingIds.includes(sessionId),
-      t,
-    })
-
-    const commit = (): void => {
-      const deleting = dialog === 'delete'
-      if (!deleting && draft.trim() === '') return
-      setDialog(undefined)
-      if (deleting) {
-        void store.remove(sessionId)
-      } else if (draft.trim() !== conv.title.trim()) {
-        void store.rename(draft.trim(), sessionId)
-      }
-    }
-
+    const runtime = runtimeSummaryText(conv, t)
     return (
-      <>
-        <Menu
-          open={menuOpen}
-          onClose={() => setMenuOpen(false)}
-          portal
-          align="start"
-          listClassName="acp-header-menu"
-          items={items}
-          onSelect={action => {
-            setMenuOpen(false)
-            if (action === 'rename' || action === 'delete' || action === 'release') {
-              setDraft(conv.title)
-              setDialog(action)
-            } else if (action === 'wake') {
-              void store.restart(false, sessionId)
-            } else if (action === 'disconnect') {
-              void store.disconnect(sessionId)
-            }
-          }}
-          anchor={(
-            <button
-              type="button"
-              className="acp-header-badge acp-header-menu-btn"
-              data-acp-header-menu=""
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(open => !open)}
-            >
-              <StateDot state={summaryDotState(conv)} size={6} />
-              <span>{`${t('navLabel')} · ${conv.profileLabel}`}</span>
-              <IconChevronDownOutlineRegular
-                size={11}
-                className={menuOpen ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'}
-              />
-            </button>
-          )}
-        />
-        {dialog === 'release' ? (
-          <ReleaseDialog
-            conversation={conv}
-            queuedPrompts={snapshot.queues[sessionId]?.length ?? 0}
-            requestInFlight={
-              snapshot.busyIds.includes(sessionId)
-              || snapshot.sendingIds.includes(sessionId)
-              || snapshot.steeringIds.includes(sessionId)
-            }
-            onClose={() => setDialog(undefined)}
-            onConfirm={force => {
-              setDialog(undefined)
-              void store.release(sessionId, force)
-            }}
-            t={t}
-            tConv={tConv}
-          />
-        ) : dialog !== undefined ? (
-          <Modal
-            open
-            onClose={() => setDialog(undefined)}
-            title={dialog === 'delete' ? t('deleteConversation') : t('rename')}
-            closeLabel={tConv('close')}
-            tone={dialog === 'delete' ? 'warning' : undefined}
-            footer={(
-              <div className="acp-modal-footer">
-                <Button variant="outline" size="sm" onClick={() => setDialog(undefined)}>{tConv('cancel')}</Button>
-                <Button
-                  variant={dialog === 'delete' ? 'outline' : 'primary'}
-                  size="sm"
-                  className={dialog === 'delete' ? 'acp-danger' : undefined}
-                  disabled={dialog !== 'delete' && draft.trim() === ''}
-                  onClick={commit}
-                >
-                  {dialog === 'delete' ? t('deleteConversation') : tConv('save')}
-                </Button>
-              </div>
-            )}
-          >
-            {dialog === 'delete' ? (
-              <div>{t('deleteConfirm')} <bdi>{conv.title}</bdi></div>
-            ) : (
-              <div className="acp-rename-form">
-                <Input
-                  ref={inputRef}
-                  data-modal-autofocus=""
-                  value={draft}
-                  maxLength={200}
-                  aria-label={t('rename')}
-                  onChange={event => setDraft(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.nativeEvent?.isComposing || event.keyCode === 229) return
-                    if (event.key === 'Enter') { event.preventDefault(); commit() }
-                    if (event.key === 'Escape') { event.preventDefault(); setDialog(undefined) }
-                  }}
-                />
-              </div>
-            )}
-          </Modal>
-        ) : null}
-      </>
+      <Tooltip label={`${conv.cwd} · ${runtime}`} side="bottom" delayMs={200} portal>
+        <span
+          className="acp-header-badge"
+          data-acp-header-badge={conv.profileId}
+          data-acp-runtime-summary={runtime}
+        >
+          <StateDot state={summaryDotState(conv)} size={6} />
+          <span>{`${t('navLabel')} · ${conv.profileLabel}`}</span>
+        </span>
+      </Tooltip>
     )
   }
 

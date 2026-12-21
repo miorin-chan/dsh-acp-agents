@@ -37,7 +37,7 @@ import type { ActivityRow } from '../lib/activity.js'
 import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
 import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed.js'
 import { AcpActivityItemContent } from './activity-view.js'
-import { AcpCollapsedNewButton } from './collapsed-new-session.js'
+import { AcpCollapsedNewButton, AcpRailNewButton } from './collapsed-new-session.js'
 import { registerCommandMenu } from './command-menu.js'
 import { AcpHeroPage } from './hero-page.js'
 import { labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
@@ -49,12 +49,18 @@ import {
   isChatSettingsForm,
   type ChatSettingsFormLike,
 } from './presentation-policy.js'
+import {
+  AcpSessionDialogs,
+  createSessionDialogController,
+  readContextMenus,
+  registerSessionContextMenus,
+} from './session-actions.js'
 import { attachActivityHub } from './session-hub.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import { AcpSettingsPanel } from './settings.js'
 import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
-import { createNewSessionShortcut } from './shortcut.js'
+import { attachAcpStopShortcut, createNewSessionShortcut } from './shortcut.js'
 import { connectVoice } from '@miorin/dsh-voice-dictation'
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
@@ -190,9 +196,11 @@ function readSettingsForm(scope: OptionalServiceScope, namespace: string): ChatS
   return isChatSettingsForm(candidate) ? candidate : undefined
 }
 
-function readContextMenusClose(scope: OptionalServiceScope): (() => void) | undefined {
-  const menus = scope.get?.('contextMenus') as { close?: () => void } | undefined
-  return typeof menus?.close === 'function' ? () => { menus.close!() } : undefined
+function readLocaleSnapshot(locale: ActivityLocaleLike | undefined): ObservableSnapshot<unknown> | undefined {
+  if (typeof locale?.getSnapshot === 'function' && typeof locale.subscribe === 'function') {
+    return locale as ObservableSnapshot<unknown>
+  }
+  return undefined
 }
 
 export const inject = ['locale', 'slots']
@@ -293,6 +301,7 @@ export function apply(ctx: Context): void {
     })
     scope.effect(() => () => {
       offProfileSync()
+      sessionDialogs.close()
       if (activeStore === store) activeStore = undefined
       store.dispose()
     }, 'acp-agents: session store')
@@ -310,15 +319,20 @@ export function apply(ctx: Context): void {
       }
     })
 
-    let closeNativeContextMenu: (() => void) | undefined
+    const sessionDialogs = createSessionDialogController()
     injectOptional(['contextMenus'], menuScope => {
       const typed = menuScope as unknown as OptionalServiceScope
-      const dismiss = readContextMenusClose(typed)
-      if (dismiss === undefined) return
-      closeNativeContextMenu = dismiss
-      typed.effect(() => () => {
-        if (closeNativeContextMenu === dismiss) closeNativeContextMenu = undefined
-      }, 'acp-agents: context menu coordination')
+      const menus = readContextMenus(typed.get?.('contextMenus'))
+      if (menus === undefined || !tSession) return
+      typed.effect(() => registerSessionContextMenus({
+        slots: scope.slots,
+        contextMenus: menus,
+        store,
+        dialogs: sessionDialogs,
+        localeSource: readLocaleSnapshot(ctx.locale),
+        openConversation: id => { void openNativeSession(id as SessionId, new AbortController().signal) },
+        t: tSession,
+      }), 'acp-agents: native context menus')
     })
 
     let flyFirstMessage: FlyFirstMessage | undefined
@@ -369,6 +383,11 @@ export function apply(ctx: Context): void {
       openMainPanel()
     }
 
+    scope.effect(() => attachAcpStopShortcut(
+      store,
+      () => (scope.get?.('shortcuts') as { readonly stopSequenceMs?: number } | undefined)?.stopSequenceMs,
+    ), 'acp-agents: stop shortcut')
+
     injectOptional(['shortcuts'], shortcutScope => {
       const shortcuts = shortcutScope.shortcuts ?? (shortcutScope.get?.('shortcuts') as Shortcuts | undefined)
       if (typeof shortcuts?.register !== 'function') return
@@ -384,7 +403,7 @@ export function apply(ctx: Context): void {
       scope.effect(() => attachNativeTakeover(scope, store, {
         t: tSession,
         tConv,
-        openNativeSession,
+        openDialog: request => { sessionDialogs.open(request) },
         submissionRuntime,
         voiceRuntime,
       }), 'acp-agents: native conversation takeover')
@@ -414,16 +433,33 @@ export function apply(ctx: Context): void {
       label: () => tSession ? tSession('navNewSession') : 'New ACP Session',
     }, ({ size }) => <IconAgentPresetOutlineRegular size={size} />)), 'acp-agents: global session panel')
 
-    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
-      name: 'shell.overlay', id: `${ACP_PANEL_ID}-collapsed-new`, locale: SESSION_NS,
-    }, ({ t }) => (
-      <AcpCollapsedNewButton
+    scope.effect(() => scope.slots.inject('sidebar.session.action', () => scope.slots.register({
+      name: 'sidebar.session.action', id: `${ACP_PANEL_ID}-rail-new`, order: 10, locale: SESSION_NS,
+    }, ({ wide, children, t }) => (
+      <AcpRailNewButton
+        wide={wide}
         store={store}
         shortcutHint={shortcut.hint}
         t={t}
         onOpenPanel={openNewSession}
-      />
-    ))), 'acp-agents: collapsed sidebar new session')
+      >
+        {children}
+      </AcpRailNewButton>
+    ))), 'acp-agents: collapsed rail new session')
+
+    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
+      name: 'shell.overlay', id: `${ACP_PANEL_ID}-collapsed-new`, locale: SESSION_NS,
+    }, ({ t }) => (
+      <>
+        <AcpCollapsedNewButton
+          store={store}
+          shortcutHint={shortcut.hint}
+          t={t}
+          onOpenPanel={openNewSession}
+        />
+        <AcpSessionDialogs store={store} dialogs={sessionDialogs} t={t} tConv={tConv} />
+      </>
+    ))), 'acp-agents: collapsed sidebar new session and session dialogs')
 
     injectOptional(['sidebarActivityHub'], hubScope => {
       const typed = hubScope as unknown as OptionalServiceScope
@@ -436,7 +472,12 @@ export function apply(ctx: Context): void {
         openMainPanel,
         id => { void openNativeSession(id as SessionId, new AbortController().signal) },
         listener => ctx.locale.subscribe?.(listener),
-        () => closeNativeContextMenu?.(),
+        (processId, point) => {
+          readContextMenus((scope as unknown as OptionalServiceScope).get?.('contextMenus'))?.open?.(
+            { kind: 'acpProcess', value: { processId } },
+            point,
+          )
+        },
       ), 'acp-agents: interactive session activities')
     })
   })

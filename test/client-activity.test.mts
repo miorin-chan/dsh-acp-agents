@@ -301,9 +301,13 @@ test('expanded activity content drawer renders multiline prompt, live timer, exa
 
   await p.showDrawer(sessionId, 'A')
   const stateNode = () => p.tree.root.findByProps({ className: 'acp-activity-state' })
+  const stateDot = () => stateNode().findByProps({ 'data-primitive': 'StateDot' })
+  const styleNode = () => p.tree.root.findByType('style')
   const promptNodes = () => p.tree.root.findAllByProps({ className: 'acp-prompt' })
+  assert.doesNotMatch(String(styleNode().children.join('')), /\.acp-activity-state::before/u)
   assert.equal(stateNode().props['data-state'], 'running')
-  assert.equal(text(stateNode()), '进行中')
+  assert.equal(stateDot().props['data-state'], 'ongoing')
+  assert.equal(text(stateNode()).trim(), '进行中')
   assert.deepEqual(promptNodes()[0].children, [prompt])
   for (const value of ['codex', 'astra', 'read file', '9', '1:02']) {
     assert.ok(text(panelB()).includes(value), value)
@@ -316,7 +320,8 @@ test('expanded activity content drawer renders multiline prompt, live timer, exa
   const settled = { ...first, state: 'timeout' as const, endedAt: Date.now() }
   await p.respond(1, [second, settled])
   assert.equal(stateNode().props['data-state'], 'timeout')
-  assert.equal(text(stateNode()), '已超时')
+  assert.equal(stateDot().props['data-state'], 'error')
+  assert.equal(text(stateNode()).trim(), '已超时')
   assert.doesNotMatch(text(panelB()), /read file|model B/)
   assert.deepEqual(promptNodes()[0].children, [prompt])
   const frozenText = text(panelB())

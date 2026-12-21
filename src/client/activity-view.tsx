@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { StateDot, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ActivityRow } from '../lib/activity.js'
 import { isActive, type ActivityFeed } from './activity-feed.js'
@@ -8,8 +9,7 @@ type Translate = TranslateNS<typeof NS>
 
 const CSS = `
 .acp-activity-details { min-width: 0; margin: 0 6px 6px; padding: 8px 10px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.45; }
-.acp-activity-state { margin-block-end: 6px; color: var(--dsw-alias-label-secondary); font-weight: 500; }
-.acp-activity-state::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-end: 5px; vertical-align: 1px; border-radius: 50%; background: currentColor; }
+.acp-activity-state { display: inline-flex; align-items: center; gap: 6px; margin-block-end: 6px; color: var(--dsw-alias-label-secondary); font-weight: 500; }
 .acp-activity-state[data-state=starting], .acp-activity-state[data-state=running] { color: var(--dsw-alias-state-business-primary); }
 .acp-activity-state[data-state=timeout], .acp-activity-state[data-state=error], .acp-activity-state[data-state=refusal], .acp-activity-state[data-state=max-tokens] { color: var(--dsw-alias-state-error-primary); }
 .acp-activity-details dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 4px 12px; margin: 0; }
@@ -19,6 +19,13 @@ const CSS = `
 .acp-activity-details .acp-prompt-label, .acp-activity-details .acp-prompt { grid-column: 1 / -1; }
 .acp-activity-details .acp-prompt { margin-block-end: 4px; white-space: pre-wrap; font-variant-numeric: normal; }
 `
+
+function activityDotState(state: ActivityRow['state']): StateDotState {
+  if (state === 'starting' || state === 'running') return 'ongoing'
+  if (state === 'completed') return 'done'
+  if (state === 'cancelled') return 'idle'
+  return 'error'
+}
 
 /** While active, the duration uses the local clock. Settled calls use the Host's two timestamps. */
 export function duration(row: ActivityRow, now: number): string | undefined {
@@ -65,7 +72,10 @@ export function AcpActivityItemContent({ feed, sessionId, itemId, t }: {
   return (
     <div className="acp-activity-details" data-acp-activity-details={itemId}>
       <style>{CSS}</style>
-      <div className="acp-activity-state" data-state={row.state}>{t(row.state)}</div>
+      <div className="acp-activity-state" data-state={row.state}>
+        <StateDot state={activityDotState(row.state)} size={6} />
+        <span>{t(row.state)}</span>
+      </div>
       <dl>
         {row.prompt && <><dt className="acp-prompt-label">{t('prompt')}</dt>
           <dd className="acp-prompt" dir="auto">{row.prompt}</dd></>}

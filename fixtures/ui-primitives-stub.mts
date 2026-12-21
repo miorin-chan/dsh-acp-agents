@@ -404,6 +404,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     Menu,
     MenuSurface,
     Modal,
+    modalSelector: '[role="dialog"][aria-modal="true"], [data-menu-popup]',
     isBehindModal: () => false,
     observeComposition: () => ({ guards: () => false, dispose() {} }),
     writeClipboard: async () => false,

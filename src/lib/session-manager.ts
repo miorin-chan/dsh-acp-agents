@@ -16,7 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-working-directory'
-import { AcpError, findOption, isRecord, optionValues, parseConfigOptions, readUsage, textOf, truncateSafe } from './acp-core.js'
+import { AcpError, findOption, isRecord, optionValues, parseConfigOptions, readTokenUsage, readUsage, textOf, truncateSafe } from './acp-core.js'
 import {
   AcpResumeUnsupportedError,
   AcpSessionProcess,
@@ -1270,6 +1270,12 @@ export class AcpSessionManager {
 
     // Create the native DSH Session BEFORE returning so the browser can navigate
     // into `main.conversation` immediately with zero race against `api-session/added`.
+    const initialModel = claimedStaged?.status === 'ready' && claimedStaged.process !== undefined
+      ? this.activeModelOf(
+          { ...record, configOptions: cloneConfigOptions(claimedStaged.process.configOptions) },
+          claimedStaged.process,
+        )
+      : this.activeModelOf(record)
     await this.bridge.createSession({
       sessionId: id,
       cwd,
@@ -1277,6 +1283,7 @@ export class AcpSessionManager {
       title: initialTitle,
       prompt: firstPrompt,
       profileId: profile.id,
+      model: initialModel,
     })
 
     if (claimedStaged !== undefined) {
@@ -1468,6 +1475,7 @@ export class AcpSessionManager {
         if (process.configOptions.length > 0 || resumeSessionId === undefined) {
           record.configOptions = cloneConfigOptions(process.configOptions)
         }
+        this.syncBridgeModelAndContext(record, process)
         return process
       } catch (error) {
         await this.disposeProcess(process)
@@ -1634,6 +1642,7 @@ export class AcpSessionManager {
       sessionId: id,
       cwd: record.cwd,
       profileId: record.profileId,
+      model: this.activeModelOf(record),
       wake: validatedMeta,
     })
     this.bump(record, { touchTime: true, immediate: true })
@@ -1834,6 +1843,7 @@ export class AcpSessionManager {
           sessionId: id,
           cwd: record.cwd,
           profileId: record.profileId,
+          model: this.activeModelOf(record, process),
           prompt: trimmed,
         })
         this.bump(record, { touchTime: true, immediate: true })
@@ -1868,9 +1878,12 @@ export class AcpSessionManager {
         sessionId: id,
         cwd: record.cwd,
         profileId: record.profileId,
+        model: this.activeModelOf(record, process),
         prompt: trimmed,
         ...options.wake === undefined ? {} : { wake: options.wake },
       })
+    } else {
+      this.syncBridgeModelAndContext(record, process)
     }
     this.bump(record, { touchTime: true, immediate: true })
     await this.persist(id)
@@ -1884,15 +1897,17 @@ export class AcpSessionManager {
       throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
     }
 
-    const settlement = process.prompt(trimmed, timeoutMs).then(async stopReason => {
+    const settlement = process.promptRaw(trimmed, timeoutMs).then(async result => {
       if (this.runtimes.get(id) !== process) return
+      const stopReason = isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
+      const turnUsage = isRecord(result) ? readTokenUsage(result.usage) : undefined
       const cancelled = this.cancelling.delete(id)
       process.cancelPermissions()
       this.clearPendingPermissions(id)
       this.openTools.delete(id)
       record.stopReason = cancelled ? 'cancelled' : stopReason
       record.status = 'idle'
-      await this.bridge.settleTurn(id, cancelled ? { kind: 'cancelled' } : { kind: 'completed' })
+      await this.bridge.settleTurn(id, cancelled ? { kind: 'cancelled' } : { kind: 'completed' }, false, turnUsage)
       this.bump(record, { touchTime: true, immediate: true })
       this.settleIdleOrHibernate(record)
       await this.persist(id)
@@ -2031,6 +2046,7 @@ export class AcpSessionManager {
       const afterOptions = cloneConfigOptions(process.configOptions)
       this.rememberSelection(record.profileId, optionId, value, beforeOptions, afterOptions)
       record.configOptions = afterOptions
+      this.syncBridgeModelAndContext(record, process)
       if (!this.isTurnActive(record, process)) record.status = 'idle'
       this.bump(record, { touchTime: false, immediate: true })
       this.settleIdleOrHibernate(record)
@@ -2292,6 +2308,7 @@ export class AcpSessionManager {
       sessionId: id,
       cwd: record.cwd,
       profileId: record.profileId,
+      model: this.activeModelOf(record),
       wake: meta,
     })
     this.bump(record, { touchTime: true, immediate: true })
@@ -2580,6 +2597,7 @@ export class AcpSessionManager {
         const options = parseConfigOptions(update.configOptions)
         if (options.length > 0) {
           record.configOptions = cloneConfigOptions(options)
+          this.syncBridgeModelAndContext(record)
           this.bump(record, { touchTime: false, immediate: true, catalog: false })
           void this.persist(record.id)
         }
@@ -2598,6 +2616,12 @@ export class AcpSessionManager {
         const parsed = readUsage(update)
         if (parsed !== undefined) {
           record.usage = parsed
+          if (parsed.size !== undefined) {
+            this.bridge.recordContext(record.id, {
+              model: this.activeModelOf(record),
+              contextWindow: parsed.size,
+            })
+          }
           this.bump(record, { touchTime: false, immediate: true, catalog: false })
         }
         return true
@@ -2616,6 +2640,32 @@ export class AcpSessionManager {
       }
       default:
         return false
+    }
+  }
+
+  private activeModelOf(record: ConversationRecord, process?: AcpSessionProcess): string {
+    const profile = this.activeProfile(record.profileId)
+      ?? this.runtimeSettings?.managedProfile(record.profileId)?.profile
+      ?? this.profiles.get(record.profileId)
+    const option = findOption(record.configOptions, profile?.modelConfigId, 'model', ['model'])
+    if (typeof option?.currentValue === 'string' && option.currentValue.trim() !== '') {
+      return option.currentValue.trim()
+    }
+    const live = process ?? this.runtimes.get(record.id)
+    if (live?.legacyModelId !== undefined && live.legacyModelId.trim() !== '') {
+      return live.legacyModelId.trim()
+    }
+    if (profile?.model !== undefined && profile.model.trim() !== '') {
+      return profile.model.trim()
+    }
+    return record.profileId
+  }
+
+  private syncBridgeModelAndContext(record: ConversationRecord, process?: AcpSessionProcess): void {
+    const model = this.activeModelOf(record, process)
+    this.bridge.setTurnModel(record.id, model)
+    if (record.usage?.size !== undefined) {
+      this.bridge.recordContext(record.id, { model, contextWindow: record.usage.size })
     }
   }
 

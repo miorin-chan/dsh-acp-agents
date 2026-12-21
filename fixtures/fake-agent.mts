@@ -61,8 +61,8 @@ export interface FakeAgentOptions {
   readonly onSetConfig?: (params: Message, applied: readonly unknown[], api: FakeAgentApi) => readonly unknown[] | undefined
   /** Emit notifications immediately after a configuration or session response. */
   readonly afterConfigResponse?: (api: FakeAgentApi, selection?: Message) => void
-  /** Send updates and return the terminal stop reason. */
-  readonly onPrompt?: (params: Message, api: FakeAgentApi) => Promise<string> | string
+  /** Send updates and return the terminal stop reason or full prompt result object. */
+  readonly onPrompt?: (params: Message, api: FakeAgentApi) => Promise<string | Message> | string | Message
   /** Write more notifications immediately after the prompt result or error on the same stream. */
   readonly afterPromptResponse?: (api: FakeAgentApi) => void
   /** Advertise `agentCapabilities.loadSession: true` from `initialize`. */
@@ -350,8 +350,8 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 write({ id: requestId, error: options.promptError })
                 return
               }
-              const reason = await (options.onPrompt?.(params as Message, api) ?? 'end_turn')
-              write({ id: requestId, result: { stopReason: reason } })
+              const outcome = await (options.onPrompt?.(params as Message, api) ?? 'end_turn')
+              write({ id: requestId, result: typeof outcome === 'string' ? { stopReason: outcome } : outcome })
               return
             }
             case '_session/steering': {

@@ -90,6 +90,16 @@ export interface AcpUsage {
   readonly cost?: { readonly amount: number; readonly currency: string }
 }
 
+/** Validated per-turn token usage compatible with DSH `TokenUsage` and `dsh-token-meter`. */
+export interface NativeTokenUsage {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly totalTokens: number
+  readonly cacheReadTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly reasoningTokens?: number
+}
+
 /** Outcome reported by the ACP `_session/steering` extension request. */
 export type AcpSteerOutcome = 'injected' | 'promptRequired' | 'startedNewTurn' | 'failed'
 
@@ -266,6 +276,77 @@ export function readUsage(update: Record<string, unknown>): AcpUsage | undefined
     ...used === undefined ? {} : { used },
     ...size === undefined ? {} : { size },
     ...cost === undefined ? {} : { cost },
+  }
+}
+
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function safeTokenSum(...values: readonly number[]): number | undefined {
+  let total = 0
+  for (const value of values) {
+    total += value
+    if (!Number.isSafeInteger(total)) return undefined
+  }
+  return total
+}
+
+/** Returns `null` when a token field or its alias is present but invalid/conflicting. */
+function optionalTokenCount(record: Record<string, unknown>, primary: string, alias: string): number | undefined | null {
+  const a = record[primary]
+  const b = record[alias]
+  if ((a !== undefined && !isTokenCount(a)) || (b !== undefined && !isTokenCount(b))) return null
+  if (a !== undefined && b !== undefined && a !== b) return null
+  return a ?? b
+}
+
+/**
+ * Parse ACP `PromptResponse.usage` (or DSH-shaped token usage) into a strictly
+ * valid `NativeTokenUsage` satisfying `dsh-token-meter`'s `normalizeUsage`
+ * invariants. Accepts both uncached and total-prompt-inclusive `inputTokens`
+ * when `totalTokens` proves exactness; returns `undefined` on any invalid count.
+ */
+export function readTokenUsage(raw: unknown): NativeTokenUsage | undefined {
+  if (!isRecord(raw) || !isTokenCount(raw.inputTokens) || !isTokenCount(raw.outputTokens)) return undefined
+  const cacheRead = optionalTokenCount(raw, 'cachedReadTokens', 'cacheReadTokens')
+  const cacheWrite = optionalTokenCount(raw, 'cachedWriteTokens', 'cacheWriteTokens')
+  const reasoning = optionalTokenCount(raw, 'thoughtTokens', 'reasoningTokens')
+  if (cacheRead === null || cacheWrite === null || reasoning === null) return undefined
+  if (reasoning !== undefined && reasoning > raw.outputTokens) return undefined
+
+  const cacheSum = safeTokenSum(cacheRead ?? 0, cacheWrite ?? 0)
+  if (cacheSum === undefined) return undefined
+
+  let inputTokens = raw.inputTokens
+  let totalTokens: number
+  if (raw.totalTokens !== undefined) {
+    if (!isTokenCount(raw.totalTokens)) return undefined
+    const exactPrompt = raw.totalTokens - raw.outputTokens
+    if (!isTokenCount(exactPrompt)) return undefined
+    const uncachedSum = safeTokenSum(raw.inputTokens, cacheSum)
+    const uncachedValid = uncachedSum !== undefined
+      && uncachedSum <= exactPrompt
+      && (cacheRead === undefined || cacheWrite === undefined || uncachedSum === exactPrompt)
+    if (!uncachedValid) {
+      if (raw.inputTokens !== exactPrompt || cacheSum > raw.inputTokens) return undefined
+      inputTokens = raw.inputTokens - cacheSum
+    }
+    totalTokens = raw.totalTokens
+  } else {
+    if (cacheRead === undefined || cacheWrite === undefined) return undefined
+    const derived = safeTokenSum(raw.inputTokens, cacheSum, raw.outputTokens)
+    if (derived === undefined) return undefined
+    totalTokens = derived
+  }
+
+  return {
+    inputTokens,
+    outputTokens: raw.outputTokens,
+    totalTokens,
+    ...cacheRead === undefined ? {} : { cacheReadTokens: cacheRead },
+    ...cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite },
+    ...reasoning === undefined ? {} : { reasoningTokens: reasoning },
   }
 }
 

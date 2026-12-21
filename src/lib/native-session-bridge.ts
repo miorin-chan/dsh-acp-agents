@@ -20,6 +20,7 @@
 import { randomUUID } from 'node:crypto'
 import { extname, isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type { NativeTokenUsage } from './acp-core.js'
 import type { ExtractedToolFields } from './acp-session.js'
 import type { AcpPlanItem, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from './session-protocol.js'
 
@@ -126,6 +127,7 @@ interface NativeHandle {
   readonly detach?: () => void
   readonly borrowed: boolean
   readonly cwd: string
+  lastContextKey?: string
 }
 
 type BufferedBlock =
@@ -160,6 +162,7 @@ interface TurnState {
   readonly turn: number
   step: number
   readonly profileId: string
+  model: string
   readonly cwd: string
   attemptId?: string
   revision: number
@@ -190,15 +193,23 @@ export interface CreateNativeSessionInput {
   readonly title: string
   readonly prompt: string
   readonly profileId: string
+  readonly model?: string
 }
 
 export interface OpenNativeTurnInput {
   readonly sessionId: string
   readonly cwd: string
   readonly profileId: string
+  readonly model?: string
   readonly prompt?: string
   readonly wake?: AcpWakeMeta
   readonly title?: string
+}
+
+function normalizeModelId(model: string | undefined): string | undefined {
+  if (typeof model !== 'string') return undefined
+  const trimmed = model.trim()
+  return trimmed !== '' ? trimmed : undefined
 }
 
 function getService<T>(ctx: Context, name: string): T | undefined {
@@ -372,6 +383,7 @@ export class NativeSessionBridge {
       turn: 1,
       step: 1,
       profileId: input.profileId,
+      model: normalizeModelId(input.model) ?? input.profileId,
       cwd: input.cwd,
       revision: 0,
       chunkIndex: 0,
@@ -509,6 +521,7 @@ export class NativeSessionBridge {
         turn,
         step: 1,
         profileId: input.profileId,
+        model: normalizeModelId(input.model) ?? input.profileId,
         cwd: handle.cwd,
         revision: 0,
         chunkIndex: 0,
@@ -587,12 +600,7 @@ export class NativeSessionBridge {
 
   /** Stream a reasoning delta into the active turn's live assistant stream. */
   pushThoughtDelta(sessionId: string, text: string): void {
-    if (text === '') return
-    const pendingTurn = this.openingTurns.get(sessionId)
-    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
-      pendingTurn.pending.push(() => { this.pushThoughtDelta(sessionId, text) })
-      return
-    }
+    if (text === '' || this.deferIfOpening(sessionId, () => { this.pushThoughtDelta(sessionId, text) })) return
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (handle === undefined || turn === undefined || turn.closed) return
@@ -620,12 +628,7 @@ export class NativeSessionBridge {
 
   /** Stream an assistant message text delta into the active turn's live assistant stream. */
   pushMessageDelta(sessionId: string, text: string, messageId?: string): void {
-    if (text === '') return
-    const pendingTurn = this.openingTurns.get(sessionId)
-    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
-      pendingTurn.pending.push(() => { this.pushMessageDelta(sessionId, text, messageId) })
-      return
-    }
+    if (text === '' || this.deferIfOpening(sessionId, () => { this.pushMessageDelta(sessionId, text, messageId) })) return
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (handle === undefined || turn === undefined || turn.closed) return
@@ -664,11 +667,7 @@ export class NativeSessionBridge {
 
   /** Insert a mid-turn steering user message cleanly into the native log. */
   appendSteer(sessionId: string, text: string): void {
-    const pendingTurn = this.openingTurns.get(sessionId)
-    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
-      pendingTurn.pending.push(() => { this.appendSteer(sessionId, text) })
-      return
-    }
+    if (this.deferIfOpening(sessionId, () => { this.appendSteer(sessionId, text) })) return
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (handle === undefined || turn === undefined || turn.closed) return
@@ -697,11 +696,7 @@ export class NativeSessionBridge {
     fields: ExtractedToolFields,
     nextStatus: AcpToolStatus | undefined,
   ): void {
-    const pendingTurn = this.openingTurns.get(sessionId)
-    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
-      pendingTurn.pending.push(() => { this.upsertTool(sessionId, acpToolCallId, fields, nextStatus) })
-      return
-    }
+    if (this.deferIfOpening(sessionId, () => { this.upsertTool(sessionId, acpToolCallId, fields, nextStatus) })) return
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (handle === undefined || turn === undefined || turn.closed) return
@@ -764,11 +759,7 @@ export class NativeSessionBridge {
 
   /** Record a plan update as a native `todo/write` event. */
   writeTodos(sessionId: string, entries: readonly AcpPlanItem[]): void {
-    const pendingTurn = this.openingTurns.get(sessionId)
-    if (!this.hasOpenTurn(sessionId) && pendingTurn !== undefined) {
-      pendingTurn.pending.push(() => { this.writeTodos(sessionId, entries) })
-      return
-    }
+    if (this.deferIfOpening(sessionId, () => { this.writeTodos(sessionId, entries) })) return
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (handle === undefined || turn === undefined || turn.closed) return
@@ -792,8 +783,50 @@ export class NativeSessionBridge {
     await sessions?.flush(handle.session)
   }
 
+  /** Update the negotiated model id recorded on subsequent assistant messages in the open turn. */
+  setTurnModel(sessionId: string, model: string | undefined): void {
+    const normalized = normalizeModelId(model)
+    if (normalized === undefined || this.deferIfOpening(sessionId, () => { this.setTurnModel(sessionId, normalized) })) return
+    const turn = this.turns.get(sessionId)
+    if (turn !== undefined && !turn.closed) turn.model = normalized
+  }
+
+  /**
+   * Append a log-only `request/context` event when the ACP model route or
+   * advertised context window changes. Ignores non-positive or non-integer
+   * capacities so `dsh-token-meter` projections stay valid.
+   */
+  recordContext(
+    sessionId: string,
+    input: { readonly model?: string; readonly contextWindow?: number },
+  ): void {
+    const contextWindow = input.contextWindow
+    if (typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return
+    if (this.deferIfOpening(sessionId, () => { this.recordContext(sessionId, input) })) return
+    const handle = this.handles.get(sessionId)
+    if (handle === undefined) return
+    const model = normalizeModelId(input.model) ?? this.turns.get(sessionId)?.model
+    if (model === undefined) return
+    const key = `${model}\0${String(contextWindow)}`
+    if (handle.lastContextKey === key) return
+    handle.lastContextKey = key
+    handle.session.append([['request/context', { provider: 'acp', model, contextWindow }]])
+  }
+
+  private deferIfOpening(sessionId: string, op: () => void): boolean {
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (this.hasOpenTurn(sessionId) || pendingTurn === undefined) return false
+    pendingTurn.pending.push(op)
+    return true
+  }
+
   /** Commit pending stream output, settle open tools, close step/turn, and flush. */
-  async settleTurn(sessionId: string, reason: NativeTurnEndReason, skipPendingWait = false): Promise<void> {
+  async settleTurn(
+    sessionId: string,
+    reason: NativeTurnEndReason,
+    skipPendingWait = false,
+    usage?: NativeTokenUsage,
+  ): Promise<void> {
     if (!skipPendingWait) {
       const pendingTurn = this.openingTurns.get(sessionId)
       if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
@@ -801,7 +834,7 @@ export class NativeSessionBridge {
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (turn !== undefined && !turn.closed && handle !== undefined) {
-      this.commitAssistantStream(handle.session, turn)
+      this.commitAssistantStream(handle.session, turn, [], usage)
       for (const state of turn.pendingResults.splice(0)) {
         if (!state.settled) {
           this.appendToolResult(handle.session, turn, state)
@@ -1019,6 +1052,7 @@ export class NativeSessionBridge {
     session: NativeSessionLike,
     turn: TurnState,
     extraToolCalls: readonly { readonly type: 'tool-call'; readonly id: string; readonly name: string; readonly arguments: string }[] = [],
+    usage?: NativeTokenUsage,
   ): void {
     if (turn.streamStarted) {
       this.closeActiveBlock(session, turn)
@@ -1066,10 +1100,11 @@ export class NativeSessionBridge {
         turn: turn.turn,
         step: turn.step,
         stream: [],
+        ...usage === undefined ? {} : { usage },
         message: {
           id: randomUUID(),
           role: 'assistant',
-          source: { kind: 'model', provider: 'acp', model: turn.profileId },
+          source: { kind: 'model', provider: 'acp', model: turn.model },
           content,
         },
       }, { surfaceOp: 'append' }],

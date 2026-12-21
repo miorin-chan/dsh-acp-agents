@@ -119,8 +119,10 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 
 接管前先校验当前状态：仅在回合已结束、不在启动或取消中、没有待审批请求且没有排队追问时，
 确认面板才允许直接接管；否则面板列出阻塞原因，只有用户显式选择「强制接管」才中止当前回合。
-正常 ACP 托管的底栏不常驻接管按钮，入口收在会话顶栏菜单；配置档被移除、
-`session/load` 不可用或恢复失败等只读兜底场景保留主按钮。
+正常 ACP 托管的底栏不常驻接管按钮，顶栏 `ACP · <配置档>` 作为只读状态徽标（悬停展示目录与运行时状态），接管、
+唤醒、断开进程、重命名与删除等操作统一注册进 DSH 原生 `ctx.contextMenus`（会话顶栏 `…` 菜单 `sessionHeader`、
+侧栏会话右键菜单 `session` 中仅保留 ACP 专属生命周期操作以避免与原生重命名/归档重复，以及中控台进程行 `acpProcess`），
+并共用单一 `shell.overlay` 弹窗宿主；配置档被移除、`session/load` 不可用或恢复失败等只读兜底场景保留主按钮。
 Host 的 `release` 动作执行同一组前置条件校验，非强制请求在状态不满足时被拒绝，避免绕过界面直接中断正在工作的会话。
 
 #### 在中控台管理进程
@@ -150,11 +152,13 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   面板入口（`sidebar.panellist`）显示「新 ACP 会话」并使用 `IconAgentPresetOutlineRegular` 图标。
   左侧栏收起且交互式 ACP 会话可用时，经 `shell.overlay` 在左上方全局常驻展示「新建 ACP 对话」按钮（原生
   `IconNewChatOutlineRegular` 主图标叠加经径向透明镂空隔离的右下角 `IconAgentPresetOutlineRegular` 角标）：
-  在 Desktop（`html[data-platform]`）的 macOS 窗口与窄屏抽屉中紧随原生收起态控件并排插入 `[data-shell-leading]`
-  （位于 `dsh-collapsed-sidebar-status` 状态胶囊之前），动态维护 `--dsh-frame-leading-clearance` 以避免遮挡标题栏；
-  纯 Web 与移动端抽屉对齐原生行为（该处只保留侧栏展开按钮），隐藏此快捷按钮；在 Windows 自定义标题栏
-  （`[data-windows-titlebar]`）中置于原生收起态按钮及状态条之后并动态维护 `--dsh-windows-menu-start`；
-  在 Web 56px 收起窄栏中等待展开态淡出结束后插入原生新建对话按钮下方（状态条与面板列表之前）；
+  在 Desktop（`html[data-platform]`）的 macOS 窗口与窄屏抽屉中紧随原生收起态控件并排插入
+  `[data-shell-leading]`（位于 `dsh-collapsed-sidebar-status` 状态胶囊之前），
+  动态维护 `--dsh-frame-leading-clearance` 以避免遮挡标题栏；纯 Web 与移动端抽屉对齐原生行为（该处只保留侧栏展开按钮），
+  隐藏此快捷按钮；在 Windows 自定义标题栏（`[data-windows-titlebar]`）中经 `shell.overlay`
+  置于原生收起态按钮及状态条之后并动态维护 `--dsh-windows-menu-start`；
+  在 Web 与 Linux 桌面 56px 收起窄栏中改由 DSH 官方 `sidebar.session.action` HOC 槽位原位渲染于原生新建对话按钮下方，
+  直接继承窄栏竖排与入场动效，纯 Web 路径不再挂载 `MutationObserver` 与 DOM portal；
   无论当前处于原生会话、插件页还是 ACP 面板，点击均直接切换至 ACP 主面板 Hero 准备页并聚焦输入框而不启动底层进程，
   展开侧栏、`sessions: false` 或停用插件时自动卸载按钮并恢复宿主 CSS 变量。
   同时在宿主提供 `shortcuts` 服务时可选注册全局快捷键命令 `acp.session.new`（显示为各语言「新 ACP 会话」并支持 `acp`、
@@ -212,6 +216,13 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   停止或失败的轮次保持展开。工具行保留动作图标、摘要、文件增删统计和非零退出码，展开可查差异和命令输出。
   通知、错误和只读提示均有状态图标。运行时每秒更新耗时。
   悬停轮末可复制回复、查看时间戳和 agent 上报的模型、用量与费用，末轮操作始终可见。
+  `NativeSessionBridge` 向 `assistant/message.message.source.model` 写入实际协商模型 ID（未广告时回落配置档 ID），
+  在 ACP `usage_update` 上报有效正整数 `size` 时去重追加 `request/context`（`contextWindow`），
+  并在 `session/prompt` 返回符合 `dsh-token-meter` 会计约束的 `usage` 时挂载到闭合 `assistant/message.usage`（残缺
+  或矛盾计数严格丢弃、绝不伪造），激活原生 `TurnUsagePanel` 与 `contextPressure` 投影。
+  运行中的 ACP 会话在对话与输入区域内拦截 `Esc Esc`（跟随 `shortcuts.stopSequenceMs`，
+  避免触发 DSH 原生 `session/cancel` 报错），首组双按优雅取消、运行中已取消态再次双按升级强杀，非 ACP、空闲、
+  待审批与弹窗打开时原样透传；Session Panel 内联运行详情（`AcpActivityItemContent`）使用原生 `StateDot` 展示状态点。
 - **追问队列**与默认收起的最近计划一起停靠在输入区上方。
   运行中允许继续输入并入队追问（支持编辑、移除、空闲后立即发送，正常结束自动发出，主动停止保留队列不自动发出）；
   当 agent 在 `initialize` 响应的顶层 `_meta.steering.supported: true` 声明支持运行中插话时，

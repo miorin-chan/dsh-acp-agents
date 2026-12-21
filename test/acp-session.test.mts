@@ -113,6 +113,81 @@ test('creates a native session-<uuid>, streams turns with tools, keeps native ha
   assert.ok(h.acps[1]!.recorded.some(rec => rec.method === 'session/load' && (rec.params as { sessionId?: string })?.sessionId === 'acp-orig-1'))
 })
 
+test('bridges negotiated model id, request/context, and valid PromptResponse.usage while ignoring malformed usage', async t => {
+  let turn = 0
+  const h = makeHarness(t, () => ({
+    sessionId: 'acp-usage-1',
+    loadSession: true,
+    configOptions: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gpt-5.4',
+        options: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+      },
+    ],
+    onPrompt: async (_params, api) => {
+      turn += 1
+      api.update({ sessionUpdate: 'usage_update', used: 1200, size: 200_000 })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Turn ${String(turn)} answer` } })
+      if (turn === 1) {
+        return {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 1000,
+            outputTokens: 200,
+            totalTokens: 1200,
+            cachedReadTokens: 300,
+            thoughtTokens: 40,
+          },
+        }
+      }
+      // Malformed/contradictory usage on Turn 2 must be dropped without breaking the turn.
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 1000, outputTokens: 200, totalTokens: 500 },
+      }
+    },
+  }))
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'First turn',
+  })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  await h.manager.act({ action: 'prompt', id, text: 'Second turn' })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle' && turn === 2)
+
+  const session = h.native.stored.get(id)!
+  assertV4ToolInvariants(session.events)
+  const contexts = session.events.filter(ev => ev.type === 'request/context')
+  assert.deepEqual(contexts.map(ev => ev.data), [
+    { provider: 'acp', model: 'gpt-5.4', contextWindow: 200_000 },
+  ])
+
+  const assistants = session.events.filter(ev => ev.type === 'assistant/message')
+  assert.equal(assistants.length, 2)
+  assert.deepEqual((assistants[0]!.data.message as { source: unknown }).source, {
+    kind: 'model',
+    provider: 'acp',
+    model: 'gpt-5.4',
+  })
+  assert.deepEqual(assistants[0]!.data.usage, {
+    inputTokens: 700,
+    outputTokens: 200,
+    totalTokens: 1200,
+    cacheReadTokens: 300,
+    reasoningTokens: 40,
+  })
+  assert.equal(assistants[1]!.data.usage, undefined)
+})
+
 test('permission approval lifecycle stays in memory, clears on cancel, and respects per-request choices', async t => {
   const h = makeHarness(t, {
     loadSession: true,

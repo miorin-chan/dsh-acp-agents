@@ -54,11 +54,7 @@ import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import { AcpSettingsPanel } from './settings.js'
 import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
-import {
-  createHeroFocusController,
-  createShortcutHintStore,
-  installNewSessionShortcut,
-} from './shortcut.js'
+import { createNewSessionShortcut } from './shortcut.js'
 import { connectVoice } from '@miorin/dsh-voice-dictation'
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
@@ -197,14 +193,6 @@ function readSettingsForm(scope: OptionalServiceScope, namespace: string): ChatS
 function readContextMenusClose(scope: OptionalServiceScope): (() => void) | undefined {
   const menus = scope.get?.('contextMenus') as { close?: () => void } | undefined
   return typeof menus?.close === 'function' ? () => { menus.close!() } : undefined
-}
-
-function readShortcutsService(scope: OptionalServiceScope): Pick<Shortcuts, 'register' | 'catalog'> | undefined {
-  const candidate = (scope as { readonly shortcuts?: unknown }).shortcuts ?? scope.get?.('shortcuts')
-  if (candidate === null || typeof candidate !== 'object') return undefined
-  const service = candidate as Partial<Pick<Shortcuts, 'register' | 'catalog'>>
-  if (typeof service.register !== 'function') return undefined
-  return service as Pick<Shortcuts, 'register' | 'catalog'>
 }
 
 export const inject = ['locale', 'slots']
@@ -375,30 +363,21 @@ export function apply(ctx: Context): void {
       }
     }
 
-    const heroFocus = createHeroFocusController()
-    const shortcutHints = createShortcutHintStore()
+    const shortcut = createNewSessionShortcut()
     const openNewSession = (): void => {
-      heroFocus.request()
+      shortcut.focus.request()
       openMainPanel()
     }
 
     injectOptional(['shortcuts'], shortcutScope => {
-      const typed = shortcutScope as unknown as OptionalServiceScope
-      const shortcuts = readShortcutsService(typed)
-      if (shortcuts === undefined) return
-      typed.effect(() => {
-        const stopCommand = installNewSessionShortcut(shortcuts, {
-          label: () => tSession ? tSession('navNewSession') : 'New ACP Session',
-          disabledReason: () => tSession ? tSession('sessionsDisabled') : 'Interactive ACP sessions are disabled in the plugin settings.',
-          isUnavailable: () => store.getSnapshot().unavailable,
-          openNewSession,
-        })
-        const stopHint = shortcutHints.attach(shortcuts.catalog)
-        return () => {
-          stopHint()
-          stopCommand()
-        }
-      }, 'acp-agents: new session shortcut')
+      const shortcuts = shortcutScope.shortcuts ?? (shortcutScope.get?.('shortcuts') as Shortcuts | undefined)
+      if (typeof shortcuts?.register !== 'function') return
+      shortcutScope.effect(() => shortcut.attach(shortcuts, {
+        label: () => tSession ? tSession('navNewSession') : 'New ACP Session',
+        disabledReason: () => tSession ? tSession('sessionsDisabled') : 'Interactive ACP sessions are disabled in the plugin settings.',
+        isUnavailable: () => store.getSnapshot().unavailable,
+        openNewSession,
+      }), 'acp-agents: new session shortcut')
     })
 
     if (tSession) {
@@ -419,7 +398,7 @@ export function apply(ctx: Context): void {
       <AcpHeroPage
         locale={ctx.locale.getLocale().active}
         store={store}
-        heroFocus={heroFocus}
+        heroFocus={shortcut.focus}
         openNativeSession={openNativeSession}
         flyFirstMessage={(card, sessionId) => flyFirstMessage?.(card, sessionId)}
         voiceRuntime={voiceRuntime}
@@ -440,7 +419,7 @@ export function apply(ctx: Context): void {
     }, ({ t }) => (
       <AcpCollapsedNewButton
         store={store}
-        shortcutHints={shortcutHints}
+        shortcutHint={shortcut.hint}
         t={t}
         onOpenPanel={openNewSession}
       />

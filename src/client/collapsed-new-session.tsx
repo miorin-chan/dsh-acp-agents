@@ -14,10 +14,11 @@ import {
   IconNewChatOutlineRegular,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import { useCollapsedAnchor } from '@miorin/dsh-sidebar-anchors'
 import type { SessionT } from './locale.js'
 import type { AcpSessionStore } from './session-store.js'
-import type { ShortcutHintStore } from './shortcut.js'
+import type { ShortcutHint } from './shortcut.js'
 
 /**
  * Native New Chat glyph with a bottom-right Agent Preset corner badge punched
@@ -38,14 +39,9 @@ export function AcpNewConversationIcon({ rail = false }: { readonly rail?: boole
 
 interface CollapsedNewButtonProps {
   readonly store: AcpSessionStore
-  readonly shortcutHints?: ShortcutHintStore | undefined
+  readonly shortcutHint: ObservableSnapshot<ShortcutHint | undefined>
   readonly t: SessionT
   readonly onOpenPanel: () => void
-}
-
-const EMPTY_SHORTCUT_HINT_STORE: Pick<ShortcutHintStore, 'getSnapshot' | 'subscribe'> = {
-  getSnapshot: () => undefined,
-  subscribe: () => () => {},
 }
 
 /**
@@ -54,14 +50,13 @@ const EMPTY_SHORTCUT_HINT_STORE: Pick<ShortcutHintStore, 'getSnapshot' | 'subscr
  */
 export function AcpCollapsedNewButton({
   store,
-  shortcutHints,
+  shortcutHint,
   t,
   onOpenPanel,
 }: CollapsedNewButtonProps) {
   const hostRef = useRef<HTMLSpanElement>(null)
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
-  const hintStore = shortcutHints ?? EMPTY_SHORTCUT_HINT_STORE
-  const shortcut = useSyncExternalStore(hintStore.subscribe, hintStore.getSnapshot)
+  const shortcut = useSyncExternalStore(shortcutHint.subscribe, shortcutHint.getSnapshot)
 
   useEffect(() => store.start(false), [store])
 

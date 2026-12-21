@@ -34,7 +34,7 @@ import type { ConversationT, SessionT } from './locale.js'
 import type { FlyFirstMessage } from './message-motion.js'
 import { AcpComposerRow } from './session-composer.js'
 import type { AcpSessionStore } from './session-store.js'
-import type { HeroFocusController } from './shortcut.js'
+import type { HeroFocusSignal } from './shortcut.js'
 import { useComposerDraft } from './composer-draft.js'
 
 type WorkspacePickId = NonNullable<EmptyWorkspaceOwnerProps['selectedId']>
@@ -57,8 +57,6 @@ const EMPTY_WORKSPACES_SNAPSHOT = {
   phase: 'ready',
 } as unknown as Parameters<Parameters<UseWorkspacesHook>[0]>[0]
 const fallbackWorkspaces: UseWorkspacesHook = selector => selector(EMPTY_WORKSPACES_SNAPSHOT)
-const NOOP_SUBSCRIBE = () => () => {}
-const ZERO_SNAPSHOT = () => 0
 
 const CONVERSATION_WIDTH_PREF_KEY = 'dsh.conversation.contentWidth'
 
@@ -151,7 +149,7 @@ function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactory
 interface HeroPageProps {
   readonly locale: string
   readonly store: AcpSessionStore
-  readonly heroFocus?: HeroFocusController | undefined
+  readonly heroFocus: HeroFocusSignal
   readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
   readonly flyFirstMessage?: FlyFirstMessage | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -199,7 +197,7 @@ export function AcpHeroPage({
 
   useEffect(() => {
     if (snapshot.unavailable || (snapshot.loaded && profiles.length === 0)) {
-      heroFocus?.clear()
+      heroFocus.take()
     }
   }, [heroFocus, profiles.length, snapshot.loaded, snapshot.unavailable])
 
@@ -327,7 +325,7 @@ function HeroForm({
   readonly configuringStaged: boolean
   readonly draft: string
   readonly creating: boolean
-  readonly heroFocus?: HeroFocusController | undefined
+  readonly heroFocus: HeroFocusSignal
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly useWorkspaces?: UseWorkspacesHook
   readonly renderFactorySlot?: RenderFactorySlot
@@ -396,21 +394,14 @@ function HeroForm({
     scopeKey: JSON.stringify(['hero', selectedProfile?.id, effectiveCwd, selectedWorkspace?.workspaceId]),
     workspaceId: selectedWorkspace?.workspaceId,
   })
-  const focusSeq = useSyncExternalStore(
-    heroFocus ? heroFocus.subscribe : NOOP_SUBSCRIBE,
-    heroFocus ? heroFocus.getSnapshot : ZERO_SNAPSHOT,
-  )
+  const focusSeq = useSyncExternalStore(heroFocus.subscribe, heroFocus.getSnapshot)
 
   useEffect(() => {
-    if (!heroFocus?.isPending()) return
     const area = fieldProps.ref.current
-    if (!area) return
-    heroFocus.consume()
-    if (creating || isBehindModal(area)) return
+    if (!area || !heroFocus.take() || creating || isBehindModal(area)) return
     if (typeof document === 'undefined' || document.activeElement !== area) {
       area.focus({ preventScroll: true })
-      const end = area.value.length
-      area.setSelectionRange(end, end)
+      area.setSelectionRange(area.value.length, area.value.length)
     }
   }, [creating, fieldProps.ref, focusSeq, heroFocus])
 

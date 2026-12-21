@@ -53,20 +53,13 @@ import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import { AcpSettingsPanel } from './settings.js'
 import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
-import { createVoiceRuntime, type SpeechRemote, type VoiceRefinement, type VoiceRefinementPlan } from '@miorin/dsh-voice-dictation'
-
-declare module '@deepseek-ai/cordis' {
-  interface Events {
-    'miorin/dictation-refine/plan'(sessionId: string, signal: AbortSignal, workspaceId?: string): Promise<VoiceRefinement | undefined>
-  }
-}
+import { connectVoice } from '@miorin/dsh-voice-dictation'
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
 const CONFIG_SLOT = 'plugins.bundle.config'
 const SESSION_ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
 const SESSION_ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const ACP_ACTIVITY_ID = 'acp-activity'
-const VOICE_BUNDLE_ID = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 export const ACP_PANEL_ID = 'acp-sessions'
 const ACP_MAIN_KEY = ACP_PANEL_ID as MainPanelId
 
@@ -186,29 +179,6 @@ interface OptionalServiceScope {
   effect(callback: () => () => void, description?: string): void
 }
 
-function isSpeechRemote(value: unknown): value is SpeechRemote {
-  return typeof value === 'object'
-    && value !== null
-    && typeof (value as SpeechRemote).catalog === 'function'
-    && typeof (value as SpeechRemote).transcribe === 'function'
-}
-
-function readSpeechRemote(scope: OptionalServiceScope): SpeechRemote | undefined {
-  const direct = scope.get?.('remote.speech')
-  if (isSpeechRemote(direct)) return direct
-  const viaRemote = (scope.get?.('remote') as { readonly speech?: unknown } | undefined)?.speech
-  return isSpeechRemote(viaRemote) ? viaRemote : undefined
-}
-
-function readPluginNavigation(scope: OptionalServiceScope): { openBundle(packageName: string): void } | undefined {
-  const nav = scope.get?.('pluginNavigation') as
-    | { openBundle?: (packageName: string) => void }
-    | undefined
-  return typeof nav?.openBundle === 'function'
-    ? { openBundle: pkg => nav.openBundle!(pkg) }
-    : undefined
-}
-
 function readSettingsForm(scope: OptionalServiceScope, namespace: string): ChatSettingsFormLike | undefined {
   const configForms = scope.get?.('configForms') as
     | { get?: (namespace: string) => unknown }
@@ -308,11 +278,7 @@ export function apply(ctx: Context): void {
       provide.call(scope, ACP_ACTIVE_SESSION_SERVICE, store.activeSessionService)
     }
     const submissionRuntime = createSubmissionRuntime()
-    const voiceRuntime = createVoiceRuntime()
-    const readPlan: VoiceRefinementPlan = (sessionId, signal, workspaceId) =>
-      scope.serial('miorin/dictation-refine/plan', sessionId, signal, workspaceId)
-    voiceRuntime.setRefinementPlan(readPlan)
-    scope.effect(() => () => voiceRuntime.clearRefinementPlan(readPlan), 'acp-agents: optional dictation refinement')
+    const voiceRuntime = connectVoice(scope)
     let lastProfilesKey = ''
     const offProfileSync = store.subscribe(() => {
       const profiles = store.getSnapshot().state?.profiles
@@ -340,23 +306,6 @@ export function apply(ctx: Context): void {
         submissionRuntime.attach(convForm)
         typed.effect(() => () => submissionRuntime.detach(convForm), 'acp-agents: conversation submission settings')
       }
-    })
-
-    injectOptional(['remote.speech'], speechScope => {
-      const typed = speechScope as unknown as OptionalServiceScope
-      const speech = readSpeechRemote(typed)
-      if (speech === undefined) return
-      voiceRuntime.attach(speech)
-      typed.effect(() => () => voiceRuntime.detach(speech), 'acp-agents: speech remote')
-    })
-
-    injectOptional(['pluginNavigation'], navScope => {
-      const typed = navScope as unknown as OptionalServiceScope
-      const navigation = readPluginNavigation(typed)
-      if (navigation === undefined) return
-      const open = (): void => { navigation.openBundle(VOICE_BUNDLE_ID) }
-      voiceRuntime.setOpenSettings(open)
-      typed.effect(() => () => voiceRuntime.clearOpenSettings(open), 'acp-agents: speech settings navigation')
     })
 
     let closeNativeContextMenu: (() => void) | undefined

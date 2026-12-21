@@ -1519,6 +1519,7 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
 }
 
 .acp-header-badge {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1538,9 +1539,17 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
   cursor: pointer;
 }
 
-.acp-header-menu-btn:hover {
+.acp-header-menu-btn:hover,
+.acp-header-menu-btn[aria-expanded='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+/* Header pills sit inside the top titlebar strip, above \`--dsh-frame-overlay-top\`;
+   resetting the portal top floor matches \`Menu[data-context-menu]\` and keeps the
+   native 4px gap below the trigger across primary and fallback placements. */
+.acp-header-menu[data-anchor-side] {
+  --dsh-menu-window-top: 12px;
 }
 
 .acp-wake-banner {

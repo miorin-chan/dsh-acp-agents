@@ -77,6 +77,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
       {
         'data-primitive': 'Menu',
         'data-open': Boolean(props.open),
+        'data-list-class': typeof props.listClassName === 'string' ? props.listClassName : undefined,
         'data-contextual': props.contextual === true ? 'true' : undefined,
         'data-anchor-x': point?.x !== undefined ? String(point.x) : undefined,
         'data-anchor-y': point?.y !== undefined ? String(point.y) : undefined,
@@ -434,7 +435,10 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
       if (prop === '__esModule') return true
       const Fallback: ComponentType<AnyProps> = props => createElement(
         'span',
-        { 'data-primitive': prop },
+        {
+          'data-primitive': prop,
+          className: typeof props.className === 'string' ? props.className : undefined,
+        },
         props.children,
       )
       target[prop] = Fallback

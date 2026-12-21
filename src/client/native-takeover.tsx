@@ -417,6 +417,7 @@ export function attachNativeTakeover(
           onClose={() => setMenuOpen(false)}
           portal
           align="start"
+          listClassName="acp-header-menu"
           items={items}
           onSelect={action => {
             setMenuOpen(false)
@@ -445,7 +446,10 @@ export function attachNativeTakeover(
             >
               <StateDot state={summaryDotState(conv)} size={6} />
               <span>{`${t('navLabel')} · ${conv.profileLabel}`}</span>
-              <IconChevronDownOutlineRegular size={11} />
+              <IconChevronDownOutlineRegular
+                size={11}
+                className={menuOpen ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'}
+              />
             </button>
           )}
         />

@@ -1153,3 +1153,36 @@ test('AcpHeroPage aligns DOM structure with native Hero, syncs contentWidth, and
   })
   assert.equal(f.actions.at(-1)?.action, 'unstage')
 })
+
+test('AcpHeaderActions resets portal overlay-top floor so the menu stays tucked under the pill', async t => {
+  const id = 'session-99999999-9999-4999-8999-999999999999'
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{
+      id, title: 'Header menu ACP', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+      status: 'idle', live: true, hasSession: true, pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
+    }],
+    processes: [],
+  })
+
+  await act(async () => {
+    plugin.apply(f.scope)
+    f.root.render(f.renderHeader(id))
+  })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+
+  assert.equal(document.querySelector('[data-primitive="Menu"]')?.getAttribute('data-list-class'), 'acp-header-menu')
+  const trigger = document.querySelector('[data-acp-header-menu]')
+  const chevron = trigger?.querySelector('.acp-chip-chevron')
+  assert.ok(trigger && chevron)
+  assert.equal(chevron.classList.contains('acp-chip-chevron-open'), false)
+
+  await act(async () => { trigger.click() })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  assert.equal(chevron.classList.contains('acp-chip-chevron-open'), true)
+
+  const styleText = document.querySelector('style[data-dsh-acp-agents-sessions="true"]')?.textContent ?? ''
+  assert.match(styleText, /\.acp-header-menu\[data-anchor-side\]\s*\{[^}]*--dsh-menu-window-top:\s*12px;/u)
+})

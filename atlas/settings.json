@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "owner": "@miorin/dsh-acp-agents",
+  "items": [
+    {
+      "id": "detail",
+      "control": "detail",
+      "title": {
+        "de": "ACP-Agent-Profile",
+        "en": "ACP agent profiles",
+        "es": "Perfiles de agentes ACP",
+        "fr": "Profils d'agents ACP",
+        "ja": "ACP エージェントプロファイル",
+        "pt": "Perfis de agentes ACP",
+        "ru": "Профили ACP-агентов",
+        "zh": "ACP 外部 agent"
+      }
+    }
+  ]
+}

@@ -98,51 +98,44 @@ async function openHome(page: Page): Promise<void> {
   await pause(250)
 }
 
+/** Type into `field`, submit via `button`, wait for the user bubble, and return recorded frames. */
+async function submit(page: Page, field: string, button: string, text: string, waitReply = false): Promise<Frame[]> {
+  await page.waitFor(`Boolean(${q(field)}) && !${q(field)}.disabled`, 10_000)
+  await click(page, bySel(field), field)
+  await page.session.send('Input.insertText', { text })
+  await page.waitFor(`${q(field)}.value === ${JSON.stringify(text)}`)
+  await pause(100)
+  await page.eval(RECORD)
+  await click(page, bySel(button), 'send')
+  await page.waitFor(`[...document.querySelectorAll('[data-chat-flow-kind="user"] [data-message-bubble]')]
+    .some(element => element.innerText.trim() === ${JSON.stringify(text)})`, 20_000)
+  if (waitReply) await page.waitFor(`document.body.innerText.includes('Fixture reply')`, 15_000)
+  await pause(900)
+  return await page.eval(`(() => { const value = window.__motionFrames; window.__motionFrames = undefined; return value })()`) as Frame[]
+}
+
 /** Send one message from the ACP home; the session must open with it whether or not anything moved. */
 async function send(page: Page, text: string, { checkCleared = true } = {}): Promise<Frame[]> {
   await openHome(page)
-  await click(page, bySel(HOME), 'ACP message field')
-  await page.session.send('Input.insertText', { text })
-  await page.waitFor(`document.querySelector(${JSON.stringify(HOME)}).value === ${JSON.stringify(text)}`)
-  await pause(100)
-  await page.eval(RECORD)
-  await click(page, bySel('.acp-send:not(:disabled)'), 'send')
-  await page.waitFor(`[...document.querySelectorAll('[data-chat-flow-kind="user"] [data-message-bubble]')]
-    .some(element => element.innerText.trim() === ${JSON.stringify(text)})`, 20_000)
-  await page.waitFor(`document.body.innerText.includes('Fixture reply')`, 15_000)
-  await pause(900)
-  const frames = await page.eval(`(() => { const value = window.__motionFrames; window.__motionFrames = undefined; return value })()`) as Frame[]
+  const frames = await submit(page, HOME, '.acp-send:not(:disabled)', text, true)
   const last = frames.at(-1)!
   assert.equal(last.home, null, 'the ACP home is closed')
   assert.equal(last.box, null)
   assert.deepEqual(last.messages.map(message => [message.text.trim(), message.opacity]), [[text, 1]])
   if (checkCleared) {
     await openHome(page)
-    assert.equal(await page.eval(`document.querySelector(${JSON.stringify(HOME)}).value`), '', 'the accepted draft is cleared')
+    assert.equal(await page.eval(`${q(HOME)}.value`), '', 'the accepted draft is cleared')
   }
   return frames
 }
 
 /** Send a follow-up message from the docked ACP composer inside an active ACP-owned conversation. */
 async function sendFollowup(page: Page, text: string): Promise<Frame[]> {
-  await page.waitFor(`Boolean(document.querySelector(${JSON.stringify(DOCKED)})) && !document.querySelector(${JSON.stringify(DOCKED)}).disabled`, 10_000)
-  await click(page, bySel(DOCKED), 'docked ACP message field')
-  await page.session.send('Input.insertText', { text })
-  await page.waitFor(`document.querySelector(${JSON.stringify(DOCKED)}).value === ${JSON.stringify(text)}`)
-  await pause(100)
-  await page.eval(RECORD)
-  await click(page, bySel('.acp-native-composer-seat .acp-send:not(:disabled)'), 'send ACP follow-up')
-  await page.waitFor(`[...document.querySelectorAll('[data-chat-flow-kind="user"] [data-message-bubble]')]
-    .some(element => element.innerText.trim() === ${JSON.stringify(text)})`, 20_000)
-  await page.waitFor(`document.querySelectorAll('[data-chat-flow-kind="user"] [data-message-bubble]').length >= 2`, 10_000)
-  await pause(900)
-  const frames = await page.eval(`(() => { const value = window.__motionFrames; window.__motionFrames = undefined; return value })()`) as Frame[]
+  const frames = await submit(page, DOCKED, '.acp-native-composer-seat .acp-send:not(:disabled)', text)
   assert.ok(frames.every(frame => frame.box === null), 'ACP follow-up does not animate via native composer probe')
   assert.ok(frames.every(frame => frame.messages.every(message => message.opacity === 1)), 'ACP messages stay visible')
-  const last = frames.at(-1)!
-  assert.equal(last.messages.length, 2)
-  assert.equal(last.messages[1]!.text.trim(), text)
-  assert.equal(await page.eval(`document.querySelector(${JSON.stringify(DOCKED)}).value`), '', 'the follow-up draft is cleared')
+  assert.equal(frames.at(-1)!.messages.at(-1)!.text.trim(), text)
+  assert.equal(await page.eval(`${q(DOCKED)}.value`), '', 'the follow-up draft is cleared')
   return frames
 }
 

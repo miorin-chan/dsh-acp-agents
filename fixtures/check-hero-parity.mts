@@ -194,13 +194,12 @@ async function main(): Promise<void> {
               const nativeNarrow = await measureHero(page, 'native')
               if (shotsDir) await page.shot(join(shotsDir, 'native-dark-narrow.png'))
 
-              if (await page.eval(`Boolean(document.querySelector('[data-acp-collapsed-new]'))`)) {
-                await click(page, bySel('[data-acp-collapsed-new]'), 'open ACP Hero from narrow collapsed button')
-                await page.waitFor(`Boolean(document.querySelector('.acp-composer-hero textarea'))`, 10_000)
-                await pause(200)
-              } else {
-                await openPanel(page, '新 ACP 会话', '.acp-composer-hero textarea')
-              }
+              // The Web drawer hides both ACP entries at this width, so open the page on desktop first.
+              await page.session.send('Emulation.setDeviceMetricsOverride', DESKTOP)
+              await pause(250)
+              await openPanel(page, '新 ACP 会话', '.acp-composer-hero textarea')
+              await page.session.send('Emulation.setDeviceMetricsOverride', NARROW)
+              await pause(250)
               const acpNarrow = await measureHero(page, 'acp')
               if (shotsDir) await page.shot(join(shotsDir, 'acp-idle-dark-narrow.png'))
               assertHeroParity('dark/narrow/idle', nativeNarrow, acpNarrow)

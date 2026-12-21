@@ -132,17 +132,16 @@ async function compile(entry: string, options: BuildOptions, banner: string) {
     metafile: true,
     write: false,
   })
-  const script = result.outputFiles.find(file => file.path === '<stdout>' || file.path.endsWith('.js'))
-  if (!script) throw new Error(`No JavaScript output for ${entry}`)
-  const styles = result.outputFiles.find(file => file.path.endsWith('.css'))?.text
+  if (result.outputFiles.length !== 1) throw new Error(`Expected one JavaScript output for ${entry}`)
   if (options.platform === 'browser') {
+    // esbuild also externalizes package subpaths. The shell only provides exact module IDs.
     for (const output of Object.values(result.metafile.outputs)) {
       for (const item of output.imports) {
         if (item.external && !CLIENT_EXTERNAL.includes(item.path)) throw new Error(`Unexpected Client import: ${item.path}`)
       }
     }
   }
-  return { script: script.text, styles }
+  return result.outputFiles[0].text
 }
 
 const targets: { file: string, content: string }[] = []
@@ -156,17 +155,16 @@ if (hostEntry !== undefined) {
     external: HOST_EXTERNAL,
     plugins: [hostModules],
   }, banner)
-  targets.push({ file: 'index.js', content: code.script })
+  targets.push({ file: 'index.js', content: code })
 }
 
 const clientEntry = entryOf(['src/client/index.tsx', 'src/client/index.ts'])
 if (clientEntry !== undefined) {
-  const { script } = await compile(clientEntry, {
-    absWorkingDir: ROOT, outdir: resolve(ROOT, 'lib/client'),
-    format: 'cjs', platform: 'browser', target: 'es2022', external: CLIENT_EXTERNAL,
-    alias: { '@deepseek-ai/dsh-client-ui-primitives/client': '@deepseek-ai/dsh-client-ui-primitives' },
+  // Without an output path esbuild rejects CSS imports instead of emitting an unused stylesheet.
+  const code = await compile(clientEntry, {
+    absWorkingDir: ROOT, format: 'cjs', platform: 'browser', target: 'es2022', external: CLIENT_EXTERNAL,
   }, '')
-  targets.push({ file: 'client.js', content: envelope(script) })
+  targets.push({ file: 'client.js', content: envelope(code) })
 }
 
 // Private Host modules stay separate artifacts: tests and the published package

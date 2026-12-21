@@ -32,7 +32,7 @@ import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import type { ConversationT, SessionT } from './locale.js'
 import { AcpComposerRow } from './session-composer.js'
 import type { AcpSessionStore } from './session-store.js'
-import { useVoiceInput } from './voice/voice-control.js'
+import { useComposerDraft } from './composer-draft.js'
 
 type WorkspacePickId = NonNullable<EmptyWorkspaceOwnerProps['selectedId']>
 type UseWorkspacesHook = PropsRuntime<'main'>['useWorkspaces']
@@ -145,6 +145,7 @@ function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactory
 }
 
 interface HeroPageProps {
+  readonly locale: string
   readonly store: AcpSessionStore
   readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -156,6 +157,7 @@ interface HeroPageProps {
 
 /** Main-stage launcher that starts a fresh ACP-backed native DSH `Session`. */
 export function AcpHeroPage({
+  locale,
   store,
   openNativeSession,
   voiceRuntime,
@@ -229,6 +231,7 @@ export function AcpHeroPage({
             </div>
           ) : (
             <HeroForm
+              locale={locale}
               profiles={profiles}
               defaultCwd={defaultCwd}
               selectedProfileId={snapshot.heroProfileId}
@@ -262,6 +265,7 @@ export function AcpHeroPage({
 }
 
 function HeroForm({
+  locale,
   profiles,
   defaultCwd,
   selectedProfileId,
@@ -287,6 +291,7 @@ function HeroForm({
   onDraftChange,
   onCreate,
 }: {
+  readonly locale: string
   readonly profiles: readonly AcpProfileView[]
   readonly defaultCwd: string
   readonly selectedProfileId: string | undefined
@@ -314,18 +319,9 @@ function HeroForm({
 }) {
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
-  const areaRef = useRef<HTMLTextAreaElement>(null)
-
   const { items: workspaces, phase: workspacePhase } = (useWorkspaces ?? fallbackWorkspaces)(
     state => state as unknown as WorkspaceListSnapshot,
   )
-
-  useEffect(() => {
-    const element = areaRef.current
-    if (element === null) return
-    element.style.height = 'auto'
-    element.style.height = `${Math.min(element.scrollHeight, 336)}px`
-  }, [draft])
 
   const rememberedWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
     ? workspaces.find(w => w.workspaceId === lastWorkspaceId)
@@ -359,19 +355,17 @@ function HeroForm({
     onResolvedContext?.(selectedProfile?.id, effectiveCwd !== '' ? effectiveCwd : undefined)
   }, [effectiveCwd, onResolvedContext, selectedProfile?.id])
 
-  const voice = useVoiceInput({
-    runtime: voiceRuntime,
-    draft,
-    onDraftChange,
-    textareaRef: areaRef,
-    locked: creating || selectedProfile === undefined,
-    sessionKey: `${selectedProfile?.id ?? ''}:${effectiveCwd}`,
-    t,
+  const { voice, review, fieldProps, blocksSubmit } = useComposerDraft({
+    runtime: voiceRuntime, locale, draft, onDraftChange,
+    renderFactorySlot: workspacePhase === 'pending' ? undefined : renderFactorySlot,
+    locked: creating || selectedProfile === undefined || workspacePhase === 'pending',
+    scopeKey: JSON.stringify(['hero', selectedProfile?.id, effectiveCwd, selectedWorkspace?.workspaceId]),
+    workspaceId: selectedWorkspace?.workspaceId,
   })
 
   const launch = (): void => {
     const prompt = draft.trim()
-    if (!canSubmit || selectedProfile === undefined || voice.busy || prompt === '') return
+    if (!canSubmit || selectedProfile === undefined || blocksSubmit || prompt === '') return
     voice.clearAction()
     onCreate(selectedProfile.id, effectiveCwd, prompt, activeStaged?.id, selectedWorkspace?.workspaceId)
   }
@@ -473,16 +467,14 @@ function HeroForm({
             <div className="acp-composer-card acp-composer-hero" data-composer-card="">
               <div className="acp-composer-scroll">
                 <textarea
-                  ref={areaRef}
+                  {...fieldProps}
                   rows={2}
-                  value={draft}
                   disabled={creating}
                   placeholder={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
                   aria-label={t('heroPlaceholder', { agent: selectedProfile?.label ?? t('agent') })}
-                  onChange={event => onDraftChange(event.target.value)}
                   onKeyDown={event => {
                     if (event.key !== 'Enter' || event.shiftKey) return
-                    if (event.nativeEvent.isComposing || voice.busy) return
+                    if (event.nativeEvent.isComposing || event.keyCode === 229 || blocksSubmit) return
                     event.preventDefault()
                     launch()
                   }}
@@ -521,7 +513,7 @@ function HeroForm({
                   onSelectValue: (optionId, value) => onStageConfig(activeStaged.id, optionId, value),
                 } : undefined}
                 voice={voice}
-                voiceDisabled={creating || selectedProfile === undefined}
+                review={review}
                 t={t}
               >
                 <Tooltip label={creating ? t('creating') : tConv('input.send')} side="top" portal>
@@ -530,7 +522,7 @@ function HeroForm({
                     className="acp-send"
                     data-sending={creating ? '' : undefined}
                     aria-label={creating ? t('creating') : tConv('input.send')}
-                    disabled={!canSubmit || draft.trim() === '' || voice.busy}
+                    disabled={!canSubmit || draft.trim() === '' || blocksSubmit}
                     onClick={launch}
                   >
                     {creating

@@ -173,7 +173,9 @@ function mountClient(t, initialState, opts = {}) {
       },
     },
     layout: { selectPanel: id => panels.push(id) },
+    serial: opts.serial ?? (async () => undefined),
     get(name) {
+      if (name === 'remote.speech') return opts.speech
       if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
       if (name === 'sessions') return sessionsService
       if (name === 'conversation') {
@@ -200,7 +202,7 @@ function mountClient(t, initialState, opts = {}) {
     },
     effect: install => effects.push(install()),
     inject([name], callback) {
-      if (name === 'layout') callback(scope)
+      if (name === 'layout' || (name === 'remote.speech' && opts.speech)) callback(scope)
     },
   }
 
@@ -216,7 +218,7 @@ function mountClient(t, initialState, opts = {}) {
       const matched = reg.select({ sessionId })
       if (matched !== null) {
         const input = sessionInputs.get(sessionId)
-        return h(reg.component, input ? { matched, useInput: input.useInput } : { matched })
+        return h(reg.component, { matched, useInput: input?.useInput, renderFactorySlot: opts.renderFactorySlot })
       }
     }
     return null
@@ -236,7 +238,7 @@ function mountClient(t, initialState, opts = {}) {
 
   const renderHero = () => {
     const entry = slots.get('main')
-    return entry ? h(entry.component, { t: bind('acpSessions'), renderFactorySlot: () => null }) : null
+    return entry ? h(entry.component, { t: bind('acpSessions'), renderFactorySlot: opts.renderFactorySlot }) : null
   }
 
   return {
@@ -272,6 +274,160 @@ function mountClient(t, initialState, opts = {}) {
     }),
   }
 }
+
+const voiceSession = 'session-10101010-1010-4010-8010-101010101010'
+const otherSession = 'session-20202020-2020-4020-8020-202020202020'
+
+async function openComposer(t, opts, hero = false) {
+  const f = mountClient(t, {
+    revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }], processes: [],
+    conversations: [voiceSession, otherSession].map(id => ({
+      id, title: 'ACP', cwd: '/work', workspaceId: 'ws', profileId: 'codex', profileLabel: 'Codex',
+      status: 'idle', live: true, hasSession: true, pendingPermission: false, cancelling: false, updatedAt: 1, revision: 1,
+    })),
+  }, opts)
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.root.render(hero ? f.renderHero() : f.renderComposer(voiceSession)) })
+  return f
+}
+
+const textarea = () => document.querySelector('textarea')
+const inputDraft = text => act(async () => {
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(textarea(), text)
+  textarea().dispatchEvent(new window.Event('input', { bubbles: true }))
+})
+const voiceButton = action => document.querySelector(`[data-voice-action="${action}"]`)
+const clickVoice = action => act(async () => { voiceButton(action).click() })
+
+function mockSpeech(t, transcribe) {
+  const node = { connect() {}, disconnect() {} }
+  const globals = {
+    MediaRecorder: class extends EventTarget {
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.dispatchEvent(Object.assign(new Event('dataavailable'), { data: new Blob(['voice']) }))
+        this.dispatchEvent(new Event('stop'))
+      }
+    },
+    AudioContext: class {
+      async resume() {}
+      async close() {}
+      createAnalyser() { return { ...node } }
+      createMediaStreamSource() { return node }
+      createGain() { return { ...node, gain: {} } }
+      async decodeAudioData() { return { duration: 1, length: 1 } }
+    },
+    OfflineAudioContext: class {
+      createBufferSource() { return { ...node, start() {} } }
+      async startRendering() { return { getChannelData: () => new Float32Array([0.5]) } }
+    },
+  }
+  Object.assign(globalThis, globals)
+  navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [], getAudioTracks: () => [] }) }
+  t.after(() => {
+    delete navigator.mediaDevices
+    for (const key of Object.keys(globals)) delete globalThis[key]
+  })
+  return {
+    catalog: async () => ({ ok: true, value: {
+      providers: [{ id: 'asr', preparation: { phase: 'ready' } }], selection: { providerId: 'asr', language: 'auto' },
+    } }),
+    transcribe,
+  }
+}
+
+test('glossary review works without speech, guarding composition, stale text and session switches', async t => {
+  let review
+  const f = await openComposer(t, { renderFactorySlot(name, props) {
+    if (name === 'dsh-draft-glossary.review') review = props
+    return null
+  } })
+  assert.equal(voiceButton('start'), null)
+  await inputDraft('github')
+  const first = review
+  assert.equal(first.workspaceId, 'ws')
+  assert.equal(first.text, 'github')
+  const composition = type => textarea().dispatchEvent(new window.CompositionEvent(type, { bubbles: true }))
+  composition('compositionstart')
+  assert.equal(first.replace('github', 'GitHub'), false)
+  composition('compositionend')
+  await act(async () => { assert.equal(first.replace('github', 'GitHub'), true) })
+  assert.equal(textarea().value, 'GitHub')
+  assert.equal(first.replace('github', 'stale'), false)
+  await act(async () => { f.root.render(f.renderComposer(otherSession)) })
+  await inputDraft('github')
+  assert.equal(first.read(), undefined)
+  assert.equal(first.replace('github', 'stale'), false)
+  assert.equal(textarea().value, 'github')
+})
+
+test('Hero dictation reviews conflicting edits at the current selection and refines only once', async t => {
+  const calls = []
+  const result = Promise.withResolvers()
+  const f = await openComposer(t, {
+    speech: mockSpeech(t, () => result.promise),
+    serial: async (event, sessionId) => {
+      assert.equal(event, 'miorin/dictation-refine/plan')
+      assert.equal(sessionId, '')
+      return { model: 'Model', automatic: true, async refine(text, signal, trigger) {
+        calls.push([text, trigger])
+        return { text: 'please keep it' }
+      } }
+    },
+  }, true)
+  await inputDraft('old')
+  await clickVoice('start')
+  assert.equal(document.querySelector('.acp-send').disabled, true)
+  await clickVoice('stop')
+  await inputDraft('before old after')
+  await act(async () => { result.resolve({ ok: true, value: { text: 'keep it' } }) })
+  assert.equal(textarea().value, 'before old after')
+  assert.equal(document.querySelector('.acp-send').disabled, true)
+  textarea().setSelectionRange(7, 10)
+  await clickVoice('insert')
+  assert.equal(textarea().value, 'before please keep it after')
+  assert.equal(textarea().selectionStart, 21)
+  await inputDraft('first before please keep it after')
+  await clickVoice('undo')
+  assert.equal(textarea().value, 'first before keep it after')
+  await clickVoice('redo')
+  assert.deepEqual(calls, [['keep it', 'auto']])
+  await inputDraft('first before manually edited after')
+  assert.equal(voiceButton('undo'), null)
+  assert.deepEqual(f.actions, [])
+})
+
+test('session switch and submit both discard late refinement without changing the destination', async t => {
+  const requests = []
+  const f = await openComposer(t, {
+    speech: mockSpeech(t, async () => ({ ok: true, value: { text: 'only this draft' } })),
+    serial: async (_, sessionId, signal, workspaceId) => ({ model: 'Model', refine() {
+      const pending = Promise.withResolvers()
+      requests.push({ sessionId, workspaceId, signal, ...pending })
+      return pending.promise
+    } }),
+  })
+  for (const id of [voiceSession, otherSession]) {
+    await clickVoice('start')
+    await clickVoice('stop')
+    assert.equal(textarea().value, 'only this draft')
+    await clickVoice('refine')
+    const request = requests.at(-1)
+    assert.equal(request.sessionId, id)
+    assert.equal(request.workspaceId, 'ws')
+    await act(async () => {
+      if (id === voiceSession) f.root.render(f.renderComposer(otherSession))
+      else document.querySelector('.acp-send').click()
+    })
+    assert.equal(request.signal.aborted, true)
+    await act(async () => { request.resolve({ text: 'late result' }) })
+    assert.equal(textarea().value, '')
+    assert.equal(voiceButton('undo'), null)
+  }
+  assert.equal(f.actions.length, 1)
+  assert.equal(f.actions[0].id, otherSession)
+})
 
 test('AcpHeroPage creates a native session and immediately opens main.conversation', async t => {
   const createdId = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'

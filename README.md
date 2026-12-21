@@ -318,11 +318,15 @@ The row disappears on exit and the sidebar keeps the conversation.
   and `foldedReplies`), busy-Enter submission behavior (`ui-conversation` `busyEnter`), and conversation column width.
 - **Voice input**. With DSH speech enabled, use the microphone in a new or existing session.
   If you edit the draft during transcription, choose **Insert** to place the result at the current cursor.
-  When **Dictation refine** offers a refinement, use the button beside the microphone
-  to refine just that insertion, retry after a failure, or undo and redo the change.
+  **Dictation refinement** can polish each insertion automatically or on request with the model you choose.
+  The button beside the microphone lets you retry, undo or redo.
   A warning dot marks changes worth checking.
-  Tap a standalone warning triangle to compare the affected phrases.
-  Editing the draft, sending it, switching sessions or starting a new recording dismisses these controls.
+  Use the comparison button to see the model and both versions.
+  You can keep writing around a recognizable passage.
+  Editing the passage itself, sending, switching sessions or starting another recording clears the action.
+- **Local glossary review**. With **Draft glossary** enabled, check the suggestion count
+  in the toolbar and review individual changes or apply a selection together.
+  This works for typed and pasted text too, even without a microphone.
 - **Mid-turn steering (`_session/steering`)**: When the ACP agent advertises top-level `_meta.steering.supported: true`
   in `initialize` (such as steering-enabled `codex-acp` and `claude-agent-acp`),
   running turns follow DSH's `busyEnter` setting with `Cmd/Ctrl+Enter` switching between queueing and steering,

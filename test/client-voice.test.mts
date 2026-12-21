@@ -19,9 +19,9 @@ test('insertTranscript handles empty text, Latin word spacing, CJK adjacency, pu
 
   assert.deepEqual(insertTranscript('', '  inspect race conditions  ', { start: 0, end: 0 }), {
     kind: 'inserted',
-    text: 'inspect race conditions',
-    inserted: 'inspect race conditions',
-    start: 0, end: 23, truncated: 0,
+    text: '  inspect race conditions  ',
+    inserted: '  inspect race conditions  ',
+    start: 0, end: 27, truncated: 0,
   })
 
   // Adjacent Latin words gain single boundary spaces without doubling existing whitespace.

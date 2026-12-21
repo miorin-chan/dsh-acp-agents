@@ -29,7 +29,7 @@ import {
   StateDot,
   Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import type {
@@ -349,6 +349,8 @@ export function attachNativeTakeover(
               onRelease={releaseNow}
               releasing={convBusy}
               voiceRuntime={voiceRuntime}
+              locale={scope.locale.getLocale().active}
+              renderFactorySlot={props.renderFactorySlot as RenderFactorySlot | undefined}
               t={t}
               tConv={tConv}
             />

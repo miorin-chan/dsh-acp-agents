@@ -6,8 +6,7 @@
  * - Mode selector with semantic `PermissionIcon*Regular` glyphs on trigger and rows
  * - Combined `Model + Reasoning effort` selector (`IconDataOutlineRegular`,
  *   caption-toned effort label, two-level drill-down with search & checkmarks)
- * - Optional in-place voice dictation via `remote.speech` (`AcpVoiceTrigger` /
- *   `AcpVoiceCaptureRow`), hiding sibling chips while capturing
+ * - Shared voice controls and optional local glossary review
  * - Docked `AcpContextMeter` ring + breakdown popover below the composer card
  * - Per-conversation drafts, follow-up queuing & mid-turn steering while busy
  *   (following `ui-conversation.busyEnter` and Cmd/Ctrl+Enter), and native
@@ -17,6 +16,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
+import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Button,
   IconCheckOutlineRegular,
@@ -47,7 +47,8 @@ import type { AcpConfigOption, AcpConfigValue, AcpConversationView, AcpUsage } f
 import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
 import { resolveBusySubmitMode, type BusyEnterBehavior } from './presentation-policy.js'
 import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
-import { AcpVoiceCaptureRow, AcpVoiceTrigger, useVoiceInput, type VoiceInputController } from './voice/voice-control.js'
+import type { VoiceView } from '@miorin/dsh-voice-dictation/react'
+import { VoiceActivity, VoiceTrigger, useComposerDraft } from './composer-draft.js'
 
 /** Compact token count matching native `token-format.ts`: 517 / 12.2K / 517K / 1.2M. */
 function formatCompactTokens(value: number, tConv: ConversationT): string {
@@ -91,6 +92,8 @@ interface ComposerProps {
   readonly onRelease?: () => void
   readonly releasing?: boolean
   readonly voiceRuntime?: VoiceRuntime | undefined
+  readonly locale: string
+  readonly renderFactorySlot?: RenderFactorySlot
   readonly cardRef?: Ref<HTMLDivElement>
   readonly t: SessionT
   readonly tConv: ConversationT
@@ -875,11 +878,11 @@ function AcpModelEffortControls({
 }
 
 /** Both the staged and live composer keep the send controls together when wrapping. */
-export function AcpComposerRow({ leading, controls, voice, voiceDisabled, t, children }: {
+export function AcpComposerRow({ leading, controls, voice, review, t, children }: {
   readonly leading?: ReactNode
   readonly controls?: ComposerControls | undefined
-  readonly voice: VoiceInputController
-  readonly voiceDisabled: boolean
+  readonly voice: VoiceView
+  readonly review: ReactNode
   readonly t: SessionT
   readonly children: ReactNode
 }) {
@@ -888,7 +891,7 @@ export function AcpComposerRow({ leading, controls, voice, voiceDisabled, t, chi
   const startVoice = () => {
     // Preserve the space occupied by wrapped controls on narrow panels.
     setToolbarHeight(rowRef.current?.offsetHeight)
-    void voice.start()
+    return voice.start()
   }
 
   useLayoutEffect(() => {
@@ -931,7 +934,7 @@ export function AcpComposerRow({ leading, controls, voice, voiceDisabled, t, chi
       className={voice.expanded ? 'acp-composer-row acp-composer-row-voice' : 'acp-composer-row'}
       style={voice.expanded ? { minHeight: toolbarHeight } : undefined}
     >
-      {voice.expanded ? <AcpVoiceCaptureRow voice={voice} disabled={voiceDisabled} t={t} /> : (
+      {voice.expanded ? <VoiceActivity voice={voice} /> : (
         <div className="acp-composer-tools">
           {leading}
           {controls && <AcpModeExtraControls {...controls} t={t} />}
@@ -939,7 +942,8 @@ export function AcpComposerRow({ leading, controls, voice, voiceDisabled, t, chi
       )}
       <div className="acp-composer-trailing">
         {!voice.expanded && controls && <AcpModelEffortControls {...controls} t={t} />}
-        {!voice.expanded && <AcpVoiceTrigger voice={voice} onStart={startVoice} disabled={voiceDisabled} t={t} />}
+        <div style={{ display: voice.expanded || voice.disabled ? 'none' : 'contents' }}>{review}</div>
+        {!voice.expanded && <VoiceTrigger voice={{ ...voice, start: startVoice }} />}
         {children}
       </div>
     </div>
@@ -966,11 +970,12 @@ export function AcpComposer({
   onRelease,
   releasing = false,
   voiceRuntime,
+  locale,
+  renderFactorySlot,
   cardRef,
   t,
   tConv,
 }: ComposerProps) {
-  const areaRef = useRef<HTMLTextAreaElement>(null)
   const starting = conversation.status === 'starting'
   const running = conversation.status === 'running' || starting
   const disabled = !conversation.live && !starting && conversation.hasSession && conversation.canLoadSession === false
@@ -978,32 +983,23 @@ export function AcpComposer({
   const canSteerNow = !disabled && !starting && conversation.status === 'running' && canSteer && onSteer !== undefined
   const primaryBusyMode = resolveBusySubmitMode(busyEnter, running, false, canSteerNow)
 
-  const voice = useVoiceInput({
-    runtime: voiceRuntime,
-    draft,
-    onDraftChange,
-    textareaRef: areaRef,
+  const { voice, review, fieldProps, blocksSubmit } = useComposerDraft({
+    runtime: voiceRuntime, locale, renderFactorySlot, draft, onDraftChange,
     locked: disabled || sending || steering,
-    sessionKey: conversation.id,
-    t,
+    scopeKey: JSON.stringify([conversation.id, conversation.workspaceId]),
+    sessionId: conversation.id,
+    workspaceId: conversation.workspaceId,
   })
   const canSteerQueue = canSteerNow
     && !sending
     && !steering
     && !hasDraft
-    && !voice.busy
+    && !blocksSubmit
     && queuedCount > 0
     && onSteerQueue !== undefined
 
-  useEffect(() => {
-    const element = areaRef.current
-    if (element === null) return
-    element.style.height = 'auto'
-    element.style.height = `${Math.min(element.scrollHeight, 336)}px`
-  }, [draft])
-
   const submit = (accelerated = false): void => {
-    if (disabled || !hasDraft || voice.busy) return
+    if (disabled || !hasDraft || blocksSubmit) return
     if (running) {
       const mode = resolveBusySubmitMode(busyEnter, running, accelerated, canSteerNow)
       if (mode === 'steer' && onSteer !== undefined) {
@@ -1040,13 +1036,11 @@ export function AcpComposer({
       <div className="acp-composer-card" ref={cardRef} data-composer-card="">
         <div className="acp-composer-scroll">
           <textarea
-            ref={areaRef}
+            {...fieldProps}
             rows={1}
-            value={draft}
             disabled={disabled}
             placeholder={placeholder}
             aria-label={placeholder}
-            onChange={event => onDraftChange(event.target.value)}
             onKeyDown={event => {
               if (event.key !== 'Enter') return
               if (
@@ -1055,7 +1049,7 @@ export function AcpComposer({
                 || (event.shiftKey && (event.ctrlKey || event.metaKey))
               ) return
               if (event.shiftKey) return
-              if (event.nativeEvent?.isComposing || event.keyCode === 229 || voice.busy) return
+              if (event.nativeEvent?.isComposing || event.keyCode === 229 || blocksSubmit) return
               const accelerated = Boolean(event.ctrlKey || event.metaKey)
               if (accelerated && canSteerQueue) {
                 event.preventDefault()
@@ -1076,11 +1070,11 @@ export function AcpComposer({
             disabled: disabled || running,
             onSelectValue: onConfig,
           }}
-          voice={voice} voiceDisabled={disabled || sending || steering} t={t}
+          voice={voice} review={review} t={t}
         >
           {running ? (
             <>
-              {hasDraft && !voice.busy ? (
+              {hasDraft && !blocksSubmit ? (
                 <Tooltip label={busySendLabel} side="top" portal>
                   <button
                     type="button"
@@ -1119,7 +1113,7 @@ export function AcpComposer({
                   className="acp-send"
                   data-sending={sending ? '' : undefined}
                   aria-label={sendLabel}
-                  disabled={disabled || !hasDraft || sending || voice.busy}
+                  disabled={disabled || !hasDraft || sending || blocksSubmit}
                   onClick={() => submit(false)}
                 >
                 {sending

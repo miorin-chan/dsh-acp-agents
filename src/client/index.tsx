@@ -52,7 +52,13 @@ import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import { AcpSettingsPanel } from './settings.js'
 import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
-import { Recording, createVoiceRuntime, type SpeechRemote } from '@miorin/dsh-voice-dictation'
+import { createVoiceRuntime, type SpeechRemote, type VoiceRefinement, type VoiceRefinementPlan } from '@miorin/dsh-voice-dictation'
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'miorin/dictation-refine/plan'(sessionId: string, signal: AbortSignal, workspaceId?: string): Promise<VoiceRefinement | undefined>
+  }
+}
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
 const CONFIG_SLOT = 'plugins.bundle.config'
@@ -301,7 +307,11 @@ export function apply(ctx: Context): void {
       provide.call(scope, ACP_ACTIVE_SESSION_SERVICE, store.activeSessionService)
     }
     const submissionRuntime = createSubmissionRuntime()
-    const voiceRuntime = createVoiceRuntime(() => new Recording())
+    const voiceRuntime = createVoiceRuntime()
+    const readPlan: VoiceRefinementPlan = (sessionId, signal, workspaceId) =>
+      scope.serial('miorin/dictation-refine/plan', sessionId, signal, workspaceId)
+    voiceRuntime.setRefinementPlan(readPlan)
+    scope.effect(() => () => voiceRuntime.clearRefinementPlan(readPlan), 'acp-agents: optional dictation refinement')
     let lastProfilesKey = ''
     const offProfileSync = store.subscribe(() => {
       const profiles = store.getSnapshot().state?.profiles
@@ -407,6 +417,7 @@ export function apply(ctx: Context): void {
       locale: SESSION_NS,
     }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
       <AcpHeroPage
+        locale={ctx.locale.getLocale().active}
         store={store}
         openNativeSession={openNativeSession}
         voiceRuntime={voiceRuntime}

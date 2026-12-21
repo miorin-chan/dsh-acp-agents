@@ -592,6 +592,7 @@ export const SESSION_STYLES = `
 
 .acp-composer-trailing {
   flex: none;
+  max-width: 100%;
   margin-left: auto;
 }
 
@@ -867,110 +868,6 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 18px;
-}
-
-/* --- Native Voice Dictation Trigger & Capture Row (mirrors VoiceInput.module.css) --- */
-.acp-voice-trigger {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .acp-voice-trigger:hover:not(:disabled, [aria-disabled="true"]) {
-    background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--dsw-alias-label-primary);
-  }
-}
-
-.acp-voice-trigger:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.acp-voice-trigger[aria-disabled="true"] {
-  cursor: default;
-}
-
-.acp-voice-trigger[data-voice-action="warning"] svg {
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.acp-voice-capture {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-}
-
-.acp-voice-round {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  corner-shape: round;
-  background: var(--dsw-specific-selector, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .acp-voice-round:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover-solid, var(--dsw-alias-interactive-bg-hover));
-  }
-}
-
-.acp-voice-round:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.acp-voice-timer {
-  flex: none;
-  font-size: 12px;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.acp-voice-waveform {
-  display: block;
-  flex: 1;
-  width: 0;
-  min-width: 24px;
-  height: 24px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.acp-voice-message {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.acp-voice-message-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 @media (hover: hover) {

@@ -11,6 +11,8 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     {
       type: 'button',
       'data-primitive': 'Button',
+      'data-voice-action': props['data-voice-action'],
+      ref: props.ref,
       disabled: Boolean(props.disabled),
       title: typeof props.title === 'string' ? props.title : undefined,
       'aria-label': typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,
@@ -387,11 +389,16 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
   const useDismissOnOutsidePointer = () => {}
 
   const named: Record<string, unknown> = {
+    // Namespace imports enumerate own keys before the icon fallback proxy runs.
+    ...Object.fromEntries(['IconCloseOutlineRegular', 'IconMicrophoneOutlineRegular', 'IconStopFillRegular',
+      'IconRefreshOutlineRegular', 'IconSparkleRegular', 'IconWarningTriangleOutlineRegular', 'IconCompareSplitOutlineRegular'].map(name =>
+      [name, () => createElement('span', { 'data-primitive': name })])),
     Button,
     Menu,
     MenuSurface,
     Modal,
     isBehindModal: () => false,
+    observeComposition: () => ({ guards: () => false, dispose() {} }),
     writeClipboard: async () => false,
     Input,
     Switch,

@@ -86,7 +86,7 @@ export function useComposerDraft({ runtime, locale, scopeKey, sessionId, workspa
       start: field.current?.selectionStart ?? draftRef.current.length,
       end: field.current?.selectionEnd ?? draftRef.current.length,
     }),
-    insertText(text, { range }) {
+    insertText(text, range) {
       const current = read()
       if (current === undefined) return { kind: 'blocked' }
       const result = insertTranscript(current, text, range)

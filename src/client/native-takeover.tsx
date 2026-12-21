@@ -21,7 +21,6 @@ import {
   IconAgentPresetOutlineRegular,
   IconChevronDownOutlineRegular,
   IconInfoOutlineRegular,
-  IconNewChatOutlineRegular,
   IconWarningOutlineRegular,
   Input,
   Menu,
@@ -85,7 +84,6 @@ export function syncNativeDraft(scope: Context, id: string, text: string): void 
 interface NativeTakeoverOptions {
   readonly t: SessionT
   readonly tConv: ConversationT
-  readonly openMainPanel: () => void
   readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
   readonly submissionRuntime?: SubmissionRuntime | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -174,7 +172,7 @@ export function attachNativeTakeover(
   store: AcpSessionStore,
   options: NativeTakeoverOptions,
 ): () => void {
-  const { t, tConv, openMainPanel, voiceRuntime } = options
+  const { t, tConv, voiceRuntime } = options
   const fallbackSubmission = createSubmissionRuntime()
   const activeSubmission = options.submissionRuntime ?? fallbackSubmission
   const slots = scope.slots as unknown as DynamicSlotHost
@@ -220,11 +218,6 @@ export function attachNativeTakeover(
     const steering = snapshot.steeringIds.includes(sessionId)
     const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
     const canSteerNow = view.live && view.canSteer === true && view.status === 'running' && !cancelling && pending.length === 0
-
-    const openNewSame = (): void => {
-      store.openHeroWith(view.profileId, view.cwd, view.workspaceId)
-      openMainPanel()
-    }
 
     const releaseNow = (): void => {
       void store.release(sessionId)
@@ -285,14 +278,6 @@ export function attachNativeTakeover(
                   <span>{view.lastError ?? t('resumeFailedHint')}</span>
                 </span>
                 <div className="acp-readonly-actions">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    icon={<IconNewChatOutlineRegular size={13} />}
-                    onClick={openNewSame}
-                  >
-                    {t('newSameConfig')}
-                  </Button>
                   <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={releaseNow}>
                     {t('takeover.action')}
                   </Button>
@@ -313,16 +298,6 @@ export function attachNativeTakeover(
                   </span>
                 </span>
                 <div className="acp-readonly-actions">
-                  {!profileMissing ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      icon={<IconNewChatOutlineRegular size={13} />}
-                      onClick={openNewSame}
-                    >
-                      {t('newSameConfig')}
-                    </Button>
-                  ) : null}
                   <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={releaseNow}>
                     {t('takeover.action')}
                   </Button>
@@ -424,9 +399,6 @@ export function attachNativeTakeover(
             if (action === 'rename' || action === 'delete') {
               setDraft(conv.title)
               setDialog(action)
-            } else if (action === 'newSame') {
-              store.openHeroWith(conv.profileId, conv.cwd, conv.workspaceId)
-              openMainPanel()
             } else if (action === 'release') {
               void store.release(sessionId)
             } else if (action === 'wake') {

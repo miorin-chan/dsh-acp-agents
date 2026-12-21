@@ -175,8 +175,7 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
         if (!conversation) {
           if (process.conversationId !== undefined || process.status === 'stopping' || (catalog?.staged && catalog.staged.id !== id)) return
           context.closePopover()
-          const { heroCwd, heroWorkspaceId } = store.getSnapshot()
-          void store.openHeroWith(process.profileId, process.cwd, heroCwd === process.cwd ? heroWorkspaceId : undefined)
+          store.focusStagedHero(process.profileId, process.cwd)
           openPanel()
           return
         }
@@ -190,7 +189,7 @@ export function attachActivityHub(candidate: unknown, store: AcpSessionStore, t:
         const current = useSyncExternalStore(subscribe, () => selected)
         const target = useSyncExternalStore(subscribe, () => menu)
         if (target) return <SessionMenu key={target.processId} store={store} t={t} tConv={tConv}
-          target={target} openPanel={openPanel} openConversation={openConversation}
+          target={target} openConversation={openConversation}
           close={() => { if (menu === target) { menu = undefined; publish() } }} />
         if (!current) return null
         return <PermissionReview key={current.requestId} {...current} store={store} t={t} tConv={tConv}

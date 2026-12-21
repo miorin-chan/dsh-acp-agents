@@ -16,7 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-working-directory'
-import { AcpError, isRecord, parseConfigOptions, readUsage, textOf, truncateSafe } from './acp-core.js'
+import { AcpError, findOption, isRecord, optionValues, parseConfigOptions, readUsage, textOf, truncateSafe } from './acp-core.js'
 import {
   AcpResumeUnsupportedError,
   AcpSessionProcess,
@@ -32,7 +32,7 @@ import type {
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import { NativeSessionBridge } from './native-session-bridge.js'
-import { sameProfileLaunchConfig, type AcpRuntimeSettingsStore } from './runtime-settings.js'
+import { sameProfileLaunchConfig, type AcpRuntimeSettingsStore, type SettingsChangeSource } from './runtime-settings.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   type AcpConfigOption,
@@ -47,7 +47,7 @@ import {
   type AcpToolStatus,
   type AcpWakeMeta,
 } from './session-protocol.js'
-import { conversationDomain, type ActionRequest, type ConversationRecord } from './session-schema.js'
+import { conversationDomain, type ActionRequest, type ConversationRecord, type ProfilePreference } from './session-schema.js'
 
 const TITLE_LIMIT = 80
 const DEFAULT_AUTONOMOUS_QUIET_MS = 1_200
@@ -158,10 +158,15 @@ function slimPermissionSummary(permission: AcpPendingPermission): AcpPendingPerm
   return { requestId: permission.requestId, title, at: permission.at }
 }
 
+const EFFORT_FALLBACK_IDS = ['reasoning_effort', 'effort', 'thought_level'] as const
+
 /** Owns thin ACP session bindings, native `Session` streaming, and live ACP processes. */
 export class AcpSessionManager {
   private readonly bridge: NativeSessionBridge
   private readonly records = new Map<string, ConversationRecord>()
+  private readonly preferences = new Map<string, ProfilePreference>()
+  private readonly preferenceWrites = new Map<string, Promise<void>>()
+  private readonly mutatedPreferences = new Set<string>()
   private readonly permissions = new Map<string, AcpPendingPermission[]>()
   private readonly openTools = new Map<string, Set<string>>()
   private readonly writingTitles = new Set<string>()
@@ -184,9 +189,11 @@ export class AcpSessionManager {
   private readonly extensionListeners = new Map<string, Set<(event: AcpExtensionEvent) => void>>()
   private readonly profiles: ReadonlyMap<string, ProfileConfig>
   private readonly autonomousQuietMs: number
+  private knownProfiles: ReadonlyMap<string, ProfileConfig>
   private staged: StagedRuntime | undefined
   private domain: Domain<typeof conversationDomain> | undefined
   private table: KvTable<string, ConversationRecord> | undefined
+  private preferencesTable: KvTable<string, ProfilePreference> | undefined
   private storageFork: { dispose(): Promise<void> } | undefined
   private settingsUnsub: (() => void) | undefined
   private catalogRevision = 0
@@ -201,12 +208,13 @@ export class AcpSessionManager {
   ) {
     this.bridge = new NativeSessionBridge(ctx)
     this.profiles = new Map(config.profiles.map(profile => [profile.id, profile]))
+    this.knownProfiles = this.snapshotProfiles()
     this.autonomousQuietMs = options?.autonomousQuietMs !== undefined && options.autonomousQuietMs > 0
       ? options.autonomousQuietMs
       : DEFAULT_AUTONOMOUS_QUIET_MS
     if (runtimeSettings !== undefined) {
-      this.settingsUnsub = runtimeSettings.subscribe(() => {
-        this.onRuntimeSettingsChanged()
+      this.settingsUnsub = runtimeSettings.subscribe(source => {
+        this.onRuntimeSettingsChanged(source)
       })
     }
   }
@@ -321,10 +329,11 @@ export class AcpSessionManager {
         scope.effect(() => {
           void this.attachStorage(scope.storageDomain)
           return async () => {
-            await Promise.allSettled([...this.writes.values()])
+            await Promise.allSettled([...this.writes.values(), ...this.preferenceWrites.values()])
             const current = this.domain
             this.domain = undefined
             this.table = undefined
+            this.preferencesTable = undefined
             await current?.close().catch(() => {})
           }
         }, 'acp-agents: interactive session binding storage')
@@ -342,6 +351,19 @@ export class AcpSessionManager {
       }
       this.domain = domain
       this.table = domain.table('conversations')
+      this.preferencesTable = domain.table('preferences')
+      for (const [profileId, pref] of this.preferencesTable.entries()) {
+        if (this.mutatedPreferences.has(profileId)) continue
+        const normalized: ProfilePreference = {
+          ...pref.model === undefined ? {} : { model: pref.model },
+          ...pref.effort === undefined ? {} : { effort: pref.effort },
+        }
+        if (normalized.model !== undefined || normalized.effort !== undefined) {
+          this.preferences.set(profileId, normalized)
+        }
+      }
+      const pendingPrefIds = [...this.mutatedPreferences]
+      this.mutatedPreferences.clear()
       const interrupted: string[] = []
       const preExisting = [...this.records.keys()]
       let loadedAny = false
@@ -364,13 +386,17 @@ export class AcpSessionManager {
         this.emit({ kind: 'state', immediate: true })
       }
       const toPersist = new Set([...interrupted, ...preExisting])
-      if (toPersist.size > 0) {
-        await Promise.all([...toPersist].map(id => this.persist(id)))
+      if (toPersist.size > 0 || pendingPrefIds.length > 0) {
+        await Promise.all([
+          ...[...toPersist].map(id => this.persist(id)),
+          ...pendingPrefIds.map(profileId => this.persistPreference(profileId)),
+        ])
       }
     } catch (error) {
       this.ctx.logger.warn(`acp-agents: could not open interactive session binding storage: ${error instanceof Error ? error.message : String(error)}`)
       this.domain = undefined
       this.table = undefined
+      this.preferencesTable = undefined
     }
   }
 
@@ -495,12 +521,13 @@ export class AcpSessionManager {
         ...[...owned].map(id => this.stopRuntime(id)),
       ])
       await this.bridge.dispose().catch(() => {})
-      await Promise.allSettled([...this.writes.values()])
+      await Promise.allSettled([...this.writes.values(), ...this.preferenceWrites.values()])
       await this.storageFork?.dispose().catch(() => {})
       this.storageFork = undefined
       const current = this.domain
       this.domain = undefined
       this.table = undefined
+      this.preferencesTable = undefined
       await current?.close().catch(() => {})
     })
     return this.disposal
@@ -586,8 +613,123 @@ export class AcpSessionManager {
       : (profile.sessionPermission ?? 'ask')
   }
 
-  private onRuntimeSettingsChanged(): void {
+  private snapshotProfiles(): ReadonlyMap<string, ProfileConfig> {
+    return this.runtimeSettings !== undefined
+      ? new Map(this.runtimeSettings.allProfiles().map(entry => [entry.profile.id, entry.profile]))
+      : this.profiles
+  }
+
+  private setPreference(profileId: string, model: string | undefined, effort: string | undefined): void {
+    const prev = this.preferences.get(profileId)
+    if (model === prev?.model && effort === prev?.effort) return
+    if (model === undefined && effort === undefined) {
+      this.preferences.delete(profileId)
+    } else {
+      this.preferences.set(profileId, {
+        ...model === undefined ? {} : { model },
+        ...effort === undefined ? {} : { effort },
+      })
+    }
+    void this.persistPreference(profileId)
+  }
+
+  private launchPreferenceArgs(profileId: string): {
+    readonly preferredModel?: string
+    readonly preferredEffort?: string
+    readonly onStalePreference?: (field: 'model' | 'effort', value: string, reason: string) => void
+  } {
+    const pref = this.preferences.get(profileId)
+    if (pref === undefined || (pref.model === undefined && pref.effort === undefined)) return {}
+    return {
+      ...pref.model === undefined ? {} : { preferredModel: pref.model },
+      ...pref.effort === undefined ? {} : { preferredEffort: pref.effort },
+      onStalePreference: (field, value) => {
+        const current = this.preferences.get(profileId)
+        if (current?.[field] !== value) return
+        this.setPreference(profileId, field === 'model' ? undefined : current.model, field === 'effort' ? undefined : current.effort)
+      },
+    }
+  }
+
+  private rememberSelection(
+    profileId: string,
+    optionId: string,
+    requestedValue: AcpConfigValue,
+    beforeOptions: readonly AcpConfigOption[],
+    afterOptions: readonly AcpConfigOption[],
+  ): void {
+    if (typeof requestedValue !== 'string' || requestedValue.trim() === '') return
+    const profile = this.activeProfile(profileId)
+      ?? this.runtimeSettings?.managedProfile(profileId)?.profile
+      ?? this.profiles.get(profileId)
+    const beforeModel = findOption(beforeOptions, profile?.modelConfigId, 'model', ['model'])
+    const afterModel = findOption(afterOptions, profile?.modelConfigId, 'model', ['model'])
+    const beforeEffort = findOption(beforeOptions, profile?.effortConfigId, 'thought_level', EFFORT_FALLBACK_IDS)
+    const afterEffort = findOption(afterOptions, profile?.effortConfigId, 'thought_level', EFFORT_FALLBACK_IDS)
+
+    const isModel = optionId === beforeModel?.id || optionId === afterModel?.id
+    const isEffort = !isModel && (optionId === beforeEffort?.id || optionId === afterEffort?.id)
+    if (!isModel && !isEffort) return
+
+    const prev = this.preferences.get(profileId)
+    let nextModel = prev?.model
+    let nextEffort = prev?.effort
+    if (isModel) {
+      nextModel = typeof afterModel?.currentValue === 'string' && afterModel.currentValue.trim() !== ''
+        ? afterModel.currentValue
+        : requestedValue
+      if (nextEffort !== undefined && afterEffort !== undefined) {
+        const offered = optionValues(afterEffort)
+        if (offered.length > 0 && !offered.includes(nextEffort)) nextEffort = undefined
+      }
+    } else {
+      nextEffort = typeof afterEffort?.currentValue === 'string' && afterEffort.currentValue.trim() !== ''
+        ? afterEffort.currentValue
+        : requestedValue
+    }
+    this.setPreference(profileId, nextModel, nextEffort)
+  }
+
+  private persistPreference(profileId: string): Promise<void> {
+    if (this.disposal !== undefined) return Promise.resolve()
+    const table = this.preferencesTable
+    if (table === undefined) {
+      this.mutatedPreferences.add(profileId)
+      return Promise.resolve()
+    }
+    const snapshot = this.preferences.get(profileId)
+    const previous = this.preferenceWrites.get(profileId) ?? Promise.resolve()
+    const next = previous.catch(() => {}).then(async () => {
+      if (this.preferences.get(profileId) !== snapshot) return
+      if (snapshot === undefined || (snapshot.model === undefined && snapshot.effort === undefined)) {
+        await table.delete(profileId)
+      } else {
+        await table.put(profileId, snapshot)
+      }
+    }).catch(error => {
+      this.ctx.logger.warn(`acp-agents: interactive session preference write failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    this.preferenceWrites.set(profileId, next)
+    return next
+  }
+
+  private onRuntimeSettingsChanged(source: SettingsChangeSource): void {
     if (this.disposal !== undefined || this.runtimeSettings === undefined) return
+    const nextProfiles = this.snapshotProfiles()
+    if (source === 'patch') {
+      for (const [profileId, pref] of [...this.preferences.entries()]) {
+        const prev = this.knownProfiles.get(profileId)
+        const next = nextProfiles.get(profileId)
+        if (next === undefined) {
+          this.setPreference(profileId, undefined, undefined)
+          continue
+        }
+        const clearModel = prev?.model !== next.model || prev?.modelConfigId !== next.modelConfigId
+        const clearEffort = prev?.effort !== next.effort || prev?.effortConfigId !== next.effortConfigId
+        this.setPreference(profileId, clearModel ? undefined : pref.model, clearEffort ? undefined : pref.effort)
+      }
+    }
+    this.knownProfiles = nextProfiles
     const sessionsEnabled = this.runtimeSettings.sessionsEnabled()
     if (this.staged !== undefined) {
       const stagedProfile = this.activeProfile(this.staged.profileId)
@@ -909,6 +1051,7 @@ export class AcpSessionManager {
           spawn: spec => this.spawnTracked(spec, staged.id, profile, cwd, sink.record?.id),
           ...profile.model === undefined ? {} : { model: profile.model },
           ...profile.effort === undefined ? {} : { effort: profile.effort },
+          ...this.launchPreferenceArgs(profile.id),
           ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
           ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
           sessionOptions: profile.sessionOptions,
@@ -1023,23 +1166,27 @@ export class AcpSessionManager {
       throw new AcpError('session', 'the pre-loaded ACP client is not ready')
     }
     const process = staged.process
-    const option = process.configOptions.find(candidate => candidate.id === optionId)
+    const beforeOptions = cloneConfigOptions(process.configOptions)
+    const option = beforeOptions.find(candidate => candidate.id === optionId)
     if (option === undefined) {
       throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
     }
     this.clearStagedIdleTimer(staged)
     try {
       await process.setConfigOption(optionId, value)
+      const afterOptions = cloneConfigOptions(process.configOptions)
       if (this.staged !== staged || staged.process !== process) {
         if (staged.promoted && staged.sink.record !== undefined && this.runtimes.get(staged.sink.record.id) === process) {
-          staged.sink.record.configOptions = cloneConfigOptions(process.configOptions)
+          this.rememberSelection(staged.profileId, optionId, value, beforeOptions, afterOptions)
+          staged.sink.record.configOptions = afterOptions
           this.bump(staged.sink.record, { touchTime: false, immediate: true, catalog: false })
           void this.persist(staged.sink.record.id)
           return
         }
         throw new AcpError('session', 'the pre-loaded ACP client disconnected while applying configuration')
       }
-      staged.configOptions = cloneConfigOptions(process.configOptions)
+      this.rememberSelection(staged.profileId, optionId, value, beforeOptions, afterOptions)
+      staged.configOptions = afterOptions
       this.scheduleStagedIdleTimer(staged)
       this.catalogRevision += 1
       this.emit({ kind: 'state', immediate: true })
@@ -1272,7 +1419,7 @@ export class AcpSessionManager {
           ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
           spawn: spec => this.spawnTracked(spec, newId(), profile, record.cwd, id),
           ...resumeSessionId === undefined
-            ? {}
+            ? this.launchPreferenceArgs(profile.id)
             : { resumeSessionId, restoreConfigOptions: cloneConfigOptions(record.configOptions) },
           ...profile.model === undefined ? {} : { model: profile.model },
           ...profile.effort === undefined ? {} : { effort: profile.effort },
@@ -1855,7 +2002,8 @@ export class AcpSessionManager {
     if (this.isTurnActive(record, process)) {
       throw new AcpError('configuration', 'cannot change configuration while a turn is running')
     }
-    const option = process.configOptions.find(candidate => candidate.id === optionId)
+    const beforeOptions = cloneConfigOptions(process.configOptions)
+    const option = beforeOptions.find(candidate => candidate.id === optionId)
     if (option === undefined) {
       if (!this.isTurnActive(record, process)) record.status = 'idle'
       this.bump(record, { touchTime: false, immediate: true })
@@ -1867,7 +2015,9 @@ export class AcpSessionManager {
       if (this.runtimes.get(id) !== process) {
         throw new AcpError('session', 'the ACP session disconnected while applying configuration')
       }
-      record.configOptions = cloneConfigOptions(process.configOptions)
+      const afterOptions = cloneConfigOptions(process.configOptions)
+      this.rememberSelection(record.profileId, optionId, value, beforeOptions, afterOptions)
+      record.configOptions = afterOptions
       if (!this.isTurnActive(record, process)) record.status = 'idle'
       this.bump(record, { touchTime: false, immediate: true })
       this.settleIdleOrHibernate(record)

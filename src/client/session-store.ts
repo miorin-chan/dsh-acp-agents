@@ -33,6 +33,7 @@ import {
 } from './session-api.js'
 
 const WORKSPACE_KEY = 'dsh-acp-agents.session.last-workspace'
+const PROFILE_KEY = 'dsh-acp-agents.session.last-profile'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
 
@@ -54,8 +55,7 @@ export interface SessionStoreSnapshot {
   readonly queues: Readonly<Record<string, readonly QueuedPrompt[]>>
   readonly heroDraft: string
   readonly heroProfileId: string | undefined
-  readonly heroCwd: string | undefined
-  readonly heroWorkspaceId: string | undefined
+  readonly stagedFocus: { readonly profileId: string; readonly cwd: string } | undefined
   readonly lastWorkspaceId: string | undefined
   readonly heroBusy: boolean
   readonly heroStageBusy: boolean
@@ -80,8 +80,7 @@ const EMPTY: SessionStoreSnapshot = {
   queues: {},
   heroDraft: '',
   heroProfileId: undefined,
-  heroCwd: undefined,
-  heroWorkspaceId: undefined,
+  stagedFocus: undefined,
   lastWorkspaceId: undefined,
   heroBusy: false,
   heroStageBusy: false,
@@ -113,6 +112,14 @@ function readStoredId(key: string): string | undefined {
     return value !== null && value !== '' ? value : undefined
   } catch {
     return undefined
+  }
+}
+
+function writeStoredId(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Selection still works in memory if browser storage is unavailable.
   }
 }
 
@@ -171,6 +178,7 @@ export class AcpSessionStore {
   ) {
     this.snapshot = {
       ...EMPTY,
+      heroProfileId: readStoredId(PROFILE_KEY),
       lastWorkspaceId: readStoredId(WORKSPACE_KEY),
     }
   }
@@ -342,27 +350,24 @@ export class AcpSessionStore {
   }
 
   setHeroProfile(profileId: string | undefined): void {
+    if (profileId !== undefined && profileId !== '') writeStoredId(PROFILE_KEY, profileId)
     const staged = this.snapshot.state?.staged
     if (staged !== undefined && profileId !== undefined && staged.profileId !== profileId) {
       void this.unstageHero(staged.id)
     }
-    if (this.snapshot.heroProfileId === profileId) return
-    this.update({ heroProfileId: profileId })
+    if (this.snapshot.heroProfileId === profileId && this.snapshot.stagedFocus === undefined) return
+    this.update({ heroProfileId: profileId, stagedFocus: undefined })
   }
 
   /** Only a pick in the ACP workspace menu updates the persisted preference. */
   pickHeroWorkspace(workspaceId: string, nextCwd?: string): void {
-    try {
-      localStorage.setItem(WORKSPACE_KEY, workspaceId)
-    } catch {
-      // The selection still works for this page if storage is unavailable.
-    }
+    writeStoredId(WORKSPACE_KEY, workspaceId)
     this.heroWorkspaceCwd = nextCwd
     const staged = this.snapshot.state?.staged
     if (staged !== undefined && (nextCwd === undefined || staged.cwd !== nextCwd)) {
       void this.unstageHero(staged.id)
     }
-    this.update({ lastWorkspaceId: workspaceId, heroCwd: undefined, heroWorkspaceId: undefined })
+    this.update({ lastWorkspaceId: workspaceId, stagedFocus: undefined })
   }
 
   /** Sync the Hero view's resolved profile and workspace path into the `acpActiveSession` snapshot. */
@@ -376,14 +381,12 @@ export class AcpSessionStore {
     this.syncActiveSessionSnapshot()
   }
 
-  /** Prefill the Hero launcher with a specific profile and working directory. */
-  openHeroWith(profileId: string | undefined, cwd: string | undefined, workspaceId?: string): void {
-    if (cwd !== undefined) this.heroWorkspaceCwd = undefined
-    const staged = this.snapshot.state?.staged
-    if (staged !== undefined && (staged.profileId !== profileId || staged.cwd !== cwd)) {
-      void this.unstageHero(staged.id)
-    }
-    this.update({ heroProfileId: profileId, heroCwd: cwd, heroWorkspaceId: workspaceId })
+  /** Temporarily point Hero at a live preloaded ACP client without overwriting saved preferences. */
+  focusStagedHero(profileId: string, cwd: string): void {
+    if (profileId === '' || cwd === '') return
+    const current = this.snapshot.stagedFocus
+    if (current?.profileId === profileId && current.cwd === cwd) return
+    this.update({ stagedFocus: { profileId, cwd } })
   }
 
   /** Explicitly pre-load an ACP client on the Hero page to inspect and configure options before sending. */
@@ -615,7 +618,8 @@ export class AcpSessionStore {
       }, new AbortController().signal)
       if (id !== undefined) {
         onAccepted?.(id)
-        this.setHeroDraft('')
+        writeStoredId(PROFILE_KEY, profileId)
+        this.update({ heroDraft: '', heroProfileId: profileId, stagedFocus: undefined })
         await this.refresh()
       }
       return id
@@ -972,7 +976,15 @@ export class AcpSessionStore {
     )
     const clearingInitialError = !this.snapshot.loaded && this.snapshot.error !== undefined
 
-    if (shouldUpdateState || this.snapshot.unavailable || clearingInitialError || cancellingIds.length !== this.snapshot.cancellingIds.length) {
+    const stagedFocus = this.snapshot.stagedFocus !== undefined
+      && state.staged !== undefined
+      && state.staged.profileId === this.snapshot.stagedFocus.profileId
+      && state.staged.cwd === this.snapshot.stagedFocus.cwd
+      ? this.snapshot.stagedFocus
+      : undefined
+    const stagedFocusChanged = stagedFocus !== this.snapshot.stagedFocus
+
+    if (shouldUpdateState || this.snapshot.unavailable || clearingInitialError || stagedFocusChanged || cancellingIds.length !== this.snapshot.cancellingIds.length) {
       const answeringPermissions = this.snapshot.answeringPermissions.filter(requestId => state.conversations.some(conv =>
         !conv.released && !conv.cancelling && conv.pendingPermissions?.some(p => p.requestId === requestId),
       ))
@@ -980,6 +992,7 @@ export class AcpSessionStore {
         loaded: true,
         unavailable: false,
         state,
+        stagedFocus,
         answeringPermissions,
         ...clearingInitialError ? { error: undefined } : {},
         cancellingIds,
@@ -1132,14 +1145,15 @@ export class AcpSessionStore {
     const profiles = this.snapshot.state?.profiles ?? []
     const staged = this.snapshot.state?.staged
     const defaultCwd = this.snapshot.state?.defaultCwd?.trim() ?? ''
-    const cwd = this.snapshot.heroCwd
+    const cwd = this.snapshot.stagedFocus?.cwd
       ?? this.heroWorkspaceCwd
       ?? this.heroResolvedCwd
       ?? staged?.cwd
       ?? (defaultCwd !== '' ? defaultCwd : undefined)
-    const selectedExplicit = this.snapshot.heroProfileId !== undefined
-      && (profiles.length === 0 || profiles.some(p => p.id === this.snapshot.heroProfileId))
-      ? this.snapshot.heroProfileId
+    const focusedProfile = this.snapshot.stagedFocus?.profileId
+    const selectedExplicit = (focusedProfile ?? this.snapshot.heroProfileId) !== undefined
+      && (profiles.length === 0 || profiles.some(p => p.id === (focusedProfile ?? this.snapshot.heroProfileId)))
+      ? (focusedProfile ?? this.snapshot.heroProfileId)
       : undefined
     const profileId = selectedExplicit
       ?? this.heroResolvedProfileId

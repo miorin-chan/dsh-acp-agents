@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { assertV4ToolInvariants, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
+import { createFakeAcp } from '../fixtures/fake-agent.mts'
+import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { normalizeConfig } from '../lib/config.js'
+import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
 import { SESSION_API_PREFIX } from '../lib/session-routes.js'
 import { actionSchema, conversationDomain } from '../lib/session-schema.js'
@@ -316,4 +318,170 @@ test('staged Hero preload promotes seamlessly into the newly created native sess
   assert.equal(h.acps.length, 1)
   assert.equal(h.manager.conversation(id)?.configOptions[0]?.currentValue, 'm2')
   assert.ok(assistantTexts(h.native.stored.get(id)!.events).some(text => text.includes('staged:From staged')))
+})
+
+test('persists per-profile model and effort across sessions and restarts without persisting mode', async t => {
+  const baseOptions = () => ([
+    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] },
+    { id: 'thought_level', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+    { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'agent', options: [{ value: 'agent', name: 'Agent' }, { value: 'plan', name: 'Plan' }] },
+  ])
+
+  const h = makeHarness(t, () => ({
+    loadSession: true,
+    configOptions: baseOptions(),
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  }), { sessionOptions: { mode: 'agent' } })
+
+  // Session 1: change model, effort, and mode; only model + effort should persist.
+  const id1 = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id1 !== undefined)
+  await waitUntil(() => h.manager.conversation(id1)?.status === 'idle')
+  await h.manager.act({ action: 'config', id: id1, optionId: 'model', value: 'm2' })
+  await h.manager.act({ action: 'config', id: id1, optionId: 'thought_level', value: 'high' })
+  await h.manager.act({ action: 'config', id: id1, optionId: 'mode', value: 'plan' })
+
+  // Session 2 (direct create without preloading): inherits m2 + high, while mode stays profile default ('agent').
+  const id2 = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Second' })
+  assert.ok(id2 !== undefined)
+  await waitUntil(() => h.manager.conversation(id2)?.status === 'idle')
+  const opts2 = h.manager.conversation(id2)!.configOptions
+  assert.equal(opts2.find(o => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(opts2.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(opts2.find(o => o.id === 'mode')?.currentValue, 'agent')
+
+  // Staged Hero preload also inherits m2 + high, and updating effort via stage_config updates persisted preference.
+  const stagedId = await h.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  assert.ok(stagedId !== undefined)
+  assert.equal(h.manager.state().staged?.configOptions.find(o => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(h.manager.state().staged?.configOptions.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  await h.manager.act({ action: 'stage_config', id: stagedId, optionId: 'thought_level', value: 'low' })
+  await h.manager.act({ action: 'unstage', id: stagedId })
+
+  // Reopen a fresh manager over the persisted storage domain: m2 + low survive restart.
+  await h.manager.dispose()
+  const h2 = makeHarness(t, () => ({
+    loadSession: true,
+    configOptions: baseOptions(),
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'after-restart' } })
+      return 'end_turn'
+    },
+  }), { sessionOptions: { mode: 'agent' } }, {}, h.domains)
+  await h2.ready
+
+  const id3 = await h2.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Third' })
+  assert.ok(id3 !== undefined)
+  await waitUntil(() => h2.manager.conversation(id3)?.status === 'idle')
+  const opts3 = h2.manager.conversation(id3)!.configOptions
+  assert.equal(opts3.find(o => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(opts3.find(o => o.id === 'thought_level')?.currentValue, 'low')
+  assert.equal(opts3.find(o => o.id === 'mode')?.currentValue, 'agent')
+
+  // Resuming Session 1 via session/load still restores Session 1's own saved config (high + plan), not Session 3's.
+  await h2.manager.act({ action: 'restart', id: id1, fresh: false })
+  const resumed1 = h2.manager.conversation(id1)!.configOptions
+  assert.equal(resumed1.find(o => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(resumed1.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(resumed1.find(o => o.id === 'mode')?.currentValue, 'plan')
+})
+
+test('skips and clears stale remembered model or effort cleanly and falls back to profile defaults', async t => {
+  let stage = 0
+  const h = makeHarness(t, () => {
+    stage += 1
+    const modelChoices = stage === 1
+      ? [{ value: 'm1', name: 'M1' }, { value: 'm-old', name: 'Old' }]
+      : [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }]
+    const effortChoices = stage === 1
+      ? [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'XHigh' }]
+      : [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }]
+    return {
+      loadSession: true,
+      configOptions: [
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm1', options: modelChoices },
+        { id: 'thought_level', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: effortChoices },
+      ],
+      onPrompt: async (_params, api) => {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+        return 'end_turn'
+      },
+    }
+  }, { model: 'm1', effort: 'high' })
+
+  // Save m-old + xhigh while available.
+  const id1 = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id1 !== undefined)
+  await waitUntil(() => h.manager.conversation(id1)?.status === 'idle')
+  await h.manager.act({ action: 'config', id: id1, optionId: 'model', value: 'm-old' })
+  await h.manager.act({ action: 'config', id: id1, optionId: 'thought_level', value: 'xhigh' })
+
+  // Next session no longer offers m-old or xhigh: skips stale preferences without failing and falls back to profile defaults (m1 + high).
+  const id2 = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Second' })
+  assert.ok(id2 !== undefined)
+  await waitUntil(() => h.manager.conversation(id2)?.status === 'idle')
+  const opts2 = h.manager.conversation(id2)!.configOptions
+  assert.equal(opts2.find(o => o.id === 'model')?.currentValue, 'm1')
+  assert.equal(opts2.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  // Stale preferences record has been cleared from storage.
+  assert.equal(h.domains.get(conversationDomain.name)?.tables.preferences?.codex, undefined)
+})
+
+test('explicit settings edits clear conflicting remembered preferences while hydration and unrelated overrides preserve them', async t => {
+  const ctx = new Context()
+  const store = createMemoryStorage(ctx)
+  ctx.provide('workingDirectory', { defaultDirectory: process.cwd() })
+  const config = normalizeConfig({
+    profiles: [{ id: 'codex', label: 'Codex', command: 'fake-codex', args: ['acp'] }],
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+  })
+  const settings = new AcpRuntimeSettingsStore(ctx, config)
+  await settings.open()
+  createMemoryNativeSessions(ctx)
+
+  const spawn = (spec: Parameters<ReturnType<typeof createFakeAcp>['spawn']>[0]) => createFakeAcp({
+    loadSession: true,
+    configOptions: [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }, { value: 'm3', name: 'M3' }] },
+      { id: 'thought_level', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+    ],
+  }).spawn(spec)
+
+  const manager = new AcpSessionManager(ctx, config, spawn, settings)
+  t.after(async () => {
+    await manager.dispose()
+    await settings.dispose()
+    await ctx.fiber.dispose()
+  })
+  await manager.open()
+
+  // Remember m2 + high via Hero staging.
+  const staged1 = await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  assert.ok(staged1 !== undefined)
+  await manager.act({ action: 'stage_config', id: staged1, optionId: 'model', value: 'm2' })
+  await manager.act({ action: 'stage_config', id: staged1, optionId: 'thought_level', value: 'high' })
+  await manager.act({ action: 'unstage', id: staged1 })
+
+  // Unrelated profile override (sessionPermission) keeps remembered model + effort intact.
+  await settings.applyPatch({ profiles: { codex: { sessionPermission: 'allow' } } })
+  const staged2 = await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  assert.ok(staged2 !== undefined)
+  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  await manager.act({ action: 'unstage', id: staged2 })
+
+  // Editing profile.model in Settings clears remembered model while preserving remembered effort.
+  await settings.applyPatch({
+    upsertProfile: { id: 'codex', label: 'Codex', command: 'fake-codex', args: ['acp'], model: 'm3' },
+  })
+  const staged3 = await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  assert.ok(staged3 !== undefined)
+  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'model')?.currentValue, 'm3')
+  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  await manager.act({ action: 'unstage', id: staged3 })
+  assert.deepEqual(store.domains.get(conversationDomain.name)?.tables.preferences?.codex, { effort: 'high' })
 })

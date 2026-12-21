@@ -80,7 +80,6 @@
     "approvalQueue": "{current} of {total}",
     "disconnectProcess": "Disconnect process",
     "wakeProcess": "Wake process",
-    "newSameConfig": "New session here",
     "noLoadSessionHint": "This ACP agent does not support session/load. Its context ended when the process exited.",
     "profileMissingHint": "Profile \"{profile}\" was removed from plugin settings; this transcript is read-only.",
     "resumeFailedHint": "Could not resume the previous ACP session via session/load. Retry or start a new session.",

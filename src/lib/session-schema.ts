@@ -75,11 +75,23 @@ const conversationSchema = z.object({
 /** One persisted thin binding record linking a DSH native `Session` to an ACP session. */
 export type ConversationRecord = z.infer<typeof conversationSchema>
 
+const profilePreferenceSchema = z.object({
+  model: z.string().min(1).optional(),
+  effort: z.string().min(1).optional(),
+})
+
+/** Persisted per-profile interactive model and reasoning-effort preference. */
+export type ProfilePreference = z.infer<typeof profilePreferenceSchema>
+
 const conversationsTable: DomainTableSpec<string, ConversationRecord> = {
   valueSchema: conversationSchema,
 }
 
-/** The storage domain holding thin ACP session bindings (no transcript entries). */
+const preferencesTable: DomainTableSpec<string, ProfilePreference> = {
+  valueSchema: profilePreferenceSchema,
+}
+
+/** The storage domain holding thin ACP session bindings and per-profile model/effort preferences. */
 export const conversationDomain = {
   name: 'acp_session',
   version: 2,
@@ -87,6 +99,7 @@ export const conversationDomain = {
   invalidRecords: 'backup-and-skip',
   tables: {
     conversations: conversationsTable,
+    preferences: preferencesTable,
   },
 } as const satisfies DomainSpec
 

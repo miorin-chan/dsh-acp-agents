@@ -289,10 +289,13 @@ const PRESET_VIEWS: readonly AcpPresetView[] = Object.freeze(
   })),
 )
 
+/** Whether a runtime settings change came from initial storage hydration or an explicit patch. */
+export type SettingsChangeSource = 'hydrate' | 'patch'
+
 /** Owns live runtime overrides and the dynamic ACP agent registry layered over `cordis.patch.yml`. */
 export class AcpRuntimeSettingsStore {
   private readonly profilesById: ReadonlyMap<string, ProfileConfig>
-  private readonly listeners = new Set<() => void>()
+  private readonly listeners = new Set<(source: SettingsChangeSource) => void>()
   private overrides: StoredSettingsOverrides = {}
   private mutatedBeforeStorage = false
   private domain: Domain<typeof acpSettingsDomain> | undefined
@@ -382,7 +385,7 @@ export class AcpRuntimeSettingsStore {
   }
 
   /** Subscribe to live setting and agent-registry changes. */
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (source: SettingsChangeSource) => void): () => void {
     this.listeners.add(listener)
     return () => {
       this.listeners.delete(listener)
@@ -768,7 +771,7 @@ export class AcpRuntimeSettingsStore {
       await this.persist(next)
     }
     if (beforeJson !== afterJson) {
-      this.notify()
+      this.notify('patch')
     }
     return this.view()
   }
@@ -977,7 +980,7 @@ export class AcpRuntimeSettingsStore {
         const pruned = this.pruneOverrides(saved)
         const changed = JSON.stringify(this.overrides) !== JSON.stringify(pruned)
         this.overrides = pruned
-        if (changed) this.notify()
+        if (changed) this.notify('hydrate')
       }
     } catch (error) {
       this.ctx.logger?.warn?.(
@@ -1004,10 +1007,10 @@ export class AcpRuntimeSettingsStore {
     return task
   }
 
-  private notify(): void {
+  private notify(source: SettingsChangeSource): void {
     for (const listener of this.listeners) {
       try {
-        listener()
+        listener(source)
       } catch {
         // Keep runtime settings observers isolated.
       }

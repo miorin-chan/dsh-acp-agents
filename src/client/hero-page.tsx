@@ -97,8 +97,7 @@ export function workspaceLabel(cwd: string): string {
   return last !== undefined && last !== '' ? last : clean
 }
 
-function initialWorkspace(items: readonly WorkspaceItemView[], cwd: string, workspaceId?: string) {
-  if (workspaceId) return items.find(item => item.workspaceId === workspaceId && item.path === cwd)
+function initialWorkspace(items: readonly WorkspaceItemView[], cwd: string) {
   const matches = items.filter(item => item.path === cwd)
   return matches.length === 1 ? matches[0] : undefined
 }
@@ -249,8 +248,7 @@ export function AcpHeroPage({
               profiles={profiles}
               defaultCwd={defaultCwd}
               selectedProfileId={snapshot.heroProfileId}
-              prefilledCwd={snapshot.heroCwd}
-              prefilledWorkspaceId={snapshot.heroWorkspaceId}
+              stagedFocus={snapshot.stagedFocus}
               lastWorkspaceId={snapshot.lastWorkspaceId}
               staged={snapshot.state?.staged}
               staging={snapshot.heroStageBusy}
@@ -283,8 +281,7 @@ function HeroForm({
   profiles,
   defaultCwd,
   selectedProfileId,
-  prefilledCwd,
-  prefilledWorkspaceId,
+  stagedFocus,
   lastWorkspaceId,
   staged,
   staging,
@@ -309,8 +306,7 @@ function HeroForm({
   readonly profiles: readonly AcpProfileView[]
   readonly defaultCwd: string
   readonly selectedProfileId: string | undefined
-  readonly prefilledCwd: string | undefined
-  readonly prefilledWorkspaceId: string | undefined
+  readonly stagedFocus: { readonly profileId: string; readonly cwd: string } | undefined
   readonly lastWorkspaceId: string | undefined
   readonly staged: AcpStagedSessionView | undefined
   readonly staging: boolean
@@ -345,18 +341,19 @@ function HeroForm({
     state => state as unknown as WorkspaceListSnapshot,
   )
 
-  const rememberedWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
+  const rememberedWorkspace = stagedFocus === undefined && lastWorkspaceId !== undefined
     ? workspaces.find(w => w.workspaceId === lastWorkspaceId)
     : undefined
-  const awaitingWorkspace = prefilledCwd === undefined && lastWorkspaceId !== undefined
+  const awaitingWorkspace = stagedFocus === undefined && lastWorkspaceId !== undefined
     && rememberedWorkspace === undefined && workspacePhase === 'pending'
-  const effectiveCwd = awaitingWorkspace ? '' : (prefilledCwd ?? rememberedWorkspace?.path ?? defaultCwd.trim())
-  const selectedWorkspace = rememberedWorkspace ?? initialWorkspace(workspaces, effectiveCwd, prefilledWorkspaceId)
+  const effectiveCwd = awaitingWorkspace ? '' : (stagedFocus?.cwd ?? rememberedWorkspace?.path ?? defaultCwd.trim())
+  const selectedWorkspace = rememberedWorkspace ?? initialWorkspace(workspaces, effectiveCwd)
   const stagedMatchingCwdProfile = selectedProfileId === undefined && staged !== undefined && staged.cwd === effectiveCwd
     ? profiles.find(p => p.id === staged.profileId)
     : undefined
-  const selectedProfile = (selectedProfileId !== undefined
-    ? profiles.find(p => p.id === selectedProfileId)
+  const requestedProfileId = stagedFocus?.profileId ?? selectedProfileId
+  const selectedProfile = (requestedProfileId !== undefined
+    ? profiles.find(p => p.id === requestedProfileId)
     : undefined) ?? stagedMatchingCwdProfile ?? profiles[0]
   const activeStaged = staged !== undefined
     && selectedProfile !== undefined

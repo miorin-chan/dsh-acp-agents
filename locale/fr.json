@@ -79,7 +79,6 @@
     "approvalQueue": "{current} sur {total}",
     "disconnectProcess": "Déconnecter le processus",
     "wakeProcess": "Réveiller le processus",
-    "newSameConfig": "Nouvelle session ici",
     "noLoadSessionHint": "Cet agent ACP ne prend pas en charge session/load. Le contexte a pris fin à l’arrêt du processus.",
     "profileMissingHint": "Le profil « {profile} » a été retiré des réglages du plugin ; ce journal est en lecture seule.",
     "resumeFailedHint": "Impossible de reprendre la session ACP via session/load. Réessayez ou démarrez une nouvelle session.",

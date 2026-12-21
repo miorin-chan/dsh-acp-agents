@@ -7,7 +7,6 @@
 import {
   IconCloseOutlineRegular,
   IconEditOutlineRegular,
-  IconNewChatOutlineRegular,
   IconRefreshOutlineRegular,
   IconSendOutlineRegular,
   IconTrashOutlineRegular,
@@ -82,11 +81,6 @@ export function buildConversationActionItems({
       icon: <IconSendOutlineRegular size={14} />,
       disabled: busy || sending,
     },
-    ...!profileMissing ? [{
-      id: 'newSame',
-      label: t('newSameConfig'),
-      icon: <IconNewChatOutlineRegular size={14} />,
-    }] : [],
     ...canWake || canDisconnect ? [{ type: 'separator' as const, id: 'sep-1' }] : [],
     ...canWake ? [{
       id: 'wake',

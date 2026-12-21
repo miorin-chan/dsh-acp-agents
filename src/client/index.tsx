@@ -365,7 +365,6 @@ export function apply(ctx: Context): void {
       scope.effect(() => attachNativeTakeover(scope, store, {
         t: tSession,
         tConv,
-        openMainPanel,
         openNativeSession,
         submissionRuntime,
         voiceRuntime,

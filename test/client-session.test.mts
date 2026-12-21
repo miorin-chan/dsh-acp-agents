@@ -1185,4 +1185,68 @@ test('AcpHeaderActions resets portal overlay-top floor so the menu stays tucked 
 
   const styleText = document.querySelector('style[data-dsh-acp-agents-sessions="true"]')?.textContent ?? ''
   assert.match(styleText, /\.acp-header-menu\[data-anchor-side\]\s*\{[^}]*--dsh-menu-window-top:\s*12px;/u)
+  assert.equal(document.querySelector('[data-menu-item="newSame"]'), null)
+})
+
+test('Hero persists selected ACP profile across reloads and drops new-same-config from recovery banners', async t => {
+  const failedId = 'session-abababab-abab-4bab-8bab-abababababab'
+  const stoppedId = 'session-cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
+  const state = {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [
+      { id: 'codex', label: 'Codex' },
+      { id: 'claude', label: 'Claude Code' },
+    ],
+    conversations: [
+      {
+        id: failedId, title: 'Failed resume', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+        status: 'error', live: false, hasSession: true, canLoadSession: true, lastError: 'session/load failed',
+        pendingPermission: false, cancelling: false, updatedAt: 20, revision: 1,
+      },
+      {
+        id: stoppedId, title: 'Stopped no-load', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+        status: 'idle', live: false, hasSession: true, canLoadSession: false,
+        pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
+      },
+    ],
+    processes: [],
+  }
+
+  const f1 = mountClient(t, state)
+  await act(async () => {
+    plugin.apply(f1.scope)
+    f1.root.render(f1.renderHero())
+  })
+  assert.equal(document.querySelector('[data-acp-hero-profile]')?.textContent?.trim(), 'Codex')
+
+  // Pick Claude Code on Hero -> persisted in localStorage.
+  await act(async () => { document.querySelector('[data-acp-hero-profile]').click() })
+  await act(async () => { document.querySelector('[data-menu-item="claude"]').click() })
+  assert.equal(localStorage.getItem('dsh-acp-agents.session.last-profile'), 'claude')
+  assert.equal(document.querySelector('[data-acp-hero-profile]')?.textContent?.trim(), 'Claude Code')
+
+  // Recovery strips keep only the DSH takeover button (no new-same-config shortcut).
+  await act(async () => { f1.root.render(h('div', {}, f1.renderComposer(failedId), f1.renderComposer(stoppedId))) })
+  const stripButtons = [...document.querySelectorAll('.acp-readonly-actions button')]
+  assert.equal(stripButtons.length, 2)
+  assert.ok(stripButtons.every(btn => btn.hasAttribute('data-acp-release')))
+
+  // Remounting a fresh plugin instance restores the persisted profile selection.
+  await act(async () => { f1.root.unmount() })
+  for (const stop of f1.effects.splice(0).reverse()) stop()
+  const f2 = mountClient(t, state)
+  await act(async () => {
+    plugin.apply(f2.scope)
+    f2.root.render(f2.renderHero())
+  })
+  assert.equal(document.querySelector('[data-acp-hero-profile]')?.textContent?.trim(), 'Claude Code')
+
+  // If the persisted profile is removed/disabled, Hero falls back cleanly to the first available profile.
+  await f2.pushState({
+    ...state,
+    revision: 2,
+    profiles: [{ id: 'codex', label: 'Codex' }],
+  })
+  assert.equal(document.querySelector('[data-acp-hero-profile]')?.textContent?.trim(), 'Codex')
 })

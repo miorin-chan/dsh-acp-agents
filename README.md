@@ -299,6 +299,9 @@ The row disappears on exit and the sidebar keeps the conversation.
 
 - **Launch on first message**. Choose a workspace and agent profile.
   You can preload the client to configure it before sending.
+  Hero remembers your last selected workspace and agent profile,
+  and interactive sessions remember each profile's last selected model and reasoning effort
+  for subsequent new sessions (permission mode and one-shot delegation defaults stay governed by profile settings).
   The first message records the workspace and starts the conversation using that client if ready.
   With the optional Sent message motion plugin on, the input box moves to that message’s place
   in the chat (later messages sent from ACP’s own composer appear as before).

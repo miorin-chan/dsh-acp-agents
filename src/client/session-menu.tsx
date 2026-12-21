@@ -19,13 +19,12 @@ export interface ProcessMenuTarget extends Omit<SessionMenuTarget, 'conversation
 }
 
 /** Context menu and rename/delete dialogs for activity-hub process rows and headers. */
-export function SessionMenu({ store, target, t, tConv, close, openPanel, openConversation }: {
+export function SessionMenu({ store, target, t, tConv, close, openConversation }: {
   store: AcpSessionStore
   target: SessionMenuTarget | ProcessMenuTarget
   t: SessionT
   tConv: ConversationT
   close(): void
-  openPanel(): void
   openConversation(id: string): void
 }) {
   const { conversationId: id, anchor, x, y } = target
@@ -113,9 +112,6 @@ export function SessionMenu({ store, target, t, tConv, close, openPanel, openCon
           close()
           if (action === 'open') {
             openConversation(conv.id)
-          } else if (action === 'newSame') {
-            store.openHeroWith(conv.profileId, conv.cwd, conv.workspaceId)
-            openPanel()
           } else if (action === 'release') {
             void store.release(conv.id)
           } else if (action === 'wake') {

@@ -79,7 +79,6 @@
     "approvalQueue": "{current} de {total}",
     "disconnectProcess": "Desconectar processo",
     "wakeProcess": "Acordar processo",
-    "newSameConfig": "Nova sessão aqui",
     "noLoadSessionHint": "Este agente ACP não oferece suporte a session/load. O contexto terminou quando o processo foi encerrado.",
     "profileMissingHint": "O perfil \"{profile}\" foi removido das configurações do plugin; este registro é somente leitura.",
     "resumeFailedHint": "Não foi possível retomar a sessão ACP via session/load. Tente novamente ou inicie uma nova sessão.",

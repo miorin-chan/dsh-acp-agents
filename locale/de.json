@@ -79,7 +79,6 @@
     "approvalQueue": "{current} von {total}",
     "disconnectProcess": "Prozess trennen",
     "wakeProcess": "Prozess starten",
-    "newSameConfig": "Neue Sitzung hier",
     "noLoadSessionHint": "Dieser ACP-Agent unterstützt session/load nicht. Der Kontext endete mit dem Prozess.",
     "profileMissingHint": "Profil „{profile}“ wurde aus den Plugin-Einstellungen entfernt; dieses Protokoll ist schreibgeschützt.",
     "resumeFailedHint": "Die vorherige ACP-Sitzung konnte per session/load nicht fortgesetzt werden. Erneut versuchen oder neue Sitzung starten.",

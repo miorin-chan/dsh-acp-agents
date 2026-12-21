@@ -112,9 +112,15 @@ export interface AcpSessionLaunch {
   readonly restoreConfigOptions?: readonly AcpConfigOption[]
   readonly model?: string
   readonly effort?: string
+  /** Best-effort remembered interactive model; takes precedence over `model` when offered, skipping cleanly if stale. */
+  readonly preferredModel?: string
+  /** Best-effort remembered interactive effort; takes precedence over `effort` when offered, skipping cleanly if stale. */
+  readonly preferredEffort?: string
   readonly modelConfigId?: string
   readonly effortConfigId?: string
   readonly sessionOptions?: Readonly<Record<string, string>>
+  /** Invoked when a remembered `preferredModel` or `preferredEffort` is absent, unsupported, or rejected on startup. */
+  readonly onStalePreference?: (field: 'model' | 'effort', value: string, reason: string) => void
   /** Require `session/set_config_option` to return an explicit `configOptions` snapshot and validate raw options. */
   readonly strictConfigReceipt?: boolean
   /** Only attach auth-method login hints on `session` stage RPC rejections during startup. */
@@ -703,16 +709,84 @@ export class AcpSessionProcess {
 
       if (!resumed) {
         startupStage = 'configuration'
+        const currentOptions = () => (strictReceipt ? rawOptions : options)
+        const findModel = () => findOption(options, launch.modelConfigId, 'model', ['model'])
+        const findEffort = () => findOption(
+          options,
+          launch.effortConfigId,
+          'thought_level',
+          ['reasoning_effort', 'effort', 'thought_level'],
+        )
+        const trySoft = async (
+          field: 'model' | 'effort',
+          option: AcpConfigOption | undefined,
+          value: string,
+        ): Promise<string | undefined> => {
+          const skip = (reason: string): undefined => {
+            launch.onDiagnostic?.(`skipped remembered ${field} "${value}": ${reason}`)
+            launch.onStalePreference?.(field, value, reason)
+            return undefined
+          }
+          if (option === undefined) return skip(`agent does not advertise a ${field} option`)
+          try {
+            validateConfigOptionValue(option, value)
+            if (option.currentValue !== value) await applyOptionRpc(option.id, value)
+          } catch (error) {
+            if (
+              signal.aborted
+              || !(error instanceof AcpRpcError || (error instanceof AcpError && error.stage === 'configuration'))
+            ) {
+              throw error
+            }
+            return skip(error.message)
+          }
+          const actual = currentOptions().find(candidate => candidate.id === option.id)
+          if (actual?.currentValue !== value) {
+            return skip(actual === undefined
+              ? 'option is no longer advertised'
+              : `agent reported "${String(actual.currentValue)}" instead`)
+          }
+          return option.id
+        }
+
+        const handledModelId = launch.preferredModel === undefined
+          ? undefined
+          : await trySoft('model', findModel(), launch.preferredModel)
+
+        // When preferredEffort runs without a remembered model, apply any static model first so effort validates against it.
+        let staticModelId: string | undefined
+        if (handledModelId === undefined && launch.preferredEffort !== undefined) {
+          const modelOpt = findModel()
+          const staticModel = launch.model
+            ?? (modelOpt !== undefined && modelOpt.id !== findEffort()?.id ? launch.sessionOptions?.[modelOpt.id] : undefined)
+          if (staticModel !== undefined) {
+            await negotiateSessionOptions({
+              getOptions: currentOptions,
+              applyOption: async (option, value) => { await applyOptionRpc(option.id, value) },
+              model: staticModel,
+              modelConfigId: launch.modelConfigId,
+            })
+            staticModelId = modelOpt?.id
+          }
+        }
+
+        const handledEffortId = launch.preferredEffort === undefined
+          ? undefined
+          : await trySoft('effort', findEffort(), launch.preferredEffort)
+
+        const excluded = new Set([handledModelId, handledEffortId, staticModelId].filter((id): id is string => id !== undefined))
+        const sessionOptions = excluded.size === 0 || launch.sessionOptions === undefined
+          ? launch.sessionOptions
+          : Object.fromEntries(Object.entries(launch.sessionOptions).filter(([id]) => !excluded.has(id)))
+
         await negotiateSessionOptions({
-          getOptions: () => (strictReceipt ? rawOptions : options),
-          applyOption: async (option, value) => {
-            await applyOptionRpc(option.id, value)
-          },
-          model: launch.model,
-          effort: launch.effort,
+          getOptions: currentOptions,
+          applyOption: async (option, value) => { await applyOptionRpc(option.id, value) },
+          model: handledModelId === undefined && staticModelId === undefined ? launch.model : undefined,
+          effort: handledEffortId === undefined ? launch.effort : undefined,
           modelConfigId: launch.modelConfigId,
           effortConfigId: launch.effortConfigId,
-          sessionOptions: launch.sessionOptions,
+          sessionOptions,
         })
       } else {
         const saved = launch.restoreConfigOptions ?? []

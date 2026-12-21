@@ -79,7 +79,6 @@
     "approvalQueue": "{current} из {total}",
     "disconnectProcess": "Отключить процесс",
     "wakeProcess": "Запустить процесс",
-    "newSameConfig": "Новый сеанс здесь",
     "noLoadSessionHint": "Этот агент ACP не поддерживает session/load. Контекст завершился после остановки процесса.",
     "profileMissingHint": "Профиль «{profile}» удалён из настроек плагина; этот журнал доступен только для чтения.",
     "resumeFailedHint": "Не удалось возобновить сеанс ACP через session/load. Повторите попытку или начните новый сеанс.",

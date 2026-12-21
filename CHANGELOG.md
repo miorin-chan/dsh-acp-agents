@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Register the `acp.session.new` shortcut for opening the ACP new-session Hero page and focusing its composer:
+  defaults to `Mod+Shift+N` (`Cmd+Shift+N` on macOS, `Ctrl+Shift+N` on Windows/Linux) on Desktop,
+  stays unbound by default on Web (avoiding browser Incognito/window chords),
+  falls back to an unbound registration if another plugin already owns `Mod+Shift+N`,
+  and reflects live binding changes in the collapsed-sidebar **New ACP session** button tooltip and `aria-keyshortcuts`.
 - Guard **Let DSH take over** with a shared Host/Client precondition policy:
   a direct handoff is accepted only when no turn is running or starting, the turn is not cancelling,
   no permission request is pending, no follow-up is queued, and no other action is in flight.

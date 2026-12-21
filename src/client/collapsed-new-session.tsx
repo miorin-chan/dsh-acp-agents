@@ -17,6 +17,7 @@ import {
 import { useCollapsedAnchor } from '@miorin/dsh-sidebar-anchors'
 import type { SessionT } from './locale.js'
 import type { AcpSessionStore } from './session-store.js'
+import type { ShortcutHintStore } from './shortcut.js'
 
 /**
  * Native New Chat glyph with a bottom-right Agent Preset corner badge punched
@@ -37,8 +38,14 @@ export function AcpNewConversationIcon({ rail = false }: { readonly rail?: boole
 
 interface CollapsedNewButtonProps {
   readonly store: AcpSessionStore
+  readonly shortcutHints?: ShortcutHintStore | undefined
   readonly t: SessionT
   readonly onOpenPanel: () => void
+}
+
+const EMPTY_SHORTCUT_HINT_STORE: Pick<ShortcutHintStore, 'getSnapshot' | 'subscribe'> = {
+  getSnapshot: () => undefined,
+  subscribe: () => () => {},
 }
 
 /**
@@ -47,11 +54,14 @@ interface CollapsedNewButtonProps {
  */
 export function AcpCollapsedNewButton({
   store,
+  shortcutHints,
   t,
   onOpenPanel,
 }: CollapsedNewButtonProps) {
   const hostRef = useRef<HTMLSpanElement>(null)
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const hintStore = shortcutHints ?? EMPTY_SHORTCUT_HINT_STORE
+  const shortcut = useSyncExternalStore(hintStore.subscribe, hintStore.getSnapshot)
 
   useEffect(() => store.start(false), [store])
 
@@ -73,6 +83,7 @@ export function AcpCollapsedNewButton({
         ? createPortal(
             <Tooltip
               label={label}
+              shortcutKeys={shortcut?.keys}
               side={anchor.mode === 'rail' ? 'right' : 'bottom'}
               delayMs={500}
               portal
@@ -83,6 +94,7 @@ export function AcpCollapsedNewButton({
                 data-acp-collapsed-new=""
                 data-layout={anchor.mode}
                 aria-label={label}
+                aria-keyshortcuts={shortcut?.aria}
                 onClick={() => {
                   onOpenPanel()
                 }}

@@ -281,7 +281,11 @@ Unrecognized text may be sent as a chat message.
 
 ### Interactive ACP sessions (native shell panel)
 
-Open **New ACP Session** in the upper left.
+Open **New ACP Session** in the upper left, or press `Cmd+Shift+N` (macOS) / `Ctrl+Shift+N` (Windows
+and Linux) on Desktop to open the ACP new-session page and focus its prompt box.
+The command is registered as `acp.session.new` and starts unbound on Web (where browsers intercept `Cmd/Ctrl+Shift+N`);
+customize or clear it on any device in **Settings → Shortcuts** (`Cmd/Ctrl+/`).
+When the left sidebar is collapsed, the top-left **New ACP session** button tooltip displays the active binding.
 Select **+** on the tab bar to start a conversation or press `Esc` to return.
 Find existing ACP conversations alongside native sessions by workspace or title in the sidebar.
 Opening history leaves the agent asleep. Right-click a row or press `Shift+F10` for session actions.

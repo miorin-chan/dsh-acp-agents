@@ -155,8 +155,18 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   纯 Web 与移动端抽屉对齐原生行为（该处只保留侧栏展开按钮），隐藏此快捷按钮；在 Windows 自定义标题栏
   （`[data-windows-titlebar]`）中置于原生收起态按钮及状态条之后并动态维护 `--dsh-windows-menu-start`；
   在 Web 56px 收起窄栏中等待展开态淡出结束后插入原生新建对话按钮下方（状态条与面板列表之前）；
-  无论当前处于原生会话、插件页还是 ACP 面板，点击均直接切换至 ACP 主面板 Hero 准备页而不启动底层进程，
+  无论当前处于原生会话、插件页还是 ACP 面板，点击均直接切换至 ACP 主面板 Hero 准备页并聚焦输入框而不启动底层进程，
   展开侧栏、`sessions: false` 或停用插件时自动卸载按钮并恢复宿主 CSS 变量。
+  同时在宿主提供 `shortcuts` 服务时可选注册全局快捷键命令 `acp.session.new`（显示为各语言「新 ACP 会话」并支持 `acp`、
+  `new acp session` 等检索别名）：
+  桌面端（`desktop:macos` / `desktop:windows` / `desktop:linux`）默认绑定 `Mod+Shift+N`（macOS `⇧⌘N`、
+  Windows/Linux `Ctrl+Shift+N`），与原生 `session.new`（`Mod+N`）对称；Web 端（`web:macos` / `web:windows`
+  / `web:linux`）因浏览器层拦截 `Cmd/Ctrl+Shift+N` 且 `Mod+Alt+N` 已归原生新会话使用而默认留空，
+  各端均可在 DSH「设置 → 快捷键」自由修改或清空；若该默认组合已被其他插件占用，则自动回退为空绑定保持可重配。
+  作用域为 `page`/`editable` 且仅允许无弹窗或窄屏侧栏抽屉（`sidebar`），
+  其他弹窗打开时透传不切走背后主面板，交互式会话关闭（`sessions: false`）时阻塞并返回原因；
+  收起态「新建 ACP 对话」按钮的提示气泡与 `aria-keyshortcuts` 随快捷键目录实时同步当前生效按键，
+  未绑定、冲突或无效时不展示。
 - **会话标签栏**只显示已打开的会话，按打开顺序单行排列。
   横向滚动时当前项自动可见，「＋」留在滚动区外。
   从侧栏、搜索结果或中控台打开同一会话时复用已有标签，侧栏同步选中对应行。
@@ -383,7 +393,8 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 无进程的运行中回合 | 伴侣插件独立发起回合时，侧栏显示会话活动。没有受管 ACP 进程就不增加中控台进程数。 |
 | 在原生界面中继续 ACP 会话 | 流式答复、插话、工具与结果按原顺序出现，重连后无重复消息或工具执行。切换会话再返回，排队、停止、审批和未发草稿仍作用于原会话；运行中与待批准状态持续同步至原生侧栏，「由 DSH 接管」后原位保留未发草稿。 |
 | 重启后续聊或 ACP 不可用 | 可恢复时只有原 ACP 会话收到追问。插件停用、配置缺失或无法恢复时，DSH 默认模型收不到消息，也不会自动生成一份交接会话。 |
-| 收起态快捷新建按钮 | 左侧栏收起且交互式 ACP 会话启用时，在 Desktop 的 macOS 窗口与窄屏抽屉（`html[data-platform]`，`[data-shell-leading]`，位于 `dsh-collapsed-sidebar-status` 之前并更新 `--dsh-frame-leading-clearance`）、Windows 标题栏（更新 `--dsh-windows-menu-start`）与 Web 56px 窄栏（等待淡出后置于原生新建按钮下方）全局展示带右下角 Agent 角标的新建对话图标按钮；纯 Web 与移动端抽屉不显示该顶栏按钮；在任意主面板点击均清回 ACP Hero 准备页并切换至 `acp-sessions` 面板而不启动子进程；展开侧栏、抽屉打开（`inert`）、`sessions: false`（HTTP 404）或停用插件后卸载按钮并恢复宿主 CSS 变量 |
+| 收起态快捷新建按钮 | 左侧栏收起且交互式 ACP 会话启用时，在 Desktop 的 macOS 窗口与窄屏抽屉（`html[data-platform]`，`[data-shell-leading]`，位于 `dsh-collapsed-sidebar-status` 之前并更新 `--dsh-frame-leading-clearance`）、Windows 标题栏（更新 `--dsh-windows-menu-start`）与 Web 56px 窄栏（等待淡出后置于原生新建按钮下方）全局展示带右下角 Agent 角标的新建对话图标按钮，并在提示气泡与 `aria-keyshortcuts` 同步当前有效的 `acp.session.new` 按键；纯 Web 与移动端抽屉不显示该顶栏按钮；在任意主面板点击均清回 ACP Hero 准备页、聚焦输入框并切换至 `acp-sessions` 面板而不启动子进程；展开侧栏、抽屉打开（`inert`）、`sessions: false`（HTTP 404）或停用插件后卸载按钮并恢复宿主 CSS 变量 |
+| 新建 ACP 会话快捷键（`acp.session.new`） | 桌面端默认绑定 `Mod+Shift+N`（`⇧⌘N` / `Ctrl+Shift+N`），Web 端默认留空，可在「设置 → 快捷键」修改、清空或重置；默认按键与其他插件冲突时自动回退为空绑定注册，不报错也不丢失命令；无弹窗或窄屏侧栏抽屉打开时触发即切至 `acp-sessions` Hero 准备页并聚焦输入框（不启动子进程，已在输入框内则保留光标位置）；其他弹窗打开时透传不切换，`sessions: false` 时阻塞并提示原因；停用插件或无 `shortcuts` 服务时干净卸载或静默降级 |
 | 创建首轮对话、两段式停止与跨会话隔离 | 所有「新建对话」操作仅切回 Hero 而不启动 ACP 进程，标签栏保留「＋」。缺失或空白 `initialPrompt` 的 `create` 请求被拒绝且不留记录。Hero 发送首条消息后立即进入对话页，显示首条消息、标题与可取消的启动状态。运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程。A 会话发送或启动不阻塞 B 会话。Hero 所选工作区与 Agent 切走再返回不重置。追问队列在切换会话或面板后仍随 `state` 结束事件自动发出。空闲会话保持中性状态点。 |
 | 在 Hero 显式预加载 ACP 客户端并配置模型与权限 | 工作区选择器与配置档选择器紧邻左侧排列，并与原生 Hero 保持同宽、同高与同重心（同步 `dsh.conversation.contentWidth`）；点击输入框底栏左侧「加载 ACP 客户端」芯片后拉起暂存进程（不产生空白对话记录），Hero 输入栏切换为该 agent 广告的权限/模式、合并模型+推理档位及附加配置选择器并可通过 `stage_config` 实时切换，右上角显示刷新图标（「关闭当前客户端」）；点击刷新图标、切换 profile 或切换工作区自动关闭暂存客户端并恢复预加载芯片；在已加载态发送首条消息通过 `stagedId` 直接复用该进程且保留所选配置，不再重复启动子进程；过期的 `stagedId` 被严格拒绝不静默回退默认配置 |
 | 发送首条消息时的转场（可选 `firstMessageMotion`） | 服务存在时，消息被接受后输入框从原位飞向对话中的首条消息，消息落定后保持可见。服务缺失、版本不符、调用抛错或系统减少动态效果时直接打开会话。创建失败时保留草稿且没有动画。会话未能打开时撤销动画。启停插件对下一条消息生效，无需刷新。 |

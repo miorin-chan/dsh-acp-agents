@@ -20,6 +20,7 @@ import {
   IconPlayOutlineRegular,
   IconRefreshOutlineRegular,
   IconSendOutlineRegular,
+  isBehindModal,
   Menu,
   Toast,
   Tooltip,
@@ -33,6 +34,7 @@ import type { ConversationT, SessionT } from './locale.js'
 import type { FlyFirstMessage } from './message-motion.js'
 import { AcpComposerRow } from './session-composer.js'
 import type { AcpSessionStore } from './session-store.js'
+import type { HeroFocusController } from './shortcut.js'
 import { useComposerDraft } from './composer-draft.js'
 
 type WorkspacePickId = NonNullable<EmptyWorkspaceOwnerProps['selectedId']>
@@ -55,6 +57,8 @@ const EMPTY_WORKSPACES_SNAPSHOT = {
   phase: 'ready',
 } as unknown as Parameters<Parameters<UseWorkspacesHook>[0]>[0]
 const fallbackWorkspaces: UseWorkspacesHook = selector => selector(EMPTY_WORKSPACES_SNAPSHOT)
+const NOOP_SUBSCRIBE = () => () => {}
+const ZERO_SNAPSHOT = () => 0
 
 const CONVERSATION_WIDTH_PREF_KEY = 'dsh.conversation.contentWidth'
 
@@ -147,6 +151,7 @@ function WorkspacePicker({ open, setOpen, selected, cwd, disabled, renderFactory
 interface HeroPageProps {
   readonly locale: string
   readonly store: AcpSessionStore
+  readonly heroFocus?: HeroFocusController | undefined
   readonly openNativeSession: (id: SessionId, signal: AbortSignal) => Promise<boolean>
   readonly flyFirstMessage?: FlyFirstMessage | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -160,6 +165,7 @@ interface HeroPageProps {
 export function AcpHeroPage({
   locale,
   store,
+  heroFocus,
   openNativeSession,
   flyFirstMessage,
   voiceRuntime,
@@ -190,6 +196,12 @@ export function AcpHeroPage({
 
   const profiles = snapshot.state?.profiles ?? []
   const defaultCwd = snapshot.state?.defaultCwd ?? ''
+
+  useEffect(() => {
+    if (snapshot.unavailable || (snapshot.loaded && profiles.length === 0)) {
+      heroFocus?.clear()
+    }
+  }, [heroFocus, profiles.length, snapshot.loaded, snapshot.unavailable])
 
   const handleCreate = (
     profileId: string,
@@ -255,6 +267,7 @@ export function AcpHeroPage({
               configuringStaged={snapshot.heroConfigBusy}
               draft={snapshot.heroDraft}
               creating={snapshot.heroBusy}
+              heroFocus={heroFocus}
               voiceRuntime={voiceRuntime}
               useWorkspaces={useWorkspaces}
               renderFactorySlot={renderFactorySlot}
@@ -288,6 +301,7 @@ function HeroForm({
   configuringStaged,
   draft,
   creating,
+  heroFocus,
   voiceRuntime,
   useWorkspaces,
   renderFactorySlot,
@@ -313,6 +327,7 @@ function HeroForm({
   readonly configuringStaged: boolean
   readonly draft: string
   readonly creating: boolean
+  readonly heroFocus?: HeroFocusController | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
   readonly useWorkspaces?: UseWorkspacesHook
   readonly renderFactorySlot?: RenderFactorySlot
@@ -381,6 +396,23 @@ function HeroForm({
     scopeKey: JSON.stringify(['hero', selectedProfile?.id, effectiveCwd, selectedWorkspace?.workspaceId]),
     workspaceId: selectedWorkspace?.workspaceId,
   })
+  const focusSeq = useSyncExternalStore(
+    heroFocus ? heroFocus.subscribe : NOOP_SUBSCRIBE,
+    heroFocus ? heroFocus.getSnapshot : ZERO_SNAPSHOT,
+  )
+
+  useEffect(() => {
+    if (!heroFocus?.isPending()) return
+    const area = fieldProps.ref.current
+    if (!area) return
+    heroFocus.consume()
+    if (creating || isBehindModal(area)) return
+    if (typeof document === 'undefined' || document.activeElement !== area) {
+      area.focus({ preventScroll: true })
+      const end = area.value.length
+      area.setSelectionRange(end, end)
+    }
+  }, [creating, fieldProps.ref, focusSeq, heroFocus])
 
   const launch = (): void => {
     const prompt = draft.trim()

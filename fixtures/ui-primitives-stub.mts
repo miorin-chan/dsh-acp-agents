@@ -243,6 +243,9 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     {
       'data-primitive': 'Tooltip',
       'data-tooltip-label': typeof props.label === 'string' ? props.label : undefined,
+      'data-tooltip-shortcut': Array.isArray(props.shortcutKeys) && props.shortcutKeys.length > 0
+        ? props.shortcutKeys.join(' ')
+        : undefined,
     },
     props.children,
   )

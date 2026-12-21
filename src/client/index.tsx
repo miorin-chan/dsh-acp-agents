@@ -20,6 +20,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type { Shortcuts } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -53,6 +54,11 @@ import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import { AcpSettingsPanel } from './settings.js'
 import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
+import {
+  createHeroFocusController,
+  createShortcutHintStore,
+  installNewSessionShortcut,
+} from './shortcut.js'
 import { connectVoice } from '@miorin/dsh-voice-dictation'
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
@@ -191,6 +197,14 @@ function readSettingsForm(scope: OptionalServiceScope, namespace: string): ChatS
 function readContextMenusClose(scope: OptionalServiceScope): (() => void) | undefined {
   const menus = scope.get?.('contextMenus') as { close?: () => void } | undefined
   return typeof menus?.close === 'function' ? () => { menus.close!() } : undefined
+}
+
+function readShortcutsService(scope: OptionalServiceScope): Pick<Shortcuts, 'register' | 'catalog'> | undefined {
+  const candidate = (scope as { readonly shortcuts?: unknown }).shortcuts ?? scope.get?.('shortcuts')
+  if (candidate === null || typeof candidate !== 'object') return undefined
+  const service = candidate as Partial<Pick<Shortcuts, 'register' | 'catalog'>>
+  if (typeof service.register !== 'function') return undefined
+  return service as Pick<Shortcuts, 'register' | 'catalog'>
 }
 
 export const inject = ['locale', 'slots']
@@ -361,6 +375,32 @@ export function apply(ctx: Context): void {
       }
     }
 
+    const heroFocus = createHeroFocusController()
+    const shortcutHints = createShortcutHintStore()
+    const openNewSession = (): void => {
+      heroFocus.request()
+      openMainPanel()
+    }
+
+    injectOptional(['shortcuts'], shortcutScope => {
+      const typed = shortcutScope as unknown as OptionalServiceScope
+      const shortcuts = readShortcutsService(typed)
+      if (shortcuts === undefined) return
+      typed.effect(() => {
+        const stopCommand = installNewSessionShortcut(shortcuts, {
+          label: () => tSession ? tSession('navNewSession') : 'New ACP Session',
+          disabledReason: () => tSession ? tSession('sessionsDisabled') : 'Interactive ACP sessions are disabled in the plugin settings.',
+          isUnavailable: () => store.getSnapshot().unavailable,
+          openNewSession,
+        })
+        const stopHint = shortcutHints.attach(shortcuts.catalog)
+        return () => {
+          stopHint()
+          stopCommand()
+        }
+      }, 'acp-agents: new session shortcut')
+    })
+
     if (tSession) {
       scope.effect(() => attachNativeTakeover(scope, store, {
         t: tSession,
@@ -379,6 +419,7 @@ export function apply(ctx: Context): void {
       <AcpHeroPage
         locale={ctx.locale.getLocale().active}
         store={store}
+        heroFocus={heroFocus}
         openNativeSession={openNativeSession}
         flyFirstMessage={(card, sessionId) => flyFirstMessage?.(card, sessionId)}
         voiceRuntime={voiceRuntime}
@@ -396,8 +437,14 @@ export function apply(ctx: Context): void {
 
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
       name: 'shell.overlay', id: `${ACP_PANEL_ID}-collapsed-new`, locale: SESSION_NS,
-    }, ({ t }) => <AcpCollapsedNewButton store={store} t={t} onOpenPanel={openMainPanel} />)),
-    'acp-agents: collapsed sidebar new session')
+    }, ({ t }) => (
+      <AcpCollapsedNewButton
+        store={store}
+        shortcutHints={shortcutHints}
+        t={t}
+        onOpenPanel={openNewSession}
+      />
+    ))), 'acp-agents: collapsed sidebar new session')
 
     injectOptional(['sidebarActivityHub'], hubScope => {
       const typed = hubScope as unknown as OptionalServiceScope

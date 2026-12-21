@@ -1,5 +1,26 @@
 # 实现与验证
 
+## 2026-12-21 新建 ACP 会话快捷键（`acp.session.new`）
+
+[shortcut.ts](../src/client/shortcut.ts) 在宿主提供可选 `shortcuts` 服务时注册 `acp.session.new` 命令，
+桌面端（`desktop:macos` / `desktop:windows` / `desktop:linux`）默认绑定 `Mod+Shift+N`，
+Web 端默认留空；默认键冲突时自动回退为 `defaults: {}` 保持可在「设置 → 快捷键」重新绑定。
+[index.tsx](../src/client/index.tsx)、[hero-page.tsx](../src/client/hero-page.tsx) 与
+[collapsed-new-session.tsx](../src/client/collapsed-new-session.tsx) 联动切至 `acp-sessions` 准备页、
+聚焦输入框（已在框内时保留光标，弹窗背后不抢焦点），
+并实时向收起态「新建 ACP 对话」按钮的 `Tooltip` 与 `aria-keyshortcuts` 同步有效按键（未绑定、冲突或无效时省略）。
+
+- [client-shortcut.test.mts](../test/client-shortcut.test.mts) 使用 DSH 真实协议校验器 `parseShortcutDefinitions`
+  / `effectiveShortcuts` / `presentBinding`（与原生 `session.new` 同台校验）及 jsdom 组件测试，
+  验证桌面端三平台默认绑定、Web 三平台默认留空与自定义覆写、弹窗透传、`sessions: false`（HTTP 404）阻塞、
+  冲突回退与无 `shortcuts` 服务降级、Hero 首次挂载与重复触发聚焦、光标保留、收起态按钮 Tooltip/ARIA 实时同步与卸载清理。
+- `npm run check`（钉住 `DSH 0.3.0-rc.4 / cordis 4.2.1`）：279 项单元测试全部通过，`tsc` 类型检查、
+  23 项构建产物一致性与 DSH 类型钉住检查均通过；`npm pack --dry-run --json` 打包清单包含 52 个文件。
+- `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents` 与
+  `node tools/check-md-links.mts plugins/dsh-acp-agents`（12 个 Markdown 文件）均通过，
+  `docs/scripts/reflow md --check` 无格式差异。
+- 本条目未做真实桌面端或浏览器的手动按键与目视对比，UI 交互由协议校验与 jsdom 组件测试验证。
+
 ## 2026-12-21 「由 DSH 接管」前置条件校验与确认面板
 
 [release-policy.ts](../src/lib/release-policy.ts) 定义共享的前置条件谓词与阻塞原因：

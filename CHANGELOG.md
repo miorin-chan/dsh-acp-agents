@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show dictation refinements as one passage with marked edits, and switch single edits in the comparison window.
+  Refine selected text in new and existing sessions without a dictation.
 - Hide the collapsed-sidebar **New ACP session** shortcut in Web/mobile drawers,
   matching DSH's Desktop-only native New Session control there.
 - Run interactive ACP sessions directly inside live DSH native v4 `Session`s (`session-<uuid>`):

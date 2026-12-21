@@ -321,7 +321,8 @@ The row disappears on exit and the sidebar keeps the conversation.
   **Dictation refinement** can polish each insertion automatically or on request with the model you choose.
   The button beside the microphone lets you retry, undo or redo.
   A warning dot marks changes worth checking.
-  Use the comparison button to see the model and both versions.
+  Use the comparison button to see the model and the marked edits, and click an edit to switch only those words.
+  Selecting text in the message box also offers refinement, and only the selection is sent.
   You can keep writing around a recognizable passage.
   Editing the passage itself, sending, switching sessions or starting another recording clears the action.
 - **Local glossary review**. With **Draft glossary** enabled, check the suggestion count

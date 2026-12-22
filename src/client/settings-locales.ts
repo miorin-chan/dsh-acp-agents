@@ -265,7 +265,7 @@ const baseLabels = {
     resetAll: 'Überschreibungen zurücksetzen',
     loadError: 'ACP-Laufzeiteinstellungen konnten nicht vom DSH-Host geladen werden.',
     sessionsTitle: 'Interaktive Mehrrunden-Sitzungen',
-    sessionsDesc: 'Aktiviert interaktive ACP-Sitzungen. Beim Deaktivieren pausieren inaktive Prozesse, laufende Züge bleiben aktiv.',
+    sessionsDesc: 'Aktiviert interaktive ACP-Sitzungen. Beim Deaktivieren pausieren inaktive Prozesse, laufende Runden bleiben aktiv.',
     collapsedNewTitle: 'Schnellschaltfläche bei eingeklappter Seitenleiste',
     collapsedNewDesc: 'Zeigt die Schaltfläche für neue ACP-Sitzungen in der eingeklappten Seitenleiste.',
     idleTimeoutTitle: 'Ruhezustand inaktiver Prozesse (Minuten)',

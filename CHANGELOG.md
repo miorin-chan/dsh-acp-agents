@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.4 — 2026-12-22
 
 - Register the `acp.session.new` shortcut for opening the ACP new-session Hero page and focusing its composer:
   defaults to `Mod+Shift+N` (`Cmd+Shift+N` on macOS, `Ctrl+Shift+N` on Windows/Linux) on Desktop,
@@ -15,6 +15,9 @@
   by the header menu, activity-hub menu, and read-only recovery banners.
   The dialog lists blockers by localized reason and offers a separate danger action for forced takeover.
 - Localize the new takeover confirmation, blocker reasons, and forced-handoff copy in all eight locales.
+- Adopt continuous dictation merging and left-side refine controls via `@miorin/dsh-voice-dictation@0.2.1`,
+  native context menus, rail slot, and Atlas metadata.
+- Shorten the plugin detail page and unify formal address and host terminology across all eight locales.
 
 ## 0.2.3 — 2026-12-21
 

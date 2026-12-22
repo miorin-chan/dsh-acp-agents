@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "ACP 外部 agent",
-    "description": "向外部 ACP agent 委派任务并在主界面进行多轮交互对话，支持按 profile 选择模型、推理档位与上下文恢复。",
+    "title": "ACP 外部智能体",
+    "description": "把任务委派给外部 ACP 智能体，或在 DSH 会话里直接与它们多轮对话，并选择它们提供的配置、模型和推理等级。",
     "detail": "docs/DETAIL.zh.md"
   },
   "activity": {
@@ -43,7 +43,7 @@
     "failure": "无法启动 {profile}。请查看 DSH 日志了解详情。",
     "spawn": "无法启动 {profile} 进程。请检查可执行文件、执行权限和工作目录。",
     "session": "无法与 {profile} 建立 ACP 会话。请检查登录状态及客户端是否支持 ACP。",
-    "configuration": "无法配置 {profile}。请检查模型、推理档位和会话选项。",
+    "configuration": "无法配置 {profile}。请检查模型、推理等级和会话选项。",
     "cancelled": "已取消启动 {profile}。",
     "timeout": "{profile} 未能在 {timeoutMs} 毫秒内启动。请检查超时设置。",
     "cleanup": "进程可能仍在运行，请核实后再重试。"
@@ -96,7 +96,7 @@
     "deleteConfirm": "删除这个 ACP 对话及其记录？",
     "configuration": "配置",
     "model": "模型",
-    "effort": "推理档位",
+    "effort": "推理等级",
     "mode": "模式",
     "modeValue.default": "默认",
     "modeValue.acceptEdits": "自动接受编辑",

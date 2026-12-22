@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Profils d'agents ACP",
-    "description": "Délègue des tâches et propose des sessions ACP interactives multi-tours avec des agents externes (profil, modèle, effort de raisonnement)."
+    "description": "Confiez des tâches à des agents ACP externes ou discutez avec eux dans une session DSH. Choisissez le profil, le modèle et l’effort de raisonnement que propose chaque agent."
   },
   "activity": {
     "heading": "Détails des tâches ACP",

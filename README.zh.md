@@ -1,10 +1,10 @@
-# ACP 外部 agent
+# ACP 外部智能体
 
 [English](README.md)
 
 基于同一套 ACP v1 协议内核同时提供两种外部 [ACP](https://agentclientprotocol.com) agent 使用方式：
 
-1. **单次委派（`ask_acp` 工具与 `/acp-<profile> <任务>` 斜杠命令）**，支持按 profile 与运行时配置模型及推理档位。
+1. **单次委派（`ask_acp` 工具与 `/acp-<profile> <任务>` 斜杠命令）**，支持按 profile 与运行时配置模型及推理等级。
 2. **交互式多轮 ACP 会话**，直接运行于 DSH 原生会话（`session-<uuid>`）并复用整套原生聊天界面。
 
 委派模式下，调用默认在子 agent 启动后立即返回，答案稍后以完成通知到达；需要同一次调用拿到最终文本时传 `wait: true`。
@@ -41,7 +41,7 @@ pnpm install --frozen-lockfile
 ```
 
 然后在 **插件 → 添加插件** 中选择本目录，或把目录交给 `plugin_manager` 的 `install_bundle`。
-插件显示为 **ACP 外部 agent**；在插件列表中停用后，工具与所有 provider 一起移除。
+插件显示为 **ACP 外部智能体**；在插件列表中停用后，工具与所有 provider 一起移除。
 
 插件在 `cordis.patch.yml` 中默认带三个 profile（Codex、Claude Code、Antigravity）及其默认 `sessionOptions`。
 没有安装对应 CLI 时删除或调整那一项：
@@ -78,7 +78,7 @@ profiles:
 
 ## 插件详情页图形化运行时设置与智能体管理
 
-在 **插件 → ACP 外部 agent** 中无需编辑 YAML 或重启 DSH 即可管理宿主设置与 ACP 智能体，
+在 **插件 → ACP 外部智能体** 中无需编辑 YAML 或重启 DSH 即可管理宿主设置与 ACP 智能体，
 修改立即生效且不中断运行中的 ACP 轮次：
 
 - 实时开关交互式多轮会话（`sessions`）。
@@ -263,7 +263,7 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 
 - **新建与改名**。
   在准备页选择工作区和配置档，也可以先预加载客户端调整设置。准备页会记住上次选择的工作区与配置档，
-  交互式会话也会按配置档记住上次选择的模型与推理档位供后续新会话自动沿用（权限模式与其他选项仍遵循配置档设置，
+  交互式会话也会按配置档记住上次选择的模型与推理等级供后续新会话自动沿用（权限模式与其他选项仍遵循配置档设置，
   单次委派不受影响）。
   发送首条消息时记录所选工作区，复用已加载的客户端或启动新进程。启用可选的「输入消息转场」插件后，
   输入框会移动到首条消息在对话里的位置（在 ACP 对话里用自有输入框发送的后续消息照常显示）。
@@ -275,7 +275,7 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 - **原生对话原语、图标与输入栏**：直接复用 `'conversation'`/`'chat'`/`'common'` 共享词条并渲染 `UserMessageBubble`、
   `MarkdownText`、`DisclosureRow`、`ReadBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、`CodeBlock`、
   `FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方的计划进度条与运行期追问队列、
-  原生 `Toast` 错误提示、带 `PermissionIcon*` 语义图标的模式选择器、合并带搜索的两级 `Model + 推理档位` 选择器、
+  原生 `Toast` 错误提示、带 `PermissionIcon*` 语义图标的模式选择器、合并带搜索的两级 `Model + 推理等级` 选择器、
   输入卡片下方的上下文占用环（`AcpContextMeter`）、失败不丢失的按会话草稿保存，
   以及对 DSH 通用设置中会话细节偏好（`ui-chat` 的 `transcriptView`、`collapseTiming`、`foldedReplies`）、
   繁忙发送行为（`ui-conversation` 的 `busyEnter`）与对话列宽的实时遵循。

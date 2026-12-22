@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "ACP agent profiles",
-    "description": "Delegates tasks and runs multi-turn interactive ACP sessions with external agents, choosing profile, model, and reasoning effort.",
+    "description": "Delegate tasks to external ACP agents, or chat with them in a DSH session. Choose the profile, model and reasoning effort each agent offers.",
     "detail": "docs/DETAIL.md"
   },
   "activity": {

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Perfiles de agentes ACP",
-    "description": "Delega tareas y ofrece sesiones ACP interactivas multiturno con agentes externos eligiendo perfil, modelo y nivel de razonamiento."
+    "description": "Delegue tareas en agentes ACP externos o converse con ellos en una sesión de DSH. Elija el perfil, el modelo y el nivel de razonamiento que ofrezca cada agente."
   },
   "activity": {
     "heading": "Detalles de ejecución de ACP",

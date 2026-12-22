@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "ACP-Agent-Profile",
-    "description": "Delegiert Aufgaben und ermöglicht interaktive ACP-Mehrrundensitzungen mit externen Agenten inklusive Profil-, Modell- und Denkstufenwahl."
+    "description": "Übergeben Sie Aufgaben an externe ACP-Agenten oder chatten Sie mit ihnen in einer DSH-Sitzung. Profil, Modell und Denkaufwand sind wählbar, soweit der Agent sie anbietet."
   },
   "activity": {
     "heading": "ACP-Ausführungsdetails",

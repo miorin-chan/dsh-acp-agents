@@ -25,27 +25,27 @@
   "commandMenu": {
     "title": "An {profile} delegieren",
     "description": "Im Hintergrund ausführen und hier berichten",
-    "unavailable": "ACP-Befehle sind nicht verfügbar. Prüfe das Plugin und die aktuelle Sitzung.",
-    "uncertain": "Start nicht bestätigt. Prüfe die Aktivitäten, bevor du erneut delegierst."
+    "unavailable": "ACP-Befehle sind nicht verfügbar. Prüfen Sie das Plugin und die aktuelle Sitzung.",
+    "uncertain": "Start nicht bestätigt. Prüfen Sie die Aktivitäten, bevor Sie erneut delegieren."
   },
   "command": {
     "description": "Eine Hintergrundaufgabe an ACP {profile} delegieren",
     "hint": "<Aufgabe>",
     "usage": "Verwendung: {command} {hint}",
-    "empty": "Gib eine Aufgabe für {profile} an. {usage}",
+    "empty": "Geben Sie eine Aufgabe für {profile} an. {usage}",
     "noAttachments": "{command} akzeptiert keine Anhänge. {usage}",
     "started": "ACP {profile} wurde als {agent} gestartet. Die Antwort trifft als Abschlussmeldung ein.",
     "context": "Der Benutzer hat ACP {profile} als {agent} mit {command} gestartet.\n\nDelegierte Aufgabe:\n{task}",
     "contextSummary": "ACP {profile} als {agent} über {command} gestartet",
     "depth": "{command} ist bei Delegierungstiefe {depth} nicht verfügbar (maxDepth: {maxDepth}).",
-    "option": "{command} unterstützt {option} nicht. Entferne die Option oder bitte den Agenten, {tool} zu verwenden.",
-    "failure": "{profile} konnte nicht gestartet werden. Details findest du im DSH-Protokoll.",
-    "spawn": "{profile} konnte nicht gestartet werden. Prüfe die ausführbare Datei, die Berechtigungen und das Arbeitsverzeichnis.",
-    "session": "Die ACP-Sitzung mit {profile} konnte nicht gestartet werden. Prüfe die Anmeldung und die ACP-Unterstützung.",
-    "configuration": "{profile} konnte nicht konfiguriert werden. Prüfe Modell, Denkaufwand und Sitzungsoptionen.",
+    "option": "{command} unterstützt {option} nicht. Entfernen Sie die Option oder bitten Sie den Agenten, {tool} zu verwenden.",
+    "failure": "{profile} konnte nicht gestartet werden. Details finden Sie im DSH-Protokoll.",
+    "spawn": "{profile} konnte nicht gestartet werden. Prüfen Sie die ausführbare Datei, die Berechtigungen und das Arbeitsverzeichnis.",
+    "session": "Die ACP-Sitzung mit {profile} konnte nicht gestartet werden. Prüfen Sie die Anmeldung und die ACP-Unterstützung.",
+    "configuration": "{profile} konnte nicht konfiguriert werden. Prüfen Sie Modell, Denkaufwand und Sitzungsoptionen.",
     "cancelled": "Start von {profile} abgebrochen.",
-    "timeout": "{profile} ist nicht innerhalb von {timeoutMs} ms gestartet. Prüfe das Zeitlimit.",
-    "cleanup": "Der Prozess läuft möglicherweise noch. Prüfe das vor einem erneuten Versuch."
+    "timeout": "{profile} ist nicht innerhalb von {timeoutMs} ms gestartet. Prüfen Sie das Zeitlimit.",
+    "cleanup": "Der Prozess läuft möglicherweise noch. Prüfen Sie das vor einem erneuten Versuch."
   },
   "session": {
     "navLabel": "ACP",

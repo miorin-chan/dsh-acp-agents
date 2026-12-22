@@ -25,8 +25,8 @@
   "commandMenu": {
     "title": "Delegar en {profile}",
     "description": "Ejecutar en segundo plano y avisar aquí al terminar",
-    "unavailable": "Los comandos ACP no están disponibles. Revisa el complemento y la sesión actual.",
-    "uncertain": "No se confirmó el inicio. Revisa la actividad antes de volver a delegar."
+    "unavailable": "Los comandos ACP no están disponibles. Revise el complemento y la sesión actual.",
+    "uncertain": "No se confirmó el inicio. Revise la actividad antes de volver a delegar."
   },
   "command": {
     "description": "Delegar una tarea en segundo plano a ACP {profile}",
@@ -38,13 +38,13 @@
     "context": "El usuario inició ACP {profile} como {agent} con {command}.\n\nTarea delegada:\n{task}",
     "contextSummary": "ACP {profile} iniciado como {agent} mediante {command}",
     "depth": "{command} no está disponible en la profundidad de delegación {depth} (maxDepth: {maxDepth}).",
-    "option": "{command} no admite {option}. Elimina la opción o pide al agente que use {tool}.",
-    "failure": "No se pudo iniciar {profile}. Consulta el registro de DSH para obtener más información.",
-    "spawn": "No se pudo iniciar {profile}. Comprueba el ejecutable, sus permisos y el directorio de trabajo.",
-    "session": "No se pudo abrir una sesión ACP con {profile}. Comprueba el inicio de sesión y la compatibilidad con ACP.",
-    "configuration": "No se pudo configurar {profile}. Revisa el modelo, el nivel de razonamiento y las opciones de sesión.",
+    "option": "{command} no admite {option}. Elimine la opción o pida al agente que use {tool}.",
+    "failure": "No se pudo iniciar {profile}. Consulte el registro de DSH para obtener más información.",
+    "spawn": "No se pudo iniciar {profile}. Compruebe el ejecutable, sus permisos y el directorio de trabajo.",
+    "session": "No se pudo abrir una sesión ACP con {profile}. Compruebe el inicio de sesión y la compatibilidad con ACP.",
+    "configuration": "No se pudo configurar {profile}. Revise el modelo, el nivel de razonamiento y las opciones de sesión.",
     "cancelled": "Se canceló el inicio de {profile}.",
-    "timeout": "{profile} no se inició en {timeoutMs} ms. Revisa el tiempo de espera.",
+    "timeout": "{profile} no se inició en {timeoutMs} ms. Revise el tiempo de espera.",
     "cleanup": "Es posible que el proceso siga activo. Compruébalo antes de volver a intentarlo."
   },
   "session": {
@@ -52,7 +52,7 @@
     "navNewSession": "Nueva sesión ACP",
     "title": "Sesiones ACP",
     "newConversation": "Nueva conversación ACP",
-    "noProfiles": "No hay perfiles ACP configurados. Añade uno en los ajustes del complemento.",
+    "noProfiles": "No hay perfiles ACP configurados. Añada uno en los ajustes del complemento.",
     "sessionsDisabled": "Las sesiones ACP interactivas están desactivadas en los ajustes del complemento.",
     "loading": "Cargando sesiones ACP…",
     "profile": "Agente",
@@ -81,7 +81,7 @@
     "wakeProcess": "Activar proceso",
     "noLoadSessionHint": "Este agente ACP no admite session/load. Su contexto terminó al cerrarse el proceso.",
     "profileMissingHint": "El perfil «{profile}» se eliminó de la configuración del complemento; este registro es de solo lectura.",
-    "resumeFailedHint": "No se pudo reanudar la sesión ACP mediante session/load. Reintenta o inicia una nueva sesión.",
+    "resumeFailedHint": "No se pudo reanudar la sesión ACP mediante session/load. Reintente o inicie una nueva sesión.",
     "runtimeLive": "Proceso activo",
     "runtimeLiveMemoryOnly": "Proceso activo · solo en memoria",
     "runtimeSleeping": "Proceso en reposo · se reanuda con session/load al enviar",
@@ -89,7 +89,7 @@
     "runtimeUnstarted": "Proceso sin iniciar",
     "runtimeLiveTip": "El proceso hijo ACP está activo ({agent} admite session/load)",
     "runtimeLiveMemoryOnlyTip": "El proceso hijo ACP está activo, pero {agent} no declara session/load; desconectar termina este contexto",
-    "runtimeSleepingTip": "No hay proceso ACP activo ahora; tu próximo mensaje lo despertará mediante session/load",
+    "runtimeSleepingTip": "No hay proceso ACP activo ahora; su próximo mensaje lo despertará mediante session/load",
     "rename": "Renombrar",
     "deleteConversation": "Eliminar sesión",
     "deleteConfirm": "¿Eliminar esta sesión ACP y su registro?",

@@ -49,7 +49,7 @@
   },
   "session": {
     "navLabel": "ACP",
-    "navNewSession": "Новая сессия ACP",
+    "navNewSession": "Новый сеанс ACP",
     "title": "Сеансы ACP",
     "newConversation": "Новый диалог ACP",
     "noProfiles": "Профили ACP не настроены. Добавьте профиль в настройках плагина.",

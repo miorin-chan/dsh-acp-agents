@@ -25,7 +25,7 @@
   "commandMenu": {
     "title": "Delegar a {profile}",
     "description": "Executar em segundo plano e avisar aqui ao concluir",
-    "unavailable": "Comandos ACP indisponíveis. Verifique o plugin e a sessão atual.",
+    "unavailable": "Comandos ACP indisponíveis. Verifique o plug-in e a sessão atual.",
     "uncertain": "Início não confirmado. Verifique a atividade antes de delegar novamente."
   },
   "command": {
@@ -52,8 +52,8 @@
     "navNewSession": "Nova sessão ACP",
     "title": "Sessões ACP",
     "newConversation": "Nova conversa ACP",
-    "noProfiles": "Nenhum perfil ACP configurado. Adicione um nas configurações do plugin.",
-    "sessionsDisabled": "As sessões ACP interativas estão desativadas nas configurações do plugin.",
+    "noProfiles": "Nenhum perfil ACP configurado. Adicione um nas configurações do plug-in.",
+    "sessionsDisabled": "As sessões ACP interativas estão desativadas nas configurações do plug-in.",
     "loading": "Carregando sessões ACP…",
     "profile": "Agente",
     "loadClient": "Carregar cliente ACP",
@@ -80,7 +80,7 @@
     "disconnectProcess": "Desconectar processo",
     "wakeProcess": "Acordar processo",
     "noLoadSessionHint": "Este agente ACP não oferece suporte a session/load. O contexto terminou quando o processo foi encerrado.",
-    "profileMissingHint": "O perfil \"{profile}\" foi removido das configurações do plugin; este registro é somente leitura.",
+    "profileMissingHint": "O perfil \"{profile}\" foi removido das configurações do plug-in; este registro é somente leitura.",
     "resumeFailedHint": "Não foi possível retomar a sessão ACP via session/load. Tente novamente ou inicie uma nova sessão.",
     "runtimeLive": "Processo em execução",
     "runtimeLiveMemoryOnly": "Processo em execução · sessão apenas em memória",

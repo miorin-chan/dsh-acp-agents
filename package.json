@@ -113,7 +113,7 @@
     "@miorin/dsh-interaction-ui": "0.1.0",
     "@miorin/dsh-plugin-knobs-ui": "0.1.2",
     "@miorin/dsh-sidebar-anchors": "0.1.0",
-    "@miorin/dsh-voice-dictation": "0.2.1",
+    "@miorin/dsh-voice-dictation": "link:../../packages/dsh-voice-dictation",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "esbuild": "0.28.2",

@@ -991,6 +991,7 @@ export const SESSION_STYLES = `
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
   background: var(--dsw-alias-label-quaternary, var(--dsw-alias-border-l2));
 }

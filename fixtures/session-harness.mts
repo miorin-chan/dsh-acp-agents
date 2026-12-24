@@ -244,7 +244,7 @@ export function createMemoryNativeSessions(ctx: Context) {
   const workspacePath = process.cwd()
   const ws = {
     id: 'ws-default',
-    path: workspacePath,
+    defaultEnvironmentId: 'env-default',
     async attachSession(sessionId: string) {
       const list = attached.get(ws.id) ?? []
       if (!list.includes(sessionId)) list.push(sessionId)
@@ -254,6 +254,12 @@ export function createMemoryNativeSessions(ctx: Context) {
   ctx.provide('workspaceRegistry', {
     get(id: string) { return id === ws.id ? ws : undefined },
     list() { return [ws] },
+    environments: {
+      mainDirectory(envId: string) {
+        if (envId !== ws.defaultEnvironmentId) throw new Error(`unknown environment: ${envId}`)
+        return workspacePath
+      },
+    },
   })
   ctx.provide('sessionController', {
     async resolveAgent(sessionId: string) {

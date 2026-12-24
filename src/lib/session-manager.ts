@@ -16,6 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-working-directory'
+import type {} from '@deepseek-ai/dsh-workspace'
 import { AcpError, findOption, isRecord, optionValues, parseConfigOptions, readTokenUsage, readUsage, textOf, truncateSafe } from './acp-core.js'
 import {
   AcpResumeUnsupportedError,
@@ -1223,7 +1224,16 @@ export class AcpSessionManager {
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
     if (workspaceId !== undefined) {
       const registry = this.ctx.get('workspaceRegistry')
-      if (!registry || registry.get(workspaceId as Parameters<typeof registry.get>[0])?.path !== cwd) {
+      const workspace = registry?.get(workspaceId as Parameters<NonNullable<typeof registry>['get']>[0])
+      let workspacePath: string | undefined
+      if (registry && workspace) {
+        try {
+          workspacePath = registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+        } catch {
+          workspacePath = undefined
+        }
+      }
+      if (workspacePath !== cwd) {
         throw new AcpError('configuration', 'the selected workspace no longer matches this directory')
       }
     }

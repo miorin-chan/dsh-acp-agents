@@ -86,7 +86,6 @@ export function createProvider(
     capabilities: {
       agentOptions: false,
       agentPreset: false,
-      outputSchema: false,
       depthLimit: false,
     },
     inheritsParentContext: false,

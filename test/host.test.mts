@@ -69,7 +69,6 @@ test('registers one provider per profile with agentOptions:false and the ask_acp
   assert.deepEqual(providers()[0]?.capabilities, {
     agentOptions: false,
     agentPreset: false,
-    outputSchema: false,
     depthLimit: false,
   })
   assert.equal(tools.length, 1)

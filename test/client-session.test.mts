@@ -204,7 +204,7 @@ function mountClient(t, initialState, opts = {}) {
     layout: { selectPanel: id => panels.push(id) },
     serial: opts.serial ?? (async () => undefined),
     get(name) {
-      if (name === 'remote.speech') return opts.speech
+      if (name === 'remote:speech' || name === 'remote.speech') return opts.speech
       if (name === 'contextMenus') return contextMenusService
       if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
       if (name === 'sessions') return sessionsService
@@ -232,7 +232,7 @@ function mountClient(t, initialState, opts = {}) {
     },
     effect: install => effects.push(install()),
     inject([name], callback) {
-      if (name === 'layout' || name === 'contextMenus' || (name === 'remote.speech' && opts.speech)) callback(scope)
+      if (name === 'layout' || name === 'contextMenus' || ((name === 'remote:speech' || name === 'remote.speech') && opts.speech)) callback(scope)
     },
   }
 

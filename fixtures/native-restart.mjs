@@ -181,9 +181,10 @@ async function run(root) {
       await domain.close()
     }
     const all = ctx.workspaceRegistry.list()
-    const workspace = all.find(w => w.path === target)
+    const mainDir = w => ctx.workspaceRegistry.environments.mainDirectory(w.defaultEnvironmentId)
+    const workspace = all.find(w => mainDir(w) === target)
     assert.ok(workspace)
-    const unused = all.find(w => w.path !== target)
+    const unused = all.find(w => mainDir(w) !== target)
     assert.deepEqual(unused.sessionIds, [])
     // The continuation Host has no ACP session manager or routes, even during startup.
     let view
@@ -192,7 +193,7 @@ async function run(root) {
       await manager.open()
       view = manager.conversation(record.id)
       assert.deepEqual(view.entries, record.entries)
-      assert.equal(view.workspaceId, all.find(w => w.path === source).id)
+      assert.equal(view.workspaceId, all.find(w => mainDir(w) === source).id)
     }
     const preview = buildHandoff(record, 'summary', (key, params) =>
       en.session[key].replace(/\{(\w+)\}/g, (_, name) => String(params?.[name])))
@@ -201,7 +202,7 @@ async function run(root) {
       registerSessionRoutes(ctx, manager, Promise.resolve())
       const route = ctx.connection.createSharedFetchHandler('/api')
       const confirmation = { mode, id: record.id, revision: record.revision, turns: preview.turns, notice: preview.notice,
-        level: 'summary', locale: 'en', confirmed: true, workspaceId: workspace.id, workspacePath: workspace.path }
+        level: 'summary', locale: 'en', confirmed: true, workspaceId: workspace.id, workspacePath: mainDir(workspace) }
       const post = (kind, input) => route.fetch(new Request(`http://fixture.local${SESSION_API_PREFIX}/transfer`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(input),
@@ -213,7 +214,7 @@ async function run(root) {
         assert.deepEqual(await ctx.sessionPersistence.list(), [])
         assert.equal(view.takeover, undefined)
         if (mode === 'takeover') {
-          const denied = await post('owner', { ...confirmation, workspaceId: unused.id, workspacePath: unused.path })
+          const denied = await post('owner', { ...confirmation, workspaceId: unused.id, workspacePath: mainDir(unused) })
           assert.equal((await denied.json()).error.code, 'invalid-workspace')
           assert.deepEqual(await ctx.sessionPersistence.list(), [])
         }

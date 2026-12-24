@@ -103,13 +103,16 @@ interface NativeSessionStoreService {
 
 interface NativeWorkspaceLike {
   readonly id?: string
-  readonly path: string
+  readonly defaultEnvironmentId?: string
   attachSession(sessionId: string): Promise<void>
 }
 
 interface NativeWorkspaceRegistryService {
   get?(id: string): NativeWorkspaceLike | undefined
   list?(): readonly NativeWorkspaceLike[]
+  readonly environments?: {
+    mainDirectory?(id: string): string
+  }
 }
 
 interface NativeSessionControllerService {
@@ -978,7 +981,14 @@ export class NativeSessionBridge {
     let workspace = workspaceId !== undefined ? registry.get?.(workspaceId) : undefined
     if (workspace === undefined && typeof registry.list === 'function') {
       const list = registry.list()
-      workspace = list.find(entry => entry.path === cwd)
+      workspace = list.find((entry) => {
+        if (typeof entry.defaultEnvironmentId !== 'string' || entry.defaultEnvironmentId === '') return false
+        try {
+          return registry.environments?.mainDirectory?.(entry.defaultEnvironmentId) === cwd
+        } catch {
+          return false
+        }
+      })
     }
     if (workspace !== undefined) {
       await workspace.attachSession(sessionId).catch(error => {

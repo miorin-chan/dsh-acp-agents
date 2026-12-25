@@ -197,6 +197,14 @@ test('the model search field stays inside its menu and clear of its clear button
   })
 })
 
+test('danger styles outrank the single-class colors of the host button', () => {
+  assertDeclarations('SESSION_STYLES', parseTopLevelCss(SESSION_STYLES), {
+    '.acp-danger.acp-danger': { color: 'var(--dsw-alias-state-error-primary)' },
+  })
+  // Inside `@media (hover: hover)`, which the parser skips.
+  assert.match(SESSION_STYLES, /\.acp-approval-reject\.acp-approval-reject:hover:not\(:disabled\) \{\s*background: var\(--dsw-alias-interactive-bg-hover-danger\);/)
+})
+
 test('the model menu bounds outrank the single-class width of the host menu card', () => {
   assertDeclarations('SESSION_STYLES', parseTopLevelCss(SESSION_STYLES), {
     '.acp-model-menu.acp-model-menu': {

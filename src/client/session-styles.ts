@@ -205,7 +205,8 @@ export const SESSION_STYLES = `
 }
 
 @media (hover: hover) {
-  .acp-approval-reject:hover:not(:disabled) {
+  /* The doubled class outranks the host button's own hover fill. */
+  .acp-approval-reject.acp-approval-reject:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover-danger);
     color: var(--dsw-alias-state-error-primary);
     --dsh-button-outline-color: transparent;
@@ -1400,7 +1401,8 @@ export const SESSION_STYLES = `
   display: grid;
 }
 
-.acp-danger {
+/* The doubled class outranks the host button's own text color. */
+.acp-danger.acp-danger {
   color: var(--dsw-alias-state-error-primary);
 }
 

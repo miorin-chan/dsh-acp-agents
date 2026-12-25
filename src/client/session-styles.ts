@@ -774,8 +774,13 @@ export const SESSION_STYLES = `
   margin: 2px 0 3px;
 }
 
-.acp-model-search {
+/* The host input frame adds padding and a border, which must stay inside the full width or the menu scrolls sideways.
+   The end padding keeps typed text clear of the button laid over it; always reserving it keeps the menu width steady.
+   The row in the selector is what outranks the host's own padding. */
+.acp-model-search-row .acp-model-search {
+  box-sizing: border-box;
   width: 100%;
+  padding-right: 28px;
 }
 
 .acp-model-search-clear {

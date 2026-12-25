@@ -189,3 +189,10 @@ test('ACP SESSION_STYLES matches derived Hero geometry and rejects simulated dri
     /missing CSS rule "\.acp-nonexistent"/,
   )
 })
+
+test('the model search field stays inside its menu and clear of its clear button', () => {
+  assertDeclarations('SESSION_STYLES', parseTopLevelCss(SESSION_STYLES), {
+    '.acp-model-search-row .acp-model-search': { 'box-sizing': 'border-box', width: '100%', 'padding-right': '28px' },
+    '.acp-model-search-clear': { right: '4px', width: '24px' },
+  })
+})

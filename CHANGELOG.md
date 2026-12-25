@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Keep the model menu's search field inside the menu, removing a needless horizontal scrollbar and its clipped border,
+  and stop long search text from running under the clear button.
+
 ## 0.2.4 — 2026-12-22
 
 - Register the `acp.session.new` shortcut for opening the ACP new-session Hero page and focusing its composer:

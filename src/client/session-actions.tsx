@@ -403,6 +403,70 @@ function SessionRenameDeleteModal({
   )
 }
 
+function SessionReleaseModal({
+  sessionId,
+  conversation,
+  queuedPrompts,
+  busy,
+  sending,
+  steering,
+  store,
+  dialogs,
+  onClose,
+  t,
+  tConv,
+}: {
+  readonly sessionId: string
+  readonly conversation: AcpConversationSummary
+  readonly queuedPrompts: number
+  readonly busy: boolean
+  readonly sending: boolean
+  readonly steering: boolean
+  readonly store: AcpSessionStore
+  readonly dialogs: SessionDialogController
+  readonly onClose: () => void
+  readonly t: SessionT
+  readonly tConv: ConversationT
+}) {
+  const [submitting, setSubmitting] = useState(false)
+  const [releaseError, setReleaseError] = useState<string | undefined>(undefined)
+  const activeRef = useRef(true)
+
+  useEffect(() => {
+    activeRef.current = true
+    return () => { activeRef.current = false }
+  }, [])
+
+  return (
+    <ReleaseDialog
+      conversation={conversation}
+      queuedPrompts={queuedPrompts}
+      submitting={submitting}
+      requestInFlight={(!submitting && busy) || sending || steering}
+      error={releaseError}
+      onClose={onClose}
+      onConfirm={force => {
+        if (submitting) return
+        setSubmitting(true)
+        setReleaseError(undefined)
+        let failureMessage: string | undefined
+        void store.release(sessionId, force, { onError: message => { failureMessage = message } }).then(ok => {
+          const live = dialogs.getSnapshot()
+          if (!activeRef.current || live?.kind !== 'release' || live.sessionId !== sessionId) return
+          if (ok) {
+            dialogs.close()
+            return
+          }
+          setSubmitting(false)
+          if (failureMessage !== undefined && failureMessage !== '') setReleaseError(failureMessage)
+        })
+      }}
+      t={t}
+      tConv={tConv}
+    />
+  )
+}
+
 /** Single shared dialog host for ACP takeover confirmation, rename, and delete. */
 export function AcpSessionDialogs({
   store,
@@ -421,48 +485,31 @@ export function AcpSessionDialogs({
     ? undefined
     : currentConversation(snapshot, request.sessionId)
   const unavailable = request !== null && (conversation === undefined || Boolean(conversation.released))
-  const [releaseError, setReleaseError] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     if (unavailable) dialogs.close()
   }, [unavailable, dialogs])
 
-  useEffect(() => {
-    setReleaseError(undefined)
-  }, [request?.kind, request?.sessionId])
-
   if (request === null || conversation === undefined || conversation.released) return null
 
   const { sessionId } = request
   const close = (): void => {
-    setReleaseError(undefined)
     dialogs.close()
   }
 
   if (request.kind === 'release') {
     return (
-      <ReleaseDialog
+      <SessionReleaseModal
+        key={`release:${sessionId}`}
+        sessionId={sessionId}
         conversation={conversation}
         queuedPrompts={snapshot.queues[sessionId]?.length ?? 0}
-        requestInFlight={
-          snapshot.busyIds.includes(sessionId)
-          || snapshot.sendingIds.includes(sessionId)
-          || snapshot.steeringIds.includes(sessionId)
-        }
-        error={releaseError}
+        busy={snapshot.busyIds.includes(sessionId)}
+        sending={snapshot.sendingIds.includes(sessionId)}
+        steering={snapshot.steeringIds.includes(sessionId)}
+        store={store}
+        dialogs={dialogs}
         onClose={close}
-        onConfirm={force => {
-          setReleaseError(undefined)
-          void store.release(sessionId, force).then(ok => {
-            if (ok) {
-              close()
-              return
-            }
-            const message = store.getSnapshot().error
-            store.clearError()
-            if (message !== undefined && message !== '') setReleaseError(message)
-          })
-        }}
         t={t}
         tConv={tConv}
       />

@@ -958,36 +958,38 @@ export class NativeSessionBridge {
     }
     await this.hibernate(sessionId)
     const controller = getService<NativeSessionControllerService>(this.ctx, 'sessionController')
-    if (typeof controller?.resolveAgent === 'function') {
-      const resolved = await controller.resolveAgent(sessionId)
-      if (isRecord(resolved) && 'error' in resolved && resolved.error !== undefined) {
-        const detail = isRecord(resolved.error)
-          && typeof resolved.error.message === 'string'
-          && resolved.error.message.trim() !== ''
-          ? resolved.error.message
-          : 'Could not activate native DSH agent'
-        throw new AcpError('session', detail)
-      }
-      if (isRecord(resolved) && 'agent' in resolved && isRecord(resolved.agent)) {
-        const agent = resolved.agent as unknown as NativeAgentLike
-        const presets = getService<NativeAgentPresetsService>(this.ctx, 'agentPresets')
-        if (
-          presets !== undefined
-          && agent.ctx !== undefined
-          && typeof presets.composedPreset === 'function'
-          && typeof presets.select === 'function'
-        ) {
-          const recorded = typeof presets.presetForSession === 'function'
-            ? presets.presetForSession(agent.session)
-            : null
-          if (recorded === null) {
-            const composed = presets.composedPreset(agent.ctx)
-            if (typeof composed === 'string' && composed.trim() !== '') {
-              await presets.select(agent, composed)
-            }
-          }
-        }
-      }
+    if (typeof controller?.resolveAgent !== 'function') return
+    const resolved = await controller.resolveAgent(sessionId)
+    if (!isRecord(resolved)) return
+    if ('error' in resolved && resolved.error !== undefined) {
+      const detail = isRecord(resolved.error)
+        && typeof resolved.error.message === 'string'
+        && resolved.error.message.trim() !== ''
+        ? resolved.error.message
+        : 'Could not activate native DSH agent'
+      throw new AcpError('session', detail)
+    }
+    if (!('agent' in resolved) || !isRecord(resolved.agent)) return
+    const agent = resolved.agent as unknown as NativeAgentLike
+    const presets = getService<NativeAgentPresetsService>(this.ctx, 'agentPresets')
+    if (
+      presets === undefined
+      || agent.ctx === undefined
+      || typeof presets.composedPreset !== 'function'
+      || typeof presets.select !== 'function'
+    ) {
+      return
+    }
+    const recorded = typeof presets.presetForSession === 'function'
+      ? presets.presetForSession(agent.session)
+      : null
+    if (recorded !== null) return
+    const composed = presets.composedPreset(agent.ctx)
+    if (typeof composed !== 'string' || composed.trim() === '') return
+    try {
+      await presets.select(agent, composed)
+    } catch (error) {
+      throw new AcpError('session', error instanceof Error ? error.message : String(error))
     }
   }
 

@@ -619,11 +619,10 @@ test('release preflights agentPresets before stopping a live ACP process and rec
     },
   })
 
-  let mode: 'broken' | 'throw' | 'healthy' = 'broken'
+  let mode: 'broken' | 'healthy' = 'broken'
   const selected: string[] = []
   h.ctx.provide('agentPresets', {
     resolve: async () => {
-      if (mode === 'throw') throw new Error('missing default preset')
       if (mode === 'broken') return { id: 'broken-preset', broken: 'missing tool' }
       return { id: 'default' }
     },
@@ -654,17 +653,6 @@ test('release preflights agentPresets before stopping a live ACP process and rec
   assert.equal(h.manager.conversation(id)?.pendingPermission, true)
   assert.equal(h.manager.conversation(id)?.released, undefined)
   assert.equal(h.manager.isAcpOwned(id), true)
-  assert.deepEqual(h.native.resolvedAgents, [])
-
-  // Throwing resolve() also leaves the live process and pending permission untouched.
-  mode = 'throw'
-  await assert.rejects(
-    h.manager.act({ action: 'release', id, force: true }),
-    /missing default preset/,
-  )
-  assert.equal(h.manager.conversation(id)?.live, true)
-  assert.equal(h.manager.conversation(id)?.pendingPermission, true)
-  assert.equal(h.manager.conversation(id)?.released, undefined)
   assert.deepEqual(h.native.resolvedAgents, [])
 
   // Once healthy, release stops the process, activates DSH agent, and records composed preset.

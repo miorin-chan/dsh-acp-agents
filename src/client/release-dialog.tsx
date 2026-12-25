@@ -19,6 +19,7 @@ export interface ReleaseDialogProps {
   readonly conversation: AcpConversationSummary
   readonly queuedPrompts?: number
   readonly requestInFlight?: boolean
+  readonly submitting?: boolean | undefined
   readonly error?: string | undefined
   readonly onClose: () => void
   readonly onConfirm: (force: boolean) => void
@@ -45,6 +46,7 @@ export function ReleaseDialog({
   conversation,
   queuedPrompts = 0,
   requestInFlight = false,
+  submitting = false,
   error,
   onClose,
   onConfirm,
@@ -53,7 +55,7 @@ export function ReleaseDialog({
 }: ReleaseDialogProps) {
   const blockers = releaseBlockersForConversation(conversation, { queuedPrompts, requestInFlight })
   const unsafe = blockers.length > 0
-  const actionsDisabled = requestInFlight
+  const actionsDisabled = requestInFlight || submitting
 
   return (
     <Modal

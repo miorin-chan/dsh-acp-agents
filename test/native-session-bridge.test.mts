@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { readTokenUsage } from '../lib/acp-core.js'
+import { AcpError, readTokenUsage } from '../lib/acp-core.js'
 import { NativeSessionBridge } from '../lib/native-session-bridge.js'
 import {
   assertDeepSeekMessagesInvariants,
@@ -723,4 +723,26 @@ test('NativeSessionBridge releaseToDsh records composed preset once and rejects 
   // resolveAgent error without message falls back to default message.
   native.hooks.resolveAgent = async () => ({ error: {} })
   await assert.rejects(bridge.releaseToDsh(idD), /Could not activate native DSH agent/)
+})
+
+test('NativeSessionBridge releaseToDsh wraps presets.select errors as session AcpError', async () => {
+  const ctx = new Context()
+  createMemoryNativeSessions(ctx, {
+    agentPresets: {
+      presetForSession: () => null,
+      composedPreset: () => 'coder',
+      select: async () => { throw new Error('preset disappeared') },
+    },
+  })
+  const bridge = new NativeSessionBridge(ctx)
+  const id = 'session-eeeeeeee-5555-4555-8555-555555555555'
+  await bridge.createSession({ sessionId: id, cwd: process.cwd(), title: 'Select error', prompt: 'Hi', profileId: 'codex' })
+  await bridge.settleTurn(id, { kind: 'completed' })
+
+  await assert.rejects(
+    bridge.releaseToDsh(id),
+    (error: unknown) => error instanceof AcpError
+      && error.stage === 'session'
+      && /preset disappeared/.test(error.message),
+  )
 })

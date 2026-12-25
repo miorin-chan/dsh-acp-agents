@@ -632,12 +632,16 @@ export class AcpSessionStore {
   }
 
   /** Hand ownership of an ACP session back to DSH in place with zero copy. */
-  async release(id = this.snapshot.activeId, force = false): Promise<boolean> {
+  async release(
+    id = this.snapshot.activeId,
+    force = false,
+    options?: { readonly onError?: (message: string) => void },
+  ): Promise<boolean> {
     if (!id || !this.canMutate(id)) return false
     this.suppressedAutoFlush.add(id)
     this.addId('busyIds', id)
     try {
-      const ok = await this.act({ action: 'release', id, ...force ? { force: true } : {} })
+      const ok = await this.act({ action: 'release', id, ...force ? { force: true } : {} }, options)
       if (ok && !this.disposed) {
         const nextQueues = { ...this.snapshot.queues }
         delete nextQueues[id]
@@ -793,19 +797,24 @@ export class AcpSessionStore {
       && (source.live || source.status === 'starting' || !source.hasSession || source.canLoadSession !== false)
   }
 
-  private handleFailure(error: unknown): void {
-    this.update({ error: messageOf(error) })
+  private handleFailure(error: unknown, onError?: (message: string) => void): void {
+    const message = messageOf(error)
+    if (onError !== undefined) onError(message)
+    else this.update({ error: message })
     if (error instanceof AcpApiError && error.code === 'released') void this.refresh()
   }
 
-  private async act(request: Extract<AcpActionRequest, { id: string }>): Promise<boolean> {
-    this.update({ error: undefined })
+  private async act(
+    request: Extract<AcpActionRequest, { id: string }>,
+    options?: { readonly onError?: (message: string) => void },
+  ): Promise<boolean> {
+    if (options?.onError === undefined) this.update({ error: undefined })
     try {
       await runAction(request, new AbortController().signal)
       if (!this.hasLiveStream) await this.refresh()
       return true
     } catch (error) {
-      this.handleFailure(error)
+      this.handleFailure(error, options?.onError)
       return false
     }
   }

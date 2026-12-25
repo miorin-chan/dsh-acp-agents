@@ -120,6 +120,10 @@ function mountClient(t, initialState, opts = {}) {
     if (url.pathname.endsWith('/action')) {
       const body = JSON.parse(init.body)
       actions.push(body)
+      if (opts.onAction) {
+        const res = await opts.onAction(body)
+        if (res !== undefined) return res
+      }
       if (failNextAction !== undefined && body.action === failNextAction) {
         const message = failNextMessage
         failNextAction = undefined
@@ -1597,8 +1601,8 @@ test('AcpSessionDialogs keeps release modal open with inline error on failure wi
   })
   f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
 
-  // Mount only header + overlay (no AcpNativeComposer).
-  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderOverlay()))
+  // Mount header + composer + overlay so any global store.error bump would surface a Toast.
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
   await act(async () => {
     plugin.apply(f.scope)
     rerender()
@@ -1611,7 +1615,7 @@ test('AcpSessionDialogs keeps release modal open with inline error on failure wi
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
   assert.ok(document.querySelector('[data-primitive="Modal"]'))
 
-  // Failing release keeps dialog open and renders inline error alert.
+  // Failing release keeps dialog open and renders inline error alert without firing a global Toast.
   f.failNextAction('release', 'Agent preset "broken" failed to load')
   await act(async () => {
     document.querySelector('[data-acp-release-confirm]').click()
@@ -1621,6 +1625,7 @@ test('AcpSessionDialogs keeps release modal open with inline error on failure wi
   const errBanner = document.querySelector('[role="alert"].acp-release-error')
   assert.ok(errBanner)
   assert.match(errBanner.textContent, /Agent preset "broken" failed to load/)
+  assert.equal(document.querySelector('[data-primitive="Toast"]'), null)
 
   // Closing and reopening clears any previous inline error.
   await act(async () => {
@@ -1641,4 +1646,94 @@ test('AcpSessionDialogs keeps release modal open with inline error on failure wi
   assert.equal(provenance.getAttribute('title'), '已由 DSH 接管')
   const tooltip = provenance.closest('[data-primitive="Tooltip"]')
   assert.equal(tooltip?.getAttribute('data-tooltip-label'), '/work · 已由 DSH 接管')
+})
+
+test('ReleaseDialog stays safe while submitting and ignores stale settlements after switching dialogs', async t => {
+  const idA = 'session-75757575-7575-4575-8575-757575757575'
+  const idB = 'session-76767676-7676-4676-8676-767676767676'
+  const makeConv = (id, title) => ({
+    id, title, profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'idle', live: true, hasSession: true, pendingPermission: false,
+    cancelling: false, updatedAt: 10, revision: 1,
+  })
+  const convA = makeConv(idA, 'Session A')
+  const convB = makeConv(idB, 'Session B')
+  const pendingReleases = new Map()
+  let stateRef
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [convA, convB],
+    processes: [],
+  }, {
+    onAction: body => {
+      if (body.action !== 'release') return undefined
+      const deferred = Promise.withResolvers()
+      pendingReleases.set(body.id, deferred)
+      return deferred.promise
+    },
+  })
+  f.details[idA] = { ...convA, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  f.details[idB] = { ...convB, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  stateRef = {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [convA, convB],
+    processes: [],
+  }
+
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(idA), f.renderComposer(idA), f.renderOverlay()))
+  await act(async () => {
+    plugin.apply(f.scope)
+    rerender()
+  })
+  await act(async () => {
+    f.events().dispatchEvent(new Event('open'))
+    rerender()
+  })
+
+  // While normal takeover for A is in flight, confirm is disabled without switching to force/blockers; Cancel stays enabled.
+  await f.runMenuAction('sessionHeader', { sessionId: idA }, 'release')
+  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { rerender() })
+  const confirmA = document.querySelector('[data-acp-release-confirm]')
+  assert.ok(confirmA)
+  assert.equal(confirmA.disabled, true)
+  assert.equal(document.querySelector('[data-primitive="Modal"] .acp-modal-footer button').disabled, false)
+  assert.equal(document.querySelector('.acp-release-blockers'), null)
+  assert.equal(document.querySelector('[data-acp-release-force]'), null)
+
+  // Switching to B's release dialog and settling A with a failure must not pollute B or fire a Toast.
+  await f.runMenuAction('sessionHeader', { sessionId: idB }, 'release')
+  await act(async () => {
+    pendingReleases.get(idA).resolve(Response.json(
+      { ok: false, error: { code: 'session', message: 'stale error from A' } },
+      { status: 409 },
+    ))
+  })
+  await act(async () => { rerender() })
+  assert.ok(document.querySelector('[data-primitive="Modal"]'))
+  assert.equal(document.querySelector('.acp-release-error'), null)
+  assert.equal(document.querySelector('[data-primitive="Toast"]'), null)
+  const confirmB = document.querySelector('[data-acp-release-confirm]')
+  assert.ok(confirmB)
+  assert.equal(confirmB.disabled, false)
+
+  // Switching to A's rename dialog while B's release is in flight must not close A when B succeeds.
+  await act(async () => { confirmB.click() })
+  await f.runMenuAction('sessionHeader', { sessionId: idA }, 'rename')
+  assert.equal(document.querySelector('[data-primitive="Modal"] input')?.value, 'Session A')
+  stateRef = {
+    ...stateRef,
+    revision: 2,
+    conversations: [convA, { ...convB, released: true, status: 'released', revision: 2 }],
+  }
+  f.setState(stateRef)
+  await act(async () => {
+    pendingReleases.get(idB).resolve(Response.json({ ok: true }))
+  })
+  await act(async () => { rerender() })
+  assert.equal(document.querySelector('[data-primitive="Modal"] input')?.value, 'Session A')
 })

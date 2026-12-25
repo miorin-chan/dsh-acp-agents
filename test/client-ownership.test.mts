@@ -148,3 +148,23 @@ test('forced release forwards the explicit force flag', async t => {
   assert.equal(await store.release('a', true), true)
   assert.deepEqual(actions, [{ action: 'release', id: 'a', force: true }])
 })
+
+test('release with onError isolates failure from store error state while still refreshing released conflicts', async t => {
+  let stateFetches = 0
+  const { store } = await fixture(t, async () =>
+    Response.json({ ok: false, error: { code: 'released', message: 'already released' } }, { status: 409 }),
+  )
+  const originalFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+    if (url.pathname.endsWith('/state')) stateFetches += 1
+    return originalFetch(url, init)
+  })
+  const before = store.getSnapshot()
+  const seen: string[] = []
+  assert.equal(await store.release('a', false, { onError: message => seen.push(message) }), false)
+  assert.deepEqual(seen, ['already released'])
+  assert.equal(store.getSnapshot().error, before.error)
+  assert.equal(store.getSnapshot().errorSeq, before.errorSeq)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(stateFetches > 0)
+})

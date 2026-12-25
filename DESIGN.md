@@ -82,7 +82,7 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 | 阶段 | 从哪里读 | 下一条消息交给谁 |
 | --- | --- | --- |
 | ACP 工作或休眠 | 直接读 DSH 原生会话（`session-<uuid>`），断开时仍可查阅 | 由 `conversation.composer` 与宿主 `agent/pre-step` 托管给原 ACP 配置档 |
-| DSH 已接管（`released: true`） | 同一条原生会话，顶栏保留来源徽标 | 解除托管并调用 `resolveAgent(sessionId)` 恢复原生输入区，由 DSH 续聊 |
+| DSH 已接管（`released: true`） | 同一条原生会话，顶栏保留来源徽标与接管提示气泡 | 预检默认预设健康度后解除托管、调用 `resolveAgent(sessionId)` 并记录已组合预设，原位恢复原生输入区由 DSH 续聊 |
 
 首条消息受理时即调用 `sessionData.create`、
 `sessions.prepare`/`enter`/`announce` 与 `workspace.attachSession` 建立真正的 DSH 原生会话，
@@ -129,6 +129,11 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 侧栏会话右键菜单 `session` 中仅保留 ACP 专属生命周期操作以避免与原生重命名/归档重复，以及中控台进程行 `acpProcess`），
 并共用单一 `shell.overlay` 弹窗宿主；配置档被移除、`session/load` 不可用或恢复失败等只读兜底场景保留主按钮。
 Host 的 `release` 动作执行同一组前置条件校验，非强制请求在状态不满足时被拒绝，避免绕过界面直接中断正在工作的会话。
+接管前先通过 `agentPresets.resolve()` 预检默认预设是否可用；若预检失败，则保留运行中的 ACP 进程与待审批请求不予停止。
+激活原生 Agent 后，若 `resolveAgent` 返回错误则保留 `released` 为未接管并抛出错误；成功时若会话尚未记录预设，
+则将 `composedPreset(agent.ctx)` 通过 `agentPresets.select()` 写入 `agent-preset/selected`，
+使 DSH 原生回合前预设选择器即时显示当前预设；接管确认弹窗等待请求完成后才关闭，失败时保持打开并在弹窗内联展示错误，
+接管完成后顶栏来源徽标仍保留包含接管完成状态的 `Tooltip` 提示。
 
 #### 在中控台管理进程
 
@@ -406,7 +411,7 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 从侧栏、搜索或进程行打开同一对话 | 侧栏只选中一行，主面板回到同一份历史和草稿。预加载进程收到首条消息后，侧栏新增一条会话，中控台沿用原进程行。 |
 | 历史很多，只有三个进程存活 | 一个进程空闲保活，一个正在停止但尚未退出，一个等待两项审批。中控台共显示三行 ACP 进程，逐条审批不增加行数。停止中的进程退出后只剩两行，侧栏仍能查到原对话。 |
 | 无进程的运行中回合 | 伴侣插件独立发起回合时，侧栏显示会话活动。没有受管 ACP 进程就不增加中控台进程数。 |
-| 在原生界面中继续 ACP 会话 | 流式答复、插话、工具与结果按原顺序出现，重连后无重复消息或工具执行。切换会话再返回，排队、停止、审批和未发草稿仍作用于原会话；运行中与待批准状态持续同步至原生侧栏，「由 DSH 接管」后原位保留未发草稿。 |
+| 在原生界面中继续 ACP 会话 | 流式答复、插话、工具与结果按原顺序出现，重连后无重复消息或工具执行。切换会话再返回，排队、停止、审批和未发草稿仍作用于原会话；运行中与待批准状态持续同步至原生侧栏，「由 DSH 接管」前先预检默认预设，失败时保留弹窗并内联显示错误且不中断原进程，成功后记录已组合预设、原位保留未发草稿并在顶栏来源徽标悬停提示中显示已接管状态。 |
 | 重启后续聊或 ACP 不可用 | 可恢复时只有原 ACP 会话收到追问。插件停用、配置缺失或无法恢复时，DSH 默认模型收不到消息，也不会自动生成一份交接会话。 |
 | 收起态快捷新建按钮 | 左侧栏收起且交互式 ACP 会话启用时，在 Desktop 的 macOS 窗口与窄屏抽屉（`html[data-platform]`，`[data-shell-leading]`，位于 `dsh-collapsed-sidebar-status` 之前并更新 `--dsh-frame-leading-clearance`）、Windows 标题栏（更新 `--dsh-windows-menu-start`）与 Web 56px 窄栏（等待淡出后置于原生新建按钮下方）全局展示带右下角 Agent 角标的新建对话图标按钮，并在提示气泡与 `aria-keyshortcuts` 同步当前有效的 `acp.session.new` 按键；纯 Web 与移动端抽屉不显示该顶栏按钮；在任意主面板点击均清回 ACP Hero 准备页、聚焦输入框并切换至 `acp-sessions` 面板而不启动子进程；展开侧栏、抽屉打开（`inert`）、`sessions: false`（HTTP 404）或停用插件后卸载按钮并恢复宿主 CSS 变量 |
 | 新建 ACP 会话快捷键（`acp.session.new`） | 桌面端默认绑定 `Mod+Shift+N`（`⇧⌘N` / `Ctrl+Shift+N`），Web 端默认留空，可在「设置 → 快捷键」修改、清空或重置；默认按键与其他插件冲突时自动回退为空绑定注册，不报错也不丢失命令；无弹窗或窄屏侧栏抽屉打开时触发即切至 `acp-sessions` Hero 准备页并聚焦输入框（不启动子进程，已在输入框内则保留光标位置）；其他弹窗打开时透传不切换，`sessions: false` 时阻塞并提示原因；停用插件或无 `shortcuts` 服务时干净卸载或静默降级 |

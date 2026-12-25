@@ -421,15 +421,23 @@ export function AcpSessionDialogs({
     ? undefined
     : currentConversation(snapshot, request.sessionId)
   const unavailable = request !== null && (conversation === undefined || Boolean(conversation.released))
+  const [releaseError, setReleaseError] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     if (unavailable) dialogs.close()
   }, [unavailable, dialogs])
 
+  useEffect(() => {
+    setReleaseError(undefined)
+  }, [request?.kind, request?.sessionId])
+
   if (request === null || conversation === undefined || conversation.released) return null
 
   const { sessionId } = request
-  const close = (): void => { dialogs.close() }
+  const close = (): void => {
+    setReleaseError(undefined)
+    dialogs.close()
+  }
 
   if (request.kind === 'release') {
     return (
@@ -441,10 +449,19 @@ export function AcpSessionDialogs({
           || snapshot.sendingIds.includes(sessionId)
           || snapshot.steeringIds.includes(sessionId)
         }
+        error={releaseError}
         onClose={close}
         onConfirm={force => {
-          close()
-          void store.release(sessionId, force)
+          setReleaseError(undefined)
+          void store.release(sessionId, force).then(ok => {
+            if (ok) {
+              close()
+              return
+            }
+            const message = store.getSnapshot().error
+            store.clearError()
+            if (message !== undefined && message !== '') setReleaseError(message)
+          })
         }}
         t={t}
         tConv={tConv}

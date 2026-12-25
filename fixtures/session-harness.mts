@@ -157,7 +157,20 @@ export function assertDeepSeekMessagesInvariants(events: readonly RecordedNative
   }
 }
 
-export function createMemoryNativeSessions(ctx: Context) {
+export interface MemoryAgentPresetsHook {
+  resolve?(id?: string): Promise<{ readonly id: string; readonly broken?: string }>
+  presetForSession?(session: MemoryNativeSession): string | null
+  composedPreset?(ctx: Context): string | undefined
+  select?(
+    agent: { readonly id: string; readonly ctx?: Context; readonly session: MemoryNativeSession },
+    agentPreset: string,
+  ): Promise<string>
+}
+
+export function createMemoryNativeSessions(
+  ctx: Context,
+  options: { readonly agentPresets?: MemoryAgentPresetsHook } = {},
+) {
   const stored = new Map<string, MemoryNativeSession>()
   const live = new Map<string, MemoryNativeSession>()
   const attached = new Map<string, string[]>()
@@ -165,6 +178,7 @@ export function createMemoryNativeSessions(ctx: Context) {
   const statuses: { sessionId: string; running: boolean }[] = []
   const resolvedAgents: string[] = []
   const callLog: string[] = []
+  const hooks: { resolveAgent?: (sessionId: string) => Promise<unknown> } = {}
 
   const makeSessionObj = (id: string, cwd: string, existingEvents: RecordedNativeEvent[] = []): MemoryNativeSession => {
     const events = existingEvents
@@ -265,11 +279,15 @@ export function createMemoryNativeSessions(ctx: Context) {
     async resolveAgent(sessionId: string) {
       resolvedAgents.push(sessionId)
       callLog.push(`resolveAgent:${sessionId}`)
+      if (hooks.resolveAgent !== undefined) return await hooks.resolveAgent(sessionId)
       const rec = stored.get(sessionId)
       if (rec) live.set(sessionId, rec)
-      return { agent: { id: sessionId, session: rec } }
+      return { agent: { id: sessionId, ctx: new Context(), session: rec } }
     },
   })
+  if (options.agentPresets !== undefined) {
+    ctx.provide('agentPresets', options.agentPresets)
+  }
   ctx.provide('agents', {
     turnBoundaryOf(session: MemoryNativeSession) {
       let lastTurn = 0
@@ -289,7 +307,7 @@ export function createMemoryNativeSessions(ctx: Context) {
     statuses.push({ sessionId, running })
   }) as never)
 
-  return { stored, live, attached, streams, statuses, resolvedAgents, callLog, workspace: ws }
+  return { stored, live, attached, streams, statuses, resolvedAgents, callLog, workspace: ws, hooks }
 }
 
 export function createMemoryStorage(ctx: Context) {

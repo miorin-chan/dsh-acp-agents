@@ -627,3 +627,100 @@ test('NativeSessionBridge records real negotiated model id, deduplicated request
     reasoningTokens: 50,
   })
 })
+
+test('NativeSessionBridge preflightRelease validates default preset health', async () => {
+  // Missing agentPresets service is ignored.
+  const ctxMissing = new Context()
+  createMemoryNativeSessions(ctxMissing)
+  await new NativeSessionBridge(ctxMissing).preflightRelease()
+
+  // Healthy preset succeeds.
+  const ctxHealthy = new Context()
+  createMemoryNativeSessions(ctxHealthy, {
+    agentPresets: { resolve: async () => ({ id: 'default' }) },
+  })
+  await new NativeSessionBridge(ctxHealthy).preflightRelease()
+
+  // Broken preset rejects with AcpError naming the preset and reason.
+  const ctxBroken = new Context()
+  createMemoryNativeSessions(ctxBroken, {
+    agentPresets: { resolve: async () => ({ id: 'coder', broken: 'missing tool' }) },
+  })
+  await assert.rejects(
+    new NativeSessionBridge(ctxBroken).preflightRelease(),
+    /Agent preset "coder" failed to load: missing tool/,
+  )
+
+  // Thrown resolve error rejects with AcpError carrying the message.
+  const ctxThrow = new Context()
+  createMemoryNativeSessions(ctxThrow, {
+    agentPresets: { resolve: async () => { throw new Error('preset registry offline') } },
+  })
+  await assert.rejects(
+    new NativeSessionBridge(ctxThrow).preflightRelease(),
+    /preset registry offline/,
+  )
+})
+
+test('NativeSessionBridge releaseToDsh records composed preset once and rejects resolveAgent errors', async () => {
+  const recorded: string[] = []
+  let existingPreset: string | null = null
+  let composedPreset: string | undefined = 'coder'
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx, {
+    agentPresets: {
+      presetForSession: () => existingPreset,
+      composedPreset: agentCtx => {
+        assert.ok(agentCtx instanceof Context)
+        return composedPreset
+      },
+      select: async (agent, agentPreset) => {
+        recorded.push(`${agent.id}:${agentPreset}`)
+        agent.session.append([['agent-preset/selected', { agentPreset }]])
+        return agentPreset
+      },
+    },
+  })
+  const bridge = new NativeSessionBridge(ctx)
+  const cwd = process.cwd()
+
+  // Unrecorded session receives agent-preset/selected for composedPreset.
+  const idA = 'session-aaaaaaaa-1111-4111-8111-111111111111'
+  await bridge.createSession({ sessionId: idA, cwd, title: 'Preset A', prompt: 'Hi', profileId: 'codex' })
+  await bridge.settleTurn(idA, { kind: 'completed' })
+  await bridge.releaseToDsh(idA)
+  assert.deepEqual(recorded, [`${idA}:coder`])
+  assert.ok(native.stored.get(idA)!.events.some(
+    ev => ev.type === 'agent-preset/selected' && ev.data.agentPreset === 'coder',
+  ))
+
+  // Already-recorded session skips select.
+  existingPreset = 'existing'
+  const idB = 'session-bbbbbbbb-2222-4222-8222-222222222222'
+  await bridge.createSession({ sessionId: idB, cwd, title: 'Preset B', prompt: 'Hi', profileId: 'codex' })
+  await bridge.settleTurn(idB, { kind: 'completed' })
+  await bridge.releaseToDsh(idB)
+  assert.deepEqual(recorded, [`${idA}:coder`])
+
+  // Blank/undefined composedPreset skips select.
+  existingPreset = null
+  composedPreset = '   '
+  const idC = 'session-cccccccc-3333-4333-8333-333333333333'
+  await bridge.createSession({ sessionId: idC, cwd, title: 'Preset C', prompt: 'Hi', profileId: 'codex' })
+  await bridge.settleTurn(idC, { kind: 'completed' })
+  await bridge.releaseToDsh(idC)
+  assert.deepEqual(recorded, [`${idA}:coder`])
+
+  // resolveAgent error object throws AcpError and does not invoke select.
+  composedPreset = 'coder'
+  native.hooks.resolveAgent = async () => ({ error: { message: 'boom activating agent' } })
+  const idD = 'session-dddddddd-4444-4444-8444-444444444444'
+  await bridge.createSession({ sessionId: idD, cwd, title: 'Preset D', prompt: 'Hi', profileId: 'codex' })
+  await bridge.settleTurn(idD, { kind: 'completed' })
+  await assert.rejects(bridge.releaseToDsh(idD), /boom activating agent/)
+  assert.deepEqual(recorded, [`${idA}:coder`])
+
+  // resolveAgent error without message falls back to default message.
+  native.hooks.resolveAgent = async () => ({ error: {} })
+  await assert.rejects(bridge.releaseToDsh(idD), /Could not activate native DSH agent/)
+})

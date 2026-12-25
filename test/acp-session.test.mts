@@ -601,3 +601,113 @@ test('explicit settings edits clear conflicting remembered preferences while hyd
   await manager.act({ action: 'unstage', id: staged3 })
   assert.deepEqual(store.domains.get(conversationDomain.name)?.tables.preferences?.codex, { effort: 'high' })
 })
+
+test('release preflights agentPresets before stopping a live ACP process and records composed preset on success', async t => {
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      await api.requestPermission({
+        title: 'Run shell command',
+        toolKind: 'execute',
+        command: 'echo hi',
+        options: [
+          { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'reject-1', name: 'Reject once', kind: 'reject_once' },
+        ],
+      })
+      return 'end_turn'
+    },
+  })
+
+  let mode: 'broken' | 'throw' | 'healthy' = 'broken'
+  const selected: string[] = []
+  h.ctx.provide('agentPresets', {
+    resolve: async () => {
+      if (mode === 'throw') throw new Error('missing default preset')
+      if (mode === 'broken') return { id: 'broken-preset', broken: 'missing tool' }
+      return { id: 'default' }
+    },
+    presetForSession: () => null,
+    composedPreset: () => 'default',
+    select: async (agent: { readonly id: string; readonly session: { append(batch: readonly unknown[]): unknown } }, agentPreset: string) => {
+      selected.push(`${agent.id}:${agentPreset}`)
+      agent.session.append([['agent-preset/selected', { agentPreset }]])
+      return agentPreset
+    },
+  })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Keep alive on failed preflight',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.pendingPermission === true)
+
+  // Broken preset fails preflight before stopping the live process or clearing pending permission.
+  await assert.rejects(
+    h.manager.act({ action: 'release', id, force: true }),
+    /Agent preset "broken-preset" failed to load: missing tool/,
+  )
+  assert.equal(h.manager.conversation(id)?.live, true)
+  assert.equal(h.manager.conversation(id)?.pendingPermission, true)
+  assert.equal(h.manager.conversation(id)?.released, undefined)
+  assert.equal(h.manager.isAcpOwned(id), true)
+  assert.deepEqual(h.native.resolvedAgents, [])
+
+  // Throwing resolve() also leaves the live process and pending permission untouched.
+  mode = 'throw'
+  await assert.rejects(
+    h.manager.act({ action: 'release', id, force: true }),
+    /missing default preset/,
+  )
+  assert.equal(h.manager.conversation(id)?.live, true)
+  assert.equal(h.manager.conversation(id)?.pendingPermission, true)
+  assert.equal(h.manager.conversation(id)?.released, undefined)
+  assert.deepEqual(h.native.resolvedAgents, [])
+
+  // Once healthy, release stops the process, activates DSH agent, and records composed preset.
+  mode = 'healthy'
+  await h.manager.act({ action: 'release', id, force: true })
+  assert.equal(h.manager.conversation(id)?.released, true)
+  assert.equal(h.manager.conversation(id)?.status, 'released')
+  assert.equal(h.manager.isAcpOwned(id), false)
+  assert.deepEqual(h.native.resolvedAgents, [id])
+  assert.deepEqual(selected, [`${id}:default`])
+  assert.ok(h.native.stored.get(id)!.events.some(
+    ev => ev.type === 'agent-preset/selected' && ev.data.agentPreset === 'default',
+  ))
+})
+
+test('release keeps session un-released and clears isRunning when resolveAgent returns an error', async t => {
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async () => new Promise(() => {}),
+  })
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Running turn',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'running')
+
+  let runningDuringResolve: boolean | undefined
+  h.native.hooks.resolveAgent = async () => {
+    runningDuringResolve = h.manager.isRunning(id)
+    return { error: { message: 'activation failed' } }
+  }
+
+  await assert.rejects(
+    h.manager.act({ action: 'release', id, force: true }),
+    /activation failed/,
+  )
+  assert.equal(runningDuringResolve, false)
+  assert.equal(h.manager.isRunning(id), false)
+  assert.equal(h.manager.isAcpOwned(id), true)
+  assert.equal(h.manager.conversation(id)?.released, undefined)
+  assert.equal(h.manager.conversation(id)?.status, 'idle')
+  assert.equal(h.manager.conversation(id)?.lastError, 'activation failed')
+})

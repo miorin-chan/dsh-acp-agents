@@ -20,7 +20,7 @@
 import { randomUUID } from 'node:crypto'
 import { extname, isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { NativeTokenUsage } from './acp-core.js'
+import { AcpError, type NativeTokenUsage } from './acp-core.js'
 import type { ExtractedToolFields } from './acp-session.js'
 import type { AcpPlanItem, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from './session-protocol.js'
 
@@ -117,6 +117,19 @@ interface NativeWorkspaceRegistryService {
 
 interface NativeSessionControllerService {
   resolveAgent?(sessionId: string): Promise<unknown>
+}
+
+interface NativeAgentLike {
+  readonly id: string
+  readonly ctx?: Context
+  readonly session: NativeSessionLike
+}
+
+interface NativeAgentPresetsService {
+  resolve?(id?: string): Promise<{ readonly id: string; readonly broken?: string }>
+  presetForSession?(session: NativeSessionLike): string | null
+  composedPreset?(ctx: Context): string | undefined
+  select?(agent: NativeAgentLike, agentPreset: string): Promise<string>
 }
 
 interface NativeAgentsService {
@@ -914,9 +927,28 @@ export class NativeSessionBridge {
   }
 
   /**
+   * Validate that the default Agent preset can be resolved before stopping the
+   * ACP subprocess for takeover. Missing `agentPresets` service is ignored.
+   */
+  async preflightRelease(): Promise<void> {
+    const presets = getService<NativeAgentPresetsService>(this.ctx, 'agentPresets')
+    if (typeof presets?.resolve !== 'function') return
+    let resolved: { readonly id: string; readonly broken?: string }
+    try {
+      resolved = await presets.resolve()
+    } catch (error) {
+      throw new AcpError('session', error instanceof Error ? error.message : String(error))
+    }
+    if (typeof resolved?.broken === 'string' && resolved.broken.trim() !== '') {
+      throw new AcpError('session', `Agent preset "${resolved.id}" failed to load: ${resolved.broken}`)
+    }
+  }
+
+  /**
    * Hand an interactive ACP session back to DSH in place with zero copy.
-   * Hibernates the ACP write handle and immediately wakes the native Agent
-   * (zero LLM calls) so `api-session/added` restores the sidebar row and composer.
+   * Hibernates the ACP write handle, wakes the native Agent (zero LLM calls),
+   * and records the Agent's composed preset if none is recorded yet so DSH's
+   * native pre-turn composer preset picker immediately reflects it.
    */
   async releaseToDsh(sessionId: string): Promise<void> {
     const pendingTurn = this.openingTurns.get(sessionId)
@@ -927,7 +959,35 @@ export class NativeSessionBridge {
     await this.hibernate(sessionId)
     const controller = getService<NativeSessionControllerService>(this.ctx, 'sessionController')
     if (typeof controller?.resolveAgent === 'function') {
-      await controller.resolveAgent(sessionId)
+      const resolved = await controller.resolveAgent(sessionId)
+      if (isRecord(resolved) && 'error' in resolved && resolved.error !== undefined) {
+        const detail = isRecord(resolved.error)
+          && typeof resolved.error.message === 'string'
+          && resolved.error.message.trim() !== ''
+          ? resolved.error.message
+          : 'Could not activate native DSH agent'
+        throw new AcpError('session', detail)
+      }
+      if (isRecord(resolved) && 'agent' in resolved && isRecord(resolved.agent)) {
+        const agent = resolved.agent as unknown as NativeAgentLike
+        const presets = getService<NativeAgentPresetsService>(this.ctx, 'agentPresets')
+        if (
+          presets !== undefined
+          && agent.ctx !== undefined
+          && typeof presets.composedPreset === 'function'
+          && typeof presets.select === 'function'
+        ) {
+          const recorded = typeof presets.presetForSession === 'function'
+            ? presets.presetForSession(agent.session)
+            : null
+          if (recorded === null) {
+            const composed = presets.composedPreset(agent.ctx)
+            if (typeof composed === 'string' && composed.trim() !== '') {
+              await presets.select(agent, composed)
+            }
+          }
+        }
+      }
     }
   }
 

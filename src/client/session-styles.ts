@@ -1426,6 +1426,16 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-label-primary);
 }
 
+.acp-release-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-bg-layer-2, transparent));
+  overflow-wrap: anywhere;
+}
+
 /* --- Collapsed-Sidebar Top-Left New ACP Session Action --- */
 /* Plain Web (including mobile) keeps only the sidebar opener in the leading
    seat; match the native New Session control, which is Desktop-only there. */

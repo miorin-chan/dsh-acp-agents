@@ -382,9 +382,11 @@ export function attachNativeTakeover(
         {dotState !== 'idle' ? <StateDot state={dotState} size={6} /> : null}
       </span>
     )
-    return runtime === undefined
-      ? badge
-      : <Tooltip label={`${conv.cwd} · ${runtime}`} side="bottom" delayMs={200} portal>{badge}</Tooltip>
+    return (
+      <Tooltip label={`${conv.cwd} · ${runtimeSummaryText(conv, t)}`} side="bottom" delayMs={200} portal>
+        {badge}
+      </Tooltip>
+    )
   }
 
   function AcpWakeBanner(props: Record<string, unknown>) {

@@ -2242,6 +2242,7 @@ export class AcpSessionManager {
     }
     this.releasing.add(id)
     try {
+      await this.bridge.preflightRelease()
       this.clearIdleTimer(id)
       this.clearAutonomousTurn(id)
       this.openTools.delete(id)
@@ -2250,12 +2251,20 @@ export class AcpSessionManager {
       this.startCancelled.add(id)
       await this.stopRuntime(id)
       if (this.records.get(id) !== record) return
+      if (record.status === 'running' || record.status === 'starting') record.status = 'idle'
+      try {
+        await this.bridge.releaseToDsh(id)
+      } catch (error) {
+        record.lastError = error instanceof Error ? error.message : String(error)
+        this.bump(record, { touchTime: true, immediate: true })
+        await this.persist(id)
+        throw error
+      }
+      if (this.records.get(id) !== record) return
       record.released = true
       record.status = 'released'
       record.lastError = undefined
       record.plan = undefined
-      await this.persist(id)
-      await this.bridge.releaseToDsh(id)
       this.bump(record, { touchTime: true, immediate: true, catalog: true })
       await this.persist(id)
     } finally {

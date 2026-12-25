@@ -19,6 +19,7 @@ export interface ReleaseDialogProps {
   readonly conversation: AcpConversationSummary
   readonly queuedPrompts?: number
   readonly requestInFlight?: boolean
+  readonly error?: string | undefined
   readonly onClose: () => void
   readonly onConfirm: (force: boolean) => void
   readonly t: SessionT
@@ -44,6 +45,7 @@ export function ReleaseDialog({
   conversation,
   queuedPrompts = 0,
   requestInFlight = false,
+  error,
   onClose,
   onConfirm,
   t,
@@ -100,6 +102,9 @@ export function ReleaseDialog({
             </ul>
             <p>{t('takeover.forceHint')}</p>
           </div>
+        ) : null}
+        {error !== undefined && error !== '' ? (
+          <div className="acp-release-error" role="alert">{error}</div>
         ) : null}
       </div>
     </Modal>

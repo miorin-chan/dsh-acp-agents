@@ -33,6 +33,7 @@ function mountClient(t, initialState, opts = {}) {
   const sessionInputs = new Map()
   const nativeDraftWrites = []
   let failNextAction = undefined
+  let failNextMessage = undefined
   let sessionById = { ...(opts.byId ?? {}) }
   let sessionListPhase = opts.listPhase
   let nativeRefreshCalls = 0
@@ -120,8 +121,13 @@ function mountClient(t, initialState, opts = {}) {
       const body = JSON.parse(init.body)
       actions.push(body)
       if (failNextAction !== undefined && body.action === failNextAction) {
+        const message = failNextMessage
         failNextAction = undefined
-        return Response.json({ ok: false, error: 'send failed' }, { status: 500 })
+        failNextMessage = undefined
+        return Response.json(
+          message === undefined ? { ok: false, error: 'send failed' } : { ok: false, error: { code: 'session', message } },
+          { status: message === undefined ? 500 : 409 },
+        )
       }
       if (body.action === 'create') {
         const createdId = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -306,7 +312,7 @@ function mountClient(t, initialState, opts = {}) {
     publishedInteractions,
     nativeDraftWrites,
     ensureSessionInput,
-    failNextAction: action => { failNextAction = action },
+    failNextAction: (action, message) => { failNextAction = action; failNextMessage = message },
     nativeRefreshCalls: () => nativeRefreshCalls,
     getSessionRow: id => sessionById[id],
     setSessionListPhase: next => act(async () => {
@@ -1560,4 +1566,75 @@ test('reconciles missing non-released ACP sessions once sessions.list is ready w
   })
   assert.equal(fInFlight.nativeRefreshCalls(), 2)
   assert.ok(fInFlight.getSessionRow(secondId))
+})
+
+test('AcpSessionDialogs keeps release modal open with inline error on failure without composer, closes on retry, and header keeps tooltip after release', async t => {
+  const id = 'session-74747474-7474-4474-8474-747474747474'
+  const conv = {
+    id,
+    title: 'Takeover error check',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'idle',
+    live: true,
+    hasSession: true,
+    pendingPermission: false,
+    cancelling: false,
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv],
+    processes: [],
+  })
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+
+  // Mount only header + overlay (no AcpNativeComposer).
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderOverlay()))
+  await act(async () => {
+    plugin.apply(f.scope)
+    rerender()
+  })
+  await act(async () => {
+    f.events().dispatchEvent(new Event('open'))
+    rerender()
+  })
+
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
+  assert.ok(document.querySelector('[data-primitive="Modal"]'))
+
+  // Failing release keeps dialog open and renders inline error alert.
+  f.failNextAction('release', 'Agent preset "broken" failed to load')
+  await act(async () => {
+    document.querySelector('[data-acp-release-confirm]').click()
+  })
+  await act(async () => { rerender() })
+  assert.ok(document.querySelector('[data-primitive="Modal"]'))
+  const errBanner = document.querySelector('[role="alert"].acp-release-error')
+  assert.ok(errBanner)
+  assert.match(errBanner.textContent, /Agent preset "broken" failed to load/)
+
+  // Closing and reopening clears any previous inline error.
+  await act(async () => {
+    document.querySelector('[data-primitive="Modal"] [aria-label="取消"], [data-primitive="Modal"] button').click()
+  })
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
+  assert.equal(document.querySelector('[role="alert"].acp-release-error'), null)
+
+  // Retry succeeds, closes dialog, and header provenance badge keeps Tooltip with takeover.complete.
+  await act(async () => {
+    document.querySelector('[data-acp-release-confirm]').click()
+  })
+  await act(async () => { rerender() })
+  assert.equal(document.querySelector('[data-primitive="Modal"]'), null)
+  const provenance = document.querySelector('[data-acp-provenance="codex"]')
+  assert.ok(provenance)
+  assert.equal(provenance.getAttribute('data-acp-runtime-summary'), null)
+  assert.equal(provenance.getAttribute('title'), '已由 DSH 接管')
+  const tooltip = provenance.closest('[data-primitive="Tooltip"]')
+  assert.equal(tooltip?.getAttribute('data-tooltip-label'), '/work · 已由 DSH 接管')
 })

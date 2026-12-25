@@ -434,6 +434,7 @@ test('Hero dictation reviews conflicting edits at the current selection and refi
   const f = await openComposer(t, {
     speech: mockSpeech(t, () => result.promise),
     serial: async (event, sessionId) => {
+      if (event === 'miorin/dictation-refine/post-process') return undefined
       assert.equal(event, 'miorin/dictation-refine/plan')
       assert.equal(sessionId, '')
       return { model: 'Model', automatic: true, termsEnabled: true, async refine(text, signal, trigger) {
@@ -471,11 +472,14 @@ test('session switch and submit both discard late refinement without changing th
   const requests = []
   const f = await openComposer(t, {
     speech: mockSpeech(t, async () => ({ ok: true, value: { text: 'only this draft' } })),
-    serial: async (_, sessionId, signal, workspaceId) => ({ model: 'Model', refine() {
-      const pending = Promise.withResolvers()
-      requests.push({ sessionId, workspaceId, signal, ...pending })
-      return pending.promise
-    } }),
+    serial: async (event, sessionId, signal, workspaceId) => {
+      if (event === 'miorin/dictation-refine/post-process') return undefined
+      return { model: 'Model', refine() {
+        const pending = Promise.withResolvers()
+        requests.push({ sessionId, workspaceId, signal, ...pending })
+        return pending.promise
+      } }
+    },
   })
   for (const id of [voiceSession, otherSession]) {
     await clickVoice('start')

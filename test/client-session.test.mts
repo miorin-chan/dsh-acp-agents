@@ -1576,7 +1576,7 @@ test('reconciles missing non-released ACP sessions once sessions.list is ready w
   assert.ok(fInFlight.getSessionRow(secondId))
 })
 
-test('AcpSessionDialogs keeps release modal open with inline error on failure without composer, closes on retry, and header keeps tooltip after release', async t => {
+test('AcpSessionDialogs keeps release modal open with inline error on failure without firing a composer toast, closes on retry, and header keeps tooltip after release', async t => {
   const id = 'session-74747474-7474-4474-8474-747474747474'
   const conv = {
     id,

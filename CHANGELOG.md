@@ -4,6 +4,7 @@
 
 - Keep the model menu's search field inside the menu, removing a needless horizontal scrollbar and its clipped border,
   and stop long search text from running under the clear button.
+- Apply the model menu's intended width of 240 to 400 pixels, which the host menu style used to override.
 
 ## 0.2.4 — 2026-12-22
 

@@ -196,3 +196,12 @@ test('the model search field stays inside its menu and clear of its clear button
     '.acp-model-search-clear': { right: '4px', width: '24px' },
   })
 })
+
+test('the model menu bounds outrank the single-class width of the host menu card', () => {
+  assertDeclarations('SESSION_STYLES', parseTopLevelCss(SESSION_STYLES), {
+    '.acp-model-menu.acp-model-menu': {
+      'min-width': 'min(240px, calc(100vw - 24px))',
+      'max-width': 'min(400px, calc(100vw - 24px))',
+    },
+  })
+})

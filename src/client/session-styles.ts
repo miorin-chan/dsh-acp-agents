@@ -678,7 +678,8 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-label-caption);
 }
 
-.acp-model-menu {
+/* The host's menu card sets its own width with one class, so the doubled class is what lets these bounds apply. */
+.acp-model-menu.acp-model-menu {
   min-width: min(240px, calc(100vw - 24px));
   max-width: min(400px, calc(100vw - 24px));
   padding: 4px;

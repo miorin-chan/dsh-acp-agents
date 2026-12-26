@@ -342,6 +342,96 @@ function hasAnyProfileOverride(entry: StoredProfileOverrides): boolean {
     || entry.idleTimeoutMs !== undefined
 }
 
+function foldBaselineProfileOverrides(
+  baseline: ProfileConfig,
+  candidate: {
+    readonly enabled?: boolean
+    readonly permission?: PermissionPolicy
+    readonly sessionPermission?: SessionPermissionPolicy
+    readonly idleTimeoutMs?: number
+  },
+): StoredProfileOverrides | undefined {
+  const enabled = candidate.enabled === false ? false : undefined
+  const permission = candidate.permission === baseline.permission ? undefined : candidate.permission
+  const baselineSessionPerm: SessionPermissionPolicy = baseline.sessionPermission ?? 'ask'
+  const sessionPermission = candidate.sessionPermission === baselineSessionPerm ? undefined : candidate.sessionPermission
+  const idleTimeoutMs = candidate.idleTimeoutMs === baseline.idleTimeoutMs ? undefined : candidate.idleTimeoutMs
+  const folded: StoredProfileOverrides = {
+    ...enabled === undefined ? {} : { enabled },
+    ...permission === undefined ? {} : { permission },
+    ...sessionPermission === undefined ? {} : { sessionPermission },
+    ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
+  }
+  return hasAnyProfileOverride(folded) ? folded : undefined
+}
+
+function applyProfileOverridePatch(
+  profileId: string,
+  rawPatch: Record<string, unknown>,
+  base: {
+    readonly enabled: boolean
+    readonly permission: PermissionPolicy
+    readonly sessionPermission: SessionPermissionPolicy | undefined
+    readonly idleTimeoutMs: number | undefined
+  },
+  resetDefaults: {
+    readonly permission: PermissionPolicy
+    readonly sessionPermission: SessionPermissionPolicy | undefined
+    readonly idleTimeoutMs: number | undefined
+  },
+): {
+  readonly enabled: boolean
+  readonly permission: PermissionPolicy
+  readonly sessionPermission: SessionPermissionPolicy | undefined
+  readonly idleTimeoutMs: number | undefined
+} {
+  let enabled = base.enabled
+  let permission = base.permission
+  let sessionPermission = base.sessionPermission
+  let idleTimeoutMs = base.idleTimeoutMs
+
+  if ('enabled' in rawPatch) {
+    const val = rawPatch.enabled
+    if (val === null) enabled = true
+    else if (typeof val === 'boolean') enabled = val
+    else throw new AcpSettingsValidationError(`profiles.${profileId}.enabled must be a boolean or null`)
+  }
+  if ('permission' in rawPatch) {
+    const val = rawPatch.permission
+    if (val === null) permission = resetDefaults.permission
+    else if (val === 'reject' || val === 'allow') permission = val
+    else throw new AcpSettingsValidationError(`profiles.${profileId}.permission must be "reject", "allow", or null`)
+  }
+  if ('sessionPermission' in rawPatch) {
+    const val = rawPatch.sessionPermission
+    if (val === null) sessionPermission = resetDefaults.sessionPermission
+    else if (val === 'ask' || val === 'allow' || val === 'reject') sessionPermission = val
+    else {
+      throw new AcpSettingsValidationError(
+        `profiles.${profileId}.sessionPermission must be "ask", "allow", "reject", or null`,
+      )
+    }
+  }
+  if ('idleTimeoutMs' in rawPatch) {
+    const val = rawPatch.idleTimeoutMs
+    if (val === null) {
+      idleTimeoutMs = resetDefaults.idleTimeoutMs
+    } else if (
+      typeof val === 'number'
+      && Number.isSafeInteger(val)
+      && val >= 0
+      && val <= MAX_IDLE_TIMEOUT_MS
+    ) {
+      idleTimeoutMs = val
+    } else {
+      throw new AcpSettingsValidationError(
+        `profiles.${profileId}.idleTimeoutMs must be an integer between 0 and ${String(MAX_IDLE_TIMEOUT_MS)} or null`,
+      )
+    }
+  }
+  return { enabled, permission, sessionPermission, idleTimeoutMs }
+}
+
 function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
   if (overrides.sessions !== undefined) return true
   if (overrides.collapsedNewButton !== undefined) return true
@@ -774,122 +864,53 @@ export class AcpRuntimeSettingsStore {
         }
 
         if (customEntry !== undefined) {
-          const updated = cloneProfileDefinition(customEntry)
-          if ('enabled' in rawProfilePatch) {
-            const val = rawProfilePatch.enabled
-            if (val === null) updated.enabled = true
-            else if (typeof val === 'boolean') updated.enabled = val
-            else throw new AcpSettingsValidationError(`profiles.${profileId}.enabled must be a boolean or null`)
+          const resolved = applyProfileOverridePatch(
+            profileId,
+            rawProfilePatch,
+            {
+              enabled: customEntry.enabled !== false,
+              permission: customEntry.permission,
+              sessionPermission: customEntry.sessionPermission,
+              idleTimeoutMs: customEntry.idleTimeoutMs,
+            },
+            {
+              permission: activeBaseline?.permission ?? 'reject',
+              sessionPermission: activeBaseline?.sessionPermission,
+              idleTimeoutMs: activeBaseline?.idleTimeoutMs,
+            },
+          )
+          const updated: StoredProfileDefinition = {
+            ...cloneProfileDefinition(customEntry),
+            enabled: resolved.enabled,
+            permission: resolved.permission,
           }
-          if ('permission' in rawProfilePatch) {
-            const val = rawProfilePatch.permission
-            if (val === null) updated.permission = activeBaseline?.permission ?? 'reject'
-            else if (val === 'reject' || val === 'allow') updated.permission = val
-            else throw new AcpSettingsValidationError(`profiles.${profileId}.permission must be "reject", "allow", or null`)
-          }
-          if ('sessionPermission' in rawProfilePatch) {
-            const val = rawProfilePatch.sessionPermission
-            if (val === null) {
-              if (activeBaseline?.sessionPermission !== undefined) updated.sessionPermission = activeBaseline.sessionPermission
-              else delete updated.sessionPermission
-            } else if (val === 'ask' || val === 'allow' || val === 'reject') {
-              updated.sessionPermission = val
-            } else {
-              throw new AcpSettingsValidationError(
-                `profiles.${profileId}.sessionPermission must be "ask", "allow", "reject", or null`,
-              )
-            }
-          }
-          if ('idleTimeoutMs' in rawProfilePatch) {
-            const val = rawProfilePatch.idleTimeoutMs
-            if (val === null) {
-              if (activeBaseline?.idleTimeoutMs !== undefined) updated.idleTimeoutMs = activeBaseline.idleTimeoutMs
-              else delete updated.idleTimeoutMs
-            } else if (
-              typeof val === 'number'
-              && Number.isSafeInteger(val)
-              && val >= 0
-              && val <= MAX_IDLE_TIMEOUT_MS
-            ) {
-              updated.idleTimeoutMs = val
-            } else {
-              throw new AcpSettingsValidationError(
-                `profiles.${profileId}.idleTimeoutMs must be an integer between 0 and ${String(MAX_IDLE_TIMEOUT_MS)} or null`,
-              )
-            }
-          }
+          if (resolved.sessionPermission !== undefined) updated.sessionPermission = resolved.sessionPermission
+          else delete updated.sessionPermission
+          if (resolved.idleTimeoutMs !== undefined) updated.idleTimeoutMs = resolved.idleTimeoutMs
+          else delete updated.idleTimeoutMs
           nextCustom[profileId] = updated
           continue
         }
 
         const profile = activeBaseline!
         const current = nextProfiles[profileId] ?? {}
-        let nextEnabled = current.enabled
-        let nextPerm = current.permission
-        let nextSessionPerm = current.sessionPermission
-        let nextProfileIdleMs = current.idleTimeoutMs
-
-        if ('enabled' in rawProfilePatch) {
-          const val = rawProfilePatch.enabled
-          if (val === null || val === true) {
-            nextEnabled = undefined
-          } else if (val === false) {
-            nextEnabled = false
-          } else {
-            throw new AcpSettingsValidationError(`profiles.${profileId}.enabled must be a boolean or null`)
-          }
-        }
-
-        if ('permission' in rawProfilePatch) {
-          const val = rawProfilePatch.permission
-          if (val === null) {
-            nextPerm = undefined
-          } else if (val === 'reject' || val === 'allow') {
-            nextPerm = val === profile.permission ? undefined : val
-          } else {
-            throw new AcpSettingsValidationError(`profiles.${profileId}.permission must be "reject", "allow", or null`)
-          }
-        }
-
-        if ('sessionPermission' in rawProfilePatch) {
-          const val = rawProfilePatch.sessionPermission
-          const baselineSessionPerm: SessionPermissionPolicy = profile.sessionPermission ?? 'ask'
-          if (val === null) {
-            nextSessionPerm = undefined
-          } else if (val === 'ask' || val === 'allow' || val === 'reject') {
-            nextSessionPerm = val === baselineSessionPerm ? undefined : val
-          } else {
-            throw new AcpSettingsValidationError(
-              `profiles.${profileId}.sessionPermission must be "ask", "allow", "reject", or null`,
-            )
-          }
-        }
-
-        if ('idleTimeoutMs' in rawProfilePatch) {
-          const val = rawProfilePatch.idleTimeoutMs
-          if (val === null) {
-            nextProfileIdleMs = undefined
-          } else if (
-            typeof val === 'number'
-            && Number.isSafeInteger(val)
-            && val >= 0
-            && val <= MAX_IDLE_TIMEOUT_MS
-          ) {
-            nextProfileIdleMs = val === profile.idleTimeoutMs ? undefined : val
-          } else {
-            throw new AcpSettingsValidationError(
-              `profiles.${profileId}.idleTimeoutMs must be an integer between 0 and ${String(MAX_IDLE_TIMEOUT_MS)} or null`,
-            )
-          }
-        }
-
-        const pruned: StoredProfileOverrides = {
-          ...nextEnabled === undefined ? {} : { enabled: nextEnabled },
-          ...nextPerm === undefined ? {} : { permission: nextPerm },
-          ...nextSessionPerm === undefined ? {} : { sessionPermission: nextSessionPerm },
-          ...nextProfileIdleMs === undefined ? {} : { idleTimeoutMs: nextProfileIdleMs },
-        }
-        if (!hasAnyProfileOverride(pruned)) {
+        const resolved = applyProfileOverridePatch(
+          profileId,
+          rawProfilePatch,
+          {
+            enabled: current.enabled !== false,
+            permission: current.permission ?? profile.permission,
+            sessionPermission: current.sessionPermission ?? profile.sessionPermission,
+            idleTimeoutMs: current.idleTimeoutMs ?? profile.idleTimeoutMs,
+          },
+          {
+            permission: profile.permission,
+            sessionPermission: profile.sessionPermission,
+            idleTimeoutMs: profile.idleTimeoutMs,
+          },
+        )
+        const pruned = foldBaselineProfileOverrides(profile, resolved)
+        if (pruned === undefined) {
           delete nextProfiles[profileId]
         } else {
           nextProfiles[profileId] = pruned
@@ -1058,21 +1079,13 @@ export class AcpRuntimeSettingsStore {
         const asConfig = storedToProfileConfig(rawEntry)
         if (baseline !== undefined && sameCoreProfileFields(asConfig, baseline)) {
           // Collapse back to lightweight baseline overrides when launch fields match baseline.
-          const enabled = rawEntry.enabled === false ? false : undefined
-          const permission = asConfig.permission === baseline.permission ? undefined : asConfig.permission
-          const baselineSessionPerm: SessionPermissionPolicy = baseline.sessionPermission ?? 'ask'
-          const currentSessionPerm: SessionPermissionPolicy = asConfig.sessionPermission ?? 'ask'
-          const sessionPermission = currentSessionPerm === baselineSessionPerm ? undefined : currentSessionPerm
-          const idleTimeoutMs = asConfig.idleTimeoutMs === baseline.idleTimeoutMs ? undefined : asConfig.idleTimeoutMs
-          const folded: StoredProfileOverrides = {
-            ...enabled === undefined ? {} : { enabled },
-            ...permission === undefined ? {} : { permission },
-            ...sessionPermission === undefined ? {} : { sessionPermission },
-            ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
-          }
-          if (hasAnyProfileOverride(folded)) {
-            profiles[id] = folded
-          }
+          const folded = foldBaselineProfileOverrides(baseline, {
+            enabled: rawEntry.enabled,
+            permission: asConfig.permission,
+            sessionPermission: asConfig.sessionPermission ?? 'ask',
+            idleTimeoutMs: asConfig.idleTimeoutMs,
+          })
+          if (folded !== undefined) profiles[id] = folded
         } else {
           const normalized = cloneProfileDefinition(rawEntry)
           if (normalized.enabled === true) delete normalized.enabled
@@ -1086,20 +1099,8 @@ export class AcpRuntimeSettingsStore {
         if (profileId in customProfiles || removed.has(profileId)) continue
         const profile = this.profilesById.get(profileId)
         if (profile === undefined) continue
-        const enabled = entry.enabled === false ? false : undefined
-        const permission = entry.permission === profile.permission ? undefined : entry.permission
-        const baselineSessionPerm: SessionPermissionPolicy = profile.sessionPermission ?? 'ask'
-        const sessionPermission = entry.sessionPermission === baselineSessionPerm ? undefined : entry.sessionPermission
-        const idleTimeoutMs = entry.idleTimeoutMs === profile.idleTimeoutMs ? undefined : entry.idleTimeoutMs
-        const prunedEntry: StoredProfileOverrides = {
-          ...enabled === undefined ? {} : { enabled },
-          ...permission === undefined ? {} : { permission },
-          ...sessionPermission === undefined ? {} : { sessionPermission },
-          ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
-        }
-        if (hasAnyProfileOverride(prunedEntry)) {
-          profiles[profileId] = prunedEntry
-        }
+        const prunedEntry = foldBaselineProfileOverrides(profile, entry)
+        if (prunedEntry !== undefined) profiles[profileId] = prunedEntry
       }
     }
 

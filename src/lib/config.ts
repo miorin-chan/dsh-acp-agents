@@ -79,7 +79,7 @@ export interface AcpAgentsConfig {
   readonly sessionIdleTimeoutMs?: number
 }
 
-const PROFILE_KEYS = new Set([
+export const PROFILE_KEYS: ReadonlySet<string> = new Set([
   'id', 'label', 'command', 'args', 'env', 'permission', 'sessionPermission', 'sessionOptions',
   'mcpServers', 'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs', 'idleTimeoutMs', 'teardownMode',
 ])

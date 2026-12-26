@@ -21,7 +21,15 @@ import {
   type SegmentedControlOption,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { PermissionPolicy, SessionPermissionPolicy, TeardownMode } from '../lib/config.js'
+import {
+  PROFILE_ID_PATTERN,
+  PROFILE_KEYS,
+  parseMcpServers,
+  parseProfileConfig,
+  type PermissionPolicy,
+  type SessionPermissionPolicy,
+  type TeardownMode,
+} from '../lib/config.js'
 import type { AcpPresetLoginHintKey } from '../lib/presets.js'
 import type {
   AcpConfigValue,
@@ -33,26 +41,12 @@ import type {
 } from '../lib/session-protocol.js'
 import type { SETTINGS_NS } from './settings-locales.js'
 
-const PROFILE_ID_RE = /^[a-z][a-z0-9-]{0,31}$/u
-const MAX_TIMER_DELAY_MS = 2_147_483_647
-const ALLOWED_JSON_KEYS = new Set([
-  'id',
-  'label',
-  'command',
-  'args',
-  'env',
-  'sessionOptions',
-  'mcpServers',
-  'permission',
-  'sessionPermission',
-  'model',
-  'effort',
-  'modelConfigId',
-  'effortConfigId',
-  'timeoutMs',
-  'idleTimeoutMs',
-  'teardownMode',
-])
+const CONFIG_ERROR_PREFIX = 'acp-agents config: '
+
+function stripConfigErrorPrefix(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.startsWith(CONFIG_ERROR_PREFIX) ? message.slice(CONFIG_ERROR_PREFIX.length) : message
+}
 
 export type EditorMethod = 'form' | 'json'
 
@@ -146,79 +140,6 @@ function redactMcpServer(server: AcpMcpServerConfig): Record<string, unknown> {
   }
 }
 
-function parsePairsField(value: unknown): Record<string, string> | null {
-  if (value === undefined) return {}
-  if (Array.isArray(value)) {
-    const out: Record<string, string> = {}
-    for (const item of value) {
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
-      const obj = item as Record<string, unknown>
-      if (typeof obj.name !== 'string' || obj.name.trim() === '' || typeof obj.value !== 'string') return null
-      out[obj.name] = obj.value
-    }
-    return out
-  }
-  if (typeof value !== 'object' || value === null) return null
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof v !== 'string') return null
-    out[k] = v
-  }
-  return out
-}
-
-/** Validate an array of ACP v1 stable MCP server entries in the browser. */
-export function parseMcpServersValue(raw: unknown): ValidationResult<readonly AcpMcpServerConfig[]> {
-  if (!Array.isArray(raw)) return { ok: false, message: 'must be an array' }
-  const seen = new Set<string>()
-  const parsed: AcpMcpServerConfig[] = []
-  for (const item of raw) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      return { ok: false, message: 'entry must be an object' }
-    }
-    const obj = item as Record<string, unknown>
-    const rawType = obj.type === undefined ? 'stdio' : obj.type
-    if (rawType !== 'stdio' && rawType !== 'http' && rawType !== 'sse') {
-      return { ok: false, message: `unsupported transport "${String(rawType)}"` }
-    }
-    const name = typeof obj.name === 'string' ? obj.name.trim() : ''
-    if (name === '') return { ok: false, message: 'server name is required' }
-    if (seen.has(name)) return { ok: false, message: `duplicate server name "${name}"` }
-    seen.add(name)
-    if (rawType === 'stdio') {
-      for (const k of Object.keys(obj)) {
-        if (!['type', 'name', 'command', 'args', 'env'].includes(k)) return { ok: false, message: `unknown field "${k}"` }
-      }
-      const command = typeof obj.command === 'string' ? obj.command.trim() : ''
-      if (command === '') return { ok: false, message: `command is required for "${name}"` }
-      const args = obj.args === undefined ? [] : obj.args
-      if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')) {
-        return { ok: false, message: `args must be strings for "${name}"` }
-      }
-      const env = parsePairsField(obj.env)
-      if (env === null) return { ok: false, message: `invalid env for "${name}"` }
-      parsed.push({ type: 'stdio', name, command, args: [...args], env })
-    } else {
-      for (const k of Object.keys(obj)) {
-        if (!['type', 'name', 'url', 'headers'].includes(k)) return { ok: false, message: `unknown field "${k}"` }
-      }
-      const urlRaw = typeof obj.url === 'string' ? obj.url.trim() : ''
-      let validUrl = false
-      try {
-        const u = new URL(urlRaw)
-        validUrl = u.protocol === 'http:' || u.protocol === 'https:'
-      } catch {
-        validUrl = false
-      }
-      if (!validUrl) return { ok: false, message: `invalid http(s) url for "${name}"` }
-      const headers = parsePairsField(obj.headers)
-      if (headers === null) return { ok: false, message: `invalid headers for "${name}"` }
-      parsed.push({ type: rawType, name, url: urlRaw, headers })
-    }
-  }
-  return { ok: true, value: parsed }
-}
-
 /** Parse optional JSON textarea text into validated MCP servers (`''` -> `[]`). */
 export function parseMcpServersText(text: string): ValidationResult<readonly AcpMcpServerConfig[]> {
   const trimmed = text.trim()
@@ -229,7 +150,12 @@ export function parseMcpServersText(text: string): ValidationResult<readonly Acp
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
-  return parseMcpServersValue(raw)
+  if (!Array.isArray(raw)) return { ok: false, message: 'mcpServers must be an array' }
+  try {
+    return { ok: true, value: parseMcpServers(raw, 'mcpServers') }
+  } catch (error) {
+    return { ok: false, message: stripConfigErrorPrefix(error) }
+  }
 }
 
 function summarizeMcpServers(servers: readonly AcpMcpServerConfig[]): readonly string[] {
@@ -424,7 +350,7 @@ export function validateFormDraft(
   t: SettingsT,
 ): ValidationResult<AcpProfileDefinitionInput> {
   const id = draft.id.trim()
-  if (!PROFILE_ID_RE.test(id)) return { ok: false, message: t('errIdRequired') }
+  if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, message: t('errIdRequired') }
   if (mode === 'add' && existingIds.has(id)) return { ok: false, message: t('errIdDuplicate') }
   const command = draft.command.trim()
   if (command === '') return { ok: false, message: t('errCommandRequired') }
@@ -486,6 +412,23 @@ export function validateFormDraft(
   }
 }
 
+function mapProfileConfigError(error: unknown, t: SettingsT): string {
+  const detail = stripConfigErrorPrefix(error)
+  if (detail.startsWith('profile.id ')) return t('errIdRequired')
+  if (detail.startsWith('profile.command ')) return t('errCommandRequired')
+  if (detail.startsWith('profile.mcpServers')) return `${t('errMcpInvalid')} (${detail})`
+  if (detail.startsWith('profile.timeoutMs ')) return t('errTimeoutInvalid')
+  if (detail.startsWith('profile.idleTimeoutMs ')) return `${t('errJsonInvalid')} (idleTimeoutMs)`
+  if (detail.startsWith('profile.label ')) return `${t('errJsonInvalid')} (label)`
+  if (detail.startsWith('profile.args')) return `${t('errJsonInvalid')} (args)`
+  if (detail.startsWith('profile.permission ')) return `${t('errJsonInvalid')} (permission)`
+  if (detail.startsWith('profile.sessionPermission ')) return `${t('errJsonInvalid')} (sessionPermission)`
+  if (detail.startsWith('profile.teardownMode ')) return `${t('errJsonInvalid')} (teardownMode)`
+  const fieldMatch = /^profile\.((?:env|sessionOptions)(?:\.[^\s]+)?)\s/u.exec(detail)
+  if (fieldMatch !== null) return `${t('errJsonInvalid')} (${fieldMatch[1]})`
+  return t('errJsonInvalid')
+}
+
 /** Parse and validate raw JSON text into a draft + Host `upsertProfile` payload. */
 export function parseJsonDefinition(
   rawText: string,
@@ -507,12 +450,12 @@ export function parseJsonDefinition(
   }
   const obj = parsed as Record<string, unknown>
   for (const key of Object.keys(obj)) {
-    if (!ALLOWED_JSON_KEYS.has(key)) {
+    if (!PROFILE_KEYS.has(key)) {
       return { ok: false, message: `${t('errJsonInvalid')} (${key})` }
     }
   }
   const id = typeof obj.id === 'string' ? obj.id.trim() : ''
-  if (!PROFILE_ID_RE.test(id)) return { ok: false, message: t('errIdRequired') }
+  if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, message: t('errIdRequired') }
   if (mode === 'edit' && lockedId !== undefined && id !== lockedId) {
     return { ok: false, message: `${t('errJsonInvalid')} (id must remain "${lockedId}")` }
   }
@@ -521,140 +464,44 @@ export function parseJsonDefinition(
   const command = typeof obj.command === 'string' ? obj.command.trim() : ''
   if (command === '') return { ok: false, message: t('errCommandRequired') }
 
-  if (obj.label !== undefined && (typeof obj.label !== 'string' || obj.label.trim() === '')) {
-    return { ok: false, message: `${t('errJsonInvalid')} (label)` }
-  }
-  const label = typeof obj.label === 'string' ? obj.label.trim() : id
-
-  let args: string[] = []
-  if (obj.args !== undefined) {
-    if (!Array.isArray(obj.args) || !obj.args.every(item => typeof item === 'string')) {
-      return { ok: false, message: `${t('errJsonInvalid')} (args)` }
-    }
-    args = [...obj.args]
+  let profile: ReturnType<typeof parseProfileConfig>
+  try {
+    profile = parseProfileConfig({ ...obj, id, command }, 'profile')
+  } catch (error) {
+    return { ok: false, message: mapProfileConfigError(error, t) }
   }
 
-  const env: Record<string, string> = {}
-  if (obj.env !== undefined) {
-    if (typeof obj.env !== 'object' || obj.env === null || Array.isArray(obj.env)) {
-      return { ok: false, message: `${t('errJsonInvalid')} (env)` }
-    }
-    for (const [k, v] of Object.entries(obj.env as Record<string, unknown>)) {
-      if (typeof v !== 'string') return { ok: false, message: `${t('errJsonInvalid')} (env.${k})` }
-      env[k] = v
-    }
-  }
-
-  const sessionOptions: Record<string, AcpConfigValue> = {}
-  if (obj.sessionOptions !== undefined) {
-    if (typeof obj.sessionOptions !== 'object' || obj.sessionOptions === null || Array.isArray(obj.sessionOptions)) {
-      return { ok: false, message: `${t('errJsonInvalid')} (sessionOptions)` }
-    }
-    for (const [k, v] of Object.entries(obj.sessionOptions as Record<string, unknown>)) {
-      if (typeof v === 'boolean') {
-        if (k.trim() === '') return { ok: false, message: `${t('errJsonInvalid')} (sessionOptions.${k})` }
-        sessionOptions[k] = v
-        continue
-      }
-      if (k.trim() === '' || typeof v !== 'string' || v.trim() === '') {
-        return { ok: false, message: `${t('errJsonInvalid')} (sessionOptions.${k})` }
-      }
-      sessionOptions[k] = v
-    }
-  }
-
-  let mcpServers: readonly AcpMcpServerConfig[] | undefined
-  if (obj.mcpServers !== undefined) {
-    const parsedMcp = parseMcpServersValue(obj.mcpServers)
-    if (!parsedMcp.ok) {
-      return { ok: false, message: `${t('errMcpInvalid')} (${parsedMcp.message})` }
-    }
-    mcpServers = parsedMcp.value
-  }
-
-  const permissionVal = obj.permission ?? 'reject'
-  if (permissionVal !== 'reject' && permissionVal !== 'allow') {
-    return { ok: false, message: `${t('errJsonInvalid')} (permission)` }
-  }
-  const sessionPermVal = obj.sessionPermission
-  if (sessionPermVal !== undefined && sessionPermVal !== 'ask' && sessionPermVal !== 'allow' && sessionPermVal !== 'reject') {
-    return { ok: false, message: `${t('errJsonInvalid')} (sessionPermission)` }
-  }
-  const teardownVal = obj.teardownMode
-  if (teardownVal !== undefined && teardownVal !== 'kill' && teardownVal !== 'detach') {
-    return { ok: false, message: `${t('errJsonInvalid')} (teardownMode)` }
-  }
-  const readOptStr = (field: string): string | undefined | null => {
-    const val = obj[field]
-    if (val === undefined) return undefined
-    if (typeof val !== 'string' || val.trim() === '') return null
-    return val.trim()
-  }
-  const model = readOptStr('model')
-  const effort = readOptStr('effort')
-  const modelConfigId = readOptStr('modelConfigId')
-  const effortConfigId = readOptStr('effortConfigId')
-  if (model === null || effort === null || modelConfigId === null || effortConfigId === null) {
-    return { ok: false, message: t('errJsonInvalid') }
-  }
-  let timeoutMs: number | undefined
-  if (obj.timeoutMs !== undefined) {
-    if (typeof obj.timeoutMs !== 'number' || !Number.isSafeInteger(obj.timeoutMs) || obj.timeoutMs < 0) {
-      return { ok: false, message: t('errTimeoutInvalid') }
-    }
-    timeoutMs = obj.timeoutMs
-  }
-  let idleTimeoutMs: number | undefined
-  if (obj.idleTimeoutMs !== undefined) {
-    if (
-      typeof obj.idleTimeoutMs !== 'number'
-      || !Number.isSafeInteger(obj.idleTimeoutMs)
-      || obj.idleTimeoutMs < 0
-      || obj.idleTimeoutMs > MAX_TIMER_DELAY_MS
-    ) {
-      return { ok: false, message: `${t('errJsonInvalid')} (idleTimeoutMs)` }
-    }
-    idleTimeoutMs = obj.idleTimeoutMs
-  }
-
-  const input: AcpProfileDefinitionInput = {
-    id,
+  const label = profile.label.trim()
+  const model = profile.model?.trim()
+  const effort = profile.effort?.trim()
+  const modelConfigId = profile.modelConfigId?.trim()
+  const effortConfigId = profile.effortConfigId?.trim()
+  const normalized: AcpProfileDefinitionView = {
+    id: profile.id,
     label,
-    command,
-    args,
-    env,
-    sessionOptions,
-    ...mcpServers === undefined || mcpServers.length === 0 ? {} : { mcpServers },
-    permission: permissionVal,
-    ...sessionPermVal === undefined || sessionPermVal === 'ask' ? {} : { sessionPermission: sessionPermVal },
+    command: profile.command,
+    args: profile.args,
+    env: profile.env,
+    sessionOptions: profile.sessionOptions,
+    ...profile.mcpServers === undefined || profile.mcpServers.length === 0 ? {} : { mcpServers: profile.mcpServers },
+    permission: profile.permission,
+    ...profile.sessionPermission === undefined ? {} : { sessionPermission: profile.sessionPermission },
     ...model === undefined ? {} : { model },
     ...effort === undefined ? {} : { effort },
     ...modelConfigId === undefined ? {} : { modelConfigId },
     ...effortConfigId === undefined ? {} : { effortConfigId },
-    ...timeoutMs === undefined ? {} : { timeoutMs },
-    ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
-    ...teardownVal === undefined || teardownVal === 'kill' ? {} : { teardownMode: teardownVal },
+    ...profile.timeoutMs === undefined ? {} : { timeoutMs: profile.timeoutMs },
+    ...profile.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: profile.idleTimeoutMs },
+    ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
+  }
+  const { sessionPermission, teardownMode, ...rest } = normalized
+  const input: AcpProfileDefinitionInput = {
+    ...rest,
+    ...sessionPermission !== undefined && sessionPermission !== 'ask' ? { sessionPermission } : {},
+    ...teardownMode !== undefined && teardownMode !== 'kill' ? { teardownMode } : {},
     ...presetId === undefined ? {} : { presetId },
   }
-  const draft = draftFromDefinition({
-    id,
-    label,
-    command,
-    args,
-    env,
-    sessionOptions,
-    ...mcpServers === undefined || mcpServers.length === 0 ? {} : { mcpServers },
-    permission: permissionVal,
-    ...sessionPermVal === undefined ? {} : { sessionPermission: sessionPermVal },
-    ...model === undefined ? {} : { model },
-    ...effort === undefined ? {} : { effort },
-    ...modelConfigId === undefined ? {} : { modelConfigId },
-    ...effortConfigId === undefined ? {} : { effortConfigId },
-    ...timeoutMs === undefined ? {} : { timeoutMs },
-    ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
-    ...teardownVal === undefined ? {} : { teardownMode: teardownVal },
-  }, presetId)
-  return { ok: true, value: { draft, input } }
+  return { ok: true, value: { draft: draftFromDefinition(normalized, presetId), input } }
 }
 
 export interface AcpAgentEditorModalProps {

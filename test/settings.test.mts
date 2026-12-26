@@ -820,14 +820,16 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.globalMcpSave),
   )
   const patchesBeforeMcpError = postedPatches.length
-  await act(async () => {
-    ;(globalMcpArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '{broken' } })
-  })
-  await act(async () => {
-    ;(globalMcpSaveBtn.props.onClick as () => void)()
-  })
-  assert.equal(postedPatches.length, patchesBeforeMcpError)
-  assert.ok(root.findAll(n => n.type === 'p' && n.props.role === 'alert').length >= 1)
+  for (const invalidMcp of ['{broken', '{"name":"not-array"}', JSON.stringify([{ name: 'dup', command: 'a' }, { name: 'dup', command: 'b' }])]) {
+    await act(async () => {
+      ;(globalMcpArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: invalidMcp } })
+    })
+    await act(async () => {
+      ;(globalMcpSaveBtn.props.onClick as () => void)()
+    })
+    assert.equal(postedPatches.length, patchesBeforeMcpError, `expected rejection for ${invalidMcp}`)
+    assert.ok(root.findAll(n => n.type === 'p' && n.props.role === 'alert').length >= 1)
+  }
 
   const validGlobalMcp = [{ type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: {} }]
   await act(async () => {

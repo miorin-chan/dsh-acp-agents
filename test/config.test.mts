@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeConfig } from '../lib/config.js'
+import { PROFILE_KEYS, normalizeConfig } from '../lib/config.js'
 
 test('normalizes profiles and plugin defaults', () => {
   const config = normalizeConfig({
@@ -327,4 +327,13 @@ test('validates top-level and per-profile mcpServers and deleteRemoteOnReleaseOr
     () => normalizeConfig({ deleteRemoteOnReleaseOrArchive: 'true', profiles: [] }),
     /boolean/iu,
   )
+})
+
+test('exports PROFILE_KEYS matching accepted profile fields and excludes unknown keys', () => {
+  assert.equal(PROFILE_KEYS.has('id'), true)
+  assert.equal(PROFILE_KEYS.has('command'), true)
+  assert.equal(PROFILE_KEYS.has('mcpServers'), true)
+  assert.equal(PROFILE_KEYS.has('idleTimeoutMs'), true)
+  assert.equal(PROFILE_KEYS.has('teardownMode'), true)
+  assert.equal(PROFILE_KEYS.has('rootOnly'), false)
 })

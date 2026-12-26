@@ -39,7 +39,6 @@ import {
 import {
   ComposerNotice,
   InteractionPanel,
-  InteractionSource,
   type PanelTrigger,
 } from '@miorin/dsh-interaction-ui'
 import type {
@@ -50,7 +49,12 @@ import type {
   AcpQuestionOption,
 } from '../lib/session-protocol.js'
 import type { ConversationT, QuestionT, SessionT } from './locale.js'
-import { loadConversation } from './session-api.js'
+import {
+  restoreReviewFocus,
+  ReviewQueueStepper,
+  ReviewSourceHeader,
+  useReviewConversationEntry,
+} from './review-panel.js'
 import type { AcpSessionStore } from './session-store.js'
 
 interface DraftAnswer {
@@ -597,83 +601,46 @@ export function QuestionReview({
   readonly openSource?: () => void
   readonly focusHeading?: () => void
 }) {
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
-  const [entry, setEntry] = useState(initial)
-  const [attempt, retry] = useState(0)
-  const [loadError, setLoadError] = useState<string>()
-  const [missing, setMissing] = useState(false)
-  const [closing, close] = useState(false)
   const navigate = useRef(false)
   const bodyRef = useRef<HTMLDivElement>(null)
   const { id, profileLabel, cwd } = conversation
-  const ownerPresent = () => processId === undefined || Boolean(store.getSnapshot().state?.processes?.some(
-    process => process.id === processId && process.conversationId === id && process.status !== 'stopping',
-  ))
-  const expired = missing || !snapshot.activityHub || !ownerPresent() || !store.isQuestionPending(id, requestId)
+  const {
+    snapshot,
+    entry,
+    error: loadError,
+    retry,
+    closing,
+    close,
+    expired,
+    ownerPresent,
+  } = useReviewConversationEntry({
+    store,
+    conversationId: id,
+    requestId,
+    processId,
+    initial,
+    isStillPending: (target, convId, reqId) => target.isQuestionPending(convId, reqId),
+    pickEntry: (detail, reqId) => detail.pendingQuestionRequests.find(item => item.requestId === reqId),
+  })
   const queue = snapshot.state?.conversations.find(item => item.id === id)?.pendingQuestions ?? []
   const queueIndex = queue.findIndex(item => item.requestId === requestId)
 
-  useLayoutEffect(() => {
-    if (expired) setMissing(true)
-  }, [expired])
-
-  useEffect(() => {
-    if (initial || expired || closing) return
-    const controller = new AbortController()
-    void loadConversation(id, controller.signal).then(detail => {
-      if (controller.signal.aborted) return
-      const match = detail?.id === id && !detail.released && !detail.cancelling
-        ? detail.pendingQuestionRequests.find(item => item.requestId === requestId)
-        : undefined
-      if (match !== undefined) setEntry(match)
-      else setMissing(true)
-    }).catch(reason => {
-      if (!controller.signal.aborted) setLoadError(String(reason))
-    })
-    return () => controller.abort()
-  }, [id, requestId, initial, expired, closing, attempt])
-
-  const stepQueue = (offset: -1 | 1, disabled: boolean) => {
-    const next = queue[queueIndex + offset]
-    const label = next && `${t('approvalQueue', { current: queueIndex + offset + 1, total: queue.length })} · ${next.title || t('questionTag')}`
-    const inactive = !next || disabled
-    return (
-      <button
-        type="button"
-        style={{ width: 30, fontSize: 20, opacity: inactive ? 0.4 : 1 }}
-        disabled={inactive}
-        title={label}
-        aria-label={label}
-        aria-hidden={!next}
-        onClick={() => { if (!inactive) onReview?.(next.requestId) }}
-      >
-        {offset < 0 ? '‹' : '›'}
-      </button>
-    )
-  }
-
   const title = conversation.title.trim() || t('newConversation')
-  const source = openSource ? (
-    <InteractionSource
-      name={`${profileLabel} · ${title}`}
+  const source = (
+    <ReviewSourceHeader
+      profileLabel={profileLabel}
+      title={title}
       workspace={cwd}
-      label={t('openConversation')}
+      openLabel={t('openConversation')}
       disabled={closing || snapshot.answeringQuestions.includes(requestId) || !snapshot.state?.conversations.some(item => item.id === id)}
-      onOpen={() => { navigate.current = true; close(true) }}
+      onOpen={openSource ? () => { navigate.current = true; close() } : undefined}
     />
-  ) : (
-    <div className="diu-source"><bdi>{profileLabel}</bdi> · <bdi>{cwd}</bdi></div>
   )
   const afterClose = () => {
     onClose()
     if (navigate.current) openSource?.()
   }
-  const restoreFocus = () => {
-    if (navigate.current) return true
-    if (anchor.isConnected && anchor.getClientRects().length) return false
-    focusHeading?.()
-    return true
-  }
+  const restoreFocus = () => restoreReviewFocus(anchor, navigate.current, focusHeading)
 
   if (entry === undefined) {
     const stale = expired && !closing
@@ -687,15 +654,15 @@ export function QuestionReview({
         bodyLabel={t('questionTitle')}
         phase={closing ? 'closing' : stale ? 'expired' : 'ready'}
         allowCloseWhileSubmitting
-        onRequestClose={() => close(true)}
+        onRequestClose={close}
         onAfterClose={afterClose}
         restoreFocus={restoreFocus}
         source={source}
         feedback={stale ? t('questionExpired') : loadError}
         actions={stale
-          ? <button type="button" onClick={() => close(true)}>{t('questionClose')}</button>
+          ? <button type="button" onClick={close}>{t('questionClose')}</button>
           : loadError !== undefined
-            ? <button type="button" onClick={() => { setLoadError(undefined); retry(n => n + 1) }}>{t('permissionRetry')}</button>
+            ? <button type="button" onClick={retry}>{t('permissionRetry')}</button>
             : null}
       >
         {!expired && loadError === undefined ? <span role="status">{t('permissionLoading')}</span> : null}
@@ -715,7 +682,7 @@ export function QuestionReview({
       closing={closing}
       externalBusy={snapshot.answeringQuestions.includes(requestId)}
       canSubmit={() => !expired && !closing && ownerPresent()}
-      onRequestClose={() => close(true)}
+      onRequestClose={close}
       onAfterClose={afterClose}
       restoreFocus={restoreFocus}
       source={source}
@@ -724,15 +691,108 @@ export function QuestionReview({
       tQuestion={tQuestion}
       footer={onReview && !expired && queue.length > 1 && queueIndex >= 0
         ? (busy: boolean) => (
-            <>
-              {stepQueue(-1, busy || closing)}
-              <span>{t('approvalQueue', { current: queueIndex + 1, total: queue.length })}</span>
-              {stepQueue(1, busy || closing)}
-            </>
+            <ReviewQueueStepper
+              queue={queue}
+              index={queueIndex}
+              fallbackLabel={t('questionTag')}
+              disabled={busy || closing}
+              t={t}
+              onReview={onReview}
+            />
           )
         : undefined}
     />
   )
+}
+
+function QuestionPromptBlock({
+  variant,
+  id,
+  question,
+  detail,
+  markdownLabels,
+}: {
+  readonly variant: 'heading' | 'prompt'
+  readonly id?: string
+  readonly question: string
+  readonly detail?: string
+  readonly markdownLabels: MarkdownLabels
+}) {
+  return (
+    <>
+      {variant === 'heading' ? (
+        <h3 dir="auto" id={id} className="acp-question-heading">{question}</h3>
+      ) : (
+        <div className="acp-question-prompt" dir="auto">{question}</div>
+      )}
+      {detail !== undefined && detail !== '' ? (
+        <div className="acp-question-detail">
+          <MarkdownText text={detail} labels={markdownLabels} />
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+function QuestionCustomInput({
+  question,
+  value,
+  disabled,
+  placeholder,
+  rows,
+  className,
+  ariaLabel,
+  ariaDescribedBy,
+  inputRef,
+  onChange,
+  onKeyDown,
+}: {
+  readonly question: AcpQuestionItem
+  readonly value: string
+  readonly disabled: boolean
+  readonly placeholder: string
+  readonly rows: number
+  readonly className?: string
+  readonly ariaLabel?: string
+  readonly ariaDescribedBy?: string
+  readonly inputRef?: React.RefObject<HTMLTextAreaElement | null>
+  readonly onChange: (value: string) => void
+  readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
+}) {
+  return (
+    <textarea
+      ref={inputRef}
+      className={className}
+      aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      rows={rows}
+      dir="auto"
+      inputMode={inputModeOf(question)}
+      placeholder={placeholder}
+      value={value}
+      disabled={disabled}
+      onChange={(event: ChangeEvent<HTMLTextAreaElement>) => onChange(event.currentTarget.value)}
+      onKeyDown={onKeyDown}
+    />
+  )
+}
+
+function questionActionState(
+  ctrl: ReturnType<typeof useQuestionController>,
+  busy: boolean,
+  t: SessionT,
+  tQuestion: QuestionT,
+) {
+  return {
+    showSkip: !ctrl.question.required,
+    skipLabel: ctrl.isLast ? t('questionSkipEnd') : tQuestion('action.skip'),
+    primaryDisabled: busy || !ctrl.currentHasInput || ctrl.liveError !== undefined,
+    primaryLabel: busy
+      ? t('questionSending')
+      : ctrl.isLast
+        ? t('questionSubmit')
+        : tQuestion('action.next'),
+  }
 }
 
 function QuestionReviewBody({
@@ -801,6 +861,7 @@ function QuestionReviewBody({
 
   const options = optionsOf(ctrl.question, t)
   const multi = isMultiSelect(ctrl.question)
+  const actionState = questionActionState(ctrl, busy, t, tQuestion)
   const caption = [
     ctrl.question.header,
     options.length > 0 ? (multi ? t('questionMultiple') : t('questionSingle')) : undefined,
@@ -832,30 +893,31 @@ function QuestionReviewBody({
               {tQuestion('nav.prev')}
             </button>
           ) : null}
-          {!ctrl.question.required ? (
+          {actionState.showSkip ? (
             <button type="button" disabled={busy} onClick={ctrl.skip}>
-              {ctrl.isLast ? t('questionSkipEnd') : tQuestion('action.skip')}
+              {actionState.skipLabel}
             </button>
           ) : null}
           <button
             type="button"
             data-primary=""
-            disabled={busy || !ctrl.currentHasInput || ctrl.liveError !== undefined}
+            disabled={actionState.primaryDisabled}
             onClick={ctrl.continueOrSubmit}
           >
-            {ctrl.sending ? t('questionSending') : ctrl.isLast ? t('questionSubmit') : tQuestion('action.next')}
+            {actionState.primaryLabel}
           </button>
         </>
       )}
     >
       <div className="acp-question-panel-body" key={ctrl.index}>
         {caption !== '' ? <div className="acp-question-caption">{caption}</div> : null}
-        <h3 dir="auto" id={groupId} className="acp-question-heading">{ctrl.question.question}</h3>
-        {ctrl.question.detail !== undefined && ctrl.question.detail !== '' ? (
-          <div className="acp-question-detail">
-            <MarkdownText text={ctrl.question.detail} labels={ctrl.markdownLabels} />
-          </div>
-        ) : null}
+        <QuestionPromptBlock
+          variant="heading"
+          id={groupId}
+          question={ctrl.question.question}
+          detail={ctrl.question.detail}
+          markdownLabels={ctrl.markdownLabels}
+        />
         {options.length > 0 ? (
           <div role={multi ? 'group' : 'radiogroup'} aria-labelledby={groupId}>
             {options.map(option => (
@@ -889,16 +951,15 @@ function QuestionReviewBody({
           </div>
         ) : null}
         {allowsCustom(ctrl.question) ? (
-          <textarea
-            aria-label={tQuestion('custom.placeholder')}
-            aria-describedby={groupId}
+          <QuestionCustomInput
+            question={ctrl.question}
+            ariaLabel={tQuestion('custom.placeholder')}
+            ariaDescribedBy={groupId}
             rows={options.length > 0 ? 1 : 3}
-            dir="auto"
-            inputMode={inputModeOf(ctrl.question)}
             placeholder={tQuestion('custom.placeholder')}
             value={ctrl.answer.custom}
             disabled={busy || stale}
-            onChange={(event: ChangeEvent<HTMLTextAreaElement>) => ctrl.writeCustom(event.currentTarget.value)}
+            onChange={ctrl.writeCustom}
             onKeyDown={ctrl.onCustomKeyDown}
           />
         ) : null}
@@ -1000,19 +1061,19 @@ function AcpQuestionDockCard({
   }
 
   const customField = (variant: 'inline' | 'block') => (
-    <textarea
-      ref={hasOptions ? undefined : textRef}
+    <QuestionCustomInput
+      question={ctrl.question}
+      inputRef={hasOptions ? undefined : textRef}
       className={`acp-question-field-input ${variant === 'inline' ? 'acp-question-custom-inline' : 'acp-question-custom-block'}`}
       value={ctrl.answer.custom}
       disabled={answering}
       rows={1}
-      dir="auto"
-      inputMode={inputModeOf(ctrl.question)}
       placeholder={tQuestion('custom.placeholder')}
-      onChange={(event: ChangeEvent<HTMLTextAreaElement>) => ctrl.writeCustom(event.currentTarget.value)}
+      onChange={ctrl.writeCustom}
       onKeyDown={ctrl.onCustomKeyDown}
     />
   )
+  const actionState = questionActionState(ctrl, answering, t, tQuestion)
 
   const headerTitle = minimized
     ? ctrl.question.question
@@ -1068,12 +1129,12 @@ function AcpQuestionDockCard({
         {!minimized ? (
           <>
             <div className="acp-question-body">
-              <div className="acp-question-prompt" dir="auto">{ctrl.question.question}</div>
-              {ctrl.question.detail !== undefined && ctrl.question.detail !== '' ? (
-                <div className="acp-question-detail">
-                  <MarkdownText text={ctrl.question.detail} labels={ctrl.markdownLabels} />
-                </div>
-              ) : null}
+              <QuestionPromptBlock
+                variant="prompt"
+                question={ctrl.question.question}
+                detail={ctrl.question.detail}
+                markdownLabels={ctrl.markdownLabels}
+              />
 
               <div className="acp-question-options">
                 {hasOptions ? options.map((option, optIndex) => {
@@ -1182,18 +1243,18 @@ function AcpQuestionDockCard({
                 {ctrl.feedback ?? null}
               </div>
               <div className="acp-question-footer-actions">
-                {!ctrl.question.required ? (
+                {actionState.showSkip ? (
                   <Button variant="outline" size="sm" disabled={answering} onClick={ctrl.skip}>
-                    {ctrl.isLast ? t('questionSkipEnd') : tQuestion('action.skip')}
+                    {actionState.skipLabel}
                   </Button>
                 ) : null}
                 <Button
                   variant="primary"
                   size="sm"
-                  disabled={answering || !ctrl.currentHasInput || ctrl.liveError !== undefined}
+                  disabled={actionState.primaryDisabled}
                   onClick={ctrl.continueOrSubmit}
                 >
-                  {answering ? t('questionSending') : ctrl.isLast ? t('questionSubmit') : tQuestion('action.next')}
+                  {actionState.primaryLabel}
                 </Button>
               </div>
             </footer>

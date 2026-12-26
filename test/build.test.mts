@@ -35,3 +35,60 @@ test('Client build accepts seeded modules and rejects subpaths and unhandled CSS
     assert.equal(readFileSync(output, 'utf8'), original)
   }
 })
+
+test('Client build trims host-only locale keys while preserving client keys and seeded imports', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-client-locale-trim-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'scripts'))
+  mkdirSync(join(dir, 'locale'))
+  mkdirSync(join(dir, 'src/client'), { recursive: true })
+  copyFileSync(new URL('../scripts/build.mjs', import.meta.url), join(dir, 'scripts/build.mjs'))
+  symlinkSync(realpathSync(new URL('../node_modules', import.meta.url)), join(dir, 'node_modules'), 'junction')
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'acp-locale-test' }))
+  writeFileSync(join(dir, 'locale/en.json'), JSON.stringify({
+    meta: { title: 'HOST_META_TITLE', description: 'HOST_META_DESC', detail: 'HOST_META_DETAIL' },
+    activity: { heading: 'CLIENT_ACTIVITY_HEADING' },
+    commandMenu: { title: 'CLIENT_CMD_MENU_TITLE' },
+    command: {
+      hint: 'CLIENT_CMD_HINT',
+      noAttachments: 'CLIENT_CMD_NO_ATTACH',
+      usage: 'CLIENT_CMD_USAGE',
+      description: 'HOST_CMD_DESC',
+      context: 'HOST_CMD_CONTEXT',
+      subcommands: 'HOST_CMD_SUBCOMMANDS',
+    },
+    session: { navLabel: 'CLIENT_SESSION_NAV' },
+    settings: { settingsHeading: 'CLIENT_SETTINGS_HEADING' },
+  }))
+  writeFileSync(join(dir, 'src/client/index.ts'), [
+    "import { Button } from '@deepseek-ai/dsh-client-ui-primitives'",
+    "import en from '../../locale/en.json' with { type: 'json' }",
+    'export { Button, en }',
+  ].join('\n'))
+
+  const result = spawnSync(process.execPath, ['scripts/build.mjs'], { cwd: dir, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const bundle = readFileSync(join(dir, 'client.js'), 'utf8')
+  assert.ok(bundle.includes('require("@deepseek-ai/dsh-client-ui-primitives")'))
+  for (const kept of [
+    'CLIENT_ACTIVITY_HEADING',
+    'CLIENT_CMD_MENU_TITLE',
+    'CLIENT_CMD_HINT',
+    'CLIENT_CMD_NO_ATTACH',
+    'CLIENT_CMD_USAGE',
+    'CLIENT_SESSION_NAV',
+    'CLIENT_SETTINGS_HEADING',
+  ]) {
+    assert.ok(bundle.includes(kept), `expected client string ${kept} in bundle`)
+  }
+  for (const stripped of [
+    'HOST_META_TITLE',
+    'HOST_META_DESC',
+    'HOST_META_DETAIL',
+    'HOST_CMD_DESC',
+    'HOST_CMD_CONTEXT',
+    'HOST_CMD_SUBCOMMANDS',
+  ]) {
+    assert.equal(bundle.includes(stripped), false, `expected host-only string ${stripped} to be trimmed`)
+  }
+})

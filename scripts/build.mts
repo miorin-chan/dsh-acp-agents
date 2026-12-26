@@ -46,6 +46,9 @@ const HOST_EXTERNAL = ['node:*']
 /** `src/host` imports `../lib/<name>.js`; the built `index.js` imports `./lib/<name>.js`. */
 const HOST_MODULE_IMPORT = /^\.\.\/lib\/(.+\.js)$/
 
+/** Matches `locale/<lang>.json` files bundled into the browser artifact. */
+const LOCALE_JSON_PATH = /[/\\]locale[/\\][a-z]{2}\.json$/
+
 /** Keep the Host entry's private-module imports pointing at the built `lib/` modules. */
 const hostModules: Plugin = {
   name: 'host-modules',
@@ -54,6 +57,31 @@ const hostModules: Plugin = {
       path: args.path.replace(HOST_MODULE_IMPORT, './lib/$1'),
       external: true,
     }))
+  },
+}
+
+/**
+ * Strip host-only strings (`meta` and unused `command.*` entries) from locale
+ * JSON files bundled into `client.js`, keeping `activity`, `commandMenu`,
+ * `command.{hint,noAttachments,usage}`, `session`, and `settings`.
+ */
+const clientLocaleTrimPlugin: Plugin = {
+  name: 'client-locale-trim',
+  setup(context) {
+    context.onLoad({ filter: LOCALE_JSON_PATH }, async (args) => {
+      const raw = JSON.parse(await readFile(args.path, 'utf8')) as Record<string, unknown>
+      const trimmed: Record<string, unknown> = { ...raw }
+      delete trimmed.meta
+      if (trimmed.command !== null && typeof trimmed.command === 'object' && !Array.isArray(trimmed.command)) {
+        const command = trimmed.command as Record<string, unknown>
+        trimmed.command = {
+          ...(command.hint === undefined ? {} : { hint: command.hint }),
+          ...(command.noAttachments === undefined ? {} : { noAttachments: command.noAttachments }),
+          ...(command.usage === undefined ? {} : { usage: command.usage }),
+        }
+      }
+      return { contents: JSON.stringify(trimmed), loader: 'json' }
+    })
   },
 }
 
@@ -125,7 +153,6 @@ async function compile(entry: string, options: BuildOptions, banner: string) {
     bundle: true,
     banner: { js: banner },
     jsx: 'automatic',
-    minify: false,
     legalComments: 'none',
     logLevel: 'warning',
     ...options,
@@ -152,6 +179,7 @@ if (hostEntry !== undefined) {
   const code = await compile(hostEntry, {
     format: 'esm',
     platform: 'node',
+    minify: false,
     external: HOST_EXTERNAL,
     plugins: [hostModules],
   }, banner)
@@ -162,7 +190,15 @@ const clientEntry = entryOf(['src/client/index.tsx', 'src/client/index.ts'])
 if (clientEntry !== undefined) {
   // Without an output path esbuild rejects CSS imports instead of emitting an unused stylesheet.
   const code = await compile(clientEntry, {
-    absWorkingDir: ROOT, format: 'cjs', platform: 'browser', target: 'es2022', external: CLIENT_EXTERNAL,
+    absWorkingDir: ROOT,
+    format: 'cjs',
+    platform: 'browser',
+    target: 'es2022',
+    external: CLIENT_EXTERNAL,
+    minifySyntax: true,
+    minifyWhitespace: true,
+    minifyIdentifiers: false,
+    plugins: [clientLocaleTrimPlugin],
   }, '')
   targets.push({ file: 'client.js', content: envelope(code) })
 }

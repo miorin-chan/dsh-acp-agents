@@ -4,9 +4,7 @@
  * Responsibilities:
  * - Create and attach native `Session` records (`session-<uuid>`) immediately on
  *   conversation creation by mounting an ACP-owned `AgentHandle` via `agents.create`
- *   / `agents.resume` (falling back to `sessionData.create` / `sessionData.open` with
- *   `sessions.prepare/enter/announce` in minimal test harnesses), then attaching
- *   the session via `workspace.attachSession`.
+ *   / `agents.resume`, then attaching the session via `workspace.attachSession`.
  * - Stream reasoning and assistant text live over `agent/assistant-stream` without
  *   running a DSH `Agent`, committing durable `assistant/message` events at tool
  *   boundaries, steering injections, and turn settlement.
@@ -23,11 +21,6 @@
 import { randomUUID } from 'node:crypto'
 import { extname, isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-api-session-controller'
-import type {} from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-working-directory'
-import type {} from '@deepseek-ai/dsh-workspace'
 import { AcpError, isRecord, splitTurnUsageForContext, type NativeTokenUsage } from './acp-core.js'
 import type { ExtractedToolFields } from './acp-session.js'
 import {
@@ -98,21 +91,8 @@ interface NativeSessionProjectionsService {
   ): { readonly asOfSeq: number; readonly values: Readonly<Record<string, unknown>> } | { readonly error: unknown }
 }
 
-interface NativeSessionDataHandle {
-  flush(): Promise<void>
-  close(): Promise<void>
-}
-
-interface NativeSessionDataService {
-  create(sessionId: string, meta: { readonly cwd: string }): Promise<NativeSessionDataHandle>
-  open(sessionId: string, options: { readonly mode: 'write' }): Promise<NativeSessionDataHandle>
-}
-
 interface NativeSessionStoreService {
   get(sessionId: string): NativeSessionLike | undefined
-  prepare(data: NativeSessionDataHandle, options: { readonly mode: 'create' | 'restore' }): NativeSessionLike
-  enter(session: NativeSessionLike): () => void
-  announce(session: NativeSessionLike): void
   flush(session: NativeSessionLike): Promise<void>
 }
 
@@ -195,10 +175,7 @@ interface NativeWorkingDirectoryService {
 interface NativeHandle {
   readonly sessionId: string
   readonly session: NativeSessionLike
-  readonly agent?: NativeAgentLike
-  readonly agentDispose?: () => Promise<void>
-  readonly data?: NativeSessionDataHandle
-  readonly detach?: () => void
+  readonly dispose?: () => Promise<void>
   readonly borrowed: boolean
   readonly cwd: string
   lastContextKey?: string
@@ -465,8 +442,8 @@ function toJsonSafe(value: unknown): unknown {
  * Manages live DSH native `Session` write handles and emits strictly V4-valid
  * conversation events for interactive ACP sessions.
  *
- * When `sessionData` or `sessions` are absent (e.g. minimal unit-test contexts),
- * every operation degrades safely to a no-op while preserving availability.
+ * When `sessions` or `agents.create` / `agents.resume` are absent (e.g. minimal
+ * unit-test contexts), every operation degrades safely to a no-op.
  */
 export class NativeSessionBridge {
   private readonly handles = new Map<string, NativeHandle>()
@@ -479,10 +456,8 @@ export class NativeSessionBridge {
 
   /** Whether native DSH session services are wired on this Host context. */
   get available(): boolean {
-    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
-    if (sessions === undefined) return false
-    if (this.hasAgentLifecycle(this.agentRegistry())) return true
-    return getService<NativeSessionDataService>(this.ctx, 'sessionData') !== undefined
+    return getService<NativeSessionStoreService>(this.ctx, 'sessions') !== undefined
+      && this.hasAgentLifecycle(this.agentRegistry())
   }
 
   private agentRegistry(): NativeAgentsService | undefined {
@@ -627,51 +602,26 @@ export class NativeSessionBridge {
   }
 
   private async mountOwnedHandle(
-    sessions: NativeSessionStoreService,
     sessionId: string,
     mode: 'create' | 'restore',
     cwd: string,
   ): Promise<NativeHandle> {
     const agents = this.agentRegistry()
-    if (this.hasAgentLifecycle(agents)) {
-      const resolvedInputCwd = mode === 'create' ? await this.canonicalCwd(cwd) : cwd
-      const agentOptions = this.liveAgentOptions()
-      const agentHandle = mode === 'create'
-        ? await agents.create({ sessionId, agentOptions, meta: { cwd: resolvedInputCwd } })
-        : await agents.resume({ resumeSessionId: sessionId, agentOptions })
-      const session = agentHandle.agent.session
-      const handleCwd = mode === 'restore'
-        ? (session.header?.cwd ?? session.cwd ?? cwd)
-        : (session.header?.cwd ?? session.cwd ?? resolvedInputCwd)
-      const handle: NativeHandle = {
-        sessionId,
-        session,
-        agent: agentHandle.agent,
-        agentDispose: () => agentHandle.dispose(),
-        borrowed: false,
-        cwd: handleCwd,
-      }
-      this.handles.set(sessionId, handle)
-      return handle
+    if (!this.hasAgentLifecycle(agents)) {
+      throw new Error('agents lifecycle service is unavailable')
     }
-    const sessionData = getService<NativeSessionDataService>(this.ctx, 'sessionData')
-    if (sessionData === undefined) {
-      throw new Error('sessionData service is unavailable')
-    }
-    const data = mode === 'create'
-      ? await sessionData.create(sessionId, { cwd })
-      : await sessionData.open(sessionId, { mode: 'write' })
-    const session = sessions.prepare(data, { mode })
-    await data.flush()
-    const detach = sessions.enter(session)
-    sessions.announce(session)
+    const resolvedInputCwd = mode === 'create' ? await this.canonicalCwd(cwd) : cwd
+    const agentOptions = this.liveAgentOptions()
+    const agentHandle = mode === 'create'
+      ? await agents.create({ sessionId, agentOptions, meta: { cwd: resolvedInputCwd } })
+      : await agents.resume({ resumeSessionId: sessionId, agentOptions })
+    const session = agentHandle.agent.session
     const handle: NativeHandle = {
       sessionId,
       session,
-      data,
-      detach,
+      dispose: () => agentHandle.dispose(),
       borrowed: false,
-      cwd: mode === 'restore' ? (session.cwd ?? cwd) : cwd,
+      cwd: session.header?.cwd ?? session.cwd ?? (mode === 'create' ? resolvedInputCwd : cwd),
     }
     this.handles.set(sessionId, handle)
     return handle
@@ -753,7 +703,7 @@ export class NativeSessionBridge {
       }
       this.handles.set(input.sessionId, handle)
     } else {
-      handle = await this.mountOwnedHandle(sessions, input.sessionId, 'create', input.cwd)
+      handle = await this.mountOwnedHandle(input.sessionId, 'create', input.cwd)
     }
     this.turns.set(input.sessionId, this.createTurnState(1, input.profileId, input.model, handle.cwd))
 
@@ -791,7 +741,7 @@ export class NativeSessionBridge {
     const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
     if (sessions === undefined) return false
 
-    const handle = await this.mountOwnedHandle(sessions, input.sessionId, 'create', input.cwd)
+    const handle = await this.mountOwnedHandle(input.sessionId, 'create', input.cwd)
     handle.session.append([
       ['session/title', { title: input.title, messageSeqs: [], source: { kind: 'user' } }],
     ])
@@ -836,7 +786,7 @@ export class NativeSessionBridge {
         return borrowed
       }
       try {
-        return await this.mountOwnedHandle(sessions, sessionId, 'restore', cwd)
+        return await this.mountOwnedHandle(sessionId, 'restore', cwd)
       } catch (error) {
         this.ctx.logger?.warn?.(
           `acp-agents: could not reopen native session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1314,14 +1264,8 @@ export class NativeSessionBridge {
         return
       }
       await sessions?.flush(handle.session).catch(() => {})
-      const hasTeardown = handle.agentDispose !== undefined || handle.detach !== undefined
-      const coldSummary = preserveListing && hasTeardown ? this.coldSummaryOf(handle) : undefined
-      if (handle.agentDispose !== undefined) {
-        await handle.agentDispose().catch(() => {})
-      } else {
-        await handle.data?.close().catch(() => {})
-        handle.detach?.()
-      }
+      const coldSummary = preserveListing && handle.dispose !== undefined ? this.coldSummaryOf(handle) : undefined
+      await handle.dispose?.().catch(() => {})
       if (coldSummary !== undefined) {
         emitEvent(this.ctx, 'api-session/added', coldSummary)
       }

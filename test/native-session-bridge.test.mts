@@ -1274,142 +1274,45 @@ test('NativeSessionBridge admits image attachments with canonical base64, falls 
 test('NativeSessionBridge mounts owned AgentHandles via agents.create/resume to avoid session/writer-held and refreshes lastTurn on releaseToDsh', async () => {
   const ctx = new Context()
   const native = createMemoryNativeSessions(ctx)
-  const openWriters = new Set<string>()
   const added: Record<string, unknown>[] = []
   ctx.on('api-session/added', ((summary: Record<string, unknown>) => {
     added.push(summary)
   }) as never)
 
-  type MockAgent = {
-    readonly id: string
-    readonly ctx: Context
-    readonly session: (typeof native.stored extends Map<string, infer V> ? V : never)
-    readonly cachedLastTurn: number
-    readonly agentOptions?: Record<string, unknown>
-    readonly meta?: { readonly cwd?: string }
+  const sessionData = ctx.get('sessionData') as {
+    open(id: string, options: { mode: 'write' }): Promise<unknown>
   }
-  const liveAgents = new Map<string, MockAgent>()
-  const createCalls: string[] = []
-  const resumeCalls: string[] = []
-  let disposedCount = 0
-
-  const baseSessionData = ctx.get('sessionData') as {
-    create(id: string, meta: { cwd: string }): Promise<{ session: MockAgent['session']; flush(): Promise<void>; close(): Promise<void> }>
-    open(id: string, options: { mode: 'write' }): Promise<{ session: MockAgent['session']; flush(): Promise<void>; close(): Promise<void> }>
-  }
-  const sessions = ctx.get('sessions') as {
-    prepare(data: { session: MockAgent['session'] }, options: { mode: 'create' | 'restore' }): MockAgent['session']
-    enter(session: MockAgent['session']): () => void
-    announce(session: MockAgent['session']): void
-  }
-  const origCreate = baseSessionData.create.bind(baseSessionData)
-  const origOpen = baseSessionData.open.bind(baseSessionData)
-  const wrapWriter = (id: string, inner: { session: MockAgent['session']; flush(): Promise<void>; close(): Promise<void> }) => {
-    openWriters.add(id)
-    return {
-      session: inner.session,
-      flush: () => inner.flush(),
-      async close() {
-        await inner.close()
-        openWriters.delete(id)
-      },
-    }
-  }
-  const assertWriterFree = (id: string) => {
-    if (openWriters.has(id)) {
-      throw Object.assign(new Error(`session "${id}" writer is already owned`), { name: 'SessionAlreadyOwnedError' })
-    }
-  }
-  baseSessionData.create = async (id, meta) => {
-    assertWriterFree(id)
-    return wrapWriter(id, await origCreate(id, meta))
-  }
-  baseSessionData.open = async (id, options) => {
-    assertWriterFree(id)
-    return wrapWriter(id, await origOpen(id, options))
-  }
-
-  const baseAgents = ctx.get('agents') as {
-    turnBoundaryOf(session: MockAgent['session']): { readonly lastTurn: number }
-  }
-  const mountAgent = async (
-    id: string,
-    mode: 'create' | 'restore',
-    cwd: string,
-    agentOptions?: Record<string, unknown>,
-    meta?: { readonly cwd?: string },
-  ) => {
-    const data = mode === 'create'
-      ? await baseSessionData.create(id, { cwd })
-      : await baseSessionData.open(id, { mode: 'write' })
-    const session = sessions.prepare(data, { mode })
-    await data.flush()
-    const detach = sessions.enter(session)
-    sessions.announce(session)
-    const agent: MockAgent = {
-      id,
-      ctx: new Context(),
-      session,
-      cachedLastTurn: baseAgents.turnBoundaryOf(session).lastTurn,
-      ...agentOptions === undefined ? {} : { agentOptions },
-      ...meta === undefined ? {} : { meta },
-    }
-    liveAgents.set(id, agent)
-    return {
-      agent,
-      async dispose() {
-        disposedCount += 1
-        liveAgents.delete(id)
-        await data.close()
-        detach()
-      },
-    }
-  }
-
-  Object.assign(baseAgents, {
-    get: (id: string) => liveAgents.get(id),
-    async create(options: { sessionId: string; agentOptions?: Record<string, unknown>; meta?: { readonly cwd?: string } }) {
-      createCalls.push(options.sessionId)
-      return mountAgent(options.sessionId, 'create', options.meta?.cwd ?? process.cwd(), options.agentOptions, options.meta)
-    },
-    async resume(options: { resumeSessionId: string; agentOptions?: Record<string, unknown> }) {
-      resumeCalls.push(options.resumeSessionId)
-      return mountAgent(options.resumeSessionId, 'restore', process.cwd(), options.agentOptions)
-    },
-  })
-
-  const resolveAgent = async (sessionId: string): Promise<{ agent: MockAgent } | { error: { code: string; message: string } }> => {
-    const existing = liveAgents.get(sessionId)
-    if (existing !== undefined) return { agent: existing }
-    try {
-      const handle = await mountAgent(sessionId, 'restore', process.cwd())
-      resumeCalls.push(sessionId)
-      return { agent: handle.agent }
-    } catch (error) {
-      if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
-        return { error: { code: 'session/writer-held', message: error.message } }
-      }
-      throw error
-    }
-  }
-  native.hooks.resolveAgent = resolveAgent
+  const resolveAgent = (ctx.get('sessionController') as {
+    resolveAgent(sessionId: string): Promise<{ agent: unknown } | { error: { code: string; message: string } }>
+  }).resolveAgent
 
   const childCtx = ctx.extend({})
   const bridge = new NativeSessionBridge(childCtx)
   const cwd = process.cwd()
 
-  // Turn 1 mounted through agents.create avoids session/writer-held during active and settled ACP turns.
+  // Turn 1 mounted through agents.create holds the exclusive writer and avoids session/writer-held.
   const idA = 'session-91919191-1111-4111-8111-111111111111'
   await bridge.createSession({ sessionId: idA, cwd, title: 'Owned agent A', prompt: 'Hello', profileId: 'codex' })
-  assert.deepEqual(createCalls, [idA])
-  assert.ok(openWriters.has(idA))
-  const acpAgent = liveAgents.get(idA)
+  assert.deepEqual(native.createCalls, [idA])
+  assert.ok(native.openWriters.has(idA))
+  await assert.rejects(
+    sessionData.open(idA, { mode: 'write' }),
+    (error: unknown) => error instanceof Error && error.name === 'SessionAlreadyOwnedError',
+  )
+  const acpAgent = native.liveAgents.get(idA)
   assert.ok(acpAgent)
   assert.equal(acpAgent.cachedLastTurn, 0)
 
   const duringActive = await resolveAgent(idA)
   assert.ok('agent' in duringActive)
   assert.equal(duringActive.agent, acpAgent)
+
+  // Negative check: holding the writer without a live Agent in ctx.agents triggers session/writer-held.
+  native.liveAgents.delete(idA)
+  const withoutAgent = await resolveAgent(idA)
+  assert.ok('error' in withoutAgent)
+  assert.equal(withoutAgent.error.code, 'session/writer-held')
+  native.liveAgents.set(idA, acpAgent)
 
   await bridge.settleTurn(idA, { kind: 'completed' })
   const duringIdle = await resolveAgent(idA)
@@ -1418,8 +1321,8 @@ test('NativeSessionBridge mounts owned AgentHandles via agents.create/resume to 
 
   // releaseToDsh disposes the stale cachedLastTurn=0 AgentHandle before resolving a fresh Agent at lastTurn=1.
   await bridge.releaseToDsh(idA)
-  assert.equal(disposedCount, 1)
-  const postRelease = liveAgents.get(idA)
+  assert.equal(native.disposedAgents.count, 1)
+  const postRelease = native.liveAgents.get(idA)
   assert.ok(postRelease)
   assert.notEqual(postRelease, acpAgent)
   assert.equal(postRelease.cachedLastTurn, 1)
@@ -1430,24 +1333,31 @@ test('NativeSessionBridge mounts owned AgentHandles via agents.create/resume to 
   await bridge.createSession({ sessionId: idB, cwd, title: 'Owned agent B', prompt: 'Start turn', profileId: 'codex' })
   bridge.pushMessageDelta(idB, 'Partial reply')
   await bridge.dispose()
-  assert.equal(openWriters.has(idB), false)
-  assert.equal(liveAgents.get(idB), undefined)
+  assert.equal(native.openWriters.has(idB), false)
+  assert.equal(native.liveAgents.get(idB), undefined)
   assert.ok(native.stored.get(idB)!.events.some(ev => ev.type === 'turn/end'))
   assert.equal(added.length, 1)
   assert.equal(added[0]!.sessionId, idB)
 
   // Cold openTurn resumes through agents.resume so resolveAgent succeeds without session/writer-held.
   await bridge.openTurn({ sessionId: idB, cwd, profileId: 'codex', prompt: 'Follow-up after reload' })
-  assert.deepEqual(resumeCalls.slice(-1), [idB])
+  assert.deepEqual(native.resumeCalls.slice(-1), [idB])
   const resumed = await resolveAgent(idB)
   assert.ok('agent' in resumed)
-  assert.equal(resumed.agent.cachedLastTurn, 1)
+  assert.equal((resumed.agent as { cachedLastTurn: number }).cachedLastTurn, 1)
   await bridge.settleTurn(idB, { kind: 'completed' })
 
   // forget() disposes AgentHandle and frees writer without emitting api-session/added.
   added.length = 0
   await bridge.forget(idB)
-  assert.equal(openWriters.has(idB), false)
-  assert.equal(liveAgents.get(idB), undefined)
+  assert.equal(native.openWriters.has(idB), false)
+  assert.equal(native.liveAgents.get(idB), undefined)
   assert.equal(added.length, 0)
+
+  // Without agents.create/resume, bridge reports unavailable even when sessions and sessionData exist.
+  const minimalNoLifecycleCtx = new Context()
+  minimalNoLifecycleCtx.provide('sessions', { get: () => undefined, flush: async () => {} })
+  minimalNoLifecycleCtx.provide('sessionData', { create: async () => ({}), open: async () => ({}) })
+  minimalNoLifecycleCtx.provide('agents', { get: () => undefined })
+  assert.equal(new NativeSessionBridge(minimalNoLifecycleCtx).available, false)
 })

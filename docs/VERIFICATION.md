@@ -10,18 +10,24 @@
   早先原位复用 Hero 空白会话时曾意外保留存活 `Agent`，
   而在 `0.2.5`（提交 `c948db3`）为防止旧 `Agent` 缓存 `phase.lastTurn === 0` 在接管后重复写入 `turn: 1`、
   改为跳过已被存活 `Agent` 持有的空白会话后，所有正常 Hero 流程都新建了无 `Agent` 的写锁会话，使该问题稳定复现。
-- **修复范围**（`package.json` 保持 `0.2.5`）：
-  - [native-session-bridge.ts](../src/lib/native-session-bridge.ts)：
-    当宿主提供 `ctx.agents.create` / `ctx.agents.resume` 时，经 `ctx[Symbol.for('cordis.root')]` 获取根级
-    `agents` 注册表挂载 ACP 归属的 `AgentHandle`（避免 Cordis 子上下文代理拒绝读取字符串属性 `ctx.root`，
+- **修复与精简范围**（`package.json` 保持 `0.2.5`）：
+  - [native-session-bridge.ts](../src/lib/native-session-bridge.ts)：仅保留单一 `AgentHandle` 生命周期路径——
+    经 `ctx[Symbol.for('cordis.root')]` 获取根级 `agents` 注册表并通过 `ctx.agents.create` /
+    `ctx.agents.resume` 挂载 ACP 归属句柄（避免 Cordis 子上下文代理拒绝读取字符串属性 `ctx.root`，
     同时确保卸载时先结清进行中的回合再调用 `AgentHandle.dispose()`）；保持 `meta.agentPreset` 与预设挂载为空，
     使 `agentPresetSelectable` 在 ACP 回合期间维持可用；`agent/pre-step` 继续拦截原生 LLM 步骤；
     「由 DSH 接管」时先处置该 `AgentHandle` 再调用 `sessionController.resolveAgent`，
     以 `lastTurn === N` 恢复全新的 `ReactLoopAgent`。
+    同时移除不再需要的 `sessionData` / `sessions.prepare/enter/announce` 回退分支、
+    未读取的 `NativeHandle.agent` 字段（合并为单一 `dispose`）及 5 行空的 `import type {}`。
+  - [session-harness.mts](../fixtures/session-harness.mts)：
+    `createMemoryNativeSessions` 统一模拟独占 `sessionData` 写锁（`SessionAlreadyOwnedError`）、
+    `agents.create` / `agents.resume` / `agents.get` 与 `sessionController.resolveAgent` 的 `session/writer-held` 语义。
   - [native-session-bridge.test.mts](../test/native-session-bridge.test.mts)：
-    新增回归测试使用 `ctx.extend({})` 验证 Cordis 代理下 `agents.create` / `agents.resume` 挂载、
-    无 `session/writer-held`、`releaseToDsh` 刷新 `cachedLastTurn`、`dispose()` 先结算未完结回合再释放写锁，
-    以及 `forget()` 释放。
+    新增回归测试复用 `createMemoryNativeSessions` 并在 `ctx.extend({})` 下验证 `agents.create` / `agents.resume` 挂载、
+    缺失 `Agent` 时触发 `session/writer-held` 的负向对照、`releaseToDsh` 刷新 `cachedLastTurn`、
+    `dispose()` 先结算未完结回合再释放写锁、`forget()` 释放，
+    以及缺少 `agents.create` / `resume` 时 `bridge.available === false`。
   - [check-takeover-preset.mts](../fixtures/check-takeover-preset.mts)：
     启用可选包 `@deepseek-ai/dsh-experimental-forge-bundle` 并初始化真实 `main` 分支 Git 仓库，在接管前后
     均断言 `[data-forge-checkout]`（含 `main`）与 `[data-forge-local]` 渲染且无 `[data-forge-connection]` 警告。
@@ -29,6 +35,7 @@
   - `index.js`：**6.8 KiB**
   - `client.js`：**235.4 KiB**
   - `client.settings.js`：**88.8 KiB**
+  - `lib/native-session-bridge.js`：**63.0 KiB**
 - **静态检查、打包与单元测试**（均退出码 `0`）：
   - `CI=1 npm --prefix plugins/dsh-acp-agents test && CI=1 npm --prefix plugins/dsh-acp-agents run check`：
     **342/342** 项通过（`fail 0`、`cancelled 0`、`skipped 0`）；`typecheck` 与 `scripts/build.mjs --check` 通过。

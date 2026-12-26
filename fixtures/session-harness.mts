@@ -167,12 +167,26 @@ export interface MemoryAgentPresetsHook {
   ): Promise<string>
 }
 
+export interface MemoryNativeAgent {
+  readonly id: string
+  readonly ctx: Context
+  readonly session: MemoryNativeSession
+  readonly cachedLastTurn: number
+  readonly agentOptions?: Record<string, unknown>
+  readonly meta?: { readonly cwd?: string }
+}
+
 export function createMemoryNativeSessions(
   ctx: Context,
   options: { readonly agentPresets?: MemoryAgentPresetsHook } = {},
 ) {
   const stored = new Map<string, MemoryNativeSession>()
   const live = new Map<string, MemoryNativeSession>()
+  const liveAgents = new Map<string, MemoryNativeAgent>()
+  const openWriters = new Set<string>()
+  const createCalls: string[] = []
+  const resumeCalls: string[] = []
+  const disposedAgents = { count: 0 }
   const attached = new Map<string, string[]>()
   const streams: { sessionId: string; frame: Record<string, unknown> }[] = []
   const statuses: { sessionId: string; running: boolean }[] = []
@@ -208,32 +222,49 @@ export function createMemoryNativeSessions(
     return obj
   }
 
-  ctx.provide('sessionData', {
+  const assertWriterFree = (id: string): void => {
+    if (openWriters.has(id)) {
+      throw Object.assign(new Error(`session "${id}" writer is already owned`), { name: 'SessionAlreadyOwnedError' })
+    }
+  }
+
+  const wrapWriter = (id: string, session: MemoryNativeSession) => {
+    openWriters.add(id)
+    let closed = false
+    return {
+      session,
+      async flush() { callLog.push(`data.flush:${id}`) },
+      async close() {
+        if (closed) return
+        closed = true
+        session.closedCount += 1
+        callLog.push(`data.close:${id}`)
+        openWriters.delete(id)
+      },
+    }
+  }
+
+  const sessionData = {
     async create(id: string, meta: { cwd: string }) {
+      assertWriterFree(id)
       callLog.push(`create:${id}`)
       const rec = makeSessionObj(id, meta.cwd)
       stored.set(id, rec)
-      return {
-        session: rec,
-        async flush() { callLog.push(`data.flush:${id}`) },
-        async close() { rec.closedCount += 1; callLog.push(`data.close:${id}`) },
-      }
+      return wrapWriter(id, rec)
     },
-    async open(id: string) {
+    async open(id: string, _options?: { mode?: 'write' }) {
+      assertWriterFree(id)
       callLog.push(`open:${id}`)
       const existing = stored.get(id)
       if (!existing) throw new Error(`missing session ${id}`)
-      return {
-        session: existing,
-        async flush() { callLog.push(`data.flush:${id}`) },
-        async close() { existing.closedCount += 1; callLog.push(`data.close:${id}`) },
-      }
+      return wrapWriter(id, existing)
     },
-  })
+  }
+  ctx.provide('sessionData', sessionData)
 
-  ctx.provide('sessions', {
+  const sessions = {
     get(id: string) { return live.get(id) },
-    prepare(data: { session: MemoryNativeSession }) {
+    prepare(data: { session: MemoryNativeSession }, _options?: { mode?: 'create' | 'restore' }) {
       callLog.push(`prepare:${data.session.id}`)
       return data.session
     },
@@ -253,7 +284,56 @@ export function createMemoryNativeSessions(
       session.flushedCount += 1
       callLog.push(`sessions.flush:${session.id}`)
     },
-  })
+  }
+  ctx.provide('sessions', sessions)
+
+  const turnBoundaryOf = (session: MemoryNativeSession) => {
+    let lastTurn = 0
+    for (const ev of session.events) {
+      if ((ev.type === 'turn/start' || ev.type === 'turn/end') && typeof ev.data.turn === 'number') {
+        if (ev.data.turn > lastTurn) lastTurn = ev.data.turn
+      }
+    }
+    return { lastTurn }
+  }
+
+  const mountAgent = async (
+    id: string,
+    mode: 'create' | 'restore',
+    cwd: string,
+    agentOptions?: Record<string, unknown>,
+    meta?: { readonly cwd?: string },
+  ) => {
+    const data = mode === 'create'
+      ? await sessionData.create(id, { cwd })
+      : await sessionData.open(id, { mode: 'write' })
+    const session = sessions.prepare(data, { mode })
+    await data.flush()
+    const detach = sessions.enter(session)
+    sessions.announce(session)
+    const agentsSvc = ctx.get('agents') as { turnBoundaryOf(target: MemoryNativeSession): { readonly lastTurn: number } }
+    const agent: MemoryNativeAgent = {
+      id,
+      ctx: new Context(),
+      session,
+      cachedLastTurn: agentsSvc.turnBoundaryOf(session).lastTurn,
+      ...agentOptions === undefined ? {} : { agentOptions },
+      ...meta === undefined ? {} : { meta },
+    }
+    liveAgents.set(id, agent)
+    let disposed = false
+    return {
+      agent,
+      async dispose() {
+        if (disposed) return
+        disposed = true
+        disposedAgents.count += 1
+        if (liveAgents.get(id) === agent) liveAgents.delete(id)
+        await data.close()
+        detach()
+      },
+    }
+  }
 
   const workspacePath = process.cwd()
   const ws = {
@@ -280,23 +360,38 @@ export function createMemoryNativeSessions(
       resolvedAgents.push(sessionId)
       callLog.push(`resolveAgent:${sessionId}`)
       if (hooks.resolveAgent !== undefined) return await hooks.resolveAgent(sessionId)
+      const existing = (ctx.get('agents') as { get?(id: string): MemoryNativeAgent | undefined } | undefined)?.get?.(sessionId)
+        ?? liveAgents.get(sessionId)
+      if (existing !== undefined) return { agent: existing }
       const rec = stored.get(sessionId)
-      if (rec) live.set(sessionId, rec)
-      return { agent: { id: sessionId, ctx: new Context(), session: rec } }
+      if (rec === undefined) {
+        return { agent: { id: sessionId, ctx: new Context(), session: undefined } }
+      }
+      try {
+        const handle = await mountAgent(sessionId, 'restore', rec.cwd)
+        resumeCalls.push(sessionId)
+        return { agent: handle.agent }
+      } catch (error) {
+        if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
+          return { error: { code: 'session/writer-held', message: error.message } }
+        }
+        throw error
+      }
     },
   })
   if (options.agentPresets !== undefined) {
     ctx.provide('agentPresets', options.agentPresets)
   }
   ctx.provide('agents', {
-    turnBoundaryOf(session: MemoryNativeSession) {
-      let lastTurn = 0
-      for (const ev of session.events) {
-        if ((ev.type === 'turn/start' || ev.type === 'turn/end') && typeof ev.data.turn === 'number') {
-          if (ev.data.turn > lastTurn) lastTurn = ev.data.turn
-        }
-      }
-      return { lastTurn }
+    get(id: string) { return liveAgents.get(id) },
+    turnBoundaryOf,
+    async create(options: { sessionId: string; agentOptions?: Record<string, unknown>; meta?: { readonly cwd?: string } }) {
+      createCalls.push(options.sessionId)
+      return mountAgent(options.sessionId, 'create', options.meta?.cwd ?? process.cwd(), options.agentOptions, options.meta)
+    },
+    async resume(options: { resumeSessionId: string; agentOptions?: Record<string, unknown> }) {
+      resumeCalls.push(options.resumeSessionId)
+      return mountAgent(options.resumeSessionId, 'restore', stored.get(options.resumeSessionId)?.cwd ?? process.cwd(), options.agentOptions)
     },
   })
 
@@ -307,7 +402,22 @@ export function createMemoryNativeSessions(
     statuses.push({ sessionId, running })
   }) as never)
 
-  return { stored, live, attached, streams, statuses, resolvedAgents, callLog, workspace: ws, hooks }
+  return {
+    stored,
+    live,
+    liveAgents,
+    openWriters,
+    createCalls,
+    resumeCalls,
+    disposedAgents,
+    attached,
+    streams,
+    statuses,
+    resolvedAgents,
+    callLog,
+    workspace: ws,
+    hooks,
+  }
 }
 
 export function createMemoryStorage(ctx: Context) {

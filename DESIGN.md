@@ -90,10 +90,8 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 使原 `0` 回合空白会话保持干净可复用，并确保日后「由 DSH 接管」激活全新的原生 `Agent`（正确停留在 `lastTurn === N`，
 避免因旧 `Agent` 缓存 `phase.lastTurn === 0` 写入重复 `turn: 1`）。
 未传入 `sessionId` 时同样建立真正的 DSH 原生会话，流式写入无损且符合 V4 约束的结构化事件。
-当宿主提供 `ctx.agents.create` / `ctx.agents.resume` 时，
-`NativeSessionBridge` 通过它们挂载 ACP 归属的 `AgentHandle`（绑定至 `ctx[Symbol.for('cordis.root')]`，
-确保插件重载时先结清进行中的回合再调用 `AgentHandle.dispose()`；
-仅在最小化单测环境缺少这两项方法时回落到 `sessionData` + `sessions.prepare/enter/announce`）。
+`NativeSessionBridge` 通过 `ctx.agents.create` / `ctx.agents.resume` 挂载 ACP 归属的 `AgentHandle`（绑定
+至 `ctx[Symbol.for('cordis.root')]`，确保插件重载时先结清进行中的回合再调用 `AgentHandle.dispose()`）。
 这样在 ACP 托管期间，`ctx.agents.get(sessionId)` 始终指向存活 `Agent`，
 Typert 的 `session` / `agent` 查找（`forgePanel`、`worktreeUi`、
 `@` 文件引用、原生重命名等）不会因写锁占用报 `session/writer-held`；

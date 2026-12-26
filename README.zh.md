@@ -306,8 +306,9 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   未声明支持时明确报错并保留草稿；文件附件在支持 `embeddedContext` 时发送 `resource_link`，否则回退文本摘要。
   配置档缺失、无恢复能力已退出或恢复失败时写入原生 `conversation.blocks` 只读锁，
   并经薄包装路由 `ctx.conversation.{sendSession,send,cancel}`（卸载时还原）。
-  计划进度直接由原生 `TodoPanel` 渲染 `todo/write`（移除 `AcpPlanDock`）；上下文占用优先使用原生 `ContextMeter`，
-  仅在 `contextPressure.pressureTokens` 缺失时于 `conversation.composer.dock` 补充 `AcpContextMeter` 兜底。
+  计划进度直接由原生 `TodoPanel` 渲染 `todo/write`（移除 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染：
+  Host 按当轮 `usage_update.used` 将多步累计 `PromptResponse.usage` 拆至 `assistant/attempt` 与 `assistant/message`，
+  Client 在 ACP 托管期间将实时 `usage_update`（`used / size`）同步到 `contextPressure` 投影，接管或卸载时恢复原生投影。
   `NativeSessionBridge` 会推迟参数为空的 `pending` `acp_tool` 发布，直至 `tool_call_update`、
   `elicitation/create` 或回合收尾补齐参数（并识别 SDK 1.4.0 `ToolCall.name`），
   并通过 `contentBlockText` 将 `resource`、`resource_link` 与媒体 `ContentBlock` 投影为可读文本。

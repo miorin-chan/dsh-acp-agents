@@ -360,8 +360,10 @@ The row disappears on exit and the sidebar keeps the conversation.
   and a thin `ctx.conversation.{sendSession,send,cancel}` wrapper routes programmatic callers cleanly
   and restores on unload.
   Native `TodoPanel` renders `todo/write` plan updates directly (no separate `AcpPlanDock`),
-  and native `ContextMeter` takes priority whenever `contextPressure.pressureTokens` is present,
-  falling back to `AcpContextMeter` in `conversation.composer.dock` only when missing.
+  and native `ContextMeter` always renders context occupancy:
+  the Host splits cumulative multi-step `PromptResponse.usage` across `assistant/attempt`
+  and `assistant/message` against `usage_update.used`, and the Client bridges live `usage_update` (`used / size`)
+  into the session's `contextPressure` projection (restoring the native projection on release or unload).
   `NativeSessionBridge` defers empty `pending` `acp_tool` advertisements until `tool_call_update`,
   `elicitation/create`, or turn settlement supplies arguments (classifying SDK 1.4.0 `ToolCall.name`),
   and projects `resource`, `resource_link`, and media `ContentBlock`s into readable text via `contentBlockText`.

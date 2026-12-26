@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { AcpError, readTokenUsage } from '../lib/acp-core.js'
+import { AcpError, readTokenUsage, readUsage, splitTurnUsageForContext } from '../lib/acp-core.js'
 import { NativeSessionBridge } from '../lib/native-session-bridge.js'
 import {
   assertDeepSeekMessagesInvariants,
@@ -626,6 +626,100 @@ test('NativeSessionBridge records real negotiated model id, deduplicated request
     cacheReadTokens: 400,
     reasoningTokens: 50,
   })
+})
+
+test('NativeSessionBridge splits cumulative turn usage across assistant/attempt and assistant/message', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-99999999-9999-4999-8999-999999999998'
+  await bridge.createSession({
+    sessionId,
+    cwd: process.cwd(),
+    title: 'Multi-step usage split',
+    prompt: 'Refactor',
+    profileId: 'codex',
+  })
+
+  bridge.recordContext(sessionId, { model: 'gpt-5.4', contextWindow: 1_000_000 })
+  bridge.pushMessageDelta(sessionId, 'Done.', 'm1')
+  const turnUsage = readTokenUsage({
+    inputTokens: 228_000,
+    outputTokens: 25_000,
+    cachedReadTokens: 3_572_000,
+    totalTokens: 3_825_000,
+  })
+  assert.ok(turnUsage)
+  await bridge.settleTurn(sessionId, { kind: 'completed' }, false, turnUsage, 358_000)
+
+  const session = native.stored.get(sessionId)!
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+
+  const attempts = session.events.filter(ev => ev.type === 'assistant/attempt')
+  assert.equal(attempts.length, 1)
+  const stream = attempts[0]!.data.stream as readonly { type: string; chunk: Record<string, unknown> }[]
+  assert.equal(stream.length, 2)
+  assert.equal(stream[0]!.chunk.type, 'usage')
+  assert.deepEqual(stream[1]!.chunk, { type: 'finish', finishReason: 'tool-calls' })
+  const priorUsage = stream[0]!.chunk.usage as {
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    totalTokens: number
+  }
+  assert.equal(priorUsage.outputTokens, 0)
+  assert.equal(priorUsage.inputTokens + priorUsage.cacheReadTokens, 3_442_000)
+
+  const assistant = session.events.find(ev => ev.type === 'assistant/message')
+  assert.ok(assistant)
+  const finalUsage = assistant.data.usage as {
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    totalTokens: number
+  }
+  assert.equal(finalUsage.inputTokens + finalUsage.cacheReadTokens, 358_000)
+  assert.equal(finalUsage.outputTokens, 25_000)
+  assert.equal(finalUsage.totalTokens, 383_000)
+
+  // Exact bucket conservation across attempt + message.
+  assert.equal(priorUsage.inputTokens + finalUsage.inputTokens, turnUsage.inputTokens)
+  assert.equal(priorUsage.cacheReadTokens + finalUsage.cacheReadTokens, turnUsage.cacheReadTokens)
+  assert.equal(priorUsage.outputTokens + finalUsage.outputTokens, turnUsage.outputTokens)
+  assert.equal(priorUsage.totalTokens + finalUsage.totalTokens, turnUsage.totalTokens)
+
+  // Tool-only turn with empty final content emits usage on assistant/attempt records.
+  const toolOnlyId = 'session-99999999-9999-4999-8999-999999999997'
+  await bridge.createSession({
+    sessionId: toolOnlyId,
+    cwd: process.cwd(),
+    title: 'Tool-only usage',
+    prompt: 'Check',
+    profileId: 'codex',
+  })
+  bridge.upsertTool(toolOnlyId, 'tc-1', { title: 'Run check', toolKind: 'execute', command: 'echo ok' }, 'in_progress')
+  bridge.upsertTool(toolOnlyId, 'tc-1', { title: 'Run check', toolKind: 'execute', command: 'echo ok', output: 'ok', exitCode: 0 }, 'completed')
+  await bridge.settleTurn(toolOnlyId, { kind: 'completed' }, false, turnUsage, 358_000)
+  const toolOnlySession = native.stored.get(toolOnlyId)!
+  assertV4ToolInvariants(toolOnlySession.events)
+  const toolOnlyAttempts = toolOnlySession.events.filter(ev => ev.type === 'assistant/attempt')
+  assert.equal(toolOnlyAttempts.length, 2)
+  const lastAttemptStream = toolOnlyAttempts[1]!.data.stream as readonly { chunk: { usage?: { inputTokens: number; cacheReadTokens: number } } }[]
+  assert.equal(lastAttemptStream[0]!.chunk.usage!.inputTokens + lastAttemptStream[0]!.chunk.usage!.cacheReadTokens, 358_000)
+  assert.equal(toolOnlyAttempts[0]!.data.step, 2)
+  assert.equal(toolOnlyAttempts[1]!.data.step, 2)
+
+  // Reject malformed usage_update values and bypass split when contextUsedTokens is invalid or >= prompt.
+  assert.equal(readUsage({ size: 0 }), undefined)
+  assert.equal(readUsage({ used: -1 }), undefined)
+  assert.equal(readUsage({ used: Number.NaN, size: Number.POSITIVE_INFINITY }), undefined)
+  assert.equal(readUsage({ cost: { amount: Number.NaN, currency: 'USD' } }), undefined)
+  assert.deepEqual(readUsage({ used: 1234.6, size: 1000000.2 }), { used: 1235, size: 1000000 })
+  assert.deepEqual(splitTurnUsageForContext(turnUsage, 4_000_000), { finalUsage: turnUsage })
+  assert.deepEqual(splitTurnUsageForContext(turnUsage, -5), { finalUsage: turnUsage })
+  assert.deepEqual(splitTurnUsageForContext(turnUsage, undefined), { finalUsage: turnUsage })
 })
 
 test('NativeSessionBridge preflightRelease validates default preset health', async () => {

@@ -75,7 +75,9 @@ function mountClient(t, initialState, opts = {}) {
       return sessionInputs.has(sessionId) ? { sessionId } : undefined
     },
     binding(sessionId) {
-      return sessionInputs.has(sessionId) ? { ctx: { sessionId } } : undefined
+      if (!sessionInputs.has(sessionId)) return undefined
+      const projections = opts.sessionProjections?.get(sessionId)
+      return projections === undefined ? { ctx: { sessionId } } : { ctx: { sessionId }, session: { projections } }
     },
     async refresh() {
       nativeRefreshCalls += 1
@@ -1360,4 +1362,104 @@ test('ReleaseDialog stays safe while submitting and ignores stale settlements af
   await act(async () => { pendingReleases.get(idB).resolve(Response.json({ ok: true })) })
   await act(async () => { rerender() })
   assert.equal(document.querySelector('[data-primitive="Modal"] input')?.value, 'Session A')
+})
+
+test('bridges live ACP usage_update into native contextPressure projection and restores it on release and dispose', async t => {
+  const id = 'session-77777777-7777-4777-8777-777777777777'
+  let nativePressure = { pressureTokens: 3_800_000, projectedTokens: 3_800_000, contextWindow: 1_000_000 }
+  const nativeListeners = new Set()
+  const changedKeys = []
+  const face = {
+    getSnapshot: () => nativePressure,
+    subscribe(listener) {
+      nativeListeners.add(listener)
+      return () => { nativeListeners.delete(listener) }
+    },
+  }
+  const origGetSnapshot = face.getSnapshot
+  const projections = {
+    faceOf: key => (key === 'contextPressure' ? face : undefined),
+    changed: key => {
+      changedKeys.push(key)
+      for (const listener of [...nativeListeners]) listener()
+    },
+  }
+  const sessionProjections = new Map([[id, projections]])
+  const conv = {
+    id,
+    title: 'Usage Session',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'running',
+    live: true,
+    hasSession: true,
+    pendingPermission: false,
+    pendingQuestion: false,
+    cancelling: false,
+    usage: { used: 358_000, size: 1_000_000 },
+    updatedAt: 10,
+    revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv],
+    processes: [],
+  }, { sessionProjections })
+  f.details[id] = {
+    ...conv,
+    createdAt: 1,
+    configOptions: [],
+    pendingPermissionRequests: [],
+    pendingQuestionRequests: [],
+  }
+  f.ensureSessionInput(id, '')
+
+  let observed = 0
+  const unsub = face.subscribe(() => { observed += 1 })
+  const rerender = () => f.root.render(h('div', {}, f.renderInputBar(id)))
+  await act(async () => { plugin.apply(f.scope); rerender() })
+
+  assert.ok(!document.querySelector('[data-acp-context-meter]'), 'custom AcpContextMeter is retired')
+  assert.deepEqual(face.getSnapshot(), {
+    pressureTokens: 358_000,
+    projectedTokens: 358_000,
+    contextWindow: 1_000_000,
+  })
+  assert.equal(face.getSnapshot(), face.getSnapshot(), 'snapshot reference stays stable across repeated reads')
+  assert.ok(observed >= 1)
+  assert.ok(changedKeys.includes('contextPressure'))
+
+  // Mid-turn usage_update refreshes the native projection immediately.
+  const observedBeforeUpdate = observed
+  await f.pushState({
+    revision: 2,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...conv, usage: { used: 412_000, size: 1_000_000 }, revision: 2 }],
+    processes: [],
+  })
+  await act(async () => { rerender() })
+  assert.deepEqual(face.getSnapshot(), {
+    pressureTokens: 412_000,
+    projectedTokens: 412_000,
+    contextWindow: 1_000_000,
+  })
+  assert.ok(observed > observedBeforeUpdate)
+
+  // Releasing ownership ("由 DSH 接管") falls back to the native host pressure.
+  await f.pushState({
+    revision: 3,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...conv, released: true, status: 'released', usage: { used: 412_000, size: 1_000_000 }, revision: 3 }],
+    processes: [],
+  })
+  await act(async () => { rerender() })
+  assert.equal(face.getSnapshot(), nativePressure)
+  unsub()
+  assert.notEqual(face.getSnapshot, undefined)
+  assert.ok(typeof origGetSnapshot === 'function')
 })

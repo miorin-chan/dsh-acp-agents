@@ -264,6 +264,7 @@ interface SessionRuntimeSlot {
   openTools?: Set<string>
   permissions?: AcpPendingPermission[]
   questions?: PendingQuestionRecord[]
+  turnContextUsed?: number
 }
 
 type DecodedContentUpdate =
@@ -878,6 +879,7 @@ export class AcpSessionManager {
       ...pendingQuestions.length === 0 ? {} : { pendingQuestions },
       cancelling: slot?.cancelling === true,
       ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
+      ...record.usage === undefined ? {} : { usage: record.usage },
       updatedAt: record.updatedAt,
       revision: record.revision,
     }
@@ -2451,6 +2453,7 @@ export class AcpSessionManager {
     const slot = this.getSlot(id)
     if (slot !== undefined) {
       slot.cancelling = false
+      slot.turnContextUsed = undefined
       this.pruneSlotIfIdle(id)
     }
     if (process !== undefined) {
@@ -2732,6 +2735,7 @@ export class AcpSessionManager {
     record.stopReason = undefined
     const slot = this.slot(id)
     slot.cancelling = false
+    slot.turnContextUsed = undefined
     this.bump(record, { touchTime: true, immediate: true })
     await this.persist(id)
     if (this.disposal !== undefined || this.getSlot(id)?.runtime !== process) {
@@ -2751,11 +2755,12 @@ export class AcpSessionManager {
       if (current?.runtime !== process) return
       const stopReason = isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
       const turnUsage = isRecord(result) ? readTokenUsage(result.usage) : undefined
+      const turnContextUsed = current.turnContextUsed
       const cancelled = current.cancelling
       this.clearTurnTransientState(id, process)
       record.stopReason = cancelled ? 'cancelled' : stopReason
       record.status = 'idle'
-      await this.bridge.settleTurn(id, turnEndReasonForStopReason(stopReason, cancelled), false, turnUsage)
+      await this.bridge.settleTurn(id, turnEndReasonForStopReason(stopReason, cancelled), false, turnUsage, turnContextUsed)
       this.bump(record, { touchTime: true, immediate: true })
       this.settleIdleOrHibernate(record)
       await this.persist(id)
@@ -3545,6 +3550,9 @@ export class AcpSessionManager {
           return true
         case 'usage':
           record.usage = decoded.usage
+          if (decoded.usage.used !== undefined && (this.isTurnActive(record) || this.getSlot(record.id) !== undefined)) {
+            this.slot(record.id).turnContextUsed = decoded.usage.used
+          }
           if (decoded.usage.size !== undefined) {
             this.bridge.recordContext(record.id, {
               model: this.activeModelOf(record),

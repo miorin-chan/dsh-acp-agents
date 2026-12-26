@@ -190,6 +190,54 @@ test('bridges negotiated model id, request/context, and valid PromptResponse.usa
   assert.equal(assistants[1]!.data.usage, undefined)
 })
 
+test('splits cumulative multi-step PromptResponse.usage against in-turn usage_update occupancy', async t => {
+  const h = makeHarness(t, () => ({
+    sessionId: 'acp-usage-split',
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'usage_update', used: 358_000, size: 1_000_000 })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Multi-step complete.' } })
+      return {
+        stopReason: 'end_turn',
+        usage: {
+          inputTokens: 3_800_000,
+          outputTokens: 25_000,
+          totalTokens: 3_825_000,
+          cachedReadTokens: 3_572_000,
+        },
+      }
+    },
+  }))
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Run multi-step task',
+  })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  const session = h.native.stored.get(id)!
+  assertV4ToolInvariants(session.events)
+  const summary = h.manager.state().conversations.find(item => item.id === id)
+  assert.deepEqual(summary?.usage, { used: 358_000, size: 1_000_000 })
+
+  const attempts = session.events.filter(ev => ev.type === 'assistant/attempt')
+  assert.equal(attempts.length, 1)
+  const assistant = session.events.find(ev => ev.type === 'assistant/message')
+  assert.ok(assistant)
+  const finalUsage = assistant.data.usage as {
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    totalTokens: number
+  }
+  assert.equal(finalUsage.inputTokens + finalUsage.cacheReadTokens, 358_000)
+  assert.equal(finalUsage.outputTokens, 25_000)
+  assert.equal(finalUsage.totalTokens, 383_000)
+})
+
 test('permission approval lifecycle stays in memory, clears on cancel, and respects per-request choices', async t => {
   const h = makeHarness(t, {
     loadSession: true,

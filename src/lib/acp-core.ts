@@ -326,17 +326,91 @@ export function contentBlockText(value: unknown, allowBareText = false): string 
 export function readUsage(update: Record<string, unknown>): AcpUsage | undefined {
   const cost = isRecord(update.cost)
     && typeof update.cost.amount === 'number'
+    && Number.isFinite(update.cost.amount)
     && typeof update.cost.currency === 'string'
     ? { amount: update.cost.amount, currency: update.cost.currency }
     : undefined
-  const used = typeof update.used === 'number' ? update.used : undefined
-  const size = typeof update.size === 'number' ? update.size : undefined
+  const roundedUsed = typeof update.used === 'number' && Number.isFinite(update.used) && update.used >= 0
+    ? Math.round(update.used)
+    : undefined
+  const used = roundedUsed !== undefined && Number.isSafeInteger(roundedUsed) ? roundedUsed : undefined
+  const roundedSize = typeof update.size === 'number' && Number.isFinite(update.size) && update.size > 0
+    ? Math.round(update.size)
+    : undefined
+  const size = roundedSize !== undefined && Number.isSafeInteger(roundedSize) ? roundedSize : undefined
   if (used === undefined && size === undefined && cost === undefined) return undefined
   return {
     ...used === undefined ? {} : { used },
     ...size === undefined ? {} : { size },
     ...cost === undefined ? {} : { cost },
   }
+}
+
+/**
+ * Split a cumulative multi-step ACP `PromptResponse.usage` across a preceding
+ * `assistant/attempt` (`priorUsage`) and the final `assistant/message`
+ * (`finalUsage`) so DSH's `tokenUsage` keeps exact turn billing while durable
+ * `contextPressure` records single-window occupancy (`contextUsedTokens`).
+ */
+export function splitTurnUsageForContext(
+  usage: NativeTokenUsage,
+  contextUsedTokens: number | undefined,
+): { readonly priorUsage?: NativeTokenUsage; readonly finalUsage: NativeTokenUsage } {
+  const rawCacheRead = usage.cacheReadTokens ?? 0
+  const rawCacheWrite = usage.cacheWriteTokens ?? 0
+  const rawInput = usage.inputTokens
+  const promptTotal = rawInput + rawCacheRead + rawCacheWrite
+  if (
+    typeof contextUsedTokens !== 'number'
+    || !Number.isSafeInteger(contextUsedTokens)
+    || contextUsedTokens < 0
+    || contextUsedTokens >= promptTotal
+  ) {
+    return { finalUsage: usage }
+  }
+
+  let finalCacheRead = Math.floor((rawCacheRead * contextUsedTokens) / promptTotal)
+  let finalCacheWrite = Math.floor((rawCacheWrite * contextUsedTokens) / promptTotal)
+  let finalInput = Math.floor((rawInput * contextUsedTokens) / promptTotal)
+  let remainder = contextUsedTokens - (finalCacheRead + finalCacheWrite + finalInput)
+
+  if (remainder > 0) {
+    const add = Math.min(remainder, rawCacheRead - finalCacheRead)
+    finalCacheRead += add
+    remainder -= add
+  }
+  if (remainder > 0) {
+    const add = Math.min(remainder, rawCacheWrite - finalCacheWrite)
+    finalCacheWrite += add
+    remainder -= add
+  }
+  if (remainder > 0) {
+    const add = Math.min(remainder, rawInput - finalInput)
+    finalInput += add
+    remainder -= add
+  }
+
+  const priorCacheRead = rawCacheRead - finalCacheRead
+  const priorCacheWrite = rawCacheWrite - finalCacheWrite
+  const priorInput = rawInput - finalInput
+  const hiddenPrompt = Math.max(0, (usage.totalTokens - usage.outputTokens) - promptTotal)
+
+  const priorUsage: NativeTokenUsage = {
+    inputTokens: priorInput,
+    outputTokens: 0,
+    totalTokens: (promptTotal - contextUsedTokens) + hiddenPrompt,
+    ...usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: priorCacheRead },
+    ...usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: priorCacheWrite },
+  }
+  const finalUsage: NativeTokenUsage = {
+    inputTokens: finalInput,
+    outputTokens: usage.outputTokens,
+    totalTokens: contextUsedTokens + usage.outputTokens,
+    ...usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: finalCacheRead },
+    ...usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: finalCacheWrite },
+    ...usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens },
+  }
+  return { priorUsage, finalUsage }
 }
 
 function isTokenCount(value: unknown): value is number {

@@ -285,6 +285,8 @@ export interface AcpConversationSummary {
   readonly cancelling: boolean
   /** Latest turn `stopReason` so clients can pause automatic follow-ups on non-normal endings. */
   readonly stopReason?: string
+  /** Latest reported context window and cost snapshot so live UI stays accurate before detail fetch. */
+  readonly usage?: AcpUsage
   readonly updatedAt: number
   readonly revision: number
 }

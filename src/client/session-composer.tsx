@@ -1,19 +1,16 @@
 /**
  * Pure reusable ACP composer controls mounted into DSH's native `InputBar`
- * slots (`conversation.input.left`, `conversation.input.right`, and
- * `conversation.composer.dock`).
+ * slots (`conversation.input.left` and `conversation.input.right`).
  *
  * Exports:
  * - `modeGlyphForValue` — semantic native permission/mode glyph mapper
  * - `ToolbarSelector` — compact dropdown or boolean toggle chip for ACP options
  * - `AcpModelEffortSelector` — combined two-level Model + Reasoning effort picker
- * - `AcpContextMeter` — fallback context ring + popover when native
- *   `contextPressure.pressureTokens` is unavailable
  *
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -27,35 +24,16 @@ import {
   IconThinkOutlineRegular,
   Input,
   Menu,
-  MenuSurface,
   PermissionIconAutoReviewRegular,
   PermissionIconFullAccessRegular,
   PermissionIconReadOnlyRegular,
   PermissionIconWorkspaceWriteRegular,
-  Tooltip,
-  useDismissOnOutsidePointer,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AcpConfigOption, AcpConfigValue, AcpUsage } from '../lib/session-protocol.js'
-import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
-
-/** Compact token count matching native `token-format.ts`: 517 / 12.2K / 517K / 1.2M. */
-function formatCompactTokens(value: number, tConv: ConversationT): string {
-  const scaled = (candidate: number): string =>
-    candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10)
-  if (value < 1_000) return String(Math.max(0, Math.round(value)))
-  if (value < 1_000_000) return tConv('number.thousand', { value: scaled(value / 1_000) })
-  return tConv('number.million', { value: scaled(value / 1_000_000) })
-}
-
-/** Exact integer token count with 3-digit comma grouping. */
-function formatExactTokens(value: number): string {
-  return Math.max(0, Math.round(value)).toLocaleString('en-US')
-}
+import type { AcpConfigOption, AcpConfigValue } from '../lib/session-protocol.js'
+import type { SessionLocaleKey, SessionT } from './locale.js'
 
 export const OPTION_VALUE_SEP = '\u0000'
-const METER_RADIUS = 5
-const METER_CIRCUMFERENCE = 2 * Math.PI * METER_RADIUS
 
 export function isModelOption(option: AcpConfigOption): boolean {
   return option.id === 'model' || option.category === 'model'
@@ -510,121 +488,5 @@ export function AcpModelEffortSelector({
         ) : null}
       </div>
     </Menu>
-  )
-}
-
-function activeModelLabel(configOptions: readonly AcpConfigOption[]): string | undefined {
-  const opt = configOptions.find(isModelOption)
-  if (opt === undefined || opt.type === 'boolean') return undefined
-  const match = allChoicesOf(opt).find(choice => choice.value === opt.currentValue)
-  const label = (match?.name ?? String(opt.currentValue)).trim()
-  return label !== '' ? label : undefined
-}
-
-/** Native `ContextMeter`-aligned ring and popover below the composer card. */
-export function AcpContextMeter({
-  usage,
-  profileLabel,
-  configOptions,
-  t,
-  tConv,
-}: {
-  readonly usage: AcpUsage | undefined
-  readonly profileLabel: string
-  readonly configOptions: readonly AcpConfigOption[]
-  readonly t: SessionT
-  readonly tConv: ConversationT
-}) {
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLSpanElement>(null)
-
-  const available = usage?.used !== undefined && usage.size !== undefined && usage.size > 0
-  useDismissOnOutsidePointer(rootRef, open && available, setOpen)
-
-  useEffect(() => {
-    if (!available && open) setOpen(false)
-  }, [available, open])
-
-  useEffect(() => {
-    if (!open || !available || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
-      return undefined
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        setOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => { window.removeEventListener('keydown', onKeyDown, true) }
-  }, [available, open])
-
-  if (!available || usage?.used === undefined || usage.size === undefined) return null
-
-  const used = Math.max(0, usage.used)
-  const size = usage.size
-  const percent = Math.min(100, Math.max(0, Math.round((used / size) * 100)))
-  const reading = `${String(percent)}%`
-  const ariaLabel = tConv('context.aria', { percent: reading })
-  const modelName = activeModelLabel(configOptions)
-  const routeText = modelName !== undefined ? `${profileLabel} / ${modelName}` : profileLabel
-
-  return (
-    <span ref={rootRef} className="acp-context-root" data-acp-context-meter="">
-      <Tooltip label={ariaLabel} side="top" delayMs={200} disabled={open} portal>
-        <button
-          type="button"
-          className="acp-context-trigger"
-          aria-label={ariaLabel}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          onClick={() => setOpen(prev => !prev)}
-        >
-          <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
-            <circle className="acp-context-track" cx="7" cy="7" r={METER_RADIUS} />
-            <circle
-              className="acp-context-fill"
-              cx="7"
-              cy="7"
-              r={METER_RADIUS}
-              strokeDasharray={`${String((METER_CIRCUMFERENCE * percent) / 100)} ${String(METER_CIRCUMFERENCE)}`}
-              transform="rotate(-90 7 7)"
-            />
-          </svg>
-          <span>{reading}</span>
-        </button>
-      </Tooltip>
-      {open ? (
-        <MenuSurface
-          className="acp-context-panel"
-          role="dialog"
-          aria-label={tConv('context.used')}
-        >
-          <div className="acp-context-header">
-            <span className="acp-context-percent">{ariaLabel}</span>
-            <span className="acp-context-figures">
-              {`~${formatCompactTokens(used, tConv)} / ${formatCompactTokens(size, tConv)}`}
-            </span>
-          </div>
-          <div className="acp-context-bar" aria-hidden="true">
-            {percent > 0 ? (
-              <div className="acp-context-segment" style={{ width: `${String(percent)}%` }} />
-            ) : null}
-          </div>
-          <dl className="acp-stat-details">
-            <dt>{t('model')}</dt>
-            <dd className="acp-stat-route">{routeText}</dd>
-            <dt>{tConv('context.used')}</dt>
-            <dd>{`${formatExactTokens(used)} / ${formatExactTokens(size)}`}</dd>
-            {usage.cost !== undefined ? (
-              <>
-                <dt>{t('cost')}</dt>
-                <dd>{`${usage.cost.amount.toFixed(4)} ${usage.cost.currency}`}</dd>
-              </>
-            ) : null}
-          </dl>
-        </MenuSurface>
-      ) : null}
-    </span>
   )
 }

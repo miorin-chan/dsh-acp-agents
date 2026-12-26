@@ -20,7 +20,7 @@
 import { randomUUID } from 'node:crypto'
 import { extname, isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { AcpError, isRecord, type NativeTokenUsage } from './acp-core.js'
+import { AcpError, isRecord, splitTurnUsageForContext, type NativeTokenUsage } from './acp-core.js'
 import type { ExtractedToolFields } from './acp-session.js'
 import {
   parseRawQuestionToolInput,
@@ -1140,6 +1140,7 @@ export class NativeSessionBridge {
     reason: NativeTurnEndReason,
     skipPendingWait = false,
     usage?: NativeTokenUsage,
+    contextUsedTokens?: number,
   ): Promise<void> {
     if (!skipPendingWait) await this.awaitOpeningTurn(sessionId)
     const handle = this.handles.get(sessionId)
@@ -1150,7 +1151,7 @@ export class NativeSessionBridge {
           this.advertiseToolState(handle.session, turn, state)
         }
       }
-      this.commitAssistantStream(handle.session, turn, [], usage)
+      this.commitAssistantStream(handle.session, turn, [], usage, contextUsedTokens)
       for (const state of turn.pendingResults.splice(0)) {
         if (!state.settled) {
           this.appendToolResult(handle.session, turn, state)
@@ -1427,11 +1428,30 @@ export class NativeSessionBridge {
     turn.activeBlockType = undefined
   }
 
+  private appendAttemptUsage(
+    session: NativeSessionLike,
+    turn: TurnState,
+    attemptUsage: NativeTokenUsage,
+  ): void {
+    const now = Date.now()
+    session.append([
+      ['assistant/attempt', {
+        turn: turn.turn,
+        step: turn.step,
+        stream: [
+          { type: 'chunk', time: now, chunk: { type: 'usage', usage: attemptUsage } },
+          { type: 'chunk', time: now, chunk: { type: 'finish', finishReason: 'tool-calls' } },
+        ],
+      }],
+    ])
+  }
+
   private commitAssistantStream(
     session: NativeSessionLike,
     turn: TurnState,
     extraToolCalls: readonly { readonly type: 'tool-call'; readonly id: string; readonly name: string; readonly arguments: string }[] = [],
     usage?: NativeTokenUsage,
+    contextUsedTokens?: number,
   ): void {
     if (turn.streamStarted) {
       this.closeActiveBlock(session, turn)
@@ -1457,6 +1477,8 @@ export class NativeSessionBridge {
     turn.blocks = []
     turn.chunkIndex = 0
 
+    const split = usage === undefined ? undefined : splitTurnUsageForContext(usage, contextUsedTokens)
+
     if (content.length === 0) {
       if (wasStarted && attemptId !== undefined) {
         turn.revision += 1
@@ -1471,7 +1493,18 @@ export class NativeSessionBridge {
           },
         })
       }
+      if (split !== undefined) {
+        if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
+          this.advanceStep(session, turn)
+        }
+        if (split.priorUsage !== undefined) this.appendAttemptUsage(session, turn, split.priorUsage)
+        this.appendAttemptUsage(session, turn, split.finalUsage)
+      }
       return
+    }
+
+    if (split?.priorUsage !== undefined) {
+      this.appendAttemptUsage(session, turn, split.priorUsage)
     }
 
     const [committed] = session.append([
@@ -1479,7 +1512,7 @@ export class NativeSessionBridge {
         turn: turn.turn,
         step: turn.step,
         stream: [],
-        ...usage === undefined ? {} : { usage },
+        ...split === undefined ? {} : { usage: split.finalUsage },
         message: {
           id: randomUUID(),
           role: 'assistant',

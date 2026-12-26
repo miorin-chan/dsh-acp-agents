@@ -7,9 +7,9 @@
  *    follow-up queue card, minimized-question reopen strip (standalone mode),
  *    and read-only / resume-failed banners with `"由 DSH 接管"`.
  * 2. `conversation.composer.dock` (`id: 'acp-composer-dock'`, `order: 10`):
- *    transient error `Toast`, Activity Hub `PermissionNotice` / `QuestionNotice`,
- *    and fallback `AcpContextMeter` when native `contextPressure.pressureTokens`
- *    is absent.
+ *    transient error `Toast` and Activity Hub `PermissionNotice` / `QuestionNotice`.
+ *    Native `ContextMeter` receives live ACP `usage_update` (`used / size`)
+ *    through a scoped, restorable `contextPressure` projection face bridge.
  * 3. Temporary `conversation.composer` chain entries (`priority: 1`):
  *    elected only in standalone mode while a permission request or non-minimized
  *    question awaits reply. Standard 2- or 4-option permissions reuse native
@@ -22,7 +22,7 @@
  * @module @miorin/dsh-acp-agents/client/native-takeover
  */
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   Button,
@@ -48,7 +48,6 @@ import { bindQuestionLocale } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
 import { AcpQuestionDock, QuestionNotice } from './question-review.js'
 import { runtimeSummaryText, type SessionDialogRequest } from './session-actions.js'
-import { AcpContextMeter } from './session-composer.js'
 import { AcpApprovalDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
 import { currentConversation, type AcpSessionStore } from './session-store.js'
 
@@ -110,12 +109,13 @@ function resolveConversationView(
     }
   }
   if (summary.revision <= detail.revision) return detail
+  const usage = summary.usage ?? detail.usage
   return {
     ...summary,
     createdAt: detail.createdAt,
     ...detail.lastError === undefined ? {} : { lastError: detail.lastError },
     configOptions: detail.configOptions,
-    ...detail.usage === undefined ? {} : { usage: detail.usage },
+    ...usage === undefined ? {} : { usage },
     ...detail.plan === undefined ? {} : { plan: detail.plan },
     pendingPermissionRequests: summary.pendingPermission ? detail.pendingPermissionRequests : [],
     pendingQuestionRequests: summary.pendingQuestion ? detail.pendingQuestionRequests : [],
@@ -230,6 +230,46 @@ function readPendingInteractionHost(scope: Context): PendingInteractionHost | un
   return typeof candidate?.registerPendingInteraction === 'function'
     ? candidate as unknown as PendingInteractionHost
     : undefined
+}
+
+interface ContextPressureSnapshot {
+  readonly pressureTokens?: number
+  readonly projectedTokens?: number
+  readonly contextWindow?: number
+}
+
+interface ContextPressureFaceLike {
+  getSnapshot(): ContextPressureSnapshot | undefined
+  subscribe(listener: () => void): () => void
+}
+
+interface ProjectionStoreLike {
+  faceOf?(key: string): ContextPressureFaceLike | undefined
+  changed?(key: string): void
+}
+
+interface PatchedContextPressureFace {
+  readonly sessionId: string
+  readonly face: ContextPressureFaceLike
+  readonly projections: ProjectionStoreLike
+  readonly origGetSnapshot: () => ContextPressureSnapshot | undefined
+  readonly origSubscribe: (listener: () => void) => () => void
+  readonly listeners: Set<() => void>
+  lastKey: string
+  cached: ContextPressureSnapshot | undefined
+}
+
+function readProjectionStoreForSession(scope: Context, sessionId: string): ProjectionStoreLike | undefined {
+  const sessions = (scope as { get?(name: string): unknown }).get?.('sessions') as
+    | {
+      binding?(id: SessionId): { readonly session?: { readonly projections?: ProjectionStoreLike } } | undefined
+      readonly manager?: { projectionStore?(id: SessionId): ProjectionStoreLike | undefined }
+    }
+    | undefined
+  const fromBinding = sessions?.binding?.(sessionId as SessionId)?.session?.projections
+  if (fromBinding !== undefined && typeof fromBinding.faceOf === 'function') return fromBinding
+  const fromManager = sessions?.manager?.projectionStore?.(sessionId as SessionId)
+  return fromManager !== undefined && typeof fromManager.faceOf === 'function' ? fromManager : undefined
 }
 
 interface DynamicSlotHost {
@@ -451,16 +491,149 @@ export function attachNativeTakeover(
     )
   }
 
+  const patchedFaces = new Map<ContextPressureFaceLike, PatchedContextPressureFace>()
+
+  const resolveLiveContextPressure = (
+    sessionId: string,
+  ): { readonly key: string; readonly value?: ContextPressureSnapshot } => {
+    const state = readConversationState(store.getSnapshot(), sessionId)
+    const usedRaw = state?.view.usage?.used
+    const sizeRaw = state?.view.usage?.size
+    if (
+      state === undefined
+      || typeof usedRaw !== 'number'
+      || !Number.isFinite(usedRaw)
+      || usedRaw < 0
+      || typeof sizeRaw !== 'number'
+      || !Number.isFinite(sizeRaw)
+      || sizeRaw <= 0
+    ) {
+      return { key: 'native' }
+    }
+    const used = Math.round(usedRaw)
+    const size = Math.round(sizeRaw)
+    return {
+      key: `acp:${String(used)}:${String(size)}`,
+      value: {
+        pressureTokens: used,
+        projectedTokens: used,
+        contextWindow: size,
+      },
+    }
+  }
+
+  const notifyContextPressureFace = (entry: PatchedContextPressureFace): void => {
+    for (const listener of [...entry.listeners]) {
+      try {
+        listener()
+      } catch {
+        // Ignore subscriber errors so sibling observers stay updated.
+      }
+    }
+    try {
+      entry.projections.changed?.('contextPressure')
+    } catch {
+      // Ignore host projection store notification errors.
+    }
+  }
+
+  const syncContextPressureEntry = (entry: PatchedContextPressureFace, notifyOnChange: boolean): void => {
+    const next = resolveLiveContextPressure(entry.sessionId)
+    if (next.key === entry.lastKey) return
+    entry.lastKey = next.key
+    entry.cached = next.value
+    if (notifyOnChange) notifyContextPressureFace(entry)
+  }
+
+  const ensureContextPressureFace = (sessionId: string): void => {
+    if (disposed) return
+    const projections = readProjectionStoreForSession(scope, sessionId)
+    const face = projections?.faceOf?.('contextPressure')
+    if (
+      projections === undefined
+      || face === undefined
+      || typeof face.getSnapshot !== 'function'
+      || typeof face.subscribe !== 'function'
+    ) {
+      return
+    }
+    const existing = patchedFaces.get(face)
+    if (existing !== undefined) {
+      syncContextPressureEntry(existing, true)
+      return
+    }
+    const initial = resolveLiveContextPressure(sessionId)
+    const origGetSnapshot = face.getSnapshot.bind(face)
+    const origSubscribe = face.subscribe.bind(face)
+    const entry: PatchedContextPressureFace = {
+      sessionId,
+      face,
+      projections,
+      origGetSnapshot,
+      origSubscribe,
+      listeners: new Set(),
+      lastKey: initial.key,
+      cached: initial.value,
+    }
+    try {
+      face.getSnapshot = () => {
+        syncContextPressureEntry(entry, false)
+        return entry.cached !== undefined ? entry.cached : entry.origGetSnapshot()
+      }
+      face.subscribe = listener => {
+        entry.listeners.add(listener)
+        const offOrig = entry.origSubscribe(listener)
+        return () => {
+          entry.listeners.delete(listener)
+          offOrig()
+        }
+      }
+    } catch {
+      return
+    }
+    patchedFaces.set(face, entry)
+    if (initial.value !== undefined) notifyContextPressureFace(entry)
+  }
+
+  const syncContextPressureProjections = (): void => {
+    if (disposed) return
+    const snapshot = store.getSnapshot()
+    const seen = new Set<string>()
+    for (const raw of snapshot.state?.conversations ?? []) {
+      seen.add(raw.id)
+      if (!raw.released) ensureContextPressureFace(raw.id)
+    }
+    for (const entry of patchedFaces.values()) {
+      if (!seen.has(entry.sessionId)) {
+        syncContextPressureEntry(entry, true)
+      }
+    }
+  }
+
+  const restoreContextPressureFaces = (): void => {
+    const entries = [...patchedFaces.values()]
+    patchedFaces.clear()
+    for (const entry of entries) {
+      try {
+        entry.face.getSnapshot = entry.origGetSnapshot
+        entry.face.subscribe = entry.origSubscribe
+      } catch {
+        // Ignore frozen faces during teardown.
+      }
+      notifyContextPressureFace(entry)
+    }
+  }
+
   function AcpComposerDock(props: Record<string, unknown>) {
     const sessionId = props.sessionId as string
-    const useProjection = props.useProjection as ((key: string) => unknown) | undefined
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const [toastSeq, setToastSeq] = useState(0)
     const state = readConversationState(snapshot, sessionId)
     const acpOwned = state !== undefined
-    const pressure = typeof useProjection === 'function'
-      ? (useProjection('contextPressure') as { readonly pressureTokens?: number } | undefined)
-      : undefined
+
+    useLayoutEffect(() => {
+      if (acpOwned) ensureContextPressureFace(sessionId)
+    }, [acpOwned, sessionId, state?.view.usage?.used, state?.view.usage?.size])
 
     useEffect(() => (acpOwned ? store.watchConversation(sessionId) : undefined), [acpOwned, sessionId])
 
@@ -476,12 +649,8 @@ export function attachNativeTakeover(
     const pendingQuestions = view.pendingQuestionRequests
     const showPermNotice = snapshot.activityHub && pending.length > 0
     const showQuestionNotice = snapshot.activityHub && pendingQuestions.length > 0
-    const showContextMeter = pressure?.pressureTokens === undefined
-      && view.usage?.used !== undefined
-      && view.usage?.size !== undefined
-      && view.usage.size > 0
     const showToast = snapshot.error !== undefined && toastSeq > 0
-    if (!showToast && !showPermNotice && !showQuestionNotice && !showContextMeter) return null
+    if (!showToast && !showPermNotice && !showQuestionNotice) return null
 
     return (
       <>
@@ -520,16 +689,6 @@ export function attachNativeTakeover(
               />
             ) : null}
           </div>
-        ) : null}
-
-        {showContextMeter ? (
-          <AcpContextMeter
-            usage={view.usage}
-            profileLabel={view.profileLabel}
-            configOptions={view.configOptions}
-            t={t}
-            tConv={tConv}
-          />
         ) : null}
       </>
     )
@@ -761,6 +920,7 @@ export function attachNativeTakeover(
   const syncNativeSessions = (): void => {
     syncRunning()
     reconcileMissingSessions()
+    syncContextPressureProjections()
   }
   syncNativeSessions()
   const stopRunningList = sessionsHost === undefined ? undefined : sessionsHost.list.subscribe(syncNativeSessions)
@@ -812,12 +972,10 @@ export function attachNativeTakeover(
     }
   }
   syncPendingInteractions()
-  const stopStatusStore = sessionsHost === undefined && publishPending === undefined
-    ? undefined
-    : store.subscribe(() => {
-        syncNativeSessions()
-        syncPendingInteractions()
-      })
+  const stopStatusStore = store.subscribe(() => {
+    syncNativeSessions()
+    syncPendingInteractions()
+  })
 
   const stopInputDockSlot = slots.inject('conversation.input.dock', () => slots.register({
     name: 'conversation.input.dock',
@@ -860,6 +1018,7 @@ export function attachNativeTakeover(
     disposed = true
     stopStatusStore?.()
     stopRunningList?.()
+    restoreContextPressureFaces()
     clearPendingInteractions()
     minimizedQuestions.clear()
     minimizedListeners.clear()

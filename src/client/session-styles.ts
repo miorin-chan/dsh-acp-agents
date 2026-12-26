@@ -11,19 +11,19 @@
 
 export const SESSION_STYLES = `
 /* --- Embedded Native InputBar Scoping --- */
-/* Hide native permission, plan, model, and preset controls while ACP owns the composer card. */
-[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.permission"],
-[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.plan"],
-[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.model"],
-[data-composer-card]:has([data-acp-composer]) div[class*="modes"],
-[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.left"] > [data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"],
-[data-composer-card]:has([data-acp-composer]) div[class*="trailing"] button[class*="primary"]:not([data-acp-primary]) {
+/* Hide native permission, plan, model, and preset controls while ACP owns the composer card (see ancestor-flag.ts). */
+[data-composer-card][data-acp-owned] [data-slot="conversation.input.permission"],
+[data-composer-card][data-acp-owned] [data-slot="conversation.input.plan"],
+[data-composer-card][data-acp-owned] [data-slot="conversation.input.model"],
+[data-composer-card][data-acp-owned] div[class*="modes"],
+[data-composer-card][data-acp-owned] [data-slot="conversation.input.left"] > [data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"],
+[data-composer-card][data-acp-owned] div[class*="trailing"] button[class*="primary"]:not([data-acp-primary]) {
   display: none !important;
 }
 
 /* Hide duplicate native header preset label while the live ACP badge is shown (released sessions show both). */
-[data-slot="conversation.session.header.actions"]:has([data-acp-header-badge]) [data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"],
-[data-slot="conversation.session.header.actions"]:has([data-acp-header-badge]) [data-session-preset-label] {
+[data-slot="conversation.session.header.actions"][data-acp-live] [data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"],
+[data-slot="conversation.session.header.actions"][data-acp-live] [data-session-preset-label] {
   display: none !important;
 }
 

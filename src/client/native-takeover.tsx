@@ -22,7 +22,7 @@
  * @module @miorin/dsh-acp-agents/client/native-takeover
  */
 
-import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   Button,
@@ -43,6 +43,7 @@ import type {
   AcpPermissionOption,
   AcpWakeMeta,
 } from '../lib/session-protocol.js'
+import { LIVE_HEADER, useAncestorFlag } from './ancestor-flag.js'
 import type { ConversationT, QuestionT, SessionT } from './locale.js'
 import { bindQuestionLocale } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
@@ -821,11 +822,15 @@ export function attachNativeTakeover(
     const { sessionId } = props as unknown as PropsRuntime<'conversation.session.header.actions'>
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const conv = currentConversation(snapshot, sessionId)
+    const badgeRef = useRef<HTMLSpanElement>(null)
+    useAncestorFlag(badgeRef, '[data-slot="conversation.session.header.actions"]', LIVE_HEADER,
+      conv !== undefined && !conv.released)
     if (conv === undefined) return null
 
     const runtime = conv.released ? undefined : runtimeSummaryText(conv, t)
     const badge = (
       <span
+        ref={badgeRef}
         className="acp-header-badge"
         data-acp-provenance={conv.released ? conv.profileId : undefined}
         data-acp-header-badge={conv.released ? undefined : conv.profileId}

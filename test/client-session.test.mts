@@ -304,7 +304,9 @@ function mountClient(t, initialState, opts = {}) {
 
   const renderHeader = sessionId => {
     const entry = slots.get('conversation.session.header.actions')
-    return entry ? h(entry.component, { sessionId }) : null
+    return entry
+      ? h('div', { 'data-slot': 'conversation.session.header.actions' }, h(entry.component, { sessionId }))
+      : null
   }
 
   const renderWake = source => {
@@ -496,6 +498,9 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   assert.ok(!headerBadge.querySelector('[data-primitive="StateDot"]'), 'header badge omits status dot')
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector('[data-acp-composer="active"]'))
+  const flaggedHosts = () => ['[data-composer-card][data-acp-owned]', '[data-slot$="header.actions"][data-acp-live]']
+    .filter(selector => document.querySelector(selector) !== null).length
+  assert.equal(flaggedHosts(), 2, 'the native card and header hide their own controls')
   assert.equal(f.composerCount(), 0, 'no temporary conversation.composer registered when nothing is pending')
 
   const hasComposerRelease = () => document.querySelector('[data-acp-release="composer"]') !== null
@@ -537,6 +542,7 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   assert.equal(f.actions.at(-1).action, 'release')
   assert.equal(f.composerCount(), 0)
   assert.ok(!document.querySelector('[data-acp-composer="active"]'))
+  assert.equal(flaggedHosts(), 0, 'the native controls return after release')
   assert.ok(document.querySelector('[data-acp-provenance="codex"]'))
   assert.deepEqual(f.resolveMenu('sessionHeader', { sessionId: id }), [])
   assert.deepEqual(f.resolveMenu('session', { sessionId: id, displayTitle: 'Active ACP' }), [])

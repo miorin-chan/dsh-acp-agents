@@ -71,6 +71,7 @@ import type {
   AcpConversationView,
   AcpPromptAttachment,
 } from '../lib/session-protocol.js'
+import { OWNED_COMPOSER, useAncestorFlag } from './ancestor-flag.js'
 import { SESSION_NS, type ConversationT, type SessionT } from './locale.js'
 import {
   MESSAGE_MOTION_SERVICE,
@@ -1040,6 +1041,7 @@ export function attachNativeInputIntegration(
       if (card === null) return undefined
       return attachEnter(card, { anchor, handleEnter })
     }, [attachEnter, handleEnter, target.kind])
+    useAncestorFlag(markerRef, COMPOSER_CARD_SELECTOR, OWNED_COMPOSER, target.kind !== 'native')
 
     if (target.kind === 'native') return null
 

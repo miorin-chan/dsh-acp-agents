@@ -161,6 +161,7 @@ interface ToolState {
   name: string
   arguments: string
   title: string
+  toolName?: string
   toolKind?: string
   command?: string
   output?: string
@@ -169,7 +170,7 @@ interface ToolState {
   locations?: { readonly path: string; readonly line?: number }[]
   rawInput?: unknown
   detail?: string
-  status: AcpToolStatus
+  status?: AcpToolStatus
   advertised: boolean
   resultReady: boolean
   settled: boolean
@@ -812,7 +813,7 @@ export class NativeSessionBridge {
         name: 'acp_tool',
         arguments: '{}',
         title: fields.title ?? acpToolCallId,
-        status: nextStatus ?? 'in_progress',
+        ...nextStatus === undefined ? {} : { status: nextStatus },
         advertised: false,
         resultReady: false,
         settled: false,
@@ -824,31 +825,11 @@ export class NativeSessionBridge {
     this.mergeToolFields(state, fields, nextStatus)
 
     if (!state.advertised) {
-      if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
-        this.commitAssistantStream(handle.session, turn)
-        this.advanceStep(handle.session, turn)
-      }
       const spec = this.classifyToolForAdvertisement(state)
-      state.name = spec.name
-      state.arguments = spec.arguments
-      state.filePath = spec.filePath
-      state.offset = spec.offset
-      state.limit = spec.limit
-
-      this.commitAssistantStream(handle.session, turn, [
-        { type: 'tool-call', id: state.dshCallId, name: state.name, arguments: state.arguments },
-      ])
-      handle.session.append([
-        ['tool/call', {
-          turn: turn.turn,
-          step: turn.step,
-          callId: state.dshCallId,
-          name: state.name,
-          arguments: state.arguments,
-        }],
-      ])
-      state.advertised = true
-      turn.openToolIds.add(state.dshCallId)
+      if (spec.name === 'acp_tool' && (state.status === 'pending' || state.status === undefined)) {
+        return
+      }
+      this.advertiseToolState(handle.session, turn, state, spec)
     }
 
     if (state.advertised && !state.resultReady && (state.status === 'completed' || state.status === 'failed')) {
@@ -878,9 +859,20 @@ export class NativeSessionBridge {
     if (turn.elicitationBindings.has(requestId)) return
 
     const matched = toolCallId !== undefined ? turn.tools.get(toolCallId) : undefined
-    if (matched !== undefined && matched.name === 'ask_user_question' && !matched.settled) {
-      turn.elicitationBindings.set(requestId, { kind: 'tool', acpToolCallId: matched.acpToolCallId })
-      return
+    if (matched !== undefined && !matched.settled) {
+      if (matched.advertised && matched.name === 'ask_user_question') {
+        turn.elicitationBindings.set(requestId, { kind: 'tool', acpToolCallId: matched.acpToolCallId })
+        return
+      }
+      if (!matched.advertised) {
+        matched.advertisedQuestions = questions
+        this.advertiseToolState(handle.session, turn, matched, {
+          name: 'ask_user_question',
+          arguments: safeJsonStringify({ questions }),
+        })
+        turn.elicitationBindings.set(requestId, { kind: 'tool', acpToolCallId: matched.acpToolCallId })
+        return
+      }
     }
 
     const acpToolCallId = `elicitation:${requestId}`
@@ -1038,6 +1030,11 @@ export class NativeSessionBridge {
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (turn !== undefined && !turn.closed && handle !== undefined) {
+      for (const state of turn.tools.values()) {
+        if (!state.advertised && !state.settled) {
+          this.advertiseToolState(handle.session, turn, state)
+        }
+      }
       this.commitAssistantStream(handle.session, turn, [], usage)
       for (const state of turn.pendingResults.splice(0)) {
         if (!state.settled) {
@@ -1569,8 +1566,42 @@ export class NativeSessionBridge {
     turn.stepHasAssistantMessage = false
   }
 
+  private advertiseToolState(
+    session: NativeSessionLike,
+    turn: TurnState,
+    state: ToolState,
+    spec = this.classifyToolForAdvertisement(state),
+  ): void {
+    if (state.advertised) return
+    if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
+      this.commitAssistantStream(session, turn)
+      this.advanceStep(session, turn)
+    }
+    state.name = spec.name
+    state.arguments = spec.arguments
+    state.filePath = spec.filePath
+    state.offset = spec.offset
+    state.limit = spec.limit
+
+    this.commitAssistantStream(session, turn, [
+      { type: 'tool-call', id: state.dshCallId, name: state.name, arguments: state.arguments },
+    ])
+    session.append([
+      ['tool/call', {
+        turn: turn.turn,
+        step: turn.step,
+        callId: state.dshCallId,
+        name: state.name,
+        arguments: state.arguments,
+      }],
+    ])
+    state.advertised = true
+    turn.openToolIds.add(state.dshCallId)
+  }
+
   private mergeToolFields(state: ToolState, fields: ExtractedToolFields, nextStatus: AcpToolStatus | undefined): void {
     if (fields.title !== undefined) state.title = fields.title
+    if (fields.toolName !== undefined) state.toolName = fields.toolName
     if (fields.toolKind !== undefined) state.toolKind = fields.toolKind
     if (fields.command !== undefined) state.command = fields.command
     if (fields.output !== undefined) state.output = fields.output
@@ -1590,6 +1621,7 @@ export class NativeSessionBridge {
     readonly limit?: number
   } {
     const kind = state.toolKind?.toLowerCase()
+    const rawName = state.toolName?.trim().toLowerCase()
     const locPath = resolveFilePath(state.locations?.[0]?.path, state.cwd)
     const inputPath = resolveFilePath(
       rawInputString(state.rawInput, ['file_path', 'path', 'filePath']),
@@ -1598,12 +1630,44 @@ export class NativeSessionBridge {
     const diffPath = resolveFilePath(state.diffs?.[0]?.path, state.cwd)
     const filePath = diffPath ?? locPath ?? inputPath
 
-    if ((kind === 'edit' || (state.diffs !== undefined && state.diffs.length > 0)) && filePath !== undefined) {
+    const questionItems = parseRawQuestionToolInput(state.title, state.toolKind, state.rawInput)
+      ?? (state.toolName !== undefined
+        ? parseRawQuestionToolInput(state.toolName, state.toolKind, state.rawInput)
+        : undefined)
+    if (questionItems !== undefined) {
+      state.advertisedQuestions = questionItems
+      return {
+        name: 'ask_user_question',
+        arguments: safeJsonStringify({ questions: questionItems }),
+      }
+    }
+
+    const isWriteName = rawName === 'write' || rawName === 'write_file'
+    const isEditOrWrite = kind === 'edit'
+      || (state.diffs !== undefined && state.diffs.length > 0)
+      || rawName === 'edit'
+      || rawName === 'edit_file'
+      || isWriteName
+    if (isEditOrWrite && filePath !== undefined) {
       const firstDiff = state.diffs?.[0]
       if (firstDiff !== undefined && firstDiff.oldText === null) {
         return {
           name: 'write',
           arguments: safeJsonStringify({ file_path: filePath, content: firstDiff.newText }),
+          filePath,
+        }
+      }
+      if (isWriteName) {
+        const rawContent = isRecord(state.rawInput) && typeof state.rawInput.content === 'string'
+          ? state.rawInput.content
+          : undefined
+        const content = firstDiff?.newText ?? rawContent
+        return {
+          name: 'write',
+          arguments: safeJsonStringify({
+            file_path: filePath,
+            ...content === undefined ? {} : { content },
+          }),
           filePath,
         }
       }
@@ -1616,7 +1680,7 @@ export class NativeSessionBridge {
       }
     }
 
-    if (kind === 'read' && filePath !== undefined) {
+    if ((kind === 'read' || rawName === 'read' || rawName === 'read_file') && filePath !== undefined) {
       const offset = rawInputNumber(state.rawInput, ['offset', 'startLine', 'start_line'])
         ?? state.locations?.[0]?.line
       const limit = rawInputNumber(state.rawInput, ['limit', 'lineCount'])
@@ -1632,7 +1696,7 @@ export class NativeSessionBridge {
       }
     }
 
-    if (kind === 'execute' || state.command !== undefined) {
+    if (kind === 'execute' || state.command !== undefined || rawName === 'bash' || rawName === 'run_command') {
       const command = state.command ?? state.title
       const description = state.title.trim() !== '' ? state.title.trim() : command
       const workdir = resolveFilePath(
@@ -1645,7 +1709,7 @@ export class NativeSessionBridge {
       }
     }
 
-    if (kind === 'search') {
+    if (kind === 'search' || rawName === 'grep' || rawName === 'search') {
       const pattern = rawInputString(state.rawInput, ['pattern', 'query', 'regex']) ?? state.title
       const searchPath = resolveFilePath(rawInputString(state.rawInput, ['path', 'dir', 'directory']), state.cwd)
       return {
@@ -1657,22 +1721,13 @@ export class NativeSessionBridge {
       }
     }
 
-    if (kind === 'fetch') {
+    if (kind === 'fetch' || rawName === 'web_fetch' || rawName === 'fetch') {
       const url = rawInputString(state.rawInput, ['url', 'uri'])
       if (url !== undefined) {
         return {
           name: 'web_fetch',
           arguments: safeJsonStringify({ url }),
         }
-      }
-    }
-
-    const questionItems = parseRawQuestionToolInput(state.title, state.toolKind, state.rawInput)
-    if (questionItems !== undefined) {
-      state.advertisedQuestions = questionItems
-      return {
-        name: 'ask_user_question',
-        arguments: safeJsonStringify({ questions: questionItems }),
       }
     }
 

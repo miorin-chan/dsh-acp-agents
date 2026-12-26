@@ -24,6 +24,7 @@ import {
   AcpCleanupError,
   AcpError,
   BoundedText,
+  contentBlockText,
   findOption,
   findPermissionOption,
   isRecord,
@@ -246,7 +247,7 @@ export async function startAcpRun(
         if (cancelled || !session?.isPromptPending) return
         switch (update.sessionUpdate) {
           case 'agent_message_chunk': {
-            const chunk = textOf(update.content)
+            const chunk = contentBlockText(update.content)
             const messageId = typeof update.messageId === 'string' && update.messageId !== ''
               ? update.messageId
               : undefined

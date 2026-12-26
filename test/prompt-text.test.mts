@@ -2,12 +2,18 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createFakeAcp, type FakeAgentApi, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { startAcpRun } from '../lib/acp.js'
+import { contentBlockText } from '../lib/acp-core.js'
 
 function text(api: FakeAgentApi, value: string): void {
   api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
 }
 
-async function promptResult(t: TestContext, options: FakeAgentOptions, signal = new AbortController().signal) {
+async function promptResult(
+  t: TestContext,
+  options: FakeAgentOptions,
+  signal = new AbortController().signal,
+  maxOutputChars = 8,
+) {
   const fake = createFakeAcp(options)
   const run = await startAcpRun({
     cwd: '/tmp/acp-workspace',
@@ -20,7 +26,7 @@ async function promptResult(t: TestContext, options: FakeAgentOptions, signal = 
     env: {},
     sessionOptions: {},
     permission: 'reject',
-    maxOutputChars: 8,
+    maxOutputChars,
     disposeEofGraceMs: 50,
     disposeGraceMs: 50,
     spawn: fake.spawn,
@@ -129,4 +135,67 @@ test('an update for each new tool starts a fresh anonymous answer, later updates
   })
   assert.equal(result.stopReason, 'completed')
   assert.deepEqual(result.output, [{ type: 'text', text: 'FINAL' }])
+})
+
+test('contentBlockText renders ACP v1 ContentBlocks and rejects invalid blocks', () => {
+  assert.equal(contentBlockText({ type: 'text', text: 'hello' }), 'hello')
+  assert.equal(
+    contentBlockText({ type: 'resource', resource: { uri: 'file:///a.ts', text: 'const x = 1' } }),
+    '[Resource: file:///a.ts]\nconst x = 1',
+  )
+  assert.equal(
+    contentBlockText({ type: 'resource', resource: { uri: 'file:///empty.ts', text: '' } }),
+    '[Resource: file:///empty.ts]',
+  )
+  assert.equal(contentBlockText({ type: 'resource', resource: { text: 'inline' } }), 'inline')
+  assert.equal(
+    contentBlockText({ type: 'resource', resource: { uri: 'file:///doc.pdf', mimeType: 'application/pdf', blob: 'AAAA' } }),
+    '[Embedded resource: file:///doc.pdf (application/pdf)]',
+  )
+  assert.equal(
+    contentBlockText({ type: 'resource', resource: { blob: 'AAAA' } }),
+    '[Embedded resource: blob]',
+  )
+  assert.equal(
+    contentBlockText({ type: 'resource_link', uri: 'file:///b.ts', title: 'B file', name: 'b.ts' }),
+    '[Resource: B file](file:///b.ts)',
+  )
+  assert.equal(
+    contentBlockText({ type: 'resource_link', uri: 'file:///b.ts', name: 'b.ts' }),
+    '[Resource: b.ts](file:///b.ts)',
+  )
+  assert.equal(
+    contentBlockText({ type: 'resource_link', uri: 'file:///b.ts', title: 'file:///b.ts' }),
+    '[Resource: file:///b.ts]',
+  )
+  assert.equal(contentBlockText({ type: 'image', mimeType: 'image/png', uri: 'https://x/y.png' }), '[Image: image/png (https://x/y.png)]')
+  assert.equal(contentBlockText({ type: 'image' }), '[Image]')
+  assert.equal(contentBlockText({ type: 'audio', mimeType: 'audio/wav' }), '[Audio: audio/wav]')
+  assert.equal(contentBlockText({ type: 'audio' }), '[Audio]')
+  assert.equal(contentBlockText({ text: 'bare' }), undefined)
+  assert.equal(contentBlockText({ text: 'bare' }, true), 'bare')
+  assert.equal(contentBlockText({ type: 'resource_link', uri: '  ' }), undefined)
+  assert.equal(contentBlockText({ type: 'resource', resource: {} }), undefined)
+  assert.equal(contentBlockText({ type: 'unknown', text: 'x' }), undefined)
+  assert.equal(contentBlockText('not-an-object'), undefined)
+  assert.equal(contentBlockText(null), undefined)
+})
+
+test('one-shot delegation renders non-text ContentBlocks received in agent_message_chunk', async t => {
+  const result = await promptResult(t, {
+    onPrompt(_params, api) {
+      api.update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'resource_link', uri: 'file:///a.ts', title: 'a.ts' },
+      })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' ' } })
+      api.update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'image', mimeType: 'image/png' },
+      })
+      return 'end_turn'
+    },
+  }, new AbortController().signal, 100)
+  assert.equal(result.stopReason, 'completed')
+  assert.deepEqual(result.output, [{ type: 'text', text: '[Resource: a.ts](file:///a.ts) [Image: image/png]' }])
 })

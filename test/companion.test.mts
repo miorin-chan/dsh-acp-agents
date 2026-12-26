@@ -48,6 +48,8 @@ test('host plugin exports companion service name and preserves acpSessions API s
   assert.equal(summaries[0]!.id, id)
   assert.equal(summaries[0]!.profileId, 'codex')
   assert.equal(summaries[0]!.live, true)
+  assert.equal(service.isAcpOwned?.(id), true)
+  assert.equal(service.isAcpOwned?.('session-unknown'), false)
   assert.ok(extEvents.some(ev => ev.kind === 'notification' && ev.method === 'x-harness/reflexes'))
   assert.ok(extEvents.some(ev => ev.kind === 'session_update' && ev.sessionUpdate === 'x-harness/custom' && ev.unhandled === true))
 
@@ -325,8 +327,11 @@ test('remote session/delete honors stop vs archive, release ordering, explicit d
     deleteCountBeforeRelease,
   )
 
+  const releaseService = on.manager.createCompanionService(on.ready)
+  assert.equal(releaseService.isAcpOwned?.(releaseId), true)
   on.native.hooks.resolveAgent = undefined
   await on.manager.act({ action: 'release', id: releaseId })
+  assert.equal(releaseService.isAcpOwned?.(releaseId), false)
   const deleteCountAfterRelease = on.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0)
   assert.equal(deleteCountAfterRelease, deleteCountBeforeRelease + 1)
   assert.equal(on.manager.conversation(releaseId)?.canDeleteSession, false)
@@ -364,5 +369,5 @@ test('remote session/delete honors stop vs archive, release ordering, explicit d
   assert.equal(off.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0), 0)
 
   await off.manager.act({ action: 'delete', id: keepId })
-  assert.equal(off.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0), 1)
+  await waitUntil(() => off.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0) === 1)
 })

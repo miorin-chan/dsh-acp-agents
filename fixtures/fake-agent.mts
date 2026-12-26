@@ -41,6 +41,14 @@ export interface FakeAgentOptions {
   readonly silentSessionNew?: boolean
   /** Never answer `session/set_config_option`, simulating a hung config RPC. */
   readonly silentSetConfig?: boolean
+  /** Never answer `session/set_mode`, simulating a hung mode RPC. */
+  readonly silentSetMode?: boolean
+  /** Never answer `session/delete`, simulating a hung delete RPC. */
+  readonly silentDeleteSession?: boolean
+  /** Never answer `_session/steering`, simulating a hung steering RPC. */
+  readonly silentSteer?: boolean
+  /** Hook invoked when `session/new` arrives before replying (for testing startup client requests). */
+  readonly onSessionNew?: (params: Message, api: FakeAgentApi) => Promise<void> | void
   /** Callback invoked when `initialize` is about to reply (can abort signals or delay to test races). */
   readonly onInitialize?: () => Promise<void> | void
   /** Scripted JSON-RPC error returned for `session/new`. */
@@ -67,6 +75,12 @@ export interface FakeAgentOptions {
   readonly afterPromptResponse?: (api: FakeAgentApi) => void
   /** Advertise `agentCapabilities.loadSession: true` from `initialize`. */
   readonly loadSession?: boolean
+  /** Advertise `agentCapabilities.promptCapabilities` from `initialize`. */
+  readonly promptCapabilities?: {
+    readonly image?: boolean
+    readonly audio?: boolean
+    readonly embeddedContext?: boolean
+  }
   /** Advertise `agentCapabilities.sessionCapabilities` entries from `initialize`. */
   readonly sessionCapabilities?: {
     readonly list?: boolean
@@ -122,6 +136,8 @@ export interface FakeAgentApi {
   update(update: Message, sessionId?: string): void
   /** Write an arbitrary JSON-RPC notification (for testing extension pass-through). */
   notify(method: string, params?: unknown): void
+  /** Send an arbitrary client request and await its result or JSON-RPC error. */
+  request(method: string, params?: unknown, id?: JsonRpcId): Promise<unknown>
   /** Send `session/request_permission` and await the client's outcome. */
   requestPermission(params: Message, id?: JsonRpcId): Promise<unknown>
   /** Send `elicitation/create` and await the client's outcome. */
@@ -264,19 +280,18 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
       notify(method, params) {
         write(params === undefined ? { method } : { method, params })
       },
-      requestPermission(params, customId) {
+      request(method, params, customId) {
         const id: JsonRpcId = customId ?? nextServerId++
         const response = deferred<unknown>()
         pending.set(id, { resolve: response.resolve })
-        write({ id, method: 'session/request_permission', params })
+        write(params === undefined ? { id, method } : { id, method, params })
         return response.promise
       },
+      requestPermission(params, customId) {
+        return api.request('session/request_permission', params, customId)
+      },
       requestElicitation(params, customId) {
-        const id: JsonRpcId = customId ?? nextServerId++
-        const response = deferred<unknown>()
-        pending.set(id, { resolve: response.resolve })
-        write({ id, method: 'elicitation/create', params })
-        return response.promise
+        return api.request('elicitation/create', params, customId)
       },
       cancelRequest(requestId) {
         write({ method: '$/cancel_request', params: { requestId } })
@@ -297,9 +312,9 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
       }
       const method = typeof message.method === 'string' ? message.method : ''
       const params = message.params
-      if (method === 'session/cancel') {
+      if (method === 'session/cancel' || method === '$/cancel_request') {
         recorded.push({ method, params })
-        cancel.resolve()
+        if (method === 'session/cancel') cancel.resolve()
         return
       }
       if (typeof message.id !== 'number') return
@@ -323,6 +338,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               if (options.mcpCapabilities?.sse === true) mcpCaps.sse = true
               const agentCapabilities: Message = {
                 ...options.loadSession === true ? { loadSession: true } : {},
+                ...options.promptCapabilities === undefined ? {} : { promptCapabilities: options.promptCapabilities },
                 ...Object.keys(sessionCaps).length === 0 ? {} : { sessionCapabilities: sessionCaps },
                 ...Object.keys(mcpCaps).length === 0 ? {} : { mcpCapabilities: mcpCaps },
                 ...options.agentCapabilitiesMeta === undefined ? {} : { _meta: options.agentCapabilitiesMeta },
@@ -406,6 +422,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               return
             }
             case 'session/delete': {
+              if (options.silentDeleteSession === true) return
               if (options.deleteSessionError !== undefined) {
                 write({ id: requestId, error: options.deleteSessionError })
                 return
@@ -423,6 +440,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               return
             }
             case 'session/set_mode': {
+              if (options.silentSetMode === true) return
               const req = (params !== null && typeof params === 'object' ? params : {}) as Message
               const modeId = typeof req.modeId === 'string' ? req.modeId : ''
               if (pendingModes === undefined || !pendingModes.availableModes.some(m => m.id === modeId)) {
@@ -435,6 +453,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
             }
             case 'session/new': {
               if (options.silentSessionNew === true) return
+              await options.onSessionNew?.((params !== null && typeof params === 'object' ? params : {}) as Message, api)
               if (options.sessionNewError !== undefined) {
                 write({ id: requestId, error: options.sessionNewError })
                 return
@@ -487,6 +506,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               return
             }
             case '_session/steering': {
+              if (options.silentSteer === true) return
               if (options.steerError !== undefined) {
                 write({ id: requestId, error: options.steerError })
                 return

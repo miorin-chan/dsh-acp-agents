@@ -79,6 +79,14 @@ export interface NormalizedConfigOption {
   readonly groups?: readonly AcpConfigOptionGroup[]
 }
 
+/** Single parsed config option preserving normalized UI fields alongside raw peer values. */
+export interface AcpConfigOptionEntry extends NormalizedConfigOption {
+  readonly rawName?: string
+  readonly rawType?: string
+  readonly rawCurrentValue?: unknown
+  readonly rawOptions?: readonly unknown[]
+}
+
 /** One permission choice offered by the agent. */
 export interface AcpPermissionOption {
   readonly optionId: string
@@ -118,6 +126,7 @@ interface Pending {
   readonly method: string
   readonly resolve: (value: unknown) => void
   readonly reject: (error: Error) => void
+  readonly cleanup: () => void
 }
 
 export interface RequestOutcome {
@@ -266,6 +275,48 @@ export function textOf(value: unknown, requireTextType = true): string | undefin
   return undefined
 }
 
+/**
+ * Render an ACP v1 `ContentBlock` into displayable text.
+ * Handles `text`, embedded `resource` (`text` and `blob`), `resource_link`,
+ * `image`, and `audio`; pass `allowBareText = true` for legacy tool payloads
+ * carrying `{ text: string }` without a `type` discriminator.
+ */
+export function contentBlockText(value: unknown, allowBareText = false): string | undefined {
+  if (!isRecord(value)) return undefined
+  if (value.type === 'text' && typeof value.text === 'string') return value.text
+  if (value.type === 'resource' && isRecord(value.resource)) {
+    const uri = typeof value.resource.uri === 'string' ? value.resource.uri.trim() : ''
+    const mime = typeof value.resource.mimeType === 'string' ? value.resource.mimeType.trim() : ''
+    if (typeof value.resource.text === 'string') {
+      return uri
+        ? (value.resource.text === '' ? `[Resource: ${uri}]` : `[Resource: ${uri}]\n${value.resource.text}`)
+        : value.resource.text
+    }
+    if (typeof value.resource.blob === 'string') {
+      return `[Embedded resource: ${uri || 'blob'}${mime ? ` (${mime})` : ''}]`
+    }
+    return undefined
+  }
+  if (value.type === 'resource_link' && typeof value.uri === 'string' && value.uri.trim() !== '') {
+    const uri = value.uri.trim()
+    const label = (typeof value.title === 'string' && value.title.trim())
+      || (typeof value.name === 'string' && value.name.trim())
+      || ''
+    return label && label !== uri ? `[Resource: ${label}](${uri})` : `[Resource: ${uri}]`
+  }
+  if (value.type === 'image') {
+    const mime = typeof value.mimeType === 'string' ? value.mimeType.trim() : ''
+    const uri = typeof value.uri === 'string' ? value.uri.trim() : ''
+    return `[Image${mime ? `: ${mime}` : ''}${uri ? ` (${uri})` : ''}]`
+  }
+  if (value.type === 'audio') {
+    const mime = typeof value.mimeType === 'string' ? value.mimeType.trim() : ''
+    return `[Audio${mime ? `: ${mime}` : ''}]`
+  }
+  if (allowBareText && typeof value.text === 'string') return value.text
+  return undefined
+}
+
 export function readUsage(update: Record<string, unknown>): AcpUsage | undefined {
   const cost = isRecord(update.cost)
     && typeof update.cost.amount === 'number'
@@ -353,24 +404,6 @@ export function readTokenUsage(raw: unknown): NativeTokenUsage | undefined {
   }
 }
 
-export function readOptions(value: unknown): AcpConfigOption[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const options: AcpConfigOption[] = []
-  for (const entry of value) {
-    if (!isRecord(entry) || typeof entry.id !== 'string') continue
-    options.push({
-      id: entry.id,
-      ...typeof entry.name === 'string' ? { name: entry.name } : {},
-      ...typeof entry.description === 'string' ? { description: entry.description } : {},
-      ...typeof entry.category === 'string' ? { category: entry.category } : {},
-      ...typeof entry.type === 'string' ? { type: entry.type } : {},
-      ...entry.currentValue === undefined ? {} : { currentValue: entry.currentValue },
-      ...Array.isArray(entry.options) ? { options: entry.options } : {},
-    })
-  }
-  return options
-}
-
 function readChoice(entry: unknown): AcpConfigChoice | undefined {
   if (!isRecord(entry) || typeof entry.value !== 'string') return undefined
   const name = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : entry.value
@@ -381,17 +414,47 @@ function readChoice(entry: unknown): AcpConfigChoice | undefined {
   }
 }
 
+/** Project a combined config option entry to its normalized UI/persistence shape. */
+export function toNormalizedConfigOption(entry: AcpConfigOptionEntry): NormalizedConfigOption {
+  return {
+    id: entry.id,
+    name: entry.name,
+    ...entry.description === undefined ? {} : { description: entry.description },
+    ...entry.category === undefined ? {} : { category: entry.category },
+    type: entry.type,
+    currentValue: entry.currentValue,
+    ...entry.options === undefined ? {} : { options: entry.options },
+    ...entry.groups === undefined ? {} : { groups: entry.groups },
+  }
+}
+
+/** Project a combined config option entry back to its raw peer fields for strict validation. */
+export function toRawConfigOption(entry: AcpConfigOptionEntry): AcpConfigOption {
+  return {
+    id: entry.id,
+    ...entry.rawName === undefined ? {} : { name: entry.rawName },
+    ...entry.description === undefined ? {} : { description: entry.description },
+    ...entry.category === undefined ? {} : { category: entry.category },
+    ...entry.rawType === undefined ? {} : { type: entry.rawType },
+    ...entry.rawCurrentValue === undefined ? {} : { currentValue: entry.rawCurrentValue },
+    ...entry.rawOptions === undefined ? {} : { options: entry.rawOptions },
+  }
+}
+
 /**
- * Parse ACP `configOptions` into strongly-typed options, preserving both
- * ungrouped choices (`options`) and grouped choices (`groups`).
+ * Parse ACP `configOptions` into combined entries preserving both normalized
+ * choices/groups and raw peer `type` / `currentValue` / `options`. Returns
+ * `undefined` when `value` is not an array.
  */
-export function parseConfigOptions(value: unknown): NormalizedConfigOption[] {
-  if (!Array.isArray(value)) return []
-  const parsed: NormalizedConfigOption[] = []
+export function parseConfigOptionEntries(value: unknown): AcpConfigOptionEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const parsed: AcpConfigOptionEntry[] = []
   for (const item of value) {
     if (!isRecord(item) || typeof item.id !== 'string') continue
-    const name = typeof item.name === 'string' && item.name.trim() !== '' ? item.name : item.id
-    const type: 'select' | 'boolean' = item.type === 'boolean' ? 'boolean' : 'select'
+    const rawName = typeof item.name === 'string' ? item.name : undefined
+    const name = rawName !== undefined && rawName.trim() !== '' ? rawName : item.id
+    const rawType = typeof item.type === 'string' ? item.type : undefined
+    const type: 'select' | 'boolean' = rawType === 'boolean' ? 'boolean' : 'select'
     const currentValue: AcpConfigValue = typeof item.currentValue === 'string' || typeof item.currentValue === 'boolean'
       ? item.currentValue
       : type === 'boolean' ? false : ''
@@ -432,9 +495,21 @@ export function parseConfigOptions(value: unknown): NormalizedConfigOption[] {
       currentValue,
       ...flat.length > 0 ? { options: flat } : {},
       ...groups.length > 0 ? { groups } : {},
+      ...rawName === undefined ? {} : { rawName },
+      ...rawType === undefined ? {} : { rawType },
+      ...item.currentValue === undefined ? {} : { rawCurrentValue: item.currentValue },
+      ...Array.isArray(item.options) ? { rawOptions: item.options } : {},
     })
   }
   return parsed
+}
+
+/**
+ * Parse ACP `configOptions` into strongly-typed options, preserving both
+ * ungrouped choices (`options`) and grouped choices (`groups`).
+ */
+export function parseConfigOptions(value: unknown): NormalizedConfigOption[] {
+  return (parseConfigOptionEntries(value) ?? []).map(toNormalizedConfigOption)
 }
 
 /** All selectable choice objects (both ungrouped and flattened from groups). */
@@ -520,6 +595,13 @@ export function formatStartupRpcError(
   return new AcpError(stage, `the agent rejected ${label} (ACP code ${String(error.code)})${hint}`)
 }
 
+/** ACP v1 prompt content capabilities advertised by the agent during `initialize`. */
+export interface AcpPromptCapabilities {
+  readonly image: boolean
+  readonly audio: boolean
+  readonly embeddedContext: boolean
+}
+
 /** ACP v1 MCP transport capabilities advertised by the agent during `initialize`. */
 export interface AcpMcpCapabilities {
   readonly http: boolean
@@ -566,6 +648,7 @@ export interface AcpInitializeResult {
   readonly authMethodNames: readonly string[]
   readonly canLoadSession: boolean
   readonly canSteer: boolean
+  readonly promptCapabilities: AcpPromptCapabilities
   readonly mcpCapabilities: AcpMcpCapabilities
   readonly sessionCapabilities: AcpSessionCapabilities
 }
@@ -585,6 +668,7 @@ export async function initializeAcpConnection(
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        session: { configOptions: { boolean: {} } },
         ...options?.enableFormElicitation === true ? { elicitation: { form: {} } } : {},
       },
       clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: CLIENT_VERSION },
@@ -596,6 +680,12 @@ export async function initializeAcpConnection(
   const authMethodNames = extractAuthMethodNames(initialized.authMethods)
   const agentCaps = isRecord(initialized.agentCapabilities) ? initialized.agentCapabilities : undefined
   const canLoadSession = agentCaps?.loadSession === true
+  const rawPromptCaps = isRecord(agentCaps?.promptCapabilities) ? agentCaps.promptCapabilities : undefined
+  const promptCapabilities: AcpPromptCapabilities = {
+    image: rawPromptCaps?.image === true,
+    audio: rawPromptCaps?.audio === true,
+    embeddedContext: rawPromptCaps?.embeddedContext === true,
+  }
   const rawMcpCaps = isRecord(agentCaps?.mcpCapabilities) ? agentCaps.mcpCapabilities : undefined
   const mcpCapabilities: AcpMcpCapabilities = {
     http: rawMcpCaps?.http === true,
@@ -612,7 +702,7 @@ export async function initializeAcpConnection(
   const canSteer = isRecord(initialized._meta)
     && isRecord(initialized._meta.steering)
     && initialized._meta.steering.supported === true
-  return { authMethodNames, canLoadSession, canSteer, mcpCapabilities, sessionCapabilities }
+  return { authMethodNames, canLoadSession, canSteer, promptCapabilities, mcpCapabilities, sessionCapabilities }
 }
 
 /** Build ACP v1 `session/set_config_option` wire params (`type: "boolean"` required for booleans). */
@@ -1087,13 +1177,38 @@ export class AcpConnection {
 
   // Apply response state before reading the next line, even when a notification
   // shares the same stdout chunk and will run before an awaiting caller resumes.
-  request(method: string, params: unknown, onResult?: (result: unknown) => void): Promise<unknown> {
+  request(
+    method: string,
+    params: unknown,
+    onResult?: (result: unknown) => void,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     if (this.closed || !this.stdin.writable) return Promise.reject(new AcpError('process', 'the ACP connection is closed'))
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason instanceof Error
+        ? signal.reason
+        : new AcpError('process', `ACP request "${method}" was cancelled`))
+    }
     const id = this.nextId++
     return new Promise((resolve, reject) => {
+      const onAbort = (): void => {
+        const entry = this.pending.get(id)
+        if (entry === undefined) return
+        this.pending.delete(id)
+        if (this.isOpen && method !== 'initialize') {
+          this.notify('$/cancel_request', { requestId: id })
+        }
+        entry.reject(signal?.reason instanceof Error
+          ? signal.reason
+          : new AcpError('process', `ACP request "${method}" was cancelled`))
+      }
+      const cleanup = (): void => {
+        signal?.removeEventListener('abort', onAbort)
+      }
       this.pending.set(id, {
         method,
         resolve(result) {
+          cleanup()
           try {
             onResult?.(result)
             resolve(result)
@@ -1101,12 +1216,18 @@ export class AcpConnection {
             reject(error)
           }
         },
-        reject,
+        reject(error) {
+          cleanup()
+          reject(error)
+        },
+        cleanup,
       })
+      signal?.addEventListener('abort', onAbort, { once: true })
       try {
         this.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
       } catch (error) {
         this.pending.delete(id)
+        cleanup()
         reject(error instanceof Error ? error : new Error(String(error)))
       }
     })

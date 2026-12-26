@@ -1467,3 +1467,235 @@ test('handles session_info_update title:null reset and ISO updatedAt without ove
   await waitUntil(() => h.manager.conversation(id)?.updatedAt === laterMs)
   assert.equal(h.manager.conversation(id)?.title, 'Pinned Title')
 })
+
+test('release reuses live idle connection, backgrounds cold-spawn delete drained by dispose, and skips legacy undefined canDeleteSession', async t => {
+  // 1. Live idle release reuses the existing ACP connection for session/delete (0 extra spawns).
+  const liveHarness = makeHarness(t, {
+    sessionCapabilities: { resume: true, delete: true, close: true },
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  })
+  const liveId = await liveHarness.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Live release',
+  })
+  assert.ok(liveId !== undefined)
+  await waitUntil(() => liveHarness.manager.conversation(liveId)?.status === 'idle')
+  await liveHarness.manager.act({ action: 'release', id: liveId })
+  assert.equal(liveHarness.acps.length, 1)
+  assert.equal(liveHarness.acps[0]!.recorded.filter(r => r.method === 'session/delete').length, 1)
+  assert.equal(liveHarness.manager.conversation(liveId)?.canDeleteSession, false)
+
+  // 2. Hibernated release returns immediately without waiting on slow cold-spawn delete; dispose() drains it.
+  let resolveDeleteStarted!: () => void
+  const deleteStarted = new Promise<void>(resolve => { resolveDeleteStarted = resolve })
+  let resolveAllowDelete!: () => void
+  const allowDelete = new Promise<void>(resolve => { resolveAllowDelete = resolve })
+  const bgHarness = makeHarness(t, count => ({
+    sessionCapabilities: { resume: true, delete: true, close: true },
+    ...count === 1 ? {
+      onInitialize: async () => {
+        resolveDeleteStarted()
+        await allowDelete
+      },
+    } : {},
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  }))
+  const bgId = await bgHarness.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Offline release',
+  })
+  assert.ok(bgId !== undefined)
+  await waitUntil(() => bgHarness.manager.conversation(bgId)?.status === 'idle')
+  await bgHarness.manager.act({ action: 'disconnect', id: bgId })
+  assert.equal(bgHarness.manager.conversation(bgId)?.live, false)
+
+  await bgHarness.manager.act({ action: 'release', id: bgId })
+  assert.equal(bgHarness.manager.conversation(bgId)?.released, true)
+  assert.equal(bgHarness.manager.conversation(bgId)?.status, 'released')
+  assert.equal(bgHarness.manager.conversation(bgId)?.canDeleteSession, false)
+  await deleteStarted
+
+  let disposed = false
+  const disposing = bgHarness.manager.dispose().then(() => { disposed = true })
+  await Promise.resolve()
+  assert.equal(disposed, false)
+  resolveAllowDelete()
+  await disposing
+  assert.equal(bgHarness.acps.length, 2)
+  assert.equal(bgHarness.acps[1]!.recorded.filter(r => r.method === 'session/delete').length, 1)
+
+  // 3. Legacy record with canDeleteSession: undefined never cold-spawns a delete process.
+  const ctx = new Context()
+  const store = createMemoryStorage(ctx)
+  createMemoryNativeSessions(ctx)
+  const legacyId = 'session-77777777-1111-4111-8111-777777777777'
+  store.domains.set(conversationDomain.name, {
+    version: conversationDomain.version,
+    tables: {
+      conversations: {
+        [legacyId]: {
+          id: legacyId,
+          profileId: 'codex',
+          profileLabel: 'Codex',
+          title: 'Legacy',
+          cwd: process.cwd(),
+          createdAt: 1,
+          updatedAt: 1,
+          revision: 1,
+          status: 'idle',
+          acpSessionId: 'legacy-acp-1',
+          configOptions: [],
+        },
+      },
+      preferences: {},
+    },
+  })
+  let legacySpawns = 0
+  const legacyCfg = normalizeConfig({
+    deleteRemoteOnReleaseOrArchive: true,
+    profiles: [{ id: 'codex', label: 'Codex', command: 'fake-codex', args: ['acp'] }],
+  })
+  const legacyManager = new AcpSessionManager(ctx, legacyCfg, () => {
+    legacySpawns += 1
+    throw new Error('unexpected cold spawn for legacy canDeleteSession: undefined')
+  })
+  t.after(async () => {
+    await legacyManager.dispose()
+    await ctx.fiber.dispose()
+  })
+  await legacyManager.open()
+  await legacyManager.handleArchived(legacyId)
+  await legacyManager.act({ action: 'release', id: legacyId })
+  await legacyManager.act({ action: 'delete', id: legacyId })
+  assert.equal(legacySpawns, 0)
+})
+
+test('rememberSelection persists empty effort when advertised and rejects unadvertised empty or whitespace effort', async t => {
+  const optionsWithDefault = () => ([
+    {
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: 'high',
+      options: [
+        { value: '', name: 'Provider default' },
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ])
+  const h = makeHarness(t, () => ({
+    loadSession: true,
+    configOptions: optionsWithDefault(),
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  }))
+
+  const id1 = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id1 !== undefined)
+  await waitUntil(() => h.manager.conversation(id1)?.status === 'idle')
+  await h.manager.act({ action: 'config', id: id1, optionId: 'thought_level', value: 'high' })
+  await h.manager.act({ action: 'config', id: id1, optionId: 'thought_level', value: '' })
+  assert.deepEqual(h.domains.get(conversationDomain.name)?.tables.preferences?.codex, { effort: '' })
+
+  // Survives reopening a fresh manager over the same storage domain.
+  await h.manager.dispose()
+  const h2 = makeHarness(t, () => ({
+    loadSession: true,
+    configOptions: optionsWithDefault(),
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  }), {}, {}, h.domains)
+  await h2.ready
+  const id2 = await h2.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Second' })
+  assert.ok(id2 !== undefined)
+  await waitUntil(() => h2.manager.conversation(id2)?.status === 'idle')
+  assert.equal(h2.manager.conversation(id2)!.configOptions.find(o => o.id === 'thought_level')?.currentValue, '')
+
+  // Rejected counterparts: unadvertised "" rejects without overwriting "high"; whitespace-only is ignored by rememberSelection.
+  const strictHarness = makeHarness(t, () => ({
+    loadSession: true,
+    configOptions: [
+      {
+        id: 'thought_level',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: '   ', name: 'Blank' },
+        ],
+      },
+    ],
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  }))
+  const strictId = await strictHarness.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Strict effort',
+  })
+  assert.ok(strictId !== undefined)
+  await waitUntil(() => strictHarness.manager.conversation(strictId)?.status === 'idle')
+  await strictHarness.manager.act({ action: 'config', id: strictId, optionId: 'thought_level', value: 'high' })
+  await assert.rejects(
+    () => strictHarness.manager.act({ action: 'config', id: strictId, optionId: 'thought_level', value: '' }),
+  )
+  await strictHarness.manager.act({ action: 'config', id: strictId, optionId: 'thought_level', value: '   ' })
+  assert.deepEqual(strictHarness.domains.get(conversationDomain.name)?.tables.preferences?.codex, { effort: 'high' })
+})
+
+test('interactive sessions render resource and resource_link content blocks and ignore invalid blocks', async t => {
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      api.update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'resource', resource: { uri: 'file:///tmp/notes.md', text: 'hello notes' } },
+      })
+      api.update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'resource_link', uri: 'https://example.com/spec', title: 'Spec' },
+      })
+      api.update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'unknown_future_block' },
+      })
+      return 'end_turn'
+    },
+  })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Show resources',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  const texts = assistantTexts(h.native.stored.get(id)!.events)
+  assert.equal(texts.length, 1)
+  assert.match(texts[0]!, /\[Resource: file:\/\/\/tmp\/notes\.md\]\nhello notes/)
+  assert.match(texts[0]!, /\[Resource: Spec\]\(https:\/\/example\.com\/spec\)/)
+})

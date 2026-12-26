@@ -76,6 +76,8 @@ export interface AcpSessionsService {
   listSummaries(): readonly AcpConversationSummary[]
   /** Read-only snapshot of one conversation (`profileId`, `cwd`, `acpSessionId`, `status`, `live`), or `undefined`. */
   getConversation(id: string): AcpConversationView | undefined
+  /** Whether `id` is currently owned by ACP (`false` after takeover or for unknown IDs). */
+  isAcpOwned?(id: string): boolean
   /** List existing external sessions owned by one ACP agent profile via `session/list`. */
   listExternalSessions(
     profileId: string,

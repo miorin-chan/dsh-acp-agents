@@ -4,6 +4,8 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { safeDiagnostic, startAcpRun, startupCleanupDiagnostic } from '../lib/acp.js'
+import { AcpConnection } from '../lib/acp-core.js'
+import { AcpSessionProcess, extractToolFields } from '../lib/acp-session.js'
 import { AcpTimeoutError } from '../lib/deadline.js'
 import type { AcpRunSpec } from '../lib/acp.js'
 import type { ResolvedSubagentStartRequest, SubagentResult } from '@deepseek-ai/dsh-subagent'
@@ -1209,4 +1211,233 @@ test('cancels coalesced pre-microtask permission request via $/cancel_request wi
   } finally {
     await run.dispose()
   }
+})
+
+test('advertises session.configOptions.boolean on initialize and parses promptCapabilities', async t => {
+  const configured = createFakeAcp({
+    promptCapabilities: { image: true, embeddedContext: true },
+  })
+  const proc = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/acp-workspace',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: configured.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  t.after(() => proc.dispose())
+
+  const init = configured.recorded.find(call => call.method === 'initialize')
+  const caps = (init?.params as { clientCapabilities?: Record<string, unknown> })?.clientCapabilities
+  assert.deepEqual(caps?.session, { configOptions: { boolean: {} } })
+  assert.deepEqual(proc.promptCapabilities, { image: true, audio: false, embeddedContext: true })
+
+  const defaulted = createFakeAcp({})
+  const proc2 = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/acp-workspace',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: defaulted.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  t.after(() => proc2.dispose())
+  assert.deepEqual(proc2.promptCapabilities, { image: false, audio: false, embeddedContext: false })
+})
+
+test('AcpConnection.request rejects pre-aborted signals, clears pending on abort, and emits $/cancel_request except initialize', async () => {
+  const toChild = new PassThrough()
+  const fromChild = new PassThrough()
+  const sent: Record<string, unknown>[] = []
+  toChild.on('data', chunk => {
+    for (const line of String(chunk).split('\n')) {
+      if (line.trim() !== '') sent.push(JSON.parse(line) as Record<string, unknown>)
+    }
+  })
+  const conn = new AcpConnection(toChild, fromChild, () => {}, () => {})
+  try {
+    // Pre-aborted signal rejects before writing anything.
+    await assert.rejects(
+      conn.request('session/set_mode', { modeId: 'x' }, undefined, AbortSignal.abort(new Error('already aborted'))),
+      /already aborted/u,
+    )
+    assert.equal(sent.length, 0)
+    assert.equal(conn.hasPendingRequest('session/set_mode'), false)
+
+    // Aborting initialize clears pending without emitting $/cancel_request.
+    const initAbort = new AbortController()
+    const initReq = conn.request('initialize', { protocolVersion: 1 }, undefined, initAbort.signal)
+    assert.equal(conn.hasPendingRequest('initialize'), true)
+    initAbort.abort(new Error('init timeout'))
+    await assert.rejects(initReq, /init timeout/u)
+    assert.equal(conn.hasPendingRequest('initialize'), false)
+    assert.equal(sent.some(msg => msg.method === '$/cancel_request'), false)
+
+    // Aborting other RPCs clears pending and emits $/cancel_request with matching requestId.
+    const rpcAbort = new AbortController()
+    const rpcReq = conn.request('session/set_config_option', { configId: 'mode', value: 'plan' }, undefined, rpcAbort.signal)
+    assert.equal(conn.hasPendingRequest('session/set_config_option'), true)
+    rpcAbort.abort(new Error('rpc timeout'))
+    await assert.rejects(rpcReq, /rpc timeout/u)
+    assert.equal(conn.hasPendingRequest('session/set_config_option'), false)
+    const cancelMsg = sent.find(msg => msg.method === '$/cancel_request')
+    const rpcMsg = sent.find(msg => msg.method === 'session/set_config_option')
+    assert.deepEqual(cancelMsg?.params, { requestId: rpcMsg?.id })
+  } finally {
+    conn.close()
+  }
+})
+
+test('AcpSessionProcess outbound RPC timeouts emit $/cancel_request and session/resume sends mcpServers: []', async t => {
+  // session/resume always passes mcpServers: [] when none are configured.
+  const resumeFake = createFakeAcp({ sessionCapabilities: { resume: true } })
+  const resumed = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/acp-workspace',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: resumeFake.spawn,
+    resumeSessionId: 'sess-existing',
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  t.after(() => resumed.dispose())
+  const resumeParams = resumeFake.recorded.find(call => call.method === 'session/resume')?.params as Record<string, unknown>
+  assert.deepEqual(resumeParams.mcpServers, [])
+
+  // Hung setConfigOption, deleteSession, and steer time out and send $/cancel_request.
+  const slowFake = createFakeAcp({
+    configOptions: [{ id: 'mode', type: 'select', currentValue: 'a', options: [{ value: 'a' }, { value: 'b' }] }],
+    sessionCapabilities: { delete: true },
+    steering: true,
+    silentSetConfig: true,
+    silentDeleteSession: true,
+    silentSteer: true,
+    onPrompt: async (_params, api) => {
+      await api.cancelled
+      return 'cancelled'
+    },
+  })
+  const slow = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/acp-workspace',
+    startupTimeoutMs: 40,
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: slowFake.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  t.after(() => slow.dispose())
+
+  await assert.rejects(() => slow.setConfigOption('mode', 'b'), /timed out/u)
+  await assert.rejects(() => slow.deleteSession(), /timed out/u)
+  const promptPromise = slow.promptRaw('long turn')
+  await assert.rejects(() => slow.steer('nudge'), /timed out/u)
+  slow.cancel()
+  await promptPromise
+  assert.equal(slowFake.recorded.filter(call => call.method === '$/cancel_request').length, 3)
+})
+
+test('startup handles elicitation/create and permission requests without -32601 and handles unknown elicitation types', async t => {
+  let elicitValid: unknown
+  let elicitBad: unknown
+  let permStartup: unknown
+  let unknownStartup: unknown
+  const fake = createFakeAcp({
+    onSessionNew: async (_params, api) => {
+      elicitValid = await api.requestElicitation({
+        mode: 'form',
+        message: 'Startup question',
+        requestedSchema: { type: 'object', properties: {} },
+      })
+      elicitBad = await api.requestElicitation('not-a-record' as unknown as Record<string, unknown>)
+      permStartup = await api.requestPermission({
+        sessionId: 'sess-test',
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      })
+      unknownStartup = await api.request('custom/unknown_startup_method', {})
+    },
+  })
+  const proc = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/acp-workspace',
+    enableFormElicitation: true,
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: fake.spawn,
+  }, {
+    onUpdate() {},
+    onPermission: () => false,
+    onElicitation: () => false,
+    onExit() {},
+  }, new AbortController().signal)
+  t.after(() => proc.dispose())
+
+  assert.deepEqual(elicitValid, { action: 'decline' })
+  assert.equal((elicitBad as { code?: number })?.code, -32602)
+  assert.deepEqual(permStartup, { outcome: { outcome: 'cancelled' } })
+  assert.equal((unknownStartup as { code?: number })?.code, -32601)
+
+  // Live session declines unsupported property types and returns -32602 on malformed property schemas.
+  let unsupportedOutcome: unknown
+  let malformedOutcome: unknown
+  let callbackCalls = 0
+  const liveFake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      unsupportedOutcome = await api.requestElicitation({
+        mode: 'form',
+        message: 'Future field',
+        requestedSchema: { type: 'object', properties: { ext: { type: '_future' } } },
+      })
+      malformedOutcome = await api.requestElicitation({
+        mode: 'form',
+        message: 'Bad field',
+        requestedSchema: { type: 'object', properties: { broken: { type: 'array' } } },
+      })
+      return 'end_turn'
+    },
+  })
+  const live = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/acp-workspace',
+    enableFormElicitation: true,
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: liveFake.spawn,
+  }, {
+    onUpdate() {},
+    onPermission: () => false,
+    onElicitation: () => { callbackCalls += 1; return false },
+    onExit() {},
+  }, new AbortController().signal)
+  t.after(() => live.dispose())
+  await live.promptRaw('check elicitation')
+  assert.deepEqual(unsupportedOutcome, { action: 'decline' })
+  assert.equal((malformedOutcome as { code?: number })?.code, -32602)
+  assert.equal(callbackCalls, 0)
+})
+
+test('extractToolFields extracts trimmed toolName and renders ACP content blocks with bare text fallback', () => {
+  const fields = extractToolFields({
+    name: '  Bash  ',
+    title: 'Run command',
+    kind: 'other',
+    content: [
+      { type: 'content', content: { text: 'legacy bare text' } },
+      { type: 'content', content: { type: 'resource_link', uri: 'file:///a.ts', title: 'a.ts' } },
+      { type: 'content', content: { type: 'image', mimeType: 'image/png' } },
+    ],
+  })
+  assert.equal(fields.toolName, 'Bash')
+  assert.equal(fields.detail, 'legacy bare text\n[Resource: a.ts](file:///a.ts)\n[Image: image/png]')
+
+  const blankName = extractToolFields({ name: '   ', title: 'Untitled' })
+  assert.equal('toolName' in blankName, false)
 })

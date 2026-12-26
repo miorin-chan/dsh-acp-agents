@@ -22,27 +22,30 @@ import {
   awaitStartup,
   buildSetConfigOptionParams,
   classifySpawnError,
+  contentBlockText,
   findOption,
   formatStartupRpcError,
   initializeAcpConnection,
   isRecord,
   negotiateSessionOptions,
   normalizeAdditionalDirectories,
-  parseConfigOptions,
+  parseConfigOptionEntries,
   parseExternalSessionList,
   parseSessionModeState,
-  readOptions,
   serializeMcpServersForAgent,
   spawnAcpChild,
   synthesizeModeConfigOption,
   teardownChildProcess,
-  textOf,
+  toNormalizedConfigOption,
+  toRawConfigOption,
   truncateSafe,
   validateConfigOptionValue,
   waitWithin,
   type AcpConfigOption as RawAcpConfigOption,
+  type AcpConfigOptionEntry,
   type AcpFailureStage,
   type AcpMcpCapabilities,
+  type AcpPromptCapabilities,
   type AcpSessionCapabilities,
   type AcpSteerResult,
   type JsonRpcId,
@@ -196,6 +199,7 @@ export interface AcpSessionLaunch {
 /** Structured fields extracted from an ACP `tool_call`, `tool_call_update`, or `permission.toolCall`. */
 export interface ExtractedToolFields {
   readonly title?: string
+  readonly toolName?: string
   readonly truncated?: boolean
   readonly toolKind?: string
   readonly command?: string
@@ -236,6 +240,7 @@ function boundJsonValue(value: unknown, preview: (text: string, limit: number) =
 /** Extract diffs, command/output, locations, rawInput, and fallback detail from an ACP tool payload. */
 export function extractToolFields(payload: Record<string, unknown>): ExtractedToolFields {
   const title = typeof payload.title === 'string' && payload.title.trim() !== '' ? payload.title : undefined
+  const toolName = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : undefined
   const toolKind = typeof payload.kind === 'string' && payload.kind.trim() !== '' ? payload.kind : undefined
 
   const diffs: AcpToolDiff[] = []
@@ -264,7 +269,7 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
           truncated = true
         }
       } else if (block.type === 'content' && isRecord(block.content)) {
-        const text = textOf(block.content, false)
+        const text = contentBlockText(block.content, true)
         if (text !== undefined && text !== '') textParts.push(text)
       } else if (block.type === 'terminal') {
         if (typeof block.output === 'string' && block.output !== '') {
@@ -325,6 +330,7 @@ export function extractToolFields(payload: Record<string, unknown>): ExtractedTo
   return {
     ...truncated ? { truncated } : {},
     ...title === undefined ? {} : { title },
+    ...toolName === undefined ? {} : { toolName },
     ...toolKind === undefined ? {} : { toolKind },
     ...command === undefined ? {} : { command },
     ...boundedOutput === undefined ? {} : { output: boundedOutput },
@@ -369,6 +375,17 @@ function cloneConfigOption(option: AcpConfigOption): AcpConfigOption {
   }
 }
 
+function toOptionEntry(option: AcpConfigOption): AcpConfigOptionEntry {
+  const cloned = cloneConfigOption(option)
+  return {
+    ...cloned,
+    rawName: cloned.name,
+    rawType: cloned.type,
+    rawCurrentValue: cloned.currentValue,
+    ...cloned.options === undefined ? {} : { rawOptions: cloned.options },
+  }
+}
+
 function isModeConfigOption(option: { readonly id: string; readonly category?: string }): boolean {
   return option.id === 'mode' || option.category === 'mode'
 }
@@ -379,23 +396,13 @@ function hasModeConfigOption(options: readonly { readonly id: string; readonly c
 
 function mergeTopLevelModes(
   rawModes: unknown,
-  currentOptions: AcpConfigOption[],
-  currentRawOptions: RawAcpConfigOption[],
-): { options: AcpConfigOption[]; rawOptions: RawAcpConfigOption[]; usingTopLevelModes: boolean } | undefined {
+  currentEntries: AcpConfigOptionEntry[],
+): { entries: AcpConfigOptionEntry[]; usingTopLevelModes: boolean } | undefined {
   const modeState = parseSessionModeState(rawModes)
-  if (modeState === undefined || hasModeConfigOption(currentOptions)) return undefined
-  const synth = synthesizeModeConfigOption(modeState)
-  const rawSynth: RawAcpConfigOption = {
-    id: synth.id,
-    name: synth.name,
-    category: synth.category,
-    type: synth.type,
-    currentValue: synth.currentValue,
-    ...synth.options === undefined ? {} : { options: synth.options },
-  }
+  if (modeState === undefined || hasModeConfigOption(currentEntries)) return undefined
+  const synth = toOptionEntry(synthesizeModeConfigOption(modeState))
   return {
-    options: [...currentOptions, synth],
-    rawOptions: [...currentRawOptions, rawSynth],
+    entries: [...currentEntries, synth],
     usingTopLevelModes: true,
   }
 }
@@ -511,6 +518,7 @@ function mergeExtractedToolFields(
   const mergedLocations = patch.locations ?? base.locations
   const truncated = base.truncated === true || patch.truncated === true
   const title = patch.title ?? base.title
+  const toolName = patch.toolName ?? base.toolName
   const toolKind = patch.toolKind ?? base.toolKind
   const command = patch.command ?? base.command
   const output = patch.output ?? base.output
@@ -520,6 +528,7 @@ function mergeExtractedToolFields(
   return {
     ...truncated ? { truncated: true } : {},
     ...title === undefined ? {} : { title },
+    ...toolName === undefined ? {} : { toolName },
     ...toolKind === undefined ? {} : { toolKind },
     ...command === undefined ? {} : { command },
     ...output === undefined ? {} : { output },
@@ -549,8 +558,7 @@ export class AcpSessionProcess {
   private remoteDeleted = false
   private usingTopLevelModes = false
   private currentPrompt: Promise<unknown> | undefined
-  private options: AcpConfigOption[] = []
-  private rawOptions: RawAcpConfigOption[] = []
+  private optionEntries: AcpConfigOptionEntry[] = []
 
   private constructor(
     private readonly child: SubprocessHandle,
@@ -566,11 +574,11 @@ export class AcpSessionProcess {
     readonly canDeleteSession: boolean,
     readonly canListSessions: boolean,
     readonly canSteer: boolean,
+    readonly promptCapabilities: AcpPromptCapabilities,
     readonly mcpCapabilities: AcpMcpCapabilities,
     readonly sessionCapabilities: AcpSessionCapabilities,
     readonly authMethodNames: readonly string[],
-    options: readonly AcpConfigOption[],
-    rawOptions: readonly RawAcpConfigOption[],
+    optionEntries: readonly AcpConfigOptionEntry[],
     usingTopLevelModes: boolean,
     readonly legacyModelId: string | undefined,
     private readonly disposeEofGraceMs: number,
@@ -579,8 +587,7 @@ export class AcpSessionProcess {
     private readonly rpcTimeoutMs: number,
     private readonly onDiagnostic?: (message: string) => void,
   ) {
-    this.options = [...options]
-    this.rawOptions = [...rawOptions]
+    this.optionEntries = [...optionEntries]
     this.usingTopLevelModes = usingTopLevelModes
   }
 
@@ -590,7 +597,7 @@ export class AcpSessionProcess {
     signal: AbortSignal,
     run: (ctx: {
       readonly connection: AcpConnection
-      readonly runRpc: <R>(stage: AcpFailureStage, promise: Promise<R>) => Promise<R>
+      readonly runRpc: <R>(stage: AcpFailureStage, invoke: (rpcSignal: AbortSignal) => Promise<R>) => Promise<R>
       readonly sessionCapabilities: AcpSessionCapabilities
       readonly authMethodNames: readonly string[]
     }) => Promise<T>,
@@ -629,19 +636,19 @@ export class AcpSessionProcess {
     const rpcTimeoutMs = launch.startupTimeoutMs === null
       ? INITIALIZE_TIMEOUT_MS
       : (launch.startupTimeoutMs ?? INITIALIZE_TIMEOUT_MS)
-    const runRpc = async <R>(stage: AcpFailureStage, promise: Promise<R>): Promise<R> => {
+    const runRpc = async <R>(stage: AcpFailureStage, invoke: (rpcSignal: AbortSignal) => Promise<R>): Promise<R> => {
       if (launch.startupTimeoutMs === null) {
-        return await awaitStartup(promise, signal, stage, 'ACP lifecycle request was cancelled')
+        return await awaitStartup(invoke(signal), signal, stage, 'ACP lifecycle request was cancelled')
       }
       const budget = startupBudgetSignal(signal, stage, rpcTimeoutMs)
       try {
-        return await awaitStartup(promise, budget.signal, stage, () => budget.reasonOf().message)
+        return await awaitStartup(invoke(budget.signal), budget.signal, stage, () => budget.reasonOf().message)
       } finally {
         budget.cleanup()
       }
     }
     try {
-      const initialized = await initializeAcpConnection(connection, pending => runRpc('initialize', pending))
+      const initialized = await initializeAcpConnection(connection, pending => runRpc('initialize', () => pending))
       return await run({
         connection,
         runRpc,
@@ -684,10 +691,10 @@ export class AcpSessionProcess {
         throw new AcpError('session', 'this ACP agent does not support session/list')
       }
       try {
-        const result = await runRpc('session', connection.request('session/list', {
+        const result = await runRpc('session', rpcSignal => connection.request('session/list', {
           ...params?.cwd !== undefined && params.cwd !== null && params.cwd.trim() !== '' ? { cwd: params.cwd } : {},
           ...params?.cursor !== undefined && params.cursor !== null && params.cursor !== '' ? { cursor: params.cursor } : {},
-        }))
+        }, undefined, rpcSignal))
         return parseExternalSessionList(result)
       } catch (error) {
         if (error instanceof AcpRpcError) {
@@ -709,7 +716,7 @@ export class AcpSessionProcess {
     return await AcpSessionProcess.withLifecycleConnection(launch, signal, async ({ connection, runRpc, sessionCapabilities, authMethodNames }) => {
       if (!sessionCapabilities.delete) return 'unsupported'
       try {
-        await runRpc('session', connection.request('session/delete', { sessionId }))
+        await runRpc('session', rpcSignal => connection.request('session/delete', { sessionId }, undefined, rpcSignal))
         return 'deleted'
       } catch (error) {
         if (error instanceof AcpRpcError) {
@@ -749,8 +756,7 @@ export class AcpSessionProcess {
     let activeSessionId: string | undefined
     let replayingHistory = false
     const replayMode = launch.resumeHistoryMode ?? 'suppress'
-    let options: AcpConfigOption[] = []
-    let rawOptions: RawAcpConfigOption[] = []
+    let optionEntries: AcpConfigOptionEntry[] = []
     let usingTopLevelModes = false
     let legacyModelId: string | undefined
     let authMethodNames: readonly string[] = []
@@ -791,32 +797,20 @@ export class AcpSessionProcess {
         const update = params.update
         const topMeta = isRecord(params._meta) ? params._meta : undefined
         if (update.sessionUpdate === 'config_option_update') {
-          const nextRaw = readOptions(update.configOptions)
-          let parsed = parseConfigOptions(update.configOptions)
-          if (parsed.length > 0 || (strictReceipt && nextRaw !== undefined)) {
-            if (hasModeConfigOption(parsed)) {
+          const nextEntries = parseConfigOptionEntries(update.configOptions)
+          if (nextEntries !== undefined && (nextEntries.length > 0 || strictReceipt)) {
+            let merged = nextEntries
+            if (hasModeConfigOption(merged)) {
               usingTopLevelModes = false
             } else if (usingTopLevelModes) {
-              const modeOpt = options.find(isModeConfigOption)
-              if (modeOpt !== undefined) parsed = [...parsed, modeOpt]
+              const modeEntry = optionEntries.find(isModeConfigOption)
+              if (modeEntry !== undefined) merged = [...merged, modeEntry]
             }
-            options = parsed
-            if (nextRaw !== undefined) {
-              let mergedRaw = nextRaw
-              if (usingTopLevelModes && !hasModeConfigOption(mergedRaw)) {
-                const rawModeOpt = rawOptions.find(isModeConfigOption)
-                if (rawModeOpt !== undefined) mergedRaw = [...mergedRaw, rawModeOpt]
-              }
-              rawOptions = mergedRaw
-            }
+            optionEntries = merged
             if (instance !== undefined) {
-              instance.options = options
-              instance.rawOptions = rawOptions
+              instance.optionEntries = optionEntries
               instance.usingTopLevelModes = usingTopLevelModes
             }
-          } else if (nextRaw !== undefined) {
-            rawOptions = nextRaw
-            if (instance !== undefined) instance.rawOptions = nextRaw
           }
           if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update, topMeta)
           return
@@ -824,15 +818,11 @@ export class AcpSessionProcess {
         if (update.sessionUpdate === 'current_mode_update') {
           const mode = typeof update.currentModeId === 'string' ? update.currentModeId : undefined
           if (mode !== undefined) {
-            options = options.map(opt => isModeConfigOption(opt)
-              ? { ...opt, currentValue: mode }
-              : opt)
-            rawOptions = rawOptions.map(opt => isModeConfigOption(opt)
-              ? { ...opt, currentValue: mode }
-              : opt)
+            optionEntries = optionEntries.map(entry => isModeConfigOption(entry)
+              ? { ...entry, currentValue: mode, rawCurrentValue: mode }
+              : entry)
             if (instance !== undefined) {
-              instance.options = options
-              instance.rawOptions = rawOptions
+              instance.optionEntries = optionEntries
             }
           }
           if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update, topMeta)
@@ -857,7 +847,17 @@ export class AcpSessionProcess {
         const dispatch = (): void => {
           if (!connection.isOpen) return
           if (instance === undefined) {
-            respond({ error: { code: -32601, message: 'client is still starting' } })
+            if (method === 'elicitation/create') {
+              if (!isRecord(params)) {
+                respond({ error: { code: -32602, message: 'invalid elicitation params' } })
+              } else {
+                respond({ result: { action: startupCancelled || signal.aborted ? 'cancel' : 'decline' } })
+              }
+            } else if (method === 'session/request_permission') {
+              respond({ result: { outcome: { outcome: 'cancelled' } } })
+            } else {
+              respond({ error: { code: -32601, message: 'client is still starting' } })
+            }
           } else {
             instance.handleRequest(method, params, respond, rpcId)
           }
@@ -916,10 +916,10 @@ export class AcpSessionProcess {
       ? INITIALIZE_TIMEOUT_MS
       : (launch.startupTimeoutMs ?? INITIALIZE_TIMEOUT_MS)
 
-    async function runStartupRpc<T>(stage: AcpFailureStage, promise: Promise<T>): Promise<T> {
+    async function runStartupRpc<T>(stage: AcpFailureStage, invoke: (rpcSignal: AbortSignal) => Promise<T>): Promise<T> {
       if (launch.startupTimeoutMs === null) {
         return await awaitStartup(
-          promise,
+          invoke(signal),
           signal,
           stage,
           () => launch.classifyStartupAbort?.(stage).message ?? 'ACP session startup was cancelled',
@@ -927,7 +927,7 @@ export class AcpSessionProcess {
       }
       const budget = startupBudgetSignal(signal, stage, rpcTimeoutMs)
       try {
-        return await awaitStartup(promise, budget.signal, stage, () => budget.reasonOf().message)
+        return await awaitStartup(invoke(budget.signal), budget.signal, stage, () => budget.reasonOf().message)
       } finally {
         budget.cleanup()
       }
@@ -936,7 +936,7 @@ export class AcpSessionProcess {
     try {
       const initialized = await initializeAcpConnection(
         connection,
-        pending => runStartupRpc('initialize', pending),
+        pending => runStartupRpc('initialize', () => pending),
         { enableFormElicitation: launch.enableFormElicitation === true },
       )
       authMethodNames = initialized.authMethodNames
@@ -944,6 +944,7 @@ export class AcpSessionProcess {
       const canResumeSession = initialized.sessionCapabilities.resume
       const canLoadSession = canLoadTranscript || canResumeSession
       const canSteer = initialized.canSteer
+      const promptCapabilities = initialized.promptCapabilities
       const mcpCapabilities = initialized.mcpCapabilities
       const sessionCapabilities = initialized.sessionCapabilities
 
@@ -971,14 +972,11 @@ export class AcpSessionProcess {
 
       const applySessionSetupOptions = (payload: unknown): void => {
         if (!isRecord(payload)) return
-        const nextRaw = readOptions(payload.configOptions)
-        if (nextRaw !== undefined) rawOptions = nextRaw
-        const parsed = parseConfigOptions(payload.configOptions)
-        if (parsed.length > 0) options = parsed
-        const merged = mergeTopLevelModes(payload.modes, options, rawOptions)
+        const nextEntries = parseConfigOptionEntries(payload.configOptions)
+        if (nextEntries !== undefined) optionEntries = nextEntries
+        const merged = mergeTopLevelModes(payload.modes, optionEntries)
         if (merged !== undefined) {
-          options = merged.options
-          rawOptions = merged.rawOptions
+          optionEntries = merged.entries
           usingTopLevelModes = merged.usingTopLevelModes
         }
         if (isRecord(payload.models) && typeof payload.models.currentModelId === 'string') {
@@ -1001,12 +999,12 @@ export class AcpSessionProcess {
           try {
             await runStartupRpc(
               'session',
-              connection.request('session/resume', {
+              rpcSignal => connection.request('session/resume', {
                 sessionId: launch.resumeSessionId,
                 cwd: launch.cwd,
+                mcpServers: wireMcpServers,
                 ...wireAdditionalDirs === undefined ? {} : { additionalDirectories: wireAdditionalDirs },
-                ...wireMcpServers.length === 0 ? {} : { mcpServers: wireMcpServers },
-              }, applySessionSetupOptions),
+              }, applySessionSetupOptions, rpcSignal),
             )
             sessionId = launch.resumeSessionId
             resumed = true
@@ -1026,12 +1024,12 @@ export class AcpSessionProcess {
           try {
             await runStartupRpc(
               'session',
-              connection.request('session/load', {
+              rpcSignal => connection.request('session/load', {
                 sessionId: launch.resumeSessionId,
                 cwd: launch.cwd,
                 mcpServers: wireMcpServers,
                 ...wireAdditionalDirs === undefined ? {} : { additionalDirectories: wireAdditionalDirs },
-              }, applySessionSetupOptions),
+              }, applySessionSetupOptions, rpcSignal),
             )
             sessionId = launch.resumeSessionId
             resumed = true
@@ -1052,7 +1050,7 @@ export class AcpSessionProcess {
       } else {
         await runStartupRpc(
           'session',
-          connection.request('session/new', {
+          rpcSignal => connection.request('session/new', {
             cwd: launch.cwd,
             mcpServers: wireMcpServers,
             ...wireAdditionalDirs === undefined ? {} : { additionalDirectories: wireAdditionalDirs },
@@ -1063,7 +1061,7 @@ export class AcpSessionProcess {
             sessionId = created.sessionId
             activeSessionId = sessionId
             applySessionSetupOptions(created)
-          }),
+          }, rpcSignal),
         )
       }
 
@@ -1079,46 +1077,41 @@ export class AcpSessionProcess {
           }
           await runStartupRpc(
             'configuration',
-            connection.request('session/set_mode', { sessionId: establishedSessionId, modeId: value }),
+            rpcSignal => connection.request('session/set_mode', { sessionId: establishedSessionId, modeId: value }, undefined, rpcSignal),
           )
-          options = options.map(opt => isModeConfigOption(opt) ? { ...opt, currentValue: value } : opt)
-          rawOptions = rawOptions.map(opt => isModeConfigOption(opt) ? { ...opt, currentValue: value } : opt)
+          optionEntries = optionEntries.map(entry => isModeConfigOption(entry)
+            ? { ...entry, currentValue: value, rawCurrentValue: value }
+            : entry)
           return false
         }
         let receivedOptions = false
         await runStartupRpc(
           'configuration',
-          connection.request(
+          rpcSignal => connection.request(
             'session/set_config_option',
             buildSetConfigOptionParams(establishedSessionId, configId, value),
             (response) => {
-              const nextRaw = readOptions(isRecord(response) ? response.configOptions : undefined)
-              if (strictReceipt && nextRaw === undefined) {
+              const nextEntries = isRecord(response) ? parseConfigOptionEntries(response.configOptions) : undefined
+              if (strictReceipt && nextEntries === undefined) {
                 throw new AcpError('configuration', `the agent did not return configOptions after setting "${configId}"`)
               }
-              let next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
-              if (next.length > 0 || (strictReceipt && nextRaw !== undefined)) {
-                if (hasModeConfigOption(next)) {
+              if (nextEntries !== undefined && (nextEntries.length > 0 || strictReceipt)) {
+                let merged = nextEntries
+                if (hasModeConfigOption(merged)) {
                   usingTopLevelModes = false
                 } else if (usingTopLevelModes) {
-                  const modeOpt = options.find(isModeConfigOption)
-                  if (modeOpt !== undefined) next = [...next, modeOpt]
+                  const modeEntry = optionEntries.find(isModeConfigOption)
+                  if (modeEntry !== undefined) merged = [...merged, modeEntry]
                 }
-                options = next
-                if (nextRaw !== undefined) {
-                  let mergedRaw = nextRaw
-                  if (usingTopLevelModes && !hasModeConfigOption(mergedRaw)) {
-                    const rawModeOpt = rawOptions.find(isModeConfigOption)
-                    if (rawModeOpt !== undefined) mergedRaw = [...mergedRaw, rawModeOpt]
-                  }
-                  rawOptions = mergedRaw
-                }
+                optionEntries = merged
                 receivedOptions = true
               } else {
-                if (nextRaw !== undefined) rawOptions = nextRaw
-                options = options.map(opt => opt.id === configId ? { ...opt, currentValue: value } : opt)
+                optionEntries = optionEntries.map(entry => entry.id === configId
+                  ? { ...entry, currentValue: value, rawCurrentValue: value }
+                  : entry)
               }
             },
+            rpcSignal,
           ),
         )
         return receivedOptions
@@ -1126,10 +1119,10 @@ export class AcpSessionProcess {
 
       if (!resumed) {
         startupStage = 'configuration'
-        const currentOptions = () => (strictReceipt ? rawOptions : options)
-        const findModel = () => findOption(options, launch.modelConfigId, 'model', ['model'])
+        const currentOptions = () => (strictReceipt ? optionEntries.map(toRawConfigOption) : optionEntries)
+        const findModel = () => findOption(optionEntries, launch.modelConfigId, 'model', ['model'])
         const findEffort = () => findOption(
-          options,
+          optionEntries,
           launch.effortConfigId,
           'thought_level',
           ['reasoning_effort', 'effort', 'thought_level'],
@@ -1207,19 +1200,19 @@ export class AcpSessionProcess {
         })
       } else {
         const saved = launch.restoreConfigOptions ?? []
-        let advertisedOnLoad = options.length > 0
+        let advertisedOnLoad = optionEntries.length > 0
         if (!advertisedOnLoad && saved.length > 0) {
-          options = saved.map(cloneConfigOption)
+          optionEntries = saved.map(toOptionEntry)
         }
         const desired = saved.length > 0
           ? orderDesiredRestoreOptions(saved, launch)
-          : (advertisedOnLoad ? legacyResumeProfileDefaults(options, launch) : [])
+          : (advertisedOnLoad ? legacyResumeProfileDefaults(optionEntries, launch) : [])
 
         if (desired.length > 0) {
           startupStage = 'configuration'
           const expected: { readonly id: string; readonly value: AcpConfigValue }[] = []
           for (const entry of desired) {
-            const live = options.find(opt => opt.id === entry.id)
+            const live = optionEntries.find(opt => opt.id === entry.id)
             if (live === undefined) {
               launch.onDiagnostic?.(`resumed ACP session no longer advertises config option "${entry.id}"`)
               continue
@@ -1251,7 +1244,7 @@ export class AcpSessionProcess {
             }
           }
           for (const { id, value } of expected) {
-            const actual = options.find(opt => opt.id === id)
+            const actual = optionEntries.find(opt => opt.id === id)
             if (actual?.currentValue === value) continue
             const reported = actual === undefined
               ? 'not advertised'
@@ -1280,11 +1273,11 @@ export class AcpSessionProcess {
         sessionCapabilities.delete,
         sessionCapabilities.list,
         canSteer,
+        promptCapabilities,
         mcpCapabilities,
         sessionCapabilities,
         authMethodNames,
-        options,
-        rawOptions,
+        optionEntries,
         usingTopLevelModes,
         legacyModelId,
         launch.disposeEofGraceMs,
@@ -1344,12 +1337,33 @@ export class AcpSessionProcess {
 
   /** Current configuration options, in agent order. */
   get configOptions(): readonly AcpConfigOption[] {
-    return this.options
+    return this.optionEntries.map(toNormalizedConfigOption)
   }
 
   /** Current raw configuration options, preserving unnormalized peer types/values. */
   get rawConfigOptions(): readonly RawAcpConfigOption[] {
-    return this.rawOptions
+    return this.optionEntries.map(toRawConfigOption)
+  }
+
+  private async awaitRpc<T>(stage: AcpFailureStage, invoke: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new AcpError(stage, `ACP ${stage} timed out after ${formatTimeoutDuration(this.rpcTimeoutMs)}`))
+    }, this.rpcTimeoutMs)
+    try {
+      return await awaitStartup(
+        invoke(controller.signal),
+        controller.signal,
+        stage,
+        () => timedOut
+          ? `ACP ${stage} timed out after ${formatTimeoutDuration(this.rpcTimeoutMs)}`
+          : `ACP ${stage} request was cancelled`,
+      )
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /** Whether a `session/prompt` request is currently awaiting a JSON-RPC reply. */
@@ -1440,18 +1454,12 @@ export class AcpSessionProcess {
     if (!this.canSteer) throw new AcpError('prompt', 'this ACP agent does not support mid-turn steering')
     if (!this.running) return { outcome: 'promptRequired', reason: 'noRunningTurn' }
 
-    const budget = startupBudgetSignal(new AbortController().signal, 'prompt', this.rpcTimeoutMs)
     try {
-      const raw = await awaitStartup(
-        this.connection.request(ACP_STEERING_METHOD, {
-          sessionId: this.sessionId,
-          prompt: [{ type: 'text', text }],
-          _meta: { steering: { idleBehavior: 'promptRequired' } },
-        }),
-        budget.signal,
-        'prompt',
-        () => budget.reasonOf().message,
-      )
+      const raw = await this.awaitRpc('prompt', signal => this.connection.request(ACP_STEERING_METHOD, {
+        sessionId: this.sessionId,
+        prompt: [{ type: 'text', text }],
+        _meta: { steering: { idleBehavior: 'promptRequired' } },
+      }, undefined, signal))
       if (!isRecord(raw) || typeof raw.outcome !== 'string') {
         throw new AcpError('prompt', 'unexpected ACP steering response')
       }
@@ -1475,8 +1483,6 @@ export class AcpSessionProcess {
         throw new AcpError('prompt', detail !== '' ? detail : `ACP steering failed (code ${String(error.code)})`)
       }
       throw error
-    } finally {
-      budget.cleanup()
     }
   }
 
@@ -1510,93 +1516,49 @@ export class AcpSessionProcess {
   /** Apply one session configuration value (routing top-level `modes` via `session/set_mode`). */
   async setConfigOption(id: string, value: AcpConfigValue): Promise<void> {
     if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
-    const current = this.options.find(opt => opt.id === id)
+    const current = this.optionEntries.find(opt => opt.id === id)
     if (current === undefined) {
       throw new AcpError('configuration', `unknown configuration option "${id}"`)
     }
     validateConfigOptionValue(current, value)
 
-    const budget = startupBudgetSignal(new AbortController().signal, 'configuration', this.rpcTimeoutMs)
     try {
       if (this.usingTopLevelModes && id === 'mode') {
-        await awaitStartup(
-          this.connection.request('session/set_mode', {
-            sessionId: this.sessionId,
-            modeId: value,
-          }),
-          budget.signal,
-          'configuration',
-          () => budget.reasonOf().message,
-        )
-        this.options = this.options.map(option => isModeConfigOption(option) ? { ...option, currentValue: value } : option)
-        this.rawOptions = this.rawOptions.map(option => isModeConfigOption(option) ? { ...option, currentValue: value } : option)
+        await this.awaitRpc('configuration', signal => this.connection.request('session/set_mode', {
+          sessionId: this.sessionId,
+          modeId: value,
+        }, undefined, signal))
+        this.optionEntries = this.optionEntries.map(entry => isModeConfigOption(entry)
+          ? { ...entry, currentValue: value, rawCurrentValue: value }
+          : entry)
         return
       }
-      const result = await awaitStartup(
-        this.connection.request(
-          'session/set_config_option',
-          buildSetConfigOptionParams(this.sessionId, id, value),
-        ),
-        budget.signal,
-        'configuration',
-        () => budget.reasonOf().message,
-      )
-      const nextRaw = isRecord(result) ? readOptions(result.configOptions) : undefined
-      let next = isRecord(result) ? parseConfigOptions(result.configOptions) : []
-      if (next.length > 0) {
-        if (hasModeConfigOption(next)) {
+      const result = await this.awaitRpc('configuration', signal => this.connection.request(
+        'session/set_config_option',
+        buildSetConfigOptionParams(this.sessionId, id, value),
+        undefined,
+        signal,
+      ))
+      const nextEntries = isRecord(result) ? parseConfigOptionEntries(result.configOptions) : undefined
+      if (nextEntries !== undefined && nextEntries.length > 0) {
+        let merged = nextEntries
+        if (hasModeConfigOption(merged)) {
           this.usingTopLevelModes = false
         } else if (this.usingTopLevelModes) {
-          const modeOpt = this.options.find(isModeConfigOption)
-          if (modeOpt !== undefined) next = [...next, modeOpt]
+          const modeEntry = this.optionEntries.find(isModeConfigOption)
+          if (modeEntry !== undefined) merged = [...merged, modeEntry]
         }
-        this.options = next
-        if (nextRaw !== undefined) {
-          let mergedRaw = nextRaw
-          if (this.usingTopLevelModes && !hasModeConfigOption(mergedRaw)) {
-            const rawModeOpt = this.rawOptions.find(isModeConfigOption)
-            if (rawModeOpt !== undefined) mergedRaw = [...mergedRaw, rawModeOpt]
-          }
-          this.rawOptions = mergedRaw
-        }
+        this.optionEntries = merged
       } else {
-        this.options = this.options.map(option => option.id === id ? { ...option, currentValue: value } : option)
+        this.optionEntries = this.optionEntries.map(entry => entry.id === id
+          ? { ...entry, currentValue: value, rawCurrentValue: value }
+          : entry)
       }
     } catch (error) {
       if (error instanceof AcpRpcError) {
         throw new AcpError('configuration', error.message || `ACP configuration failed (code ${String(error.code)})`)
       }
       throw error
-    } finally {
-      budget.cleanup()
-    }
-  }
-
-  /** List external sessions on this live ACP connection via `session/list`. */
-  async listSessions(params?: { readonly cwd?: string | null; readonly cursor?: string | null }): Promise<AcpExternalSessionListResult> {
-    if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
-    if (!this.canListSessions) throw new AcpError('session', 'this ACP agent does not support session/list')
-    const budget = startupBudgetSignal(new AbortController().signal, 'session', this.rpcTimeoutMs)
-    try {
-      const result = await awaitStartup(
-        this.connection.request('session/list', {
-          ...params?.cwd !== undefined && params.cwd !== null && params.cwd.trim() !== '' ? { cwd: params.cwd } : {},
-          ...params?.cursor !== undefined && params.cursor !== null && params.cursor !== '' ? { cursor: params.cursor } : {},
-        }),
-        budget.signal,
-        'session',
-        () => budget.reasonOf().message,
-      )
-      return parseExternalSessionList(result)
-    } catch (error) {
-      if (error instanceof AcpRpcError) {
-        const hint = authRequiredHint(error.code, this.authMethodNames)
-        const detail = error.message.trim()
-        throw new AcpError('session', `ACP session/list failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`)
-      }
-      throw error
-    } finally {
-      budget.cleanup()
     }
   }
 
@@ -1604,14 +1566,13 @@ export class AcpSessionProcess {
   async deleteSession(targetSessionId: string = this.sessionId): Promise<void> {
     if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
     if (!this.canDeleteSession) throw new AcpError('session', 'this ACP agent does not support session/delete')
-    const budget = startupBudgetSignal(new AbortController().signal, 'session', this.rpcTimeoutMs)
     try {
-      await awaitStartup(
-        this.connection.request('session/delete', { sessionId: targetSessionId }),
-        budget.signal,
-        'session',
-        () => budget.reasonOf().message,
-      )
+      await this.awaitRpc('session', signal => this.connection.request(
+        'session/delete',
+        { sessionId: targetSessionId },
+        undefined,
+        signal,
+      ))
       if (targetSessionId === this.sessionId) this.remoteDeleted = true
     } catch (error) {
       if (error instanceof AcpRpcError) {
@@ -1620,8 +1581,6 @@ export class AcpSessionProcess {
         throw new AcpError('session', `ACP session/delete failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`)
       }
       throw error
-    } finally {
-      budget.cleanup()
     }
   }
 
@@ -1824,10 +1783,10 @@ export class AcpSessionProcess {
     }
     const parsed = parseFormElicitationRequest(params)
     if (!parsed.ok) {
-      if (parsed.reason === 'unsupported-mode') {
+      if (parsed.reason === 'unsupported-mode' || parsed.reason === 'unsupported-property') {
         respond({ result: { action: 'decline' } })
       } else {
-        respond({ error: { code: -32602, message: 'invalid elicitation schema' } })
+        respond({ error: { code: -32602, message: parsed.message } })
       }
       return
     }

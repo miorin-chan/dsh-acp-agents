@@ -80,7 +80,7 @@ export interface ParsedFormElicitation {
 
 export type ParseFormElicitationResult =
   | { readonly ok: true; readonly value: ParsedFormElicitation }
-  | { readonly ok: false; readonly reason: 'unsupported-mode' | 'bad-schema' }
+  | { readonly ok: false; readonly reason: 'unsupported-mode' | 'unsupported-property' | 'bad-schema'; readonly message: string }
 
 export type EncodeElicitationResult =
   | { readonly ok: true; readonly response: AcpElicitationResponse; readonly dshAnswers: readonly DshLoggedAnswer[] }
@@ -384,15 +384,15 @@ function parseSelectField(
  */
 export function parseFormElicitationRequest(params: Record<string, unknown>): ParseFormElicitationResult {
   if (params.mode !== undefined && params.mode !== 'form') {
-    return { ok: false, reason: 'unsupported-mode' }
+    return { ok: false, reason: 'unsupported-mode', message: `unsupported elicitation mode "${String(params.mode)}"` }
   }
   if (!isRecord(params.requestedSchema)) {
-    return { ok: false, reason: 'bad-schema' }
+    return { ok: false, reason: 'bad-schema', message: 'elicitation requestedSchema must be an object' }
   }
   const schema = params.requestedSchema
   if ((schema.type !== undefined && schema.type !== 'object')
     || (schema.properties !== undefined && !isRecord(schema.properties))) {
-    return { ok: false, reason: 'bad-schema' }
+    return { ok: false, reason: 'bad-schema', message: 'elicitation requestedSchema must be an object schema' }
   }
 
   const message = typeof params.message === 'string' ? params.message.trim() : ''
@@ -405,24 +405,45 @@ export function parseFormElicitationRequest(params: Record<string, unknown>): Pa
       : [],
   )
 
-  const rawEntries = isRecord(schema.properties)
-    ? Object.entries(schema.properties).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]))
-    : []
+  const rawEntries: [string, Record<string, unknown>][] = []
+  if (isRecord(schema.properties)) {
+    for (const [key, prop] of Object.entries(schema.properties)) {
+      if (!isRecord(prop)) {
+        return { ok: false, reason: 'bad-schema', message: `elicitation property "${key}" must be an object` }
+      }
+      rawEntries.push([key, prop])
+    }
+  }
   const { pairedByChoice, consumed } = buildCompanionPairs(rawEntries)
   const visibleEntries = rawEntries.filter(([key]) => !consumed.has(key))
   const singleProperty = visibleEntries.length === 1
   const fields: ElicitationFieldSpec[] = []
 
   for (const [key, prop] of visibleEntries) {
+    if (!isRecord(prop) || typeof prop.type !== 'string' || prop.type.trim() === '' || prop.type === 'object') {
+      return { ok: false, reason: 'bad-schema', message: `invalid schema for elicitation property "${key}"` }
+    }
+    if (prop.type === 'array' && !isRecord(prop.items)) {
+      return { ok: false, reason: 'bad-schema', message: `array elicitation property "${key}" requires an items object` }
+    }
     const isRequired = required.has(key)
     const textMeta = deriveQuestionText(key, prop, { singleProperty, message, schemaTitle })
 
     if (prop.type === 'string' && hasChoiceArrays(prop)) {
       const spec = parseSelectField(key, prop, prop, false, isRequired, textMeta, pairedByChoice.get(key))
-      if (spec !== undefined) fields.push(spec)
+      if (spec === undefined) {
+        return { ok: false, reason: 'unsupported-property', message: `elicitation property "${key}" has no supported choices` }
+      }
+      fields.push(spec)
     } else if (prop.type === 'array' && isRecord(prop.items)) {
+      if (!hasChoiceArrays(prop.items)) {
+        return { ok: false, reason: 'unsupported-property', message: `unsupported array items schema for elicitation property "${key}"` }
+      }
       const spec = parseSelectField(key, prop, prop.items, true, isRequired, textMeta, pairedByChoice.get(key))
-      if (spec !== undefined) fields.push(spec)
+      if (spec === undefined) {
+        return { ok: false, reason: 'unsupported-property', message: `elicitation property "${key}" has no supported choices` }
+      }
+      fields.push(spec)
     } else if (prop.type === 'boolean') {
       const defaultValue = typeof prop.default === 'boolean' ? prop.default : undefined
       fields.push({
@@ -475,10 +496,15 @@ export function parseFormElicitationRequest(params: Record<string, unknown>): Pa
           ...maximum === undefined ? {} : { maximum },
         },
       })
+    } else {
+      return { ok: false, reason: 'unsupported-property', message: `unsupported elicitation property type "${prop.type}" for "${key}"` }
     }
   }
 
   if (fields.length === 0) {
+    if (rawEntries.length > 0) {
+      return { ok: false, reason: 'unsupported-property', message: 'elicitation schema contains no supported fields' }
+    }
     const confirmQuestion = message !== '' ? message : (schemaDescription ?? schemaTitle ?? 'Confirm')
     fields.push({
       kind: 'empty-confirm',

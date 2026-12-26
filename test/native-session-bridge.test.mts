@@ -850,3 +850,89 @@ test('NativeSessionBridge bridges raw ask_question tool calls and sequential eli
   assert.equal((deferredResult.data.message as { isError: boolean }).isError, false)
   assert.match((deferredResult.data.message as { content: { text: string }[] }).content[0]!.text, /Yes/)
 })
+
+test('NativeSessionBridge defers empty pending tool_call until classified, binds pending question without duplicates, classifies ToolCall.name, and flushes orphaned pending tool on settle', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-f2f2f2f2-2222-4222-8222-222222222222'
+  const cwd = process.cwd()
+  await bridge.createSession({
+    sessionId,
+    cwd,
+    title: 'Deferred classification',
+    prompt: 'Test pending deferral',
+    profileId: 'codex',
+  })
+  const session = native.stored.get(sessionId)!
+
+  // Empty pending tool_call must NOT advertise acp_tool prematurely; update with edit/diffs advertises native edit.
+  bridge.upsertTool(sessionId, 'p-edit', { title: 'Update file', rawInput: {} }, 'pending')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, 0)
+  bridge.upsertTool(sessionId, 'p-edit', {
+    toolKind: 'edit',
+    diffs: [{ path: `${cwd}/app.ts`, oldText: 'const a = 1', newText: 'const a = 2' }],
+  }, 'completed')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, 1)
+  assert.equal(session.events.find(ev => ev.type === 'tool/call')?.data.name, 'edit')
+
+  // Empty pending tool_call followed by read update advertises native read.
+  bridge.upsertTool(sessionId, 'p-read', { title: 'Inspect file' }, 'pending')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, 1)
+  bridge.upsertTool(sessionId, 'p-read', {
+    toolKind: 'read',
+    locations: [{ path: `${cwd}/README.md`, line: 1 }],
+    detail: '# Title',
+  }, 'completed')
+  const readCall = session.events.filter(ev => ev.type === 'tool/call').at(-1)
+  assert.equal(readCall?.data.name, 'read')
+
+  // Pending fetch without url remains deferred until url arrives.
+  bridge.upsertTool(sessionId, 'p-fetch', { title: 'Fetch doc', toolKind: 'fetch', rawInput: {} }, 'pending')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, 2)
+  bridge.upsertTool(sessionId, 'p-fetch', { rawInput: { url: 'https://example.com' } }, 'completed')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').at(-1)?.data.name, 'web_fetch')
+
+  // ToolCall.name classifies SDK 1.4.0 tool names even when toolKind is omitted.
+  bridge.upsertTool(sessionId, 'n-read', { toolName: 'read_file', rawInput: { file_path: `${cwd}/a.ts` } }, 'completed')
+  bridge.upsertTool(sessionId, 'n-edit', { toolName: 'edit_file', rawInput: { file_path: `${cwd}/b.ts` } }, 'completed')
+  bridge.upsertTool(sessionId, 'n-write', { toolName: 'write_file', rawInput: { file_path: `${cwd}/c.ts`, content: 'hi' } }, 'completed')
+  bridge.upsertTool(sessionId, 'n-bash', { toolName: 'run_command', title: 'echo ok', rawInput: { command: 'echo ok' } }, 'completed')
+  bridge.upsertTool(sessionId, 'n-grep', { toolName: 'grep', rawInput: { pattern: 'TODO' } }, 'completed')
+  bridge.upsertTool(sessionId, 'n-fetch', { toolName: 'web_fetch', rawInput: { url: 'https://example.org' } }, 'completed')
+  assert.deepEqual(
+    session.events.filter(ev => ev.type === 'tool/call').slice(-6).map(ev => ev.data.name),
+    ['read', 'edit', 'write', 'bash', 'grep', 'web_fetch'],
+  )
+
+  // Pending empty tool_call bound by openQuestionElicitation advertises one ask_user_question on the real toolCallId.
+  bridge.upsertTool(sessionId, 'p-question', { title: 'Clarify', rawInput: {} }, 'pending')
+  const callsBeforeQuestion = session.events.filter(ev => ev.type === 'tool/call').length
+  bridge.openQuestionElicitation(sessionId, 'req-bound', 'p-question', [
+    { id: 'mode', question: 'Mode?', options: [{ label: 'Fast' }, { label: 'Thorough' }] },
+  ])
+  bridge.settleQuestionElicitation(sessionId, 'req-bound', {
+    kind: 'accepted',
+    questions: [{ id: 'mode', question: 'Mode?', options: [{ label: 'Fast' }, { label: 'Thorough' }] }],
+    answers: [{ id: 'mode', selected: ['Fast'] }],
+  })
+  bridge.upsertTool(sessionId, 'p-question', { output: 'done' }, 'completed')
+  const questionCalls = session.events.filter(ev => ev.type === 'tool/call' && ev.data.name === 'ask_user_question')
+  assert.equal(questionCalls.length, 1)
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, callsBeforeQuestion + 1)
+
+  // Pending empty tool_call settled without any update flushes as acp_tool before its interrupted tool/result.
+  bridge.upsertTool(sessionId, 'p-orphan', { title: 'Never updated', rawInput: {} }, 'pending')
+  await bridge.settleTurn(sessionId, { kind: 'cancelled' })
+
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+  const lastCall = session.events.filter(ev => ev.type === 'tool/call').at(-1)!
+  assert.equal(lastCall.data.name, 'acp_tool')
+  const orphanResult = session.events.find(
+    ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === lastCall.data.callId,
+  )
+  assert.ok(orphanResult)
+  assert.equal((orphanResult.data.message as { isError: boolean }).isError, true)
+})

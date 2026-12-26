@@ -78,7 +78,7 @@ export type ConversationRecord = z.infer<typeof conversationSchema>
 
 const profilePreferenceSchema = z.object({
   model: z.string().min(1).optional(),
-  effort: z.string().min(1).optional(),
+  effort: z.string().optional(),
 })
 
 /** Persisted per-profile interactive model and reasoning-effort preference. */

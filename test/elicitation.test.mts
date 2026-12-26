@@ -20,23 +20,43 @@ test('stripRecommendationMarker removes leading and trailing EN/ZH markers clean
   assert.equal(toCanonicalDshOptionLabel('Option A', false), 'Option A')
 })
 
-test('parseFormElicitationRequest rejects unsupported modes and malformed schemas', () => {
-  assert.deepEqual(
-    parseFormElicitationRequest({ mode: 'url', url: 'https://example.com' }),
-    { ok: false, reason: 'unsupported-mode' },
-  )
-  assert.deepEqual(
-    parseFormElicitationRequest({ mode: 'form' }),
-    { ok: false, reason: 'bad-schema' },
-  )
-  assert.deepEqual(
-    parseFormElicitationRequest({ mode: 'form', requestedSchema: { type: 'array' } }),
-    { ok: false, reason: 'bad-schema' },
-  )
-  assert.deepEqual(
-    parseFormElicitationRequest({ mode: 'form', requestedSchema: { type: 'object', properties: 'nope' } }),
-    { ok: false, reason: 'bad-schema' },
-  )
+test('parseFormElicitationRequest rejects unsupported modes, unsupported properties, and malformed schemas', () => {
+  const unsupportedMode = parseFormElicitationRequest({ mode: 'url', url: 'https://example.com' })
+  assert.equal(unsupportedMode.ok, false)
+  if (!unsupportedMode.ok) {
+    assert.equal(unsupportedMode.reason, 'unsupported-mode')
+    assert.ok(unsupportedMode.message.length > 0)
+  }
+
+  for (const params of [
+    { mode: 'form' },
+    { mode: 'form', requestedSchema: { type: 'array' } },
+    { mode: 'form', requestedSchema: { type: 'object', properties: 'nope' } },
+    { mode: 'form', requestedSchema: { type: 'object', properties: { bad: 'not-an-object' } } },
+    { mode: 'form', requestedSchema: { type: 'object', properties: { missingType: { title: 'No type' } } } },
+    { mode: 'form', requestedSchema: { type: 'object', properties: { nested: { type: 'object' } } } },
+    { mode: 'form', requestedSchema: { type: 'object', properties: { list: { type: 'array' } } } },
+  ]) {
+    const result = parseFormElicitationRequest(params)
+    assert.equal(result.ok, false, `expected bad-schema for ${JSON.stringify(params)}`)
+    if (!result.ok) {
+      assert.equal(result.reason, 'bad-schema')
+      assert.ok(result.message.length > 0)
+    }
+  }
+
+  for (const params of [
+    { mode: 'form', requestedSchema: { type: 'object', properties: { ext: { type: '_future' } } } },
+    { mode: 'form', requestedSchema: { type: 'object', properties: { list: { type: 'array', items: { type: 'string' } } } } },
+    { mode: 'form', requestedSchema: { type: 'object', properties: { emptyChoice: { type: 'string', enum: [] } } } },
+  ]) {
+    const result = parseFormElicitationRequest(params)
+    assert.equal(result.ok, false, `expected unsupported-property for ${JSON.stringify(params)}`)
+    if (!result.ok) {
+      assert.equal(result.reason, 'unsupported-property')
+      assert.ok(result.message.length > 0)
+    }
+  }
 })
 
 test('single-select preserves exact wire values separately from stripped display labels and rejects custom when closed', () => {

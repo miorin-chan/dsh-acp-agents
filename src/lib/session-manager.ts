@@ -19,6 +19,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
 import {
   AcpError,
+  contentBlockText,
   findOption,
   findPermissionOption,
   isRecord,
@@ -28,7 +29,6 @@ import {
   readUsage,
   readWorkspaceAdditionalDirectories,
   resolveEffectiveMcpServers,
-  textOf,
   truncateSafe,
 } from './acp-core.js'
 import {
@@ -37,6 +37,9 @@ import {
   extractToolFields,
   type AcpElicitationRequest,
   type AcpPermissionRequest,
+  type AcpSessionCallbacks,
+  type AcpSessionLaunch,
+  type ExtractedToolFields,
 } from './acp-session.js'
 import type {
   AcpAutonomousTurnOptions,
@@ -68,6 +71,7 @@ import {
   type AcpPendingPermissionSummary,
   type AcpPendingQuestion,
   type AcpPendingQuestionSummary,
+  type AcpPlanItem,
   type AcpProcessView,
   type AcpQuestionAnswerItem,
   type AcpStagedSessionView,
@@ -221,6 +225,87 @@ function slimQuestionSummary(question: AcpPendingQuestion): AcpPendingQuestionSu
   }
 }
 
+interface SessionRuntimeSlot {
+  runtime?: AcpSessionProcess
+  start?: RuntimeStart
+  stop?: Promise<void>
+  waking: boolean
+  cancelling: boolean
+  startCancelled: boolean
+  releasing: boolean
+  configuring: boolean
+  autonomousTurn?: ActiveAutonomousTurn
+  promptSettlement?: Promise<void>
+  steerQueue?: Promise<void>
+  idleTimer?: ReturnType<typeof setTimeout>
+  openTools?: Set<string>
+  permissions?: AcpPendingPermission[]
+  questions?: PendingQuestionRecord[]
+}
+
+type DecodedContentUpdate =
+  | { readonly kind: 'user_text'; readonly text: string }
+  | { readonly kind: 'message'; readonly text: string; readonly messageId?: string }
+  | { readonly kind: 'thought'; readonly text: string }
+  | {
+      readonly kind: 'tool'
+      readonly toolCallId: string
+      readonly fields: ExtractedToolFields
+      readonly status?: AcpToolStatus
+    }
+  | { readonly kind: 'plan'; readonly entries: AcpPlanItem[] }
+  | { readonly kind: 'usage'; readonly usage: NonNullable<ReturnType<typeof readUsage>> }
+
+function decodePlanEntries(raw: unknown): AcpPlanItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap(item => isRecord(item) && typeof item.content === 'string'
+    ? [{
+        content: item.content,
+        status: typeof item.status === 'string' ? item.status : 'pending',
+        ...typeof item.priority === 'string' ? { priority: item.priority } : {},
+      }]
+    : [])
+}
+
+function decodeSessionContentUpdate(update: Record<string, unknown>): DecodedContentUpdate | undefined {
+  switch (update.sessionUpdate) {
+    case 'user_message_chunk': {
+      const text = contentBlockText(update.content)
+      return text !== undefined && text !== '' ? { kind: 'user_text', text } : undefined
+    }
+    case 'agent_message_chunk': {
+      const text = contentBlockText(update.content)
+      if (text === undefined || text === '') return undefined
+      const messageId = typeof update.messageId === 'string' && update.messageId !== '' ? update.messageId : undefined
+      return { kind: 'message', text, ...messageId === undefined ? {} : { messageId } }
+    }
+    case 'agent_thought_chunk': {
+      const text = contentBlockText(update.content)
+      return text !== undefined && text !== '' ? { kind: 'thought', text } : undefined
+    }
+    case 'tool_call':
+    case 'tool_call_update': {
+      const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : undefined
+      if (toolCallId === undefined) return undefined
+      const status = toolStatus(update.status)
+      return {
+        kind: 'tool',
+        toolCallId,
+        fields: extractToolFields(update),
+        ...status === undefined ? {} : { status },
+      }
+    }
+    case 'plan':
+      return { kind: 'plan', entries: decodePlanEntries(update.entries) }
+    case 'usage_update': {
+      const usage = readUsage(update)
+      return usage !== undefined ? { kind: 'usage', usage } : undefined
+    }
+    default:
+      return undefined
+  }
+}
+
 const EFFORT_FALLBACK_IDS = ['reasoning_effort', 'effort', 'thought_level'] as const
 
 /** Owns thin ACP session bindings, native `Session` streaming, and live ACP processes. */
@@ -230,24 +315,11 @@ export class AcpSessionManager {
   private readonly preferences = new Map<string, ProfilePreference>()
   private readonly preferenceWrites = new Map<string, Promise<void>>()
   private readonly mutatedPreferences = new Set<string>()
-  private readonly permissions = new Map<string, AcpPendingPermission[]>()
-  private readonly questions = new Map<string, PendingQuestionRecord[]>()
-  private readonly openTools = new Map<string, Set<string>>()
+  private readonly slots = new Map<string, SessionRuntimeSlot>()
+  private readonly pendingRemoteDeletes = new Set<Promise<void>>()
   private readonly writingTitles = new Set<string>()
   private readonly titleSeq = new Map<string, number>()
   private readonly children = new Map<string, ManagedChild>()
-  private readonly configuring = new Set<string>()
-  private readonly releasing = new Set<string>()
-  private readonly runtimes = new Map<string, AcpSessionProcess>()
-  private readonly starts = new Map<string, RuntimeStart>()
-  private readonly stops = new Map<string, Promise<void>>()
-  private readonly waking = new Set<string>()
-  private readonly cancelling = new Set<string>()
-  private readonly startCancelled = new Set<string>()
-  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  private readonly autonomousTurns = new Map<string, ActiveAutonomousTurn>()
-  private readonly promptSettlements = new Map<string, Promise<void>>()
-  private readonly steerQueues = new Map<string, Promise<void>>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly checkpoints = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly subscribers = new Set<(change: SessionChange) => void>()
@@ -295,11 +367,70 @@ export class AcpSessionManager {
     return record !== undefined && !record.released
   }
 
+  private getSlot(id: string): SessionRuntimeSlot | undefined {
+    return this.slots.get(id)
+  }
+
+  private slot(id: string): SessionRuntimeSlot {
+    let entry = this.slots.get(id)
+    if (entry === undefined) {
+      entry = {
+        waking: false,
+        cancelling: false,
+        startCancelled: false,
+        releasing: false,
+        configuring: false,
+      }
+      this.slots.set(id, entry)
+    }
+    return entry
+  }
+
+  private pruneSlotIfIdle(id: string): void {
+    const entry = this.slots.get(id)
+    if (entry === undefined) return
+    if (
+      entry.runtime === undefined
+      && entry.start === undefined
+      && entry.stop === undefined
+      && !entry.waking
+      && !entry.cancelling
+      && !entry.startCancelled
+      && !entry.releasing
+      && !entry.configuring
+      && entry.autonomousTurn === undefined
+      && entry.promptSettlement === undefined
+      && entry.steerQueue === undefined
+      && entry.idleTimer === undefined
+      && (entry.openTools === undefined || entry.openTools.size === 0)
+      && (entry.permissions === undefined || entry.permissions.length === 0)
+      && (entry.questions === undefined || entry.questions.length === 0)
+    ) {
+      this.slots.delete(id)
+    }
+  }
+
+  private clearOpenTools(id: string): void {
+    const entry = this.getSlot(id)
+    if (entry === undefined || entry.openTools === undefined) return
+    entry.openTools = undefined
+    this.pruneSlotIfIdle(id)
+  }
+
+  private enqueueBackgroundRemoteDelete(
+    snapshotRecord: Pick<ConversationRecord, 'profileId' | 'cwd' | 'acpSessionId' | 'canDeleteSession'>,
+  ): void {
+    const task = this.deleteRemoteBestEffort(snapshotRecord)
+      .then(() => undefined, () => undefined)
+      .finally(() => { this.pendingRemoteDeletes.delete(task) })
+    this.pendingRemoteDeletes.add(task)
+  }
+
   /** Whether `sessionId` is currently running or starting a turn. */
   isRunning(sessionId: string): boolean {
     const record = this.records.get(sessionId)
     if (record === undefined || record.released) return false
-    return record.status === 'running' || record.status === 'starting' || this.autonomousTurns.has(sessionId)
+    return record.status === 'running' || record.status === 'starting' || this.getSlot(sessionId)?.autonomousTurn !== undefined
   }
 
   /** Stop an ACP-owned session cleanly (disconnect only; does not delete remote session). */
@@ -313,10 +444,10 @@ export class AcpSessionManager {
     if (!this.isAcpOwned(id)) return
     const record = this.records.get(id)
     if (record === undefined) return
-    const live = this.runtimes.get(id)
+    const live = this.getSlot(id)?.runtime
     const shouldDeleteRemote = this.deleteRemoteOnReleaseOrArchiveEnabled()
       && record.acpSessionId !== undefined
-      && record.canDeleteSession !== false
+      && record.canDeleteSession === true
     let deletedRemote = false
     if (shouldDeleteRemote && live !== undefined && !live.isClosed && !this.isTurnActive(record, live)) {
       deletedRemote = await this.deleteRemoteBestEffort(record, live)
@@ -388,6 +519,7 @@ export class AcpSessionManager {
         if (view === undefined) return undefined
         return structuredClone(view)
       },
+      isAcpOwned: (id: string) => this.isAcpOwned(id),
       listExternalSessions: async (profileId, options) => {
         await ready
         this.assertSessionsEnabled()
@@ -540,8 +672,9 @@ export class AcpSessionManager {
   conversation(id: string): AcpConversationView | undefined {
     const record = this.records.get(id)
     if (record === undefined) return undefined
-    const pendingPermissionRequests = this.permissions.get(id) ?? []
-    const pendingQuestionRecords = this.questions.get(id) ?? []
+    const slot = this.getSlot(id)
+    const pendingPermissionRequests = slot?.permissions ?? []
+    const pendingQuestionRecords = slot?.questions ?? []
     return {
       ...this.summaryOf(record),
       createdAt: record.createdAt,
@@ -592,10 +725,14 @@ export class AcpSessionManager {
       case 'steer': await this.steer(request.id, request.text); return undefined
       case 'cancel': await this.cancel(request.id, request.force === true); return undefined
       case 'config': {
-        if (this.configuring.has(request.id)) throw new AcpError('session', 'ACP configuration is already changing')
-        this.configuring.add(request.id)
+        const slot = this.slot(request.id)
+        if (slot.configuring) throw new AcpError('session', 'ACP configuration is already changing')
+        slot.configuring = true
         try { await this.setConfig(request.id, request.optionId, request.value) }
-        finally { this.configuring.delete(request.id) }
+        finally {
+          slot.configuring = false
+          this.pruneSlotIfIdle(request.id)
+        }
         return undefined
       }
       case 'permission': await this.answerPermission(request.id, request.requestId, request.optionId); return undefined
@@ -618,20 +755,28 @@ export class AcpSessionManager {
     this.disposal ??= Promise.resolve().then(async () => {
       this.settingsUnsub?.()
       this.settingsUnsub = undefined
-      for (const timer of this.idleTimers.values()) clearTimeout(timer)
-      this.idleTimers.clear()
-      for (const turn of this.autonomousTurns.values()) {
-        if (turn.quietTimer !== undefined) clearTimeout(turn.quietTimer)
+      const owned = new Set<string>()
+      for (const [id, slot] of this.slots) {
+        if (slot.idleTimer !== undefined) {
+          clearTimeout(slot.idleTimer)
+          slot.idleTimer = undefined
+        }
+        if (slot.autonomousTurn !== undefined) {
+          if (slot.autonomousTurn.quietTimer !== undefined) clearTimeout(slot.autonomousTurn.quietTimer)
+          slot.autonomousTurn = undefined
+        }
+        if (slot.start !== undefined || slot.runtime !== undefined || slot.stop !== undefined) {
+          owned.add(id)
+        }
       }
-      this.autonomousTurns.clear()
       this.extensionListeners.clear()
       this.titleSeq.clear()
       const staged = this.staged
-      const owned = new Set([...this.starts.keys(), ...this.runtimes.keys(), ...this.stops.keys()])
       await Promise.allSettled([
         ...staged === undefined ? [] : [this.disposeStaged(staged)],
         ...[...owned].map(id => this.stopRuntime(id)),
       ])
+      await Promise.allSettled([...this.pendingRemoteDeletes])
       await this.bridge.dispose().catch(() => {})
       await Promise.allSettled([...this.writes.values(), ...this.preferenceWrites.values()])
       await this.storageFork?.dispose().catch(() => {})
@@ -646,22 +791,29 @@ export class AcpSessionManager {
   }
 
   private hasPendingPermission(id: string): boolean {
-    const list = this.permissions.get(id)
+    const list = this.getSlot(id)?.permissions
     return list !== undefined && list.length > 0
   }
 
   private hasPendingQuestion(id: string): boolean {
-    const list = this.questions.get(id)
+    const list = this.getSlot(id)?.questions
     return list !== undefined && list.length > 0
   }
 
   private clearPendingPermissions(id: string): void {
-    this.permissions.delete(id)
+    const slot = this.getSlot(id)
+    if (slot === undefined || slot.permissions === undefined) return
+    slot.permissions = undefined
+    this.pruneSlotIfIdle(id)
   }
 
   private clearPendingQuestions(id: string): void {
-    const list = this.questions.get(id)
-    this.questions.delete(id)
+    const slot = this.getSlot(id)
+    const list = slot?.questions
+    if (slot !== undefined) {
+      slot.questions = undefined
+      this.pruneSlotIfIdle(id)
+    }
     if (list === undefined || list.length === 0) return
     for (const item of list) {
       this.bridge.settleQuestionElicitation(id, item.view.requestId, {
@@ -672,13 +824,14 @@ export class AcpSessionManager {
   }
 
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
-    const runtime = this.runtimes.get(record.id)
+    const slot = this.getSlot(record.id)
+    const runtime = slot?.runtime
     const canLoadSession = runtime?.canLoadSession ?? record.canLoadSession
     const canDeleteSession = runtime?.canDeleteSession ?? record.canDeleteSession
     const canSteer = runtime?.canSteer ?? record.canSteer
-    const pendingList = this.permissions.get(record.id) ?? []
+    const pendingList = slot?.permissions ?? []
     const pendingPermissions = pendingList.map(slimPermissionSummary)
-    const questionList = this.questions.get(record.id) ?? []
+    const questionList = slot?.questions ?? []
     const pendingQuestions = questionList.map(item => slimQuestionSummary(item.view))
     return {
       id: record.id,
@@ -699,7 +852,7 @@ export class AcpSessionManager {
       ...pendingPermissions.length === 0 ? {} : { pendingPermissions },
       pendingQuestion: pendingQuestions.length > 0,
       ...pendingQuestions.length === 0 ? {} : { pendingQuestions },
-      cancelling: this.cancelling.has(record.id),
+      cancelling: slot?.cancelling === true,
       ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
       updatedAt: record.updatedAt,
       revision: record.revision,
@@ -707,21 +860,23 @@ export class AcpSessionManager {
   }
 
   private clearIdleTimer(id: string): void {
-    const timer = this.idleTimers.get(id)
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      this.idleTimers.delete(id)
-    }
+    const slot = this.getSlot(id)
+    if (slot === undefined || slot.idleTimer === undefined) return
+    clearTimeout(slot.idleTimer)
+    slot.idleTimer = undefined
+    this.pruneSlotIfIdle(id)
   }
 
   private clearAutonomousTurn(id: string): void {
-    const turn = this.autonomousTurns.get(id)
-    if (turn === undefined) return
+    const slot = this.getSlot(id)
+    const turn = slot?.autonomousTurn
+    if (turn === undefined || slot === undefined) return
     if (turn.quietTimer !== undefined) {
       clearTimeout(turn.quietTimer)
       turn.quietTimer = undefined
     }
-    this.autonomousTurns.delete(id)
+    slot.autonomousTurn = undefined
+    this.pruneSlotIfIdle(id)
   }
 
   private activeProfiles(): readonly ProfileConfig[] {
@@ -766,7 +921,7 @@ export class AcpSessionManager {
     liveProcess?: AcpSessionProcess,
   ): Promise<boolean> {
     const targetSessionId = record.acpSessionId
-    if (targetSessionId === undefined || record.canDeleteSession === false) return false
+    if (targetSessionId === undefined || record.canDeleteSession !== true) return false
     if (liveProcess !== undefined && !liveProcess.isClosed) {
       if (!liveProcess.canDeleteSession) return false
       try {
@@ -876,77 +1031,22 @@ export class AcpSessionManager {
     const sink: StagedSink = { record: undefined }
     const replayUpdates: Record<string, unknown>[] = []
     const controller = new AbortController()
-    const additionalDirectories = readWorkspaceAdditionalDirectories(this.ctx, input.cwd, input.workspaceId)
-    const mcpServers = this.effectiveMcpServersFor(profile)
 
     let process: AcpSessionProcess | undefined
     try {
-      process = await AcpSessionProcess.start({
-        command: profile.command,
-        args: profile.args,
-        env: profile.env,
+      process = await this.startSessionProcess({
+        profile,
         cwd: input.cwd,
-        disposeEofGraceMs: this.config.disposeEofGraceMs,
-        disposeGraceMs: this.config.disposeGraceMs,
-        ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
-        spawn: spec => this.spawnTracked(spec, childId, profile, input.cwd),
-        enableFormElicitation: true,
-        resumeSessionId: externalSessionId,
-        resumeHistoryMode: 'replay',
-        onReplayUpdate: update => { replayUpdates.push(update) },
-        mcpServers,
-        additionalDirectories,
-        additionalDirectoriesRequired: false,
-        ...profile.model === undefined ? {} : { model: profile.model },
-        ...profile.effort === undefined ? {} : { effort: profile.effort },
-        ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
-        ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
-        sessionOptions: profile.sessionOptions,
-        onDiagnostic: message => {
-          this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+        workspaceId: input.workspaceId,
+        childId,
+        signal: controller.signal,
+        getRecord: () => sink.record,
+        launchOverrides: {
+          resumeSessionId: externalSessionId,
+          resumeHistoryMode: 'replay',
+          onReplayUpdate: update => { replayUpdates.push(update) },
         },
-      }, {
-        onUpdate: (update, meta) => {
-          const rec = sink.record
-          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
-            this.handleLiveUpdate(rec, process, update, meta)
-          }
-        },
-        onNotification: (method, params) => {
-          const rec = sink.record
-          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
-            this.handleLiveNotification(rec, process, method, params)
-          }
-        },
-        onPermission: request => {
-          const rec = sink.record
-          if (rec === undefined || process === undefined || this.runtimes.get(rec.id) !== process) return false
-          return this.handleLivePermission(rec, process, profile, request)
-        },
-        onPermissionCancelled: requestId => {
-          const rec = sink.record
-          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
-            this.handleLivePermissionCancelled(rec, requestId)
-          }
-        },
-        onElicitation: request => {
-          const rec = sink.record
-          if (rec === undefined || process === undefined || this.runtimes.get(rec.id) !== process) return false
-          return this.handleLiveElicitation(rec, process, request)
-        },
-        onElicitationCancelled: requestId => {
-          const rec = sink.record
-          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
-            this.handleLiveElicitationCancelled(rec, requestId)
-          }
-        },
-        onExit: error => {
-          const rec = sink.record
-          if (rec !== undefined && process !== undefined) {
-            this.handleExit(rec, process, error)
-          }
-        },
-      }, controller.signal)
+      })
 
       if (this.disposal !== undefined) {
         await this.disposeProcess(process)
@@ -969,9 +1069,16 @@ export class AcpSessionManager {
         }
       }
       if (derivedTitle === '') {
-        const firstUser = replayUpdates.find(u => u.sessionUpdate === 'user_message_chunk' && textOf(u.content, false)?.trim())
-        const firstText = firstUser ? textOf(firstUser.content, false) : undefined
-        derivedTitle = firstText ? firstLine(firstText) : externalSessionId.slice(0, TITLE_LIMIT)
+        let firstText: string | undefined
+        for (const update of replayUpdates) {
+          if (update.sessionUpdate !== 'user_message_chunk') continue
+          const text = contentBlockText(update.content)
+          if (text !== undefined && text.trim() !== '') {
+            firstText = text
+            break
+          }
+        }
+        derivedTitle = firstText !== undefined ? firstLine(firstText) : externalSessionId.slice(0, TITLE_LIMIT)
       }
 
       const now = Date.now()
@@ -1053,51 +1160,32 @@ export class AcpSessionManager {
       }
 
       for (const update of replayUpdates) {
-        const kind = update.sessionUpdate
-        if (kind === 'user_message_chunk') {
-          const text = textOf(update.content, false)
-          if (text !== undefined && text !== '') pendingUserText += text
-          continue
-        }
-        if (kind === 'agent_message_chunk') {
-          const text = textOf(update.content, false)
-          if (text === undefined || text === '') continue
-          await ensureTurnForReplay()
-          const messageId = typeof update.messageId === 'string' && update.messageId !== '' ? update.messageId : undefined
-          this.bridge.pushMessageDelta(id, text, messageId)
-          continue
-        }
-        if (kind === 'agent_thought_chunk') {
-          const text = textOf(update.content, false)
-          if (text === undefined || text === '') continue
-          await ensureTurnForReplay()
-          this.bridge.pushThoughtDelta(id, text)
-          continue
-        }
-        if (kind === 'tool_call' || kind === 'tool_call_update') {
-          const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : undefined
-          if (toolCallId === undefined) continue
-          await ensureTurnForReplay()
-          this.bridge.upsertTool(id, toolCallId, extractToolFields(update), toolStatus(update.status))
-          continue
-        }
-        if (kind === 'plan') {
-          const raw = Array.isArray(update.entries) ? update.entries : []
-          const entries = raw.flatMap(item => isRecord(item) && typeof item.content === 'string'
-            ? [{
-                content: item.content,
-                status: typeof item.status === 'string' ? item.status : 'pending',
-                ...typeof item.priority === 'string' ? { priority: item.priority } : {},
-              }]
-            : [])
-          record.plan = { entries, updatedAt: Date.now() }
-          await ensureTurnForReplay()
-          this.bridge.writeTodos(id, entries)
-          continue
-        }
-        if (kind === 'usage_update') {
-          const parsed = readUsage(update)
-          if (parsed !== undefined) record.usage = parsed
+        const decoded = decodeSessionContentUpdate(update)
+        if (decoded === undefined) continue
+        switch (decoded.kind) {
+          case 'user_text':
+            pendingUserText += decoded.text
+            break
+          case 'message':
+            await ensureTurnForReplay()
+            this.bridge.pushMessageDelta(id, decoded.text, decoded.messageId)
+            break
+          case 'thought':
+            await ensureTurnForReplay()
+            this.bridge.pushThoughtDelta(id, decoded.text)
+            break
+          case 'tool':
+            await ensureTurnForReplay()
+            this.bridge.upsertTool(id, decoded.toolCallId, decoded.fields, decoded.status)
+            break
+          case 'plan':
+            record.plan = { entries: decoded.entries, updatedAt: Date.now() }
+            await ensureTurnForReplay()
+            this.bridge.writeTodos(id, decoded.entries)
+            break
+          case 'usage':
+            record.usage = decoded.usage
+            break
         }
       }
 
@@ -1118,7 +1206,7 @@ export class AcpSessionManager {
       if (child) child.conversationId = id
       sink.record = record
       this.records.set(id, record)
-      this.runtimes.set(id, process)
+      this.slot(id).runtime = process
       this.syncBridgeModelAndContext(record, process)
       this.catalogRevision += 1
       this.emit({ kind: 'state', immediate: true })
@@ -1176,7 +1264,7 @@ export class AcpSessionManager {
     beforeOptions: readonly AcpConfigOption[],
     afterOptions: readonly AcpConfigOption[],
   ): void {
-    if (typeof requestedValue !== 'string' || requestedValue.trim() === '') return
+    if (typeof requestedValue !== 'string') return
     const profile = this.activeProfile(profileId)
       ?? this.runtimeSettings?.managedProfile(profileId)?.profile
       ?? this.profiles.get(profileId)
@@ -1189,6 +1277,16 @@ export class AcpSessionManager {
     const isEffort = !isModel && (optionId === beforeEffort?.id || optionId === afterEffort?.id)
     if (!isModel && !isEffort) return
 
+    const afterEffortChoices = afterEffort !== undefined ? optionValues(afterEffort) : []
+    const effortChoices = afterEffortChoices.length > 0
+      ? afterEffortChoices
+      : (beforeEffort !== undefined ? optionValues(beforeEffort) : [])
+    if (requestedValue === '') {
+      if (!isEffort || !effortChoices.includes('')) return
+    } else if (requestedValue.trim() === '') {
+      return
+    }
+
     const prev = this.preferences.get(profileId)
     let nextModel = prev?.model
     let nextEffort = prev?.effort
@@ -1197,11 +1295,11 @@ export class AcpSessionManager {
         ? afterModel.currentValue
         : requestedValue
       if (nextEffort !== undefined && afterEffort !== undefined) {
-        const offered = optionValues(afterEffort)
-        if (offered.length > 0 && !offered.includes(nextEffort)) nextEffort = undefined
+        if (afterEffortChoices.length > 0 && !afterEffortChoices.includes(nextEffort)) nextEffort = undefined
       }
     } else {
-      nextEffort = typeof afterEffort?.currentValue === 'string' && afterEffort.currentValue.trim() !== ''
+      nextEffort = typeof afterEffort?.currentValue === 'string'
+        && (afterEffort.currentValue.trim() !== '' || (afterEffort.currentValue === '' && effortChoices.includes('')))
         ? afterEffort.currentValue
         : requestedValue
     }
@@ -1262,13 +1360,14 @@ export class AcpSessionManager {
     }
     for (const [id, record] of this.records) {
       const profileAvailable = this.activeProfile(record.profileId) !== undefined
+      const slot = this.getSlot(id)
       if (
         (!sessionsEnabled || !profileAvailable)
         && !record.released
-        && this.runtimes.has(id)
+        && slot?.runtime !== undefined
         && record.status === 'idle'
-        && !this.starts.has(id)
-        && !this.waking.has(id)
+        && slot.start === undefined
+        && !slot.waking
         && !this.hasPendingPermission(id)
         && !this.hasPendingQuestion(id)
       ) {
@@ -1277,7 +1376,7 @@ export class AcpSessionManager {
       }
     }
     for (const record of this.records.values()) {
-      if (!record.released && this.runtimes.has(record.id)) this.scheduleIdleTimer(record)
+      if (!record.released && this.getSlot(record.id)?.runtime !== undefined) this.scheduleIdleTimer(record)
       else this.clearIdleTimer(record.id)
     }
     if (this.staged !== undefined) this.scheduleStagedIdleTimer(this.staged)
@@ -1286,35 +1385,38 @@ export class AcpSessionManager {
   }
 
   private isTurnActive(record: ConversationRecord, process?: AcpSessionProcess): boolean {
+    const slot = this.getSlot(record.id)
     return (
       record.status === 'running'
-      || this.autonomousTurns.has(record.id)
-      || (process ?? this.runtimes.get(record.id))?.isRunning === true
+      || slot?.autonomousTurn !== undefined
+      || (process ?? slot?.runtime)?.isRunning === true
     )
   }
 
   private releaseBlockersOf(record: ConversationRecord): readonly AcpReleaseBlocker[] {
     const id = record.id
+    const slot = this.getSlot(id)
     return releaseBlockers({
       status: record.status,
-      cancelling: this.cancelling.has(id),
-      pendingPermissions: this.permissions.get(id)?.length ?? 0,
-      pendingQuestions: this.questions.get(id)?.length ?? 0,
+      cancelling: slot?.cancelling === true,
+      pendingPermissions: slot?.permissions?.length ?? 0,
+      pendingQuestions: slot?.questions?.length ?? 0,
       openTurn: this.bridge.hasOpenTurn(id),
       activeTurn: this.isTurnActive(record),
-      starting: this.starts.has(id) || this.waking.has(id),
+      starting: slot?.start !== undefined || slot?.waking === true,
     })
   }
 
   private settleIdleOrHibernate(record: ConversationRecord): void {
     const id = record.id
-    if (record.released || record.status !== 'idle' || !this.runtimes.has(id)) return
+    const slot = this.getSlot(id)
+    if (record.released || record.status !== 'idle' || slot?.runtime === undefined) return
     const shouldReleaseProcess = this.runtimeSettings !== undefined
       && (!this.runtimeSettings.sessionsEnabled() || this.activeProfile(record.profileId) === undefined)
     if (
       shouldReleaseProcess
-      && !this.starts.has(id)
-      && !this.waking.has(id)
+      && slot.start === undefined
+      && !slot.waking
       && !this.hasPendingPermission(id)
       && !this.hasPendingQuestion(id)
       && (record.canLoadSession === true || this.activeProfile(record.profileId) === undefined)
@@ -1335,7 +1437,7 @@ export class AcpSessionManager {
       || timeoutMs <= 0
       || record.status !== 'idle'
       || record.canLoadSession !== true
-      || !this.runtimes.has(record.id)
+      || this.getSlot(record.id)?.runtime === undefined
       || this.hasPendingPermission(record.id)
       || this.hasPendingQuestion(record.id)
     ) {
@@ -1343,7 +1445,11 @@ export class AcpSessionManager {
     }
     const id = record.id
     const timer = setTimeout(() => {
-      this.idleTimers.delete(id)
+      const currentSlot = this.getSlot(id)
+      if (currentSlot !== undefined) {
+        currentSlot.idleTimer = undefined
+        this.pruneSlotIfIdle(id)
+      }
       const current = this.records.get(id)
       if (
         this.disposal !== undefined
@@ -1351,9 +1457,9 @@ export class AcpSessionManager {
         || current.released
         || current.status !== 'idle'
         || current.canLoadSession !== true
-        || !this.runtimes.has(id)
-        || this.starts.has(id)
-        || this.waking.has(id)
+        || this.getSlot(id)?.runtime === undefined
+        || this.getSlot(id)?.start !== undefined
+        || this.getSlot(id)?.waking === true
         || this.hasPendingPermission(id)
         || this.hasPendingQuestion(id)
       ) {
@@ -1362,14 +1468,14 @@ export class AcpSessionManager {
       void this.hibernateRuntime(id, current)
     }, timeoutMs)
     timer.unref?.()
-    this.idleTimers.set(id, timer)
+    this.slot(id).idleTimer = timer
   }
 
   private async hibernateRuntime(id: string, record: ConversationRecord): Promise<void> {
     // Stop only the ACP subprocess. Keep the native Session handle entered so
     // `session/disposed` -> `api-session/removed` never drops the sidebar row.
     await this.stopRuntime(id)
-    if (this.disposal === undefined && this.records.get(id) === record && !this.runtimes.has(id)) {
+    if (this.disposal === undefined && this.records.get(id) === record && this.getSlot(id)?.runtime === undefined) {
       this.bump(record, { touchTime: false, immediate: true, catalog: true })
     }
   }
@@ -1441,7 +1547,7 @@ export class AcpSessionManager {
   }
 
   private assertAcpOwner(id: string): void {
-    if (this.releasing.has(id) || this.records.get(id)?.released) {
+    if (this.getSlot(id)?.releasing === true || this.records.get(id)?.released) {
       throw new AcpOwnershipError()
     }
   }
@@ -1547,6 +1653,125 @@ export class AcpSessionManager {
     }
   }
 
+  private startSessionProcess(params: {
+    readonly profile: ProfileConfig
+    readonly cwd: string
+    readonly workspaceId?: string
+    readonly childId: string
+    readonly signal: AbortSignal
+    readonly getRecord: () => ConversationRecord | undefined
+    readonly launchOverrides?: Partial<Pick<
+      AcpSessionLaunch,
+      | 'mcpServers'
+      | 'resumeSessionId'
+      | 'resumeHistoryMode'
+      | 'onReplayUpdate'
+      | 'restoreConfigOptions'
+      | 'preferredModel'
+      | 'preferredEffort'
+      | 'onStalePreference'
+    >>
+    readonly onDetachedUpdate?: (process: AcpSessionProcess, update: Record<string, unknown>) => void
+    readonly onDetachedExit?: (process: AcpSessionProcess, error: AcpError) => void
+    readonly onExitObserved?: (error: AcpError) => void
+  }): Promise<AcpSessionProcess> {
+    const { profile, cwd, workspaceId, childId, signal, getRecord, launchOverrides } = params
+    let started: AcpSessionProcess | undefined
+    const liveTarget = (): { readonly record: ConversationRecord; readonly process: AcpSessionProcess } | undefined => {
+      const record = getRecord()
+      if (record === undefined || started === undefined || this.getSlot(record.id)?.runtime !== started) {
+        return undefined
+      }
+      return { record, process: started }
+    }
+    const launch: AcpSessionLaunch = {
+      command: profile.command,
+      args: profile.args,
+      env: profile.env,
+      cwd,
+      disposeEofGraceMs: this.config.disposeEofGraceMs,
+      disposeGraceMs: this.config.disposeGraceMs,
+      ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
+      spawn: spec => this.spawnTracked(spec, childId, profile, cwd, getRecord()?.id),
+      enableFormElicitation: true,
+      mcpServers: launchOverrides?.mcpServers ?? this.effectiveMcpServersFor(profile),
+      additionalDirectories: readWorkspaceAdditionalDirectories(this.ctx, cwd, workspaceId),
+      additionalDirectoriesRequired: false,
+      ...launchOverrides?.resumeSessionId === undefined ? {} : { resumeSessionId: launchOverrides.resumeSessionId },
+      ...launchOverrides?.resumeHistoryMode === undefined ? {} : { resumeHistoryMode: launchOverrides.resumeHistoryMode },
+      ...launchOverrides?.onReplayUpdate === undefined ? {} : { onReplayUpdate: launchOverrides.onReplayUpdate },
+      ...launchOverrides?.restoreConfigOptions === undefined ? {} : { restoreConfigOptions: launchOverrides.restoreConfigOptions },
+      ...launchOverrides?.preferredModel === undefined ? {} : { preferredModel: launchOverrides.preferredModel },
+      ...launchOverrides?.preferredEffort === undefined ? {} : { preferredEffort: launchOverrides.preferredEffort },
+      ...launchOverrides?.onStalePreference === undefined ? {} : { onStalePreference: launchOverrides.onStalePreference },
+      ...profile.model === undefined ? {} : { model: profile.model },
+      ...profile.effort === undefined ? {} : { effort: profile.effort },
+      ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
+      ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
+      sessionOptions: profile.sessionOptions,
+      onDiagnostic: message => {
+        this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+      },
+    }
+    const callbacks: AcpSessionCallbacks = {
+      onUpdate: (update, meta) => {
+        const active = liveTarget()
+        if (active !== undefined) {
+          this.handleLiveUpdate(active.record, active.process, update, meta)
+          return
+        }
+        if (getRecord() === undefined && started !== undefined) {
+          params.onDetachedUpdate?.(started, update)
+        }
+      },
+      onNotification: (method, notificationParams) => {
+        const active = liveTarget()
+        if (active !== undefined) {
+          this.handleLiveNotification(active.record, active.process, method, notificationParams)
+        }
+      },
+      onPermission: request => {
+        const active = liveTarget()
+        return active !== undefined
+          ? this.handleLivePermission(active.record, active.process, profile, request)
+          : false
+      },
+      onPermissionCancelled: requestId => {
+        const active = liveTarget()
+        if (active !== undefined) {
+          this.handleLivePermissionCancelled(active.record, requestId)
+        }
+      },
+      onElicitation: request => {
+        const active = liveTarget()
+        return active !== undefined
+          ? this.handleLiveElicitation(active.record, active.process, request)
+          : false
+      },
+      onElicitationCancelled: requestId => {
+        const active = liveTarget()
+        if (active !== undefined) {
+          this.handleLiveElicitationCancelled(active.record, requestId)
+        }
+      },
+      onExit: error => {
+        params.onExitObserved?.(error)
+        const record = getRecord()
+        if (record !== undefined) {
+          if (started !== undefined) this.handleExit(record, started, error)
+          return
+        }
+        if (started !== undefined) {
+          params.onDetachedExit?.(started, error)
+        }
+      },
+    }
+    return AcpSessionProcess.start(launch, callbacks, signal).then(process => {
+      started = process
+      return process
+    })
+  }
+
   private async stage(profileId: string, cwd: string): Promise<string> {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
@@ -1582,79 +1807,26 @@ export class AcpSessionManager {
       let startupFailure: AcpError | undefined
       const abort = (): void => { void process?.dispose().catch(() => {}) }
       try {
-        process = await AcpSessionProcess.start({
-          command: profile.command,
-          args: profile.args,
-          env: profile.env,
+        process = await this.startSessionProcess({
+          profile,
           cwd,
-          disposeEofGraceMs: this.config.disposeEofGraceMs,
-          disposeGraceMs: this.config.disposeGraceMs,
-          ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
-          spawn: spec => this.spawnTracked(spec, staged.id, profile, cwd, sink.record?.id),
-          enableFormElicitation: true,
-          mcpServers: effectiveMcpServers,
-          additionalDirectories: readWorkspaceAdditionalDirectories(this.ctx, cwd),
-          additionalDirectoriesRequired: false,
-          ...profile.model === undefined ? {} : { model: profile.model },
-          ...profile.effort === undefined ? {} : { effort: profile.effort },
-          ...this.launchPreferenceArgs(profile.id),
-          ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
-          ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
-          sessionOptions: profile.sessionOptions,
-          onDiagnostic: (message) => {
-            this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+          childId: staged.id,
+          signal,
+          getRecord: () => sink.record,
+          launchOverrides: {
+            mcpServers: effectiveMcpServers,
+            ...this.launchPreferenceArgs(profile.id),
           },
-        }, {
-          onUpdate: (update, meta) => {
-            const record = sink.record
-            if (record !== undefined) {
-              if (process !== undefined && this.runtimes.get(record.id) === process) {
-                this.handleLiveUpdate(record, process, update, meta)
-              }
-              return
-            }
-            if (this.staged !== staged || process === undefined || staged.process !== process) return
+          onDetachedUpdate: (proc, update) => {
+            if (this.staged !== staged || staged.process !== proc) return
             const kind = update.sessionUpdate
             if (kind === 'config_option_update' || kind === 'current_mode_update') {
-              staged.configOptions = cloneConfigOptions(process.configOptions)
+              staged.configOptions = cloneConfigOptions(proc.configOptions)
               this.catalogRevision += 1
               this.emit({ kind: 'state', immediate: true })
             }
           },
-          onNotification: (method, params) => {
-            const record = sink.record
-            if (record === undefined || process === undefined || this.runtimes.get(record.id) !== process) return
-            this.handleLiveNotification(record, process, method, params)
-          },
-          onPermission: request => {
-            const record = sink.record
-            if (record === undefined || process === undefined || this.runtimes.get(record.id) !== process) return false
-            return this.handleLivePermission(record, process, profile, request)
-          },
-          onPermissionCancelled: requestId => {
-            const record = sink.record
-            if (record !== undefined && process !== undefined && this.runtimes.get(record.id) === process) {
-              this.handleLivePermissionCancelled(record, requestId)
-            }
-          },
-          onElicitation: request => {
-            const record = sink.record
-            if (record === undefined || process === undefined || this.runtimes.get(record.id) !== process) return false
-            return this.handleLiveElicitation(record, process, request)
-          },
-          onElicitationCancelled: requestId => {
-            const record = sink.record
-            if (record !== undefined && process !== undefined && this.runtimes.get(record.id) === process) {
-              this.handleLiveElicitationCancelled(record, requestId)
-            }
-          },
-          onExit: error => {
-            startupFailure = error
-            const record = sink.record
-            if (record !== undefined) {
-              if (process !== undefined) this.handleExit(record, process, error)
-              return
-            }
+          onDetachedExit: (proc, error) => {
             if (this.staged === staged) {
               this.clearStagedIdleTimer(staged)
               this.staged = undefined
@@ -1662,10 +1834,11 @@ export class AcpSessionManager {
               this.catalogRevision += 1
               this.emit({ kind: 'state', immediate: true })
               this.ctx.logger.warn(`acp-agents[${profile.id}]: pre-loaded ACP client exited: ${error.message}`)
-              void this.disposeProcess(process)
+              void this.disposeProcess(proc)
             }
           },
-        }, signal)
+          onExitObserved: error => { startupFailure = error },
+        })
         signal.addEventListener('abort', abort, { once: true })
         signal.throwIfAborted()
         if (startupFailure !== undefined) throw startupFailure
@@ -1739,7 +1912,7 @@ export class AcpSessionManager {
       await process.setConfigOption(optionId, value)
       const afterOptions = cloneConfigOptions(process.configOptions)
       if (this.staged !== staged || staged.process !== process) {
-        if (staged.promoted && staged.sink.record !== undefined && this.runtimes.get(staged.sink.record.id) === process) {
+        if (staged.promoted && staged.sink.record !== undefined && this.getSlot(staged.sink.record.id)?.runtime === process) {
           this.rememberSelection(staged.profileId, optionId, value, beforeOptions, afterOptions)
           staged.sink.record.configOptions = afterOptions
           this.bump(staged.sink.record, { touchTime: false, immediate: true, catalog: false })
@@ -1856,7 +2029,7 @@ export class AcpSessionManager {
       if (claimedStaged.status === 'ready' && claimedStaged.process !== undefined) {
         const process = claimedStaged.process
         claimedStaged.process = undefined
-        this.runtimes.set(record.id, process)
+        this.slot(record.id).runtime = process
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
         record.canDeleteSession = process.canDeleteSession
@@ -1869,7 +2042,7 @@ export class AcpSessionManager {
         void this.persist(record.id)
         void this.launchPromotedReady(record, process, firstPrompt)
       } else {
-        this.starts.set(record.id, { controller: claimedStaged.controller, ready: claimedStaged.ready })
+        this.slot(record.id).start = { controller: claimedStaged.controller, ready: claimedStaged.ready }
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
         void this.persist(record.id)
@@ -1893,7 +2066,7 @@ export class AcpSessionManager {
   ): Promise<void> {
     const id = record.id
     try {
-      if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+      if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         return
       }
       await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false })
@@ -1908,14 +2081,15 @@ export class AcpSessionManager {
     firstPrompt: string,
   ): Promise<void> {
     const id = record.id
-    this.waking.add(id)
+    const slot = this.slot(id)
+    slot.waking = true
     try {
       const process = await ready
       if (this.disposal !== undefined || this.records.get(id) !== record || record.status !== 'starting') {
         await this.disposeProcess(process)
         return
       }
-      this.runtimes.set(id, process)
+      slot.runtime = process
       record.acpSessionId = process.sessionId
       record.canLoadSession = process.canLoadSession
       record.canDeleteSession = process.canDeleteSession
@@ -1925,10 +2099,11 @@ export class AcpSessionManager {
     } catch (error) {
       await this.failStartup(record, error)
     } finally {
-      this.starts.delete(id)
-      this.startCancelled.delete(id)
-      this.cancelling.delete(id)
-      this.waking.delete(id)
+      slot.start = undefined
+      slot.startCancelled = false
+      slot.cancelling = false
+      slot.waking = false
+      this.pruneSlotIfIdle(id)
     }
   }
 
@@ -1938,26 +2113,33 @@ export class AcpSessionManager {
     firstPrompt: string,
   ): Promise<void> {
     const id = record.id
-    this.waking.add(id)
+    const slot = this.slot(id)
+    slot.waking = true
     try {
       const process = await this.startRuntime(record, profile, { resumeSessionId: undefined })
-      if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+      if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         return
       }
       await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false })
     } catch (error) {
       await this.failStartup(record, error)
     } finally {
-      this.startCancelled.delete(id)
-      this.cancelling.delete(id)
-      this.waking.delete(id)
+      slot.startCancelled = false
+      slot.cancelling = false
+      slot.waking = false
+      this.pruneSlotIfIdle(id)
     }
   }
 
   private async failStartup(record: ConversationRecord, error: unknown): Promise<void> {
     const id = record.id
-    const userCancelled = this.startCancelled.delete(id)
-    this.cancelling.delete(id)
+    const slot = this.getSlot(id)
+    const userCancelled = slot?.startCancelled === true
+    if (slot !== undefined) {
+      slot.startCancelled = false
+      slot.cancelling = false
+      this.pruneSlotIfIdle(id)
+    }
     if (this.disposal !== undefined || this.records.get(id) !== record || record.status !== 'starting') {
       return
     }
@@ -1984,65 +2166,29 @@ export class AcpSessionManager {
     const controller = new AbortController()
     const { signal } = controller
     const { resumeSessionId } = options
+    const slot = this.slot(id)
     const ready = Promise.resolve().then(async () => {
       let process: AcpSessionProcess | undefined
       let startupFailure: AcpError | undefined
-      const live = () => process !== undefined && this.runtimes.get(id) === process
       const abort = () => { void process?.dispose().catch(() => {}) }
       try {
-        process = await AcpSessionProcess.start({
-          command: profile.command,
-          args: profile.args,
-          env: profile.env,
+        process = await this.startSessionProcess({
+          profile,
           cwd: record.cwd,
-          disposeEofGraceMs: this.config.disposeEofGraceMs,
-          disposeGraceMs: this.config.disposeGraceMs,
-          ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
-          spawn: spec => this.spawnTracked(spec, newId(), profile, record.cwd, id),
-          enableFormElicitation: true,
-          mcpServers: this.effectiveMcpServersFor(profile),
-          additionalDirectories: readWorkspaceAdditionalDirectories(this.ctx, record.cwd, record.workspaceId),
-          additionalDirectoriesRequired: false,
-          ...resumeSessionId === undefined
+          workspaceId: record.workspaceId,
+          childId: newId(),
+          signal,
+          getRecord: () => record,
+          launchOverrides: resumeSessionId === undefined
             ? this.launchPreferenceArgs(profile.id)
             : { resumeSessionId, restoreConfigOptions: cloneConfigOptions(record.configOptions) },
-          ...profile.model === undefined ? {} : { model: profile.model },
-          ...profile.effort === undefined ? {} : { effort: profile.effort },
-          ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
-          ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
-          sessionOptions: profile.sessionOptions,
-          onDiagnostic: (message) => {
-            this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
-          },
-        }, {
-          onUpdate: (update, meta) => {
-            if (live() && process !== undefined) this.handleLiveUpdate(record, process, update, meta)
-          },
-          onNotification: (method, params) => {
-            if (live() && process !== undefined) this.handleLiveNotification(record, process, method, params)
-          },
-          onPermission: request => (
-            live() && process !== undefined ? this.handleLivePermission(record, process, profile, request) : false
-          ),
-          onPermissionCancelled: requestId => {
-            if (live() && process !== undefined) this.handleLivePermissionCancelled(record, requestId)
-          },
-          onElicitation: request => (
-            live() && process !== undefined ? this.handleLiveElicitation(record, process, request) : false
-          ),
-          onElicitationCancelled: requestId => {
-            if (live() && process !== undefined) this.handleLiveElicitationCancelled(record, requestId)
-          },
-          onExit: error => {
-            startupFailure = error
-            if (process !== undefined) this.handleExit(record, process, error)
-          },
-        }, signal)
+          onExitObserved: error => { startupFailure = error },
+        })
         signal.addEventListener('abort', abort, { once: true })
         signal.throwIfAborted()
         if (startupFailure !== undefined) throw startupFailure
         this.assertStarting(record)
-        this.runtimes.set(id, process)
+        slot.runtime = process
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
         record.canDeleteSession = process.canDeleteSession
@@ -2058,19 +2204,26 @@ export class AcpSessionManager {
       } finally {
         signal.removeEventListener('abort', abort)
       }
-    }).finally(() => { this.starts.delete(id) })
-    this.starts.set(id, { controller, ready })
+    }).finally(() => {
+      const current = this.getSlot(id)
+      if (current !== undefined && current.start?.ready === ready) {
+        current.start = undefined
+        this.pruneSlotIfIdle(id)
+      }
+    })
+    slot.start = { controller, ready }
     return ready
   }
 
   private async ensureLiveRuntime(record: ConversationRecord): Promise<AcpSessionProcess> {
     const id = record.id
-    const existing = this.runtimes.get(id)
+    const existing = this.getSlot(id)?.runtime
     if (existing !== undefined) {
       this.clearIdleTimer(id)
       return existing
     }
-    if (record.status === 'starting' || this.starts.has(id) || this.waking.has(id)) {
+    const existingSlot = this.getSlot(id)
+    if (record.status === 'starting' || existingSlot?.start !== undefined || existingSlot?.waking === true) {
       throw new AcpError('session', 'this ACP session is already starting')
     }
     if (record.acpSessionId !== undefined && record.canLoadSession === false) {
@@ -2078,7 +2231,8 @@ export class AcpSessionManager {
     }
     const profile = this.profileOf(record.profileId)
     const resumeId = record.acpSessionId
-    this.waking.add(id)
+    const slot = this.slot(id)
+    slot.waking = true
     this.clearIdleTimer(id)
     record.status = 'starting'
     record.lastError = undefined
@@ -2087,8 +2241,9 @@ export class AcpSessionManager {
     try {
       return await this.startRuntime(record, profile, { resumeSessionId: resumeId })
     } catch (error) {
-      const userCancelled = this.startCancelled.delete(id)
-      this.cancelling.delete(id)
+      const userCancelled = slot.startCancelled
+      slot.startCancelled = false
+      slot.cancelling = false
       if (error instanceof AcpResumeUnsupportedError) {
         record.canLoadSession = false
       }
@@ -2104,26 +2259,36 @@ export class AcpSessionManager {
       }
       throw error
     } finally {
-      this.startCancelled.delete(id)
-      this.cancelling.delete(id)
-      this.waking.delete(id)
+      slot.startCancelled = false
+      slot.cancelling = false
+      slot.waking = false
+      this.pruneSlotIfIdle(id)
     }
   }
 
   private stopRuntime(id: string, options?: { readonly forceKill?: boolean }): Promise<void> {
     this.clearIdleTimer(id)
-    const stopping = this.stops.get(id)
-    const start = this.starts.get(id)
-    const runtime = this.runtimes.get(id)
-    this.runtimes.delete(id)
-    this.cancelling.delete(id)
-    if (start === undefined && runtime === undefined) return stopping ?? Promise.resolve()
+    const slot = this.getSlot(id)
+    if (slot === undefined) return Promise.resolve()
+    const stopping = slot.stop
+    const start = slot.start
+    const runtime = slot.runtime
+    slot.runtime = undefined
+    slot.cancelling = false
+    if (start === undefined && runtime === undefined) {
+      this.pruneSlotIfIdle(id)
+      return stopping ?? Promise.resolve()
+    }
     this.markStopping(id)
     start?.controller.abort(new AcpError('session', 'ACP session startup was cancelled'))
     const stopped = Promise.allSettled([stopping, start?.ready, this.disposeProcess(runtime, options)]).then(() => {
-      if (this.stops.get(id) === stopped) this.stops.delete(id)
+      const current = this.getSlot(id)
+      if (current?.stop === stopped) {
+        current.stop = undefined
+        this.pruneSlotIfIdle(id)
+      }
     })
-    this.stops.set(id, stopped)
+    slot.stop = stopped
     return stopped
   }
 
@@ -2159,24 +2324,26 @@ export class AcpSessionManager {
     const validatedMeta = this.validateWakeMeta(meta)
     const trimmed = typeof prompt === 'string' ? prompt.trim() : ''
     if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
+    const currentSlot = this.getSlot(id)
     if (
       record.status === 'running'
       || record.status === 'starting'
-      || this.starts.has(id)
-      || this.waking.has(id)
-      || this.autonomousTurns.has(id)
-      || this.runtimes.get(id)?.isRunning === true
+      || currentSlot?.start !== undefined
+      || currentSlot?.waking === true
+      || currentSlot?.autonomousTurn !== undefined
+      || currentSlot?.runtime?.isRunning === true
     ) {
       throw new AcpError('session', 'cannot trigger wake prompt while this conversation is running or starting')
     }
     const process = await this.ensureLiveRuntime(record)
     this.assertAcpOwner(id)
+    const nextSlot = this.getSlot(id)
     if (
       this.disposal !== undefined
       || this.records.get(id) !== record
-      || this.runtimes.get(id) !== process
+      || nextSlot?.runtime !== process
       || process.isRunning
-      || this.autonomousTurns.has(id)
+      || nextSlot?.autonomousTurn !== undefined
     ) {
       throw new AcpError('session', 'the ACP session became unavailable before sending the wake prompt')
     }
@@ -2191,28 +2358,30 @@ export class AcpSessionManager {
     this.assertOpen()
     const record = this.recordOf(id)
     const validatedMeta = this.validateWakeMeta(meta)
+    const currentSlot = this.getSlot(id)
     if (
       record.status === 'running'
       || record.status === 'starting'
-      || this.starts.has(id)
-      || this.waking.has(id)
-      || this.autonomousTurns.has(id)
-      || this.runtimes.get(id)?.isRunning === true
+      || currentSlot?.start !== undefined
+      || currentSlot?.waking === true
+      || currentSlot?.autonomousTurn !== undefined
+      || currentSlot?.runtime?.isRunning === true
     ) {
       throw new AcpError('session', 'cannot begin an autonomous turn while this conversation is running or starting')
     }
     this.clearIdleTimer(id)
     const turnId = newId()
-    this.openTools.delete(id)
+    this.clearOpenTools(id)
     record.status = 'running'
     record.lastError = undefined
     record.stopReason = undefined
-    this.cancelling.delete(id)
-    this.autonomousTurns.set(id, {
+    const slot = this.slot(id)
+    slot.cancelling = false
+    slot.autonomousTurn = {
       turnId,
       origin: 'companion',
       ...typeof meta.onCancel === 'function' ? { onCancel: meta.onCancel } : {},
-    })
+    }
     void this.bridge.openTurn({
       sessionId: id,
       cwd: record.cwd,
@@ -2229,7 +2398,7 @@ export class AcpSessionManager {
   pushAutonomousUpdate(id: string, turnId: string, update: Record<string, unknown>): void {
     this.assertOpen()
     const record = this.recordOf(id)
-    const active = this.autonomousTurns.get(id)
+    const active = this.getSlot(id)?.autonomousTurn
     if (
       active === undefined
       || active.origin !== 'companion'
@@ -2248,7 +2417,7 @@ export class AcpSessionManager {
   async finishAutonomousTurn(id: string, turnId: string, outcome?: AcpAutonomousTurnOutcome): Promise<void> {
     this.assertOpen()
     const record = this.recordOf(id)
-    const active = this.autonomousTurns.get(id)
+    const active = this.getSlot(id)?.autonomousTurn
     if (active === undefined || active.origin !== 'companion' || active.turnId !== turnId) {
       throw new AcpError('session', 'autonomous turn is not active or turnId does not match')
     }
@@ -2258,8 +2427,13 @@ export class AcpSessionManager {
   private async settleAutonomousTurn(record: ConversationRecord, outcome: AcpAutonomousTurnOutcome | 'quiet'): Promise<void> {
     const id = record.id
     this.clearAutonomousTurn(id)
-    this.openTools.delete(id)
-    const cancelled = this.cancelling.delete(id)
+    this.clearOpenTools(id)
+    const slot = this.getSlot(id)
+    const cancelled = slot?.cancelling === true
+    if (slot !== undefined) {
+      slot.cancelling = false
+      this.pruneSlotIfIdle(id)
+    }
     this.clearPendingPermissions(id)
     this.clearPendingQuestions(id)
     if (outcome !== 'quiet' && outcome.error !== undefined) {
@@ -2292,7 +2466,7 @@ export class AcpSessionManager {
 
     const process = await this.ensureLiveRuntime(record)
     this.assertAcpOwner(id)
-    if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+    if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
       throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
     }
     if (this.isTurnActive(record, process)) {
@@ -2302,12 +2476,17 @@ export class AcpSessionManager {
   }
 
   private serializeSteer<T>(id: string, work: () => Promise<T>): Promise<T> {
-    const previous = this.steerQueues.get(id) ?? Promise.resolve()
+    const slot = this.slot(id)
+    const previous = slot.steerQueue ?? Promise.resolve()
     const run = previous.catch(() => {}).then(work)
     const tail = run.then(() => undefined, () => undefined)
-    this.steerQueues.set(id, tail)
+    slot.steerQueue = tail
     void tail.finally(() => {
-      if (this.steerQueues.get(id) === tail) this.steerQueues.delete(id)
+      const current = this.getSlot(id)
+      if (current?.steerQueue === tail) {
+        current.steerQueue = undefined
+        this.pruneSlotIfIdle(id)
+      }
     })
     return run
   }
@@ -2319,10 +2498,11 @@ export class AcpSessionManager {
       const trimmed = text.trim()
       if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
 
-      if (record.status === 'starting' || this.starts.has(id) || this.waking.has(id)) {
+      const slot = this.getSlot(id)
+      if (record.status === 'starting' || slot?.start !== undefined || slot?.waking === true) {
         throw new AcpError('session', 'cannot steer while this conversation is starting')
       }
-      if (this.cancelling.has(id)) {
+      if (slot?.cancelling === true) {
         throw new AcpError('session', 'cannot steer while this turn is cancelling')
       }
       if (this.hasPendingPermission(id)) {
@@ -2331,11 +2511,11 @@ export class AcpSessionManager {
       if (this.hasPendingQuestion(id)) {
         throw new AcpError('session', 'answer the pending question before steering')
       }
-      if (this.autonomousTurns.has(id)) {
+      if (slot?.autonomousTurn !== undefined) {
         throw new AcpError('session', 'cannot steer an autonomous turn without an active prompt')
       }
 
-      const process = this.runtimes.get(id)
+      const process = slot?.runtime
       const supportsSteer = process?.canSteer ?? record.canSteer
       if (supportsSteer !== true) {
         throw new AcpError('prompt', 'this ACP agent does not support mid-turn steering')
@@ -2350,14 +2530,15 @@ export class AcpSessionManager {
       }
 
       if (process === undefined || !process.isRunning) {
-        const settlement = this.promptSettlements.get(id)
+        const settlement = this.getSlot(id)?.promptSettlement
         if (settlement !== undefined) await settlement
+        const refreshed = this.getSlot(id)
         if (
           this.disposal === undefined
           && this.records.get(id) === record
-          && !this.isTurnActive(record, this.runtimes.get(id))
+          && !this.isTurnActive(record, refreshed?.runtime)
           && record.status === 'idle'
-          && !this.cancelling.has(id)
+          && refreshed?.cancelling !== true
           && !this.hasPendingPermission(id)
           && !this.hasPendingQuestion(id)
         ) {
@@ -2368,7 +2549,7 @@ export class AcpSessionManager {
       }
 
       const result = await process.steer(trimmed)
-      if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+      if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         throw new AcpError('session', 'the ACP session disconnected while steering')
       }
 
@@ -2382,16 +2563,17 @@ export class AcpSessionManager {
       if (result.outcome === 'promptRequired') {
         if (process.isRunning) await Promise.resolve()
         if (!process.isRunning) {
-          const settlement = this.promptSettlements.get(id)
+          const settlement = this.getSlot(id)?.promptSettlement
           if (settlement !== undefined) await settlement
         }
+        const refreshed = this.getSlot(id)
         if (
           this.disposal === undefined
           && this.records.get(id) === record
-          && this.runtimes.get(id) === process
+          && refreshed?.runtime === process
           && !this.isTurnActive(record, process)
           && record.status === 'idle'
-          && !this.cancelling.has(id)
+          && refreshed.cancelling !== true
           && !this.hasPendingPermission(id)
           && !this.hasPendingQuestion(id)
         ) {
@@ -2409,9 +2591,9 @@ export class AcpSessionManager {
           await this.persist(id)
           return
         }
-        const settlement = this.promptSettlements.get(id)
+        const settlement = this.getSlot(id)?.promptSettlement
         if (settlement !== undefined) await settlement
-        if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+        if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
           return
         }
         this.clearIdleTimer(id)
@@ -2419,8 +2601,9 @@ export class AcpSessionManager {
         record.status = 'running'
         record.lastError = undefined
         record.stopReason = undefined
-        this.cancelling.delete(id)
-        this.autonomousTurns.set(id, { turnId, origin: 'acp' })
+        const currentSlot = this.slot(id)
+        currentSlot.cancelling = false
+        currentSlot.autonomousTurn = { turnId, origin: 'acp' }
         await this.bridge.openTurn({
           sessionId: id,
           cwd: record.cwd,
@@ -2450,11 +2633,12 @@ export class AcpSessionManager {
       ?? this.profiles.get(record.profileId)
     const timeoutMs = resolveTimeoutMs(this.config.sessionTimeoutMs, profile?.timeoutMs)
     this.clearIdleTimer(id)
-    this.openTools.delete(id)
+    this.clearOpenTools(id)
     record.status = 'running'
     record.lastError = undefined
     record.stopReason = undefined
-    this.cancelling.delete(id)
+    const slot = this.slot(id)
+    slot.cancelling = false
     if (options.openNativeTurn) {
       await this.bridge.openTurn({
         sessionId: id,
@@ -2469,8 +2653,8 @@ export class AcpSessionManager {
     }
     this.bump(record, { touchTime: true, immediate: true })
     await this.persist(id)
-    if (this.disposal !== undefined || this.runtimes.get(id) !== process) {
-      if (this.records.get(id) === record && record.status === 'running' && !this.runtimes.has(id)) {
+    if (this.disposal !== undefined || this.getSlot(id)?.runtime !== process) {
+      if (this.records.get(id) === record && record.status === 'running' && this.getSlot(id)?.runtime === undefined) {
         record.status = 'idle'
         await this.bridge.settleTurn(id, { kind: 'interrupted' })
         this.bump(record, { touchTime: false, immediate: true })
@@ -2480,15 +2664,17 @@ export class AcpSessionManager {
     }
 
     const settlement = process.promptRaw(trimmed, timeoutMs).then(async result => {
-      if (this.runtimes.get(id) !== process) return
+      const current = this.getSlot(id)
+      if (current?.runtime !== process) return
       const stopReason = isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
       const turnUsage = isRecord(result) ? readTokenUsage(result.usage) : undefined
-      const cancelled = this.cancelling.delete(id)
+      const cancelled = current.cancelling
+      current.cancelling = false
       process.cancelPermissions()
       process.cancelElicitations()
       this.clearPendingPermissions(id)
       this.clearPendingQuestions(id)
-      this.openTools.delete(id)
+      this.clearOpenTools(id)
       record.stopReason = cancelled ? 'cancelled' : stopReason
       record.status = 'idle'
       await this.bridge.settleTurn(id, turnEndReasonForStopReason(stopReason, cancelled), false, turnUsage)
@@ -2496,13 +2682,14 @@ export class AcpSessionManager {
       this.settleIdleOrHibernate(record)
       await this.persist(id)
     }).catch(async error => {
-      if (this.runtimes.get(id) !== process) return
-      this.cancelling.delete(id)
+      const current = this.getSlot(id)
+      if (current?.runtime !== process) return
+      current.cancelling = false
       process.cancelPermissions()
       process.cancelElicitations()
       this.clearPendingPermissions(id)
       this.clearPendingQuestions(id)
-      this.openTools.delete(id)
+      this.clearOpenTools(id)
       if (process.isClosed) void this.stopRuntime(id)
       record.status = 'error'
       record.lastError = error instanceof Error ? error.message : String(error)
@@ -2510,32 +2697,37 @@ export class AcpSessionManager {
       this.bump(record, { touchTime: true, immediate: true })
       await this.persist(id)
     }).finally(() => {
-      if (this.promptSettlements.get(id) === settlement) this.promptSettlements.delete(id)
+      const current = this.getSlot(id)
+      if (current?.promptSettlement === settlement) {
+        current.promptSettlement = undefined
+        this.pruneSlotIfIdle(id)
+      }
     })
-    this.promptSettlements.set(id, settlement)
+    this.slot(id).promptSettlement = settlement
   }
 
   private async cancel(id: string, force = false): Promise<void> {
     const record = this.recordOf(id)
-    const start = this.starts.get(id)
-    if (start !== undefined) {
-      this.startCancelled.add(id)
-      this.cancelling.add(id)
+    const slot = this.getSlot(id)
+    const start = slot?.start
+    if (start !== undefined && slot !== undefined) {
+      slot.startCancelled = true
+      slot.cancelling = true
       start.controller.abort(new AcpError('session', 'ACP session startup was cancelled'))
       this.bump(record, { touchTime: false, immediate: true })
       return
     }
-    const process = this.runtimes.get(id)
-    const auto = this.autonomousTurns.get(id)
-    if (auto !== undefined && record.status === 'running') {
+    const process = slot?.runtime
+    const auto = slot?.autonomousTurn
+    if (auto !== undefined && slot !== undefined && record.status === 'running') {
       try {
         auto.onCancel?.()
       } catch {
         // Companion cancellation hook must not break turn cancellation.
       }
       if (auto.origin === 'companion') {
-        if (auto.onCancel !== undefined && !force && !this.cancelling.has(id)) {
-          this.cancelling.add(id)
+        if (auto.onCancel !== undefined && !force && !slot.cancelling) {
+          slot.cancelling = true
           this.clearPendingPermissions(id)
           this.clearPendingQuestions(id)
           this.bump(record, { touchTime: false, immediate: true })
@@ -2543,8 +2735,8 @@ export class AcpSessionManager {
           return
         }
         this.clearAutonomousTurn(id)
-        this.openTools.delete(id)
-        this.cancelling.delete(id)
+        this.clearOpenTools(id)
+        slot.cancelling = false
         this.clearIdleTimer(id)
         this.clearPendingPermissions(id)
         this.clearPendingQuestions(id)
@@ -2557,10 +2749,10 @@ export class AcpSessionManager {
         void this.persist(id)
         return
       }
-      if (force || this.cancelling.has(id)) {
+      if (force || slot.cancelling) {
         this.clearAutonomousTurn(id)
-        this.openTools.delete(id)
-        this.cancelling.delete(id)
+        this.clearOpenTools(id)
+        slot.cancelling = false
         this.clearIdleTimer(id)
         this.clearPendingPermissions(id)
         this.clearPendingQuestions(id)
@@ -2572,7 +2764,7 @@ export class AcpSessionManager {
         void this.persist(id)
         return
       }
-      this.cancelling.add(id)
+      slot.cancelling = true
       process?.cancel(true)
       this.clearPendingPermissions(id)
       this.clearPendingQuestions(id)
@@ -2587,10 +2779,10 @@ export class AcpSessionManager {
       auto.quietTimer.unref?.()
       return
     }
-    if (process === undefined || record.status !== 'running') return
-    if (force || this.cancelling.has(id)) {
-      this.cancelling.delete(id)
-      this.openTools.delete(id)
+    if (process === undefined || slot === undefined || record.status !== 'running') return
+    if (force || slot.cancelling) {
+      slot.cancelling = false
+      this.clearOpenTools(id)
       this.clearIdleTimer(id)
       this.clearPendingPermissions(id)
       this.clearPendingQuestions(id)
@@ -2602,7 +2794,7 @@ export class AcpSessionManager {
       void this.persist(id)
       return
     }
-    this.cancelling.add(id)
+    slot.cancelling = true
     process.cancel()
     this.clearPendingPermissions(id)
     this.clearPendingQuestions(id)
@@ -2616,7 +2808,7 @@ export class AcpSessionManager {
       throw new AcpError('configuration', 'cannot change configuration while a turn is running')
     }
     const process = await this.ensureLiveRuntime(record)
-    if (this.disposal !== undefined || this.records.get(id) !== record || this.runtimes.get(id) !== process) {
+    if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
       throw new AcpError('session', 'the ACP session disconnected while applying configuration')
     }
     if (this.isTurnActive(record, process)) {
@@ -2632,7 +2824,7 @@ export class AcpSessionManager {
     }
     try {
       await process.setConfigOption(optionId, value)
-      if (this.runtimes.get(id) !== process) {
+      if (this.getSlot(id)?.runtime !== process) {
         throw new AcpError('session', 'the ACP session disconnected while applying configuration')
       }
       const afterOptions = cloneConfigOptions(process.configOptions)
@@ -2644,7 +2836,7 @@ export class AcpSessionManager {
       this.settleIdleOrHibernate(record)
       await this.persist(id)
     } catch (error) {
-      if (this.runtimes.get(id) === process && record.status === 'starting') {
+      if (this.getSlot(id)?.runtime === process && record.status === 'starting') {
         record.status = 'idle'
         this.bump(record, { touchTime: false, immediate: true })
         this.settleIdleOrHibernate(record)
@@ -2676,19 +2868,21 @@ export class AcpSessionManager {
       ...request.detail === undefined ? {} : { detail: request.detail },
       options: request.options.map(option => ({ ...option })),
     }
-    const list = this.permissions.get(record.id) ?? []
+    const slot = this.slot(record.id)
+    const list = slot.permissions ?? []
     list.push(item)
-    this.permissions.set(record.id, list)
+    slot.permissions = list
     this.bump(record, { touchTime: true, immediate: true })
   }
 
   private async answerPermission(id: string, requestId: string, optionId: string | undefined): Promise<void> {
     const record = this.recordOf(id)
-    const process = this.runtimes.get(id)
-    const list = this.permissions.get(id)
+    const slot = this.getSlot(id)
+    const process = slot?.runtime
+    const list = slot?.permissions
     const index = list?.findIndex(candidate => candidate.requestId === requestId) ?? -1
     const item = index >= 0 ? list?.[index] : undefined
-    if (process === undefined || item === undefined || list === undefined) {
+    if (process === undefined || item === undefined || list === undefined || slot === undefined) {
       throw new AcpError('session', 'the ACP permission request is no longer pending')
     }
     if (optionId !== undefined && !item.options.some(option => option.optionId === optionId)) {
@@ -2696,14 +2890,20 @@ export class AcpSessionManager {
     }
     if (!process.resolvePermission(requestId, optionId)) {
       list.splice(index, 1)
-      if (list.length === 0) this.permissions.delete(id)
+      if (list.length === 0) {
+        slot.permissions = undefined
+        this.pruneSlotIfIdle(id)
+      }
       this.bump(record, { touchTime: true, immediate: true })
       throw new AcpError('session', 'the ACP permission request is no longer pending')
     }
     list.splice(index, 1)
-    if (list.length === 0) this.permissions.delete(id)
+    if (list.length === 0) {
+      slot.permissions = undefined
+      this.pruneSlotIfIdle(id)
+    }
     this.bump(record, { touchTime: true, immediate: true })
-    if (this.autonomousTurns.get(id)?.origin === 'acp') {
+    if (this.getSlot(id)?.autonomousTurn?.origin === 'acp') {
       this.scheduleAutonomousQuietSettle(record)
     }
   }
@@ -2719,9 +2919,10 @@ export class AcpSessionManager {
       ...request.parsed.message === undefined ? {} : { message: request.parsed.message },
       questions: request.parsed.questions,
     }
-    const list = this.questions.get(record.id) ?? []
+    const slot = this.slot(record.id)
+    const list = slot.questions ?? []
     list.push({ view, parsed: request.parsed })
-    this.questions.set(record.id, list)
+    slot.questions = list
     this.bridge.openQuestionElicitation(record.id, request.requestId, request.toolCallId, request.parsed.dshQuestions)
     this.bump(record, { touchTime: true, immediate: true })
   }
@@ -2733,11 +2934,12 @@ export class AcpSessionManager {
     answers: readonly AcpQuestionAnswerItem[] | undefined,
   ): Promise<void> {
     const record = this.recordOf(id)
-    const process = this.runtimes.get(id)
-    const list = this.questions.get(id)
+    const slot = this.getSlot(id)
+    const process = slot?.runtime
+    const list = slot?.questions
     const index = list?.findIndex(candidate => candidate.view.requestId === requestId) ?? -1
     const entry = index >= 0 ? list?.[index] : undefined
-    if (process === undefined || entry === undefined || list === undefined) {
+    if (process === undefined || entry === undefined || list === undefined || slot === undefined) {
       throw new AcpError('session', 'the ACP question is no longer pending')
     }
 
@@ -2747,7 +2949,10 @@ export class AcpSessionManager {
         | { readonly kind: 'declined' | 'cancelled' },
     ): void => {
       list.splice(index, 1)
-      if (list.length === 0) this.questions.delete(id)
+      if (list.length === 0) {
+        slot.questions = undefined
+        this.pruneSlotIfIdle(id)
+      }
       this.bridge.settleQuestionElicitation(
         id,
         requestId,
@@ -2756,7 +2961,7 @@ export class AcpSessionManager {
           : { kind: settlement.kind, questions: entry.parsed.dshQuestions },
       )
       this.bump(record, { touchTime: true, immediate: true })
-      if (settlement.kind !== 'cancelled' && this.autonomousTurns.get(id)?.origin === 'acp') {
+      if (settlement.kind !== 'cancelled' && this.getSlot(id)?.autonomousTurn?.origin === 'acp') {
         this.scheduleAutonomousQuietSettle(record)
       }
     }
@@ -2789,13 +2994,14 @@ export class AcpSessionManager {
     const record = this.records.get(id)
     if (record === undefined) return
     this.clearIdleTimer(id)
-    const hadAutonomous = this.autonomousTurns.has(id)
+    const slot = this.getSlot(id)
+    const hadAutonomous = slot?.autonomousTurn !== undefined
     this.clearAutonomousTurn(id)
-    this.openTools.delete(id)
-    const hadStart = this.starts.has(id)
-    const hadRuntime = this.runtimes.has(id)
+    this.clearOpenTools(id)
+    const hadStart = slot?.start !== undefined
+    const hadRuntime = slot?.runtime !== undefined
     if (!hadStart && !hadRuntime && !hadAutonomous) return
-    if (hadStart) this.startCancelled.add(id)
+    if (hadStart && slot !== undefined) slot.startCancelled = true
     this.clearPendingPermissions(id)
     this.clearPendingQuestions(id)
     if (record.status === 'running' || this.bridge.hasOpenTurn(id)) {
@@ -2814,11 +3020,12 @@ export class AcpSessionManager {
   private async restart(id: string, fresh: boolean): Promise<void> {
     const record = this.recordOf(id)
     if (record.status === 'running') throw new AcpError('session', 'cancel the running turn before restarting')
-    if (record.status === 'starting' || this.starts.has(id) || this.waking.has(id)) {
+    const existingSlot = this.getSlot(id)
+    if (record.status === 'starting' || existingSlot?.start !== undefined || existingSlot?.waking === true) {
       throw new AcpError('session', 'this ACP session is already starting')
     }
     if (!fresh) {
-      if (this.runtimes.has(id)) {
+      if (existingSlot?.runtime !== undefined) {
         throw new AcpError('session', 'this ACP session is already connected')
       }
       await this.ensureLiveRuntime(record)
@@ -2830,7 +3037,8 @@ export class AcpSessionManager {
       return
     }
     const profile = this.profileOf(record.profileId)
-    this.waking.add(id)
+    const slot = this.slot(id)
+    slot.waking = true
     this.clearIdleTimer(id)
     record.status = 'starting'
     record.acpSessionId = undefined
@@ -2851,8 +3059,9 @@ export class AcpSessionManager {
       this.scheduleIdleTimer(record)
       await this.persist(id)
     } catch (error) {
-      const userCancelled = this.startCancelled.delete(id)
-      this.cancelling.delete(id)
+      const userCancelled = slot.startCancelled
+      slot.startCancelled = false
+      slot.cancelling = false
       if (this.disposal === undefined && this.records.get(id) === record && record.status === 'starting') {
         if (userCancelled) {
           record.status = 'idle'
@@ -2865,39 +3074,48 @@ export class AcpSessionManager {
       }
       throw error
     } finally {
-      this.startCancelled.delete(id)
-      this.cancelling.delete(id)
-      this.waking.delete(id)
+      slot.startCancelled = false
+      slot.cancelling = false
+      slot.waking = false
+      this.pruneSlotIfIdle(id)
     }
   }
 
   private handleLivePermissionCancelled(record: ConversationRecord, requestId: string): void {
     const id = record.id
-    const list = this.permissions.get(id)
+    const slot = this.getSlot(id)
+    const list = slot?.permissions
     const index = list?.findIndex(candidate => candidate.requestId === requestId) ?? -1
-    if (list === undefined || index < 0) return
+    if (list === undefined || slot === undefined || index < 0) return
     list.splice(index, 1)
-    if (list.length === 0) this.permissions.delete(id)
+    if (list.length === 0) {
+      slot.permissions = undefined
+      this.pruneSlotIfIdle(id)
+    }
     this.bump(record, { touchTime: true, immediate: true })
-    if (this.autonomousTurns.get(id)?.origin === 'acp') {
+    if (this.getSlot(id)?.autonomousTurn?.origin === 'acp') {
       this.scheduleAutonomousQuietSettle(record)
     }
   }
 
   private handleLiveElicitationCancelled(record: ConversationRecord, requestId: string): void {
     const id = record.id
-    const list = this.questions.get(id)
+    const slot = this.getSlot(id)
+    const list = slot?.questions
     const index = list?.findIndex(candidate => candidate.view.requestId === requestId) ?? -1
     const entry = index >= 0 ? list?.[index] : undefined
-    if (list === undefined || entry === undefined) return
+    if (list === undefined || slot === undefined || entry === undefined) return
     list.splice(index, 1)
-    if (list.length === 0) this.questions.delete(id)
+    if (list.length === 0) {
+      slot.questions = undefined
+      this.pruneSlotIfIdle(id)
+    }
     this.bridge.settleQuestionElicitation(id, requestId, {
       kind: 'cancelled',
       questions: entry.parsed.dshQuestions,
     })
     this.bump(record, { touchTime: true, immediate: true })
-    if (this.autonomousTurns.get(id)?.origin === 'acp') {
+    if (this.getSlot(id)?.autonomousTurn?.origin === 'acp') {
       this.scheduleAutonomousQuietSettle(record)
     }
   }
@@ -2924,34 +3142,43 @@ export class AcpSessionManager {
     const record = this.records.get(id)
     if (record === undefined) throw new AcpError('session', 'conversation not found')
     if (record.released) return
-    if (this.releasing.has(id)) throw new AcpError('session', 'this session is already being handed back to DSH')
+    const slot = this.slot(id)
+    if (slot.releasing) throw new AcpError('session', 'this session is already being handed back to DSH')
     if (!force) {
       const blockers = this.releaseBlockersOf(record)
       if (blockers.length > 0) {
+        this.pruneSlotIfIdle(id)
         throw new AcpError(
           'session',
           `cannot hand this ACP session back to DSH while ${blockers.join(', ')}; finish or cancel the active work and resolve approvals first, or force the handoff`,
         )
       }
     }
-    this.releasing.add(id)
+    slot.releasing = true
     try {
       await this.bridge.preflightRelease()
       this.clearIdleTimer(id)
-      this.clearAutonomousTurn(id)
-      this.openTools.delete(id)
-      this.clearPendingPermissions(id)
-      this.clearPendingQuestions(id)
-      this.cancelling.delete(id)
-      this.startCancelled.add(id)
-      await this.stopRuntime(id)
-      if (this.records.get(id) !== record) return
-      if (record.status === 'running' || record.status === 'starting') record.status = 'idle'
+      const live = slot.runtime
+      const canReuseLive = !force && live !== undefined && !live.isClosed && !this.isTurnActive(record, live)
+      if (!canReuseLive) {
+        this.clearAutonomousTurn(id)
+        this.clearOpenTools(id)
+        this.clearPendingPermissions(id)
+        this.clearPendingQuestions(id)
+        slot.cancelling = false
+        slot.startCancelled = true
+        await this.stopRuntime(id)
+        if (this.records.get(id) !== record) return
+        if (record.status === 'running' || record.status === 'starting') record.status = 'idle'
+      }
       try {
         await this.bridge.releaseToDsh(id)
       } catch (error) {
         record.lastError = error instanceof Error ? error.message : String(error)
         this.bump(record, { touchTime: true, immediate: true })
+        if (canReuseLive && this.getSlot(id)?.runtime === live) {
+          this.settleIdleOrHibernate(record)
+        }
         await this.persist(id)
         throw error
       }
@@ -2960,18 +3187,27 @@ export class AcpSessionManager {
       record.status = 'released'
       record.lastError = undefined
       record.plan = undefined
-      this.bump(record, { touchTime: true, immediate: true, catalog: true })
-      await this.persist(id)
-      if (this.deleteRemoteOnReleaseOrArchiveEnabled() && record.acpSessionId !== undefined && record.canDeleteSession !== false) {
-        const deleted = await this.deleteRemoteBestEffort(record)
-        if (deleted && this.records.get(id) === record) {
+      if (this.deleteRemoteOnReleaseOrArchiveEnabled() && record.acpSessionId !== undefined && record.canDeleteSession === true) {
+        if (canReuseLive && live !== undefined && !live.isClosed) {
+          const deleted = await this.deleteRemoteBestEffort(record, live)
+          if (deleted && this.records.get(id) === record) {
+            record.canDeleteSession = false
+          }
+        } else {
+          const snapshot = { ...record }
           record.canDeleteSession = false
-          await this.persist(id)
+          this.enqueueBackgroundRemoteDelete(snapshot)
         }
       }
+      if (canReuseLive) {
+        await this.stopRuntime(id)
+      }
+      this.bump(record, { touchTime: true, immediate: true, catalog: true })
+      await this.persist(id)
     } finally {
-      this.releasing.delete(id)
-      this.startCancelled.delete(id)
+      slot.releasing = false
+      slot.startCancelled = false
+      this.pruneSlotIfIdle(id)
     }
   }
 
@@ -2979,25 +3215,27 @@ export class AcpSessionManager {
     this.clearIdleTimer(id)
     this.clearCheckpoint(id)
     this.clearAutonomousTurn(id)
-    this.openTools.delete(id)
+    this.clearOpenTools(id)
     this.clearPendingPermissions(id)
     this.clearPendingQuestions(id)
     this.titleSeq.delete(id)
     const record = this.records.get(id)
-    const live = this.runtimes.get(id)
+    const live = this.getSlot(id)?.runtime
     const existed = this.records.delete(id)
     if (existed) {
       this.catalogRevision += 1
       this.emit({ kind: 'deleted', id, immediate: true })
     }
-    if (live !== undefined && !live.isClosed && record?.acpSessionId !== undefined && record.canDeleteSession !== false) {
-      await this.deleteRemoteBestEffort(record, live)
-      await this.stopRuntime(id)
+    if (record?.acpSessionId !== undefined && record.canDeleteSession === true) {
+      if (live !== undefined && !live.isClosed) {
+        await this.deleteRemoteBestEffort(record, live)
+        await this.stopRuntime(id)
+      } else {
+        await this.stopRuntime(id)
+        this.enqueueBackgroundRemoteDelete({ ...record })
+      }
     } else {
       await this.stopRuntime(id)
-      if (record?.acpSessionId !== undefined && record.canDeleteSession !== false) {
-        await this.deleteRemoteBestEffort(record)
-      }
     }
     await this.bridge.forget(id)
     await this.writes.get(id)?.catch(() => {})
@@ -3010,10 +3248,10 @@ export class AcpSessionManager {
   }
 
   private handleExit(record: ConversationRecord, process: AcpSessionProcess, error: AcpError): void {
-    if (this.runtimes.get(record.id) !== process) return
+    if (this.getSlot(record.id)?.runtime !== process) return
     this.clearIdleTimer(record.id)
     this.clearAutonomousTurn(record.id)
-    this.openTools.delete(record.id)
+    this.clearOpenTools(record.id)
     void this.stopRuntime(record.id)
     record.status = 'error'
     record.lastError = error.message
@@ -3029,15 +3267,17 @@ export class AcpSessionManager {
     meta: { readonly source: string; readonly trigger?: string; readonly summary: string },
   ): void {
     const id = record.id
-    if (this.autonomousTurns.has(id) || record.status === 'running' || record.status === 'starting') return
+    const currentSlot = this.getSlot(id)
+    if (currentSlot?.autonomousTurn !== undefined || record.status === 'running' || record.status === 'starting') return
     this.clearIdleTimer(id)
-    this.openTools.delete(id)
+    this.clearOpenTools(id)
     const turnId = newId()
     record.status = 'running'
     record.lastError = undefined
     record.stopReason = undefined
-    this.cancelling.delete(id)
-    this.autonomousTurns.set(id, { turnId, origin: 'acp' })
+    const slot = this.slot(id)
+    slot.cancelling = false
+    slot.autonomousTurn = { turnId, origin: 'acp' }
     void this.bridge.openTurn({
       sessionId: id,
       cwd: record.cwd,
@@ -3054,14 +3294,15 @@ export class AcpSessionManager {
     outcome: AcpAutonomousTurnOutcome | 'quiet',
   ): void {
     const id = record.id
-    const active = this.autonomousTurns.get(id)
+    const active = this.getSlot(id)?.autonomousTurn
     if (active === undefined || active.origin !== 'acp' || this.records.get(id) !== record) return
     void this.settleAutonomousTurn(record, outcome)
   }
 
   private scheduleAutonomousQuietSettle(record: ConversationRecord): void {
     const id = record.id
-    const active = this.autonomousTurns.get(id)
+    const slot = this.getSlot(id)
+    const active = slot?.autonomousTurn
     if (active === undefined || active.origin !== 'acp' || this.disposal !== undefined || record.status !== 'running') {
       return
     }
@@ -3070,8 +3311,8 @@ export class AcpSessionManager {
       active.quietTimer = undefined
     }
     if (this.hasPendingPermission(id) || this.hasPendingQuestion(id)) return
-    if ((this.openTools.get(id)?.size ?? 0) > 0) return
-    const delayMs = this.cancelling.has(id) ? Math.min(this.autonomousQuietMs, 250) : this.autonomousQuietMs
+    if ((slot?.openTools?.size ?? 0) > 0) return
+    const delayMs = slot?.cancelling === true ? Math.min(this.autonomousQuietMs, 250) : this.autonomousQuietMs
     active.quietTimer = setTimeout(() => {
       active.quietTimer = undefined
       if (this.disposal !== undefined || this.records.get(id) !== record) return
@@ -3080,21 +3321,9 @@ export class AcpSessionManager {
     active.quietTimer.unref?.()
   }
 
-  private isAutonomousContentUpdate(kind: string, update: Record<string, unknown>): boolean {
-    switch (kind) {
-      case 'agent_message_chunk':
-      case 'agent_thought_chunk': {
-        const text = textOf(update.content, false)
-        return text !== undefined && text !== ''
-      }
-      case 'tool_call':
-      case 'tool_call_update':
-        return typeof update.toolCallId === 'string' && update.toolCallId !== ''
-      case 'plan':
-        return true
-      default:
-        return false
-    }
+  private isAutonomousContentUpdate(update: Record<string, unknown>): boolean {
+    const decoded = decodeSessionContentUpdate(update)
+    return decoded !== undefined && decoded.kind !== 'user_text' && decoded.kind !== 'usage'
   }
 
   private handleLiveNotification(
@@ -3104,7 +3333,12 @@ export class AcpSessionManager {
     params: unknown,
   ): void {
     if (method === 'session/autonomous_start' || method === 'session/wake') {
-      if (!process.isRunning && !this.autonomousTurns.has(record.id) && record.status !== 'running' && record.status !== 'starting') {
+      if (
+        !process.isRunning
+        && this.getSlot(record.id)?.autonomousTurn === undefined
+        && record.status !== 'running'
+        && record.status !== 'starting'
+      ) {
         const data = isRecord(params) ? params : undefined
         const source = typeof data?.source === 'string' && data.source.trim() !== '' ? data.source.trim() : 'acp:autonomous'
         const trigger = typeof data?.trigger === 'string' && data.trigger.trim() !== '' ? data.trigger.trim() : undefined
@@ -3113,7 +3347,7 @@ export class AcpSessionManager {
         this.scheduleAutonomousQuietSettle(record)
       }
     } else if (method === 'session/autonomous_end') {
-      if (this.autonomousTurns.get(record.id)?.origin === 'acp') {
+      if (this.getSlot(record.id)?.autonomousTurn?.origin === 'acp') {
         const data = isRecord(params) ? params : undefined
         const stopReason = typeof data?.stopReason === 'string' ? data.stopReason : undefined
         const error = typeof data?.error === 'string' ? data.error : undefined
@@ -3146,7 +3380,8 @@ export class AcpSessionManager {
       this.addPermission(record, process, request, this.sessionPermissionOf(profile))
       return true
     }
-    const existingAuto = this.autonomousTurns.get(record.id)
+    const slot = this.getSlot(record.id)
+    const existingAuto = slot?.autonomousTurn
     if (existingAuto?.origin === 'acp') {
       if (existingAuto.quietTimer !== undefined) {
         clearTimeout(existingAuto.quietTimer)
@@ -3158,8 +3393,8 @@ export class AcpSessionManager {
     }
     if (
       record.status === 'idle'
-      && !this.starts.has(record.id)
-      && !this.waking.has(record.id)
+      && slot?.start === undefined
+      && slot?.waking !== true
       && existingAuto === undefined
     ) {
       this.openAcpAutonomousTurn(record, { source: 'acp:autonomous', summary: '' })
@@ -3179,7 +3414,8 @@ export class AcpSessionManager {
       this.addQuestion(record, request)
       return true
     }
-    const existingAuto = this.autonomousTurns.get(record.id)
+    const slot = this.getSlot(record.id)
+    const existingAuto = slot?.autonomousTurn
     if (existingAuto?.origin === 'acp') {
       if (existingAuto.quietTimer !== undefined) {
         clearTimeout(existingAuto.quietTimer)
@@ -3191,8 +3427,8 @@ export class AcpSessionManager {
     }
     if (
       record.status === 'idle'
-      && !this.starts.has(record.id)
-      && !this.waking.has(record.id)
+      && slot?.start === undefined
+      && slot?.waking !== true
       && existingAuto === undefined
     ) {
       this.openAcpAutonomousTurn(record, { source: 'acp:autonomous', summary: '' })
@@ -3214,7 +3450,12 @@ export class AcpSessionManager {
     const extMeta = isRecord(update._meta) ? update._meta : topMeta
 
     if (kind === 'autonomous_turn_start' || kind === 'wake_turn_start') {
-      if (!process.isRunning && !this.autonomousTurns.has(record.id) && record.status !== 'running' && record.status !== 'starting') {
+      if (
+        !process.isRunning
+        && this.getSlot(record.id)?.autonomousTurn === undefined
+        && record.status !== 'running'
+        && record.status !== 'starting'
+      ) {
         const source = typeof update.source === 'string' && update.source.trim() !== '' ? update.source.trim() : 'acp:autonomous'
         const trigger = typeof update.trigger === 'string' && update.trigger.trim() !== '' ? update.trigger.trim() : undefined
         const summary = typeof update.summary === 'string' ? update.summary.trim() : ''
@@ -3236,7 +3477,7 @@ export class AcpSessionManager {
     }
 
     if (kind === 'autonomous_turn_end' || kind === 'wake_turn_end') {
-      if (this.autonomousTurns.get(record.id)?.origin === 'acp') {
+      if (this.getSlot(record.id)?.autonomousTurn?.origin === 'acp') {
         const stopReason = typeof update.stopReason === 'string' ? update.stopReason : undefined
         const error = typeof update.error === 'string' ? update.error : undefined
         const errorCode = typeof update.errorCode === 'string' ? update.errorCode : undefined
@@ -3262,10 +3503,10 @@ export class AcpSessionManager {
 
     if (
       !process.isRunning
-      && !this.autonomousTurns.has(record.id)
+      && this.getSlot(record.id)?.autonomousTurn === undefined
       && record.status !== 'running'
       && record.status !== 'starting'
-      && this.isAutonomousContentUpdate(kind, update)
+      && this.isAutonomousContentUpdate(update)
     ) {
       const trigger = typeof extMeta?.trigger === 'string' && extMeta.trigger.trim() !== ''
         ? extMeta.trigger.trim()
@@ -3279,7 +3520,7 @@ export class AcpSessionManager {
     }
 
     const handled = this.applyUpdate(record, update)
-    if (this.autonomousTurns.get(record.id)?.origin === 'acp') {
+    if (this.getSlot(record.id)?.autonomousTurn?.origin === 'acp') {
       this.scheduleAutonomousQuietSettle(record)
     }
 
@@ -3313,53 +3554,57 @@ export class AcpSessionManager {
   private applyUpdate(record: ConversationRecord, update: Record<string, unknown>): boolean {
     const kind = update.sessionUpdate
     if (typeof kind !== 'string') return false
-    switch (kind) {
-      case 'agent_message_chunk': {
-        const text = textOf(update.content, false)
-        if (text === undefined || text === '') return true
-        const messageId = typeof update.messageId === 'string' && update.messageId !== '' ? update.messageId : undefined
-        this.bridge.pushMessageDelta(record.id, text, messageId)
-        return true
-      }
-      case 'agent_thought_chunk': {
-        const text = textOf(update.content, false)
-        if (text === undefined || text === '') return true
-        this.bridge.pushThoughtDelta(record.id, text)
-        return true
-      }
-      case 'tool_call':
-      case 'tool_call_update': {
-        const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : undefined
-        if (toolCallId === undefined) return true
-        const fields = extractToolFields(update)
-        const nextStatus = toolStatus(update.status)
-        let open = this.openTools.get(record.id)
-        if (nextStatus === 'completed' || nextStatus === 'failed') {
-          open?.delete(toolCallId)
-        } else {
-          if (open === undefined) {
-            open = new Set()
-            this.openTools.set(record.id, open)
+    const decoded = decodeSessionContentUpdate(update)
+    if (decoded !== undefined && decoded.kind !== 'user_text') {
+      switch (decoded.kind) {
+        case 'message':
+          this.bridge.pushMessageDelta(record.id, decoded.text, decoded.messageId)
+          return true
+        case 'thought':
+          this.bridge.pushThoughtDelta(record.id, decoded.text)
+          return true
+        case 'tool': {
+          if (decoded.status === 'completed' || decoded.status === 'failed') {
+            const slot = this.getSlot(record.id)
+            if (slot?.openTools !== undefined) {
+              slot.openTools.delete(decoded.toolCallId)
+              if (slot.openTools.size === 0) {
+                slot.openTools = undefined
+                this.pruneSlotIfIdle(record.id)
+              }
+            }
+          } else {
+            const slot = this.slot(record.id)
+            slot.openTools ??= new Set()
+            slot.openTools.add(decoded.toolCallId)
           }
-          open.add(toolCallId)
+          this.bridge.upsertTool(record.id, decoded.toolCallId, decoded.fields, decoded.status)
+          return true
         }
-        this.bridge.upsertTool(record.id, toolCallId, fields, nextStatus)
-        return true
+        case 'plan':
+          record.plan = { entries: decoded.entries, updatedAt: Date.now() }
+          this.bridge.writeTodos(record.id, decoded.entries)
+          this.bump(record, { touchTime: false, immediate: true, catalog: false })
+          return true
+        case 'usage':
+          record.usage = decoded.usage
+          if (decoded.usage.size !== undefined) {
+            this.bridge.recordContext(record.id, {
+              model: this.activeModelOf(record),
+              contextWindow: decoded.usage.size,
+            })
+          }
+          this.bump(record, { touchTime: false, immediate: true, catalog: false })
+          return true
       }
-      case 'plan': {
-        const raw = Array.isArray(update.entries) ? update.entries : []
-        const entries = raw.flatMap(item => isRecord(item) && typeof item.content === 'string'
-          ? [{
-              content: item.content,
-              status: typeof item.status === 'string' ? item.status : 'pending',
-              ...typeof item.priority === 'string' ? { priority: item.priority } : {},
-            }]
-          : [])
-        record.plan = { entries, updatedAt: Date.now() }
-        this.bridge.writeTodos(record.id, entries)
-        this.bump(record, { touchTime: false, immediate: true, catalog: false })
+    }
+    switch (kind) {
+      case 'agent_message_chunk':
+      case 'agent_thought_chunk':
+      case 'tool_call':
+      case 'tool_call_update':
+      case 'usage_update':
         return true
-      }
       case 'config_option_update': {
         const options = parseConfigOptions(update.configOptions)
         if (options.length > 0) {
@@ -3377,20 +3622,6 @@ export class AcpSessionManager {
           option.id === 'mode' || option.category === 'mode' ? { ...option, currentValue: mode } : option)
         this.bump(record, { touchTime: false, immediate: true, catalog: false })
         void this.persist(record.id)
-        return true
-      }
-      case 'usage_update': {
-        const parsed = readUsage(update)
-        if (parsed !== undefined) {
-          record.usage = parsed
-          if (parsed.size !== undefined) {
-            this.bridge.recordContext(record.id, {
-              model: this.activeModelOf(record),
-              contextWindow: parsed.size,
-            })
-          }
-          this.bump(record, { touchTime: false, immediate: true, catalog: false })
-        }
         return true
       }
       case 'session_info_update': {
@@ -3463,7 +3694,7 @@ export class AcpSessionManager {
     if (typeof option?.currentValue === 'string' && option.currentValue.trim() !== '') {
       return option.currentValue.trim()
     }
-    const live = process ?? this.runtimes.get(record.id)
+    const live = process ?? this.getSlot(record.id)?.runtime
     if (live?.legacyModelId !== undefined && live.legacyModelId.trim() !== '') {
       return live.legacyModelId.trim()
     }

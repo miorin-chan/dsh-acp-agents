@@ -287,6 +287,8 @@ export interface AcpConversationSummary {
   readonly stopReason?: string
   /** Latest reported context window and cost snapshot so live UI stays accurate before detail fetch. */
   readonly usage?: AcpUsage
+  /** Last durable prompt-side pressure tokens logged before ownership transferred to DSH. */
+  readonly releasedPressureTokens?: number
   readonly updatedAt: number
   readonly revision: number
 }

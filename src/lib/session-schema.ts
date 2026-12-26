@@ -91,6 +91,7 @@ const conversationSchema = z.object({
   lastError: z.string().optional(),
   configOptions: z.array(configOptionSchema),
   usage: usageSchema.optional(),
+  releasedPressureTokens: z.number().int().nonnegative().optional(),
   plan: planSchema.optional(),
 })
 

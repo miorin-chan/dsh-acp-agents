@@ -16,9 +16,10 @@
   sync read-only locks with `conversation.blocks`, and support multimodal image and file attachments gated
   by `promptCapabilities` (with native V4 image admission).
 - Reuse native `TodoPanel` (removing `AcpPlanDock`), always use native `ContextMeter` (retiring `AcpContextMeter`
-  and splitting cumulative multi-step `PromptResponse.usage` across `assistant/attempt`
-  and `assistant/message` against `usage_update.used` while syncing live `usage_update`
-  into the session's `contextPressure` projection), dock queue/reopen/read-only banners in `conversation.input.dock`,
+  and splitting cumulative multi-step `PromptResponse.usage` across `assistant/attempt` and `assistant/message`
+  against `usage_update.used`—including startup/trailing updates—while persisting `releasedPressureTokens`
+  and preserving single-window `contextPressure` occupancy across **Let DSH take over**
+  until the first native turn settles), dock queue/reopen/read-only banners in `conversation.input.dock`,
   dock `Toast` and Activity Hub notices in `conversation.composer.dock`, and limit `conversation.composer` takeover
   to non-hub pending approvals (using native `conversation.approval.card` for standard 2/4-option requests
   with `dshCallId`, falling back to `AcpApprovalDock`) and unminimized `AcpQuestionDock` prompts.

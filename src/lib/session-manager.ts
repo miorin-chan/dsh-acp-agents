@@ -880,6 +880,7 @@ export class AcpSessionManager {
       cancelling: slot?.cancelling === true,
       ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
       ...record.usage === undefined ? {} : { usage: record.usage },
+      ...record.releasedPressureTokens === undefined ? {} : { releasedPressureTokens: record.releasedPressureTokens },
       updatedAt: record.updatedAt,
       revision: record.revision,
     }
@@ -2751,11 +2752,26 @@ export class AcpSessionManager {
     }
 
     const settlement = process.promptRaw(promptBlocks, timeoutMs).then(async result => {
-      const current = this.getSlot(id)
+      let current = this.getSlot(id)
       if (current?.runtime !== process) return
       const stopReason = isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
       const turnUsage = isRecord(result) ? readTokenUsage(result.usage) : undefined
-      const turnContextUsed = current.turnContextUsed
+      if (turnUsage !== undefined && current.turnContextUsed === undefined) {
+        await new Promise<void>(resolve => setImmediate(resolve))
+        current = this.getSlot(id)
+        if (current?.runtime !== process) return
+      }
+      const promptTotal = turnUsage === undefined
+        ? 0
+        : turnUsage.inputTokens + (turnUsage.cacheReadTokens ?? 0) + (turnUsage.cacheWriteTokens ?? 0)
+      const fallbackOverflowUsed = current.turnContextUsed === undefined
+        && record.usage?.size !== undefined
+        && promptTotal > record.usage.size
+        && record.usage.used !== undefined
+        && record.usage.used > 0
+        ? record.usage.used
+        : undefined
+      const turnContextUsed = current.turnContextUsed ?? fallbackOverflowUsed
       const cancelled = current.cancelling
       this.clearTurnTransientState(id, process)
       record.stopReason = cancelled ? 'cancelled' : stopReason
@@ -3183,8 +3199,9 @@ export class AcpSessionManager {
         if (this.records.get(id) !== record) return
         if (record.status === 'running' || record.status === 'starting') record.status = 'idle'
       }
+      let releasedPressureTokens: number | undefined
       try {
-        await this.bridge.releaseToDsh(id)
+        releasedPressureTokens = await this.bridge.releaseToDsh(id)
       } catch (error) {
         record.lastError = error instanceof Error ? error.message : String(error)
         this.bump(record, { touchTime: true, immediate: true })
@@ -3199,6 +3216,9 @@ export class AcpSessionManager {
       record.status = 'released'
       record.lastError = undefined
       record.plan = undefined
+      if (releasedPressureTokens !== undefined) {
+        record.releasedPressureTokens = releasedPressureTokens
+      }
       if (this.deleteRemoteOnReleaseOrArchiveEnabled() && record.acpSessionId !== undefined && record.canDeleteSession === true) {
         if (canReuseLive && live !== undefined && !live.isClosed) {
           const deleted = await this.deleteRemoteBestEffort(record, live)

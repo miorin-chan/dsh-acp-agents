@@ -236,6 +236,57 @@ test('splits cumulative multi-step PromptResponse.usage against in-turn usage_up
   assert.equal(finalUsage.inputTokens + finalUsage.cacheReadTokens, 358_000)
   assert.equal(finalUsage.outputTokens, 25_000)
   assert.equal(finalUsage.totalTokens, 383_000)
+
+  // Releasing to DSH records releasedPressureTokens on the persisted summary.
+  await h.manager.act({ action: 'release', id })
+  const releasedSummary = h.manager.state().conversations.find(item => item.id === id)
+  assert.equal(releasedSummary?.released, true)
+  assert.equal(releasedSummary?.releasedPressureTokens, 358_000)
+})
+
+test('splits PromptResponse.usage against trailing usage_update flushed immediately after prompt reply', async t => {
+  const h = makeHarness(t, () => ({
+    sessionId: 'acp-usage-trailing',
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Trailing done.' } })
+      setImmediate(() => {
+        api.update({ sessionUpdate: 'usage_update', used: 240_000, size: 1_000_000 })
+      })
+      return {
+        stopReason: 'end_turn',
+        usage: {
+          inputTokens: 2_400_000,
+          outputTokens: 12_000,
+          totalTokens: 2_412_000,
+          cachedReadTokens: 2_160_000,
+        },
+      }
+    },
+  }))
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Run trailing usage task',
+  })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  const session = h.native.stored.get(id)!
+  assertV4ToolInvariants(session.events)
+  const attempts = session.events.filter(ev => ev.type === 'assistant/attempt')
+  assert.equal(attempts.length, 1)
+  const assistant = session.events.find(ev => ev.type === 'assistant/message')
+  assert.ok(assistant)
+  const finalUsage = assistant.data.usage as {
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+  }
+  assert.equal(finalUsage.inputTokens + finalUsage.cacheReadTokens, 240_000)
+  assert.equal(finalUsage.outputTokens, 12_000)
 })
 
 test('permission approval lifecycle stays in memory, clears on cancel, and respects per-request choices', async t => {

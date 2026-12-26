@@ -495,13 +495,17 @@ export function attachNativeTakeover(
 
   const resolveLiveContextPressure = (
     sessionId: string,
+    orig: ContextPressureSnapshot | undefined,
   ): { readonly key: string; readonly value?: ContextPressureSnapshot } => {
-    const state = readConversationState(store.getSnapshot(), sessionId)
-    const usedRaw = state?.view.usage?.used
-    const sizeRaw = state?.view.usage?.size
+    const snapshot = store.getSnapshot()
+    const summary = currentConversation(snapshot, sessionId)
+    if (summary === undefined) return { key: 'native' }
+    const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
+    const usage = summary.usage ?? detail?.usage
+    const usedRaw = usage?.used
+    const sizeRaw = usage?.size
     if (
-      state === undefined
-      || typeof usedRaw !== 'number'
+      typeof usedRaw !== 'number'
       || !Number.isFinite(usedRaw)
       || usedRaw < 0
       || typeof sizeRaw !== 'number'
@@ -512,12 +516,33 @@ export function attachNativeTakeover(
     }
     const used = Math.round(usedRaw)
     const size = Math.round(sizeRaw)
+    if (!summary.released) {
+      return {
+        key: `acp:${String(used)}:${String(size)}`,
+        value: {
+          pressureTokens: used,
+          projectedTokens: used,
+          contextWindow: size,
+        },
+      }
+    }
+    const effectiveWindow = orig?.contextWindow ?? size
+    const nativeSettled = summary.releasedPressureTokens !== undefined
+      ? orig?.pressureTokens !== undefined
+        && orig.pressureTokens !== summary.releasedPressureTokens
+        && orig.pressureTokens <= effectiveWindow
+      : orig?.pressureTokens !== undefined && orig.pressureTokens <= effectiveWindow
+    if (nativeSettled) return { key: 'native' }
+    const surfaceDelta = orig?.pressureTokens !== undefined && orig?.projectedTokens !== undefined
+      ? Math.max(0, orig.projectedTokens - orig.pressureTokens)
+      : 0
+    const projected = used + surfaceDelta
     return {
-      key: `acp:${String(used)}:${String(size)}`,
+      key: `acp-released:${String(used)}:${String(projected)}:${String(effectiveWindow)}`,
       value: {
         pressureTokens: used,
-        projectedTokens: used,
-        contextWindow: size,
+        projectedTokens: projected,
+        contextWindow: effectiveWindow,
       },
     }
   }
@@ -538,7 +563,7 @@ export function attachNativeTakeover(
   }
 
   const syncContextPressureEntry = (entry: PatchedContextPressureFace, notifyOnChange: boolean): void => {
-    const next = resolveLiveContextPressure(entry.sessionId)
+    const next = resolveLiveContextPressure(entry.sessionId, entry.origGetSnapshot())
     if (next.key === entry.lastKey) return
     entry.lastKey = next.key
     entry.cached = next.value
@@ -562,9 +587,9 @@ export function attachNativeTakeover(
       syncContextPressureEntry(existing, true)
       return
     }
-    const initial = resolveLiveContextPressure(sessionId)
     const origGetSnapshot = face.getSnapshot.bind(face)
     const origSubscribe = face.subscribe.bind(face)
+    const initial = resolveLiveContextPressure(sessionId, origGetSnapshot())
     const entry: PatchedContextPressureFace = {
       sessionId,
       face,
@@ -601,7 +626,7 @@ export function attachNativeTakeover(
     const seen = new Set<string>()
     for (const raw of snapshot.state?.conversations ?? []) {
       seen.add(raw.id)
-      if (!raw.released) ensureContextPressureFace(raw.id)
+      if (!raw.released || raw.usage !== undefined) ensureContextPressureFace(raw.id)
     }
     for (const entry of patchedFaces.values()) {
       if (!seen.has(entry.sessionId)) {
@@ -628,12 +653,22 @@ export function attachNativeTakeover(
     const sessionId = props.sessionId as string
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const [toastSeq, setToastSeq] = useState(0)
+    const summary = currentConversation(snapshot, sessionId)
     const state = readConversationState(snapshot, sessionId)
     const acpOwned = state !== undefined
+    const bridgeUsage = summary?.usage ?? state?.view.usage
 
     useLayoutEffect(() => {
-      if (acpOwned) ensureContextPressureFace(sessionId)
-    }, [acpOwned, sessionId, state?.view.usage?.used, state?.view.usage?.size])
+      if (summary !== undefined && (!summary.released || summary.usage !== undefined)) {
+        ensureContextPressureFace(sessionId)
+      }
+    }, [
+      sessionId,
+      summary?.released,
+      summary?.releasedPressureTokens,
+      bridgeUsage?.used,
+      bridgeUsage?.size,
+    ])
 
     useEffect(() => (acpOwned ? store.watchConversation(sessionId) : undefined), [acpOwned, sessionId])
 

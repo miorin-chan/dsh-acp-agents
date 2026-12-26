@@ -1247,22 +1247,63 @@ export class NativeSessionBridge {
     }
   }
 
+  private pressureOfUsage(usage: unknown): number | undefined {
+    if (!isRecord(usage) || typeof usage.inputTokens !== 'number' || !Number.isFinite(usage.inputTokens) || usage.inputTokens < 0) {
+      return undefined
+    }
+    const cacheRead = typeof usage.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens) && usage.cacheReadTokens >= 0
+      ? usage.cacheReadTokens
+      : 0
+    const cacheWrite = typeof usage.cacheWriteTokens === 'number' && Number.isFinite(usage.cacheWriteTokens) && usage.cacheWriteTokens >= 0
+      ? usage.cacheWriteTokens
+      : 0
+    const total = Math.round(usage.inputTokens + cacheRead + cacheWrite)
+    return Number.isSafeInteger(total) ? total : undefined
+  }
+
+  /** Read the most recent durable prompt-side pressure sample in the session log. */
+  lastLoggedPressureTokens(sessionId: string): number | undefined {
+    const session = this.handles.get(sessionId)?.session
+      ?? getService<NativeSessionStoreService>(this.ctx, 'sessions')?.get(sessionId)
+    const events = session?.events
+    if (!Array.isArray(events)) return undefined
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]!
+      if (event.type === 'assistant/message' && event.data?.usage !== undefined) {
+        const pressure = this.pressureOfUsage(event.data.usage)
+        if (pressure !== undefined) return pressure
+      } else if (event.type === 'assistant/attempt' && Array.isArray(event.data?.stream)) {
+        const stream = event.data.stream as readonly unknown[]
+        for (let j = stream.length - 1; j >= 0; j -= 1) {
+          const record = stream[j]
+          if (isRecord(record) && record.type === 'chunk' && isRecord(record.chunk) && record.chunk.type === 'usage') {
+            const pressure = this.pressureOfUsage(record.chunk.usage)
+            if (pressure !== undefined) return pressure
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
   /**
    * Hand an interactive ACP session back to DSH in place with zero copy.
    * Hibernates the ACP write handle, wakes the native Agent (zero LLM calls),
    * and records the Agent's composed preset if none is recorded yet so DSH's
    * native pre-turn composer preset picker immediately reflects it.
+   * Returns the latest durable prompt-side pressure sample logged before release.
    */
-  async releaseToDsh(sessionId: string): Promise<void> {
+  async releaseToDsh(sessionId: string): Promise<number | undefined> {
     await this.awaitOpeningTurn(sessionId)
     if (this.hasOpenTurn(sessionId)) {
       await this.settleTurn(sessionId, { kind: 'cancelled' }, true)
     }
+    const releasedPressureTokens = this.lastLoggedPressureTokens(sessionId)
     await this.hibernate(sessionId)
     const controller = getService<NativeSessionControllerService>(this.ctx, 'sessionController')
-    if (typeof controller?.resolveAgent !== 'function') return
+    if (typeof controller?.resolveAgent !== 'function') return releasedPressureTokens
     const resolved = await controller.resolveAgent(sessionId)
-    if (!isRecord(resolved)) return
+    if (!isRecord(resolved)) return releasedPressureTokens
     if ('error' in resolved && resolved.error !== undefined) {
       const detail = isRecord(resolved.error)
         && typeof resolved.error.message === 'string'
@@ -1271,7 +1312,7 @@ export class NativeSessionBridge {
         : 'Could not activate native DSH agent'
       throw new AcpError('session', detail)
     }
-    if (!('agent' in resolved) || !isRecord(resolved.agent)) return
+    if (!('agent' in resolved) || !isRecord(resolved.agent)) return releasedPressureTokens
     const agent = resolved.agent as unknown as NativeAgentLike
     const presets = getService<NativeAgentPresetsService>(this.ctx, 'agentPresets')
     if (
@@ -1280,19 +1321,20 @@ export class NativeSessionBridge {
       || typeof presets.composedPreset !== 'function'
       || typeof presets.select !== 'function'
     ) {
-      return
+      return releasedPressureTokens
     }
     const recorded = typeof presets.presetForSession === 'function'
       ? presets.presetForSession(agent.session)
       : null
-    if (recorded !== null) return
+    if (recorded !== null) return releasedPressureTokens
     const composed = presets.composedPreset(agent.ctx)
-    if (typeof composed !== 'string' || composed.trim() === '') return
+    if (typeof composed !== 'string' || composed.trim() === '') return releasedPressureTokens
     try {
       await presets.select(agent, composed)
     } catch (error) {
       throw new AcpError('session', error instanceof Error ? error.message : String(error))
     }
+    return releasedPressureTokens
   }
 
   /** Forget a deleted session's handle cleanly without re-adding its list row. */

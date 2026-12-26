@@ -200,8 +200,9 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   文件附件在支持 `embeddedContext` 且具备路径/URI 时发送 `resource_link`，否则回退文本摘要。
   上下文占用始终使用原生 `ContextMeter`：Host 按当轮 `usage_update.used` 将多步累计 `PromptResponse.usage`
   拆分为 `assistant/attempt` 与 `assistant/message` 以分别保真计费总量与单窗占用，
-  Client 在 ACP 持有会话期间将实时 `usage_update`（`used / size`）同步到 `contextPressure` 投影，
-  并在接管或卸载时恢复原生投影。
+  Client 在 ACP 持有会话期间将实时 `usage_update`（`used / size`）同步到 `contextPressure` 投影；
+  移交 DSH 接管（`released: true`）后继续保留单窗基线（叠加原生 surface delta 与当前原生模型窗口），
+  直至首个原生回合写入新的单步用量采样才交回宿主投影，插件卸载时恢复原生 face。
 - **听写与校对**。新建页和已有会话使用同一套听写控件。
   切换识别引擎后，仍可按口述润色设置自动或手动整理。
   原文与润色结果可以就地切换。草稿术语校对独立检查键入、粘贴和听写的文字，用户确认才修改。
@@ -511,7 +512,7 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 发送首条消息时的转场（可选 `firstMessageMotion`） | 服务存在时，消息被接受后原生输入框从原位飞向对话中的首条消息，消息落定后保持可见。服务缺失、版本不符、调用抛错或系统减少动态效果时直接打开会话。创建失败时保留草稿且没有动画。会话未能打开时撤销动画。启停插件对下一条消息生效，无需刷新。 |
 | 在 Hero 选择工作区与配置档，并在会话或预加载态切换模型与推理档位后刷新新建会话 | 保留上次执行模式与配置档（列表未就绪时不启动，已移除项回落原生），不改变原生预设选择；新会话或预加载客户端自动沿用该配置档上次选择的模型与推理档位（若 `""` 为 agent 广告选项则保留交互式 `""` 偏好，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白；不记忆权限模式 `mode` 或其他配置项，也不影响 `ask_acp`/斜杠委派）；若记住的模型或档位不再被 agent 广告或被拒绝，则记诊断跳过并清理失效记忆、回落配置或 agent 默认值而不阻断启动；在插件设置显式修改该配置档的默认模型或档位时清理对应记忆 |
 | 交互式权限请求（`ask`/`allow`/`reject`）与提问收起恢复 | `ask` 下两处入口按来源会话和请求标识提交，重复点击只发送一次，撤回后失效，失败可重试。无中控台时仅在待审批或未收起提问期间临时接管 `conversation.composer`：标准 2/4 选项审批走原生 `conversation.approval.card`（携带 `dshCallId`），其余选项回退 `AcpApprovalDock`；`AcpQuestionDock` 收起后恢复原生 `InputBar` 并在 `conversation.input.dock` 显示恢复条。已结算请求在对话流显示可展开回执。`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`（回退 `*_always`），取消或关闭时挂起请求结算为 `cancelled`。 |
-| 计划进度与上下文用量复用 | 计划进度由原生 `TodoPanel` 渲染 `todo/write` 事件（不再渲染 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染，Host 按当轮 `usage_update.used` 拆分多步 `PromptResponse.usage` 并由 Client 实时同步 `usage_update`（`used / size`）至 `contextPressure` 投影，接管或卸载时恢复原生投影 |
+| 计划进度与上下文用量复用 | 计划进度由原生 `TodoPanel` 渲染 `todo/write` 事件（不再渲染 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染，Host 按当轮 `usage_update.used` 拆分多步 `PromptResponse.usage` 并记录 `releasedPressureTokens`，Client 在 ACP 托管及接管后首轮原生结算前同步 `usage_update`（叠加 surface delta 与原生窗口）至 `contextPressure` 投影 |
 | 调整原生会话细节与列宽 | 普通会话与 ACP 实时遵循同一套 `ui-chat` 偏好和列宽。切换展示模式时，分组、实时详情与推理预览同步变化，已手动展开的内容保留。选择下次输入时收起，最新完成轮次保持展开至下一次发送。完全展开模式始终平铺。工具行可见差异统计与非零退出码，轮末可复制回复、查看时间与用量。 |
 | 运行中继续输入追问、插话发送与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast`。当 agent 在 `initialize` 顶层声明 `_meta.steering.supported: true` 时（不误读 `agentCapabilities._meta`），运行中按 `ui-conversation.busyEnter` 与 `Cmd/Ctrl+Enter` 互补切换排队/插话，空草稿 `Cmd/Ctrl+Enter` 与队列项插话按钮可经 `_session/steering`（带 `idleBehavior: 'promptRequired'`）直接注入当前轮；成功注入封口前序流式回复、内联渲染插话气泡且该轮不可折叠，竞态收敛回 `idle` 自动回退标准 `session/prompt`，阻塞拒绝返回 `409` 并保留草稿/队列项与 `Toast` |
 | 交互式输入草稿遇到发送失败 | 保留当前对话输入框文本并弹出原生 `Toast` 错误提示（不因后台列表刷新而提前消失）；切走再切回同一对话仍保留原草稿 |

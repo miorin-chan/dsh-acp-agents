@@ -1449,14 +1449,77 @@ test('bridges live ACP usage_update into native contextPressure projection and r
   })
   assert.ok(observed > observedBeforeUpdate)
 
-  // Releasing ownership ("由 DSH 接管") falls back to the native host pressure.
+  // Releasing ownership ("由 DSH 接管") preserves single-window occupancy (even for legacy
+  // released records without releasedPressureTokens) until the first native turn settles.
   await f.pushState({
     revision: 3,
     defaultCwd: '/work',
     profiles: [{ id: 'codex', label: 'Codex' }],
-    conversations: [{ ...conv, released: true, status: 'released', usage: { used: 412_000, size: 1_000_000 }, revision: 3 }],
+    conversations: [{
+      ...conv,
+      released: true,
+      status: 'released',
+      usage: { used: 412_000, size: 1_000_000 },
+      releasedPressureTokens: 3_800_000,
+      revision: 3,
+    }],
     processes: [],
   })
+  await act(async () => { rerender() })
+  assert.deepEqual(face.getSnapshot(), {
+    pressureTokens: 412_000,
+    projectedTokens: 412_000,
+    contextWindow: 1_000_000,
+  })
+
+  // Legacy released summary without releasedPressureTokens also guards against >window pressure.
+  await f.pushState({
+    revision: 4,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{
+      ...conv,
+      released: true,
+      status: 'released',
+      usage: { used: 412_000, size: 1_000_000 },
+      revision: 4,
+    }],
+    processes: [],
+  })
+  await act(async () => { rerender() })
+  assert.deepEqual(face.getSnapshot(), {
+    pressureTokens: 412_000,
+    projectedTokens: 412_000,
+    contextWindow: 1_000_000,
+  })
+
+  // Streaming native turn preserves ACP baseline + surface delta under the native model window.
+  await f.pushState({
+    revision: 5,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{
+      ...conv,
+      released: true,
+      status: 'released',
+      usage: { used: 412_000, size: 1_000_000 },
+      releasedPressureTokens: 3_800_000,
+      revision: 5,
+    }],
+    processes: [],
+  })
+  nativePressure = { pressureTokens: 3_800_000, projectedTokens: 3_800_050, contextWindow: 128_000 }
+  projections.changed('contextPressure')
+  await act(async () => { rerender() })
+  assert.deepEqual(face.getSnapshot(), {
+    pressureTokens: 412_000,
+    projectedTokens: 412_050,
+    contextWindow: 128_000,
+  })
+
+  // Once the first native DSH turn settles its own single-step usage, delegate directly to host.
+  nativePressure = { pressureTokens: 90_000, projectedTokens: 90_000, contextWindow: 128_000 }
+  projections.changed('contextPressure')
   await act(async () => { rerender() })
   assert.equal(face.getSnapshot(), nativePressure)
   unsub()

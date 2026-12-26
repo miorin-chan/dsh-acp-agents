@@ -756,6 +756,7 @@ export class AcpSessionProcess {
     let instance: AcpSessionProcess | undefined
     let activeSessionId: string | undefined
     let replayingHistory = false
+    let pendingStartupUsageUpdate: { readonly update: Record<string, unknown>; readonly meta?: Record<string, unknown> } | undefined
     const replayMode = launch.resumeHistoryMode ?? 'suppress'
     let optionEntries: AcpConfigOptionEntry[] = []
     let usingTopLevelModes = false
@@ -842,6 +843,11 @@ export class AcpSessionProcess {
             instance.recordToolUpdate(update.toolCallId, update)
           }
           callbacks.onUpdate(update, topMeta)
+        } else if (update.sessionUpdate === 'usage_update') {
+          pendingStartupUsageUpdate = {
+            update,
+            ...topMeta === undefined ? {} : { meta: topMeta },
+          }
         }
       },
       (method, params, respond, rpcId) => {
@@ -1287,6 +1293,11 @@ export class AcpSessionProcess {
         rpcTimeoutMs,
         launch.onDiagnostic,
       )
+      if (pendingStartupUsageUpdate !== undefined) {
+        const pending = pendingStartupUsageUpdate
+        pendingStartupUsageUpdate = undefined
+        callbacks.onUpdate(pending.update, pending.meta)
+      }
       return instance
     } catch (error) {
       let startupCleanupError: unknown

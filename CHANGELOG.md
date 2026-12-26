@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Close remaining ACP v1 protocol details: reuse cached `tool_call` context
+  on minimal `session/request_permission` requests and fall back from `*_once` to `*_always`
+  in interactive auto-policies; map all five ACP `StopReason` values (`end_turn`,
+  `cancelled`, `max_tokens`, `refusal`, `max_turn_requests`) to native V4 `turn/end` reasons
+  and pause automatic queued follow-ups on non-normal endings; handle inbound `$/cancel_request`
+  with JSON-RPC `-32800` (including pre-microtask races) to withdraw pending approvals and questions;
+  and honor `session_info_update` `title: null` resets (for unpinned titles) and ISO 8601 `updatedAt` timestamps.
 - Support stable ACP v1 session lifecycle: prefer `session/resume`
   on interactive reconnect (supporting resume-only agents), send bounded `session/close` on graceful teardown,
   support `session/delete` with `deleteRemoteOnReleaseOrArchive` (default `true`, deleting remote sessions

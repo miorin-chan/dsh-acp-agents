@@ -20,6 +20,7 @@ import type {} from '@deepseek-ai/dsh-workspace'
 import {
   AcpError,
   findOption,
+  findPermissionOption,
   isRecord,
   optionValues,
   parseConfigOptions,
@@ -46,7 +47,7 @@ import type {
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
-import { NativeSessionBridge } from './native-session-bridge.js'
+import { NativeSessionBridge, type NativeTurnEndReason } from './native-session-bridge.js'
 import { releaseBlockers, type AcpReleaseBlocker } from './release-policy.js'
 import {
   sameMcpServers,
@@ -156,6 +157,24 @@ function toolStatus(value: unknown): AcpToolStatus | undefined {
   return undefined
 }
 
+function parseIsoTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : undefined
+}
+
+function turnEndReasonForStopReason(stopReason: string | undefined, localCancelled: boolean): NativeTurnEndReason {
+  if (localCancelled || stopReason === 'cancelled') return { kind: 'cancelled' }
+  if (stopReason === 'max_tokens') return { kind: 'max-tokens' }
+  if (stopReason === 'refusal') {
+    return { kind: 'error', message: 'The ACP agent refused to continue this turn.', code: 'ACP_REFUSAL' }
+  }
+  if (stopReason === 'max_turn_requests') {
+    return { kind: 'error', message: 'The ACP agent reached its maximum per-turn request limit.', code: 'ACP_MAX_TURN_REQUESTS' }
+  }
+  return { kind: 'completed' }
+}
+
 function cloneConfigOptions(options: readonly AcpConfigOption[]): ConversationRecord['configOptions'] {
   return options.map(option => ({
     id: option.id,
@@ -215,6 +234,7 @@ export class AcpSessionManager {
   private readonly questions = new Map<string, PendingQuestionRecord[]>()
   private readonly openTools = new Map<string, Set<string>>()
   private readonly writingTitles = new Set<string>()
+  private readonly titleSeq = new Map<string, number>()
   private readonly children = new Map<string, ManagedChild>()
   private readonly configuring = new Set<string>()
   private readonly releasing = new Set<string>()
@@ -325,6 +345,7 @@ export class AcpSessionManager {
     if (trimmed === '' || record.title === trimmed) return
     record.title = trimmed
     record.titlePinned = true
+    this.titleSeq.set(sessionId, (this.titleSeq.get(sessionId) ?? 0) + 1)
     this.bump(record, { touchTime: false, immediate: true, catalog: true })
     void this.persist(sessionId)
   }
@@ -604,6 +625,7 @@ export class AcpSessionManager {
       }
       this.autonomousTurns.clear()
       this.extensionListeners.clear()
+      this.titleSeq.clear()
       const staged = this.staged
       const owned = new Set([...this.starts.keys(), ...this.runtimes.keys(), ...this.stops.keys()])
       await Promise.allSettled([
@@ -678,7 +700,7 @@ export class AcpSessionManager {
       pendingQuestion: pendingQuestions.length > 0,
       ...pendingQuestions.length === 0 ? {} : { pendingQuestions },
       cancelling: this.cancelling.has(record.id),
-      ...record.stopReason === 'cancelled' ? { stopReason: record.stopReason } : {},
+      ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
       updatedAt: record.updatedAt,
       revision: record.revision,
     }
@@ -901,10 +923,22 @@ export class AcpSessionManager {
           if (rec === undefined || process === undefined || this.runtimes.get(rec.id) !== process) return false
           return this.handleLivePermission(rec, process, profile, request)
         },
+        onPermissionCancelled: requestId => {
+          const rec = sink.record
+          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
+            this.handleLivePermissionCancelled(rec, requestId)
+          }
+        },
         onElicitation: request => {
           const rec = sink.record
           if (rec === undefined || process === undefined || this.runtimes.get(rec.id) !== process) return false
           return this.handleLiveElicitation(rec, process, request)
+        },
+        onElicitationCancelled: requestId => {
+          const rec = sink.record
+          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
+            this.handleLiveElicitationCancelled(rec, requestId)
+          }
         },
         onExit: error => {
           const rec = sink.record
@@ -921,10 +955,16 @@ export class AcpSessionManager {
 
       let derivedTitle = input.title?.trim().slice(0, TITLE_LIMIT) ?? ''
       let titlePinned = derivedTitle !== ''
-      if (!titlePinned) {
-        for (const update of replayUpdates) {
-          if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string' && update.title.trim() !== '') {
+      let replayedUpdatedAt: number | undefined
+      for (const update of replayUpdates) {
+        if (update.sessionUpdate !== 'session_info_update') continue
+        const parsedUpdatedAt = parseIsoTimestampMs(update.updatedAt)
+        if (parsedUpdatedAt !== undefined) replayedUpdatedAt = parsedUpdatedAt
+        if (!titlePinned) {
+          if (typeof update.title === 'string' && update.title.trim() !== '') {
             derivedTitle = truncateSafe(update.title.trim(), TITLE_LIMIT)
+          } else if (update.title === null) {
+            derivedTitle = ''
           }
         }
       }
@@ -943,7 +983,7 @@ export class AcpSessionManager {
         cwd: input.cwd,
         ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
         createdAt: now,
-        updatedAt: now,
+        updatedAt: replayedUpdatedAt ?? now,
         revision: 1,
         status: 'idle',
         acpSessionId: process.sessionId,
@@ -1591,10 +1631,22 @@ export class AcpSessionManager {
             if (record === undefined || process === undefined || this.runtimes.get(record.id) !== process) return false
             return this.handleLivePermission(record, process, profile, request)
           },
+          onPermissionCancelled: requestId => {
+            const record = sink.record
+            if (record !== undefined && process !== undefined && this.runtimes.get(record.id) === process) {
+              this.handleLivePermissionCancelled(record, requestId)
+            }
+          },
           onElicitation: request => {
             const record = sink.record
             if (record === undefined || process === undefined || this.runtimes.get(record.id) !== process) return false
             return this.handleLiveElicitation(record, process, request)
+          },
+          onElicitationCancelled: requestId => {
+            const record = sink.record
+            if (record !== undefined && process !== undefined && this.runtimes.get(record.id) === process) {
+              this.handleLiveElicitationCancelled(record, requestId)
+            }
           },
           onExit: error => {
             startupFailure = error
@@ -1972,9 +2024,15 @@ export class AcpSessionManager {
           onPermission: request => (
             live() && process !== undefined ? this.handleLivePermission(record, process, profile, request) : false
           ),
+          onPermissionCancelled: requestId => {
+            if (live() && process !== undefined) this.handleLivePermissionCancelled(record, requestId)
+          },
           onElicitation: request => (
             live() && process !== undefined ? this.handleLiveElicitation(record, process, request) : false
           ),
+          onElicitationCancelled: requestId => {
+            if (live() && process !== undefined) this.handleLiveElicitationCancelled(record, requestId)
+          },
           onExit: error => {
             startupFailure = error
             if (process !== undefined) this.handleExit(record, process, error)
@@ -2214,8 +2272,9 @@ export class AcpSessionManager {
       })
     } else {
       record.status = 'idle'
-      record.stopReason = cancelled ? 'cancelled' : outcome === 'quiet' ? 'end_turn' : (outcome.stopReason ?? 'end_turn')
-      await this.bridge.settleTurn(id, cancelled ? { kind: 'cancelled' } : { kind: 'completed' })
+      const stopReason = cancelled ? 'cancelled' : outcome === 'quiet' ? 'end_turn' : (outcome.stopReason ?? 'end_turn')
+      record.stopReason = stopReason
+      await this.bridge.settleTurn(id, turnEndReasonForStopReason(stopReason, cancelled))
     }
     this.bump(record, { touchTime: true, immediate: true })
     this.settleIdleOrHibernate(record)
@@ -2432,7 +2491,7 @@ export class AcpSessionManager {
       this.openTools.delete(id)
       record.stopReason = cancelled ? 'cancelled' : stopReason
       record.status = 'idle'
-      await this.bridge.settleTurn(id, cancelled ? { kind: 'cancelled' } : { kind: 'completed' }, false, turnUsage)
+      await this.bridge.settleTurn(id, turnEndReasonForStopReason(stopReason, cancelled), false, turnUsage)
       this.bump(record, { touchTime: true, immediate: true })
       this.settleIdleOrHibernate(record)
       await this.persist(id)
@@ -2601,8 +2660,9 @@ export class AcpSessionManager {
     policy: SessionPermissionPolicy,
   ): void {
     if (policy !== 'ask') {
-      const kind = policy === 'allow' ? 'allow_once' : 'reject_once'
-      const optionId = request.options.find(option => option.kind === kind)?.optionId
+      const optionId = policy === 'allow'
+        ? findPermissionOption(request.options, 'allow_once', 'allow_always')
+        : findPermissionOption(request.options, 'reject_once', 'reject_always')
       process.resolvePermission(request.requestId, optionId)
       return
     }
@@ -2811,12 +2871,44 @@ export class AcpSessionManager {
     }
   }
 
+  private handleLivePermissionCancelled(record: ConversationRecord, requestId: string): void {
+    const id = record.id
+    const list = this.permissions.get(id)
+    const index = list?.findIndex(candidate => candidate.requestId === requestId) ?? -1
+    if (list === undefined || index < 0) return
+    list.splice(index, 1)
+    if (list.length === 0) this.permissions.delete(id)
+    this.bump(record, { touchTime: true, immediate: true })
+    if (this.autonomousTurns.get(id)?.origin === 'acp') {
+      this.scheduleAutonomousQuietSettle(record)
+    }
+  }
+
+  private handleLiveElicitationCancelled(record: ConversationRecord, requestId: string): void {
+    const id = record.id
+    const list = this.questions.get(id)
+    const index = list?.findIndex(candidate => candidate.view.requestId === requestId) ?? -1
+    const entry = index >= 0 ? list?.[index] : undefined
+    if (list === undefined || entry === undefined) return
+    list.splice(index, 1)
+    if (list.length === 0) this.questions.delete(id)
+    this.bridge.settleQuestionElicitation(id, requestId, {
+      kind: 'cancelled',
+      questions: entry.parsed.dshQuestions,
+    })
+    this.bump(record, { touchTime: true, immediate: true })
+    if (this.autonomousTurns.get(id)?.origin === 'acp') {
+      this.scheduleAutonomousQuietSettle(record)
+    }
+  }
+
   private async rename(id: string, title: string): Promise<void> {
     const record = this.recordOf(id)
     const trimmed = title.trim().slice(0, TITLE_LIMIT)
     if (trimmed === '') throw new AcpError('configuration', 'conversation title must not be empty')
     record.title = trimmed
     record.titlePinned = true
+    this.titleSeq.set(id, (this.titleSeq.get(id) ?? 0) + 1)
     this.writingTitles.add(id)
     try {
       await this.bridge.writeTitle(id, record.cwd, trimmed)
@@ -2890,6 +2982,7 @@ export class AcpSessionManager {
     this.openTools.delete(id)
     this.clearPendingPermissions(id)
     this.clearPendingQuestions(id)
+    this.titleSeq.delete(id)
     const record = this.records.get(id)
     const live = this.runtimes.get(id)
     const existed = this.records.delete(id)
@@ -3301,14 +3394,59 @@ export class AcpSessionManager {
         return true
       }
       case 'session_info_update': {
-        if (!record.titlePinned && typeof update.title === 'string' && update.title.trim() !== '') {
-          const nextTitle = truncateSafe(update.title.trim(), TITLE_LIMIT)
-          record.title = nextTitle
-          this.writingTitles.add(record.id)
-          void this.bridge.writeTitle(record.id, record.cwd, nextTitle).finally(() => {
-            this.writingTitles.delete(record.id)
-          })
+        let mutated = false
+        const nextUpdatedAt = parseIsoTimestampMs(update.updatedAt)
+        if (nextUpdatedAt !== undefined && record.updatedAt !== nextUpdatedAt) {
+          record.updatedAt = nextUpdatedAt
+          mutated = true
+        }
+        if (!record.titlePinned) {
+          if (typeof update.title === 'string' && update.title.trim() !== '') {
+            this.titleSeq.set(record.id, (this.titleSeq.get(record.id) ?? 0) + 1)
+            const nextTitle = truncateSafe(update.title.trim(), TITLE_LIMIT)
+            if (record.title !== nextTitle) {
+              record.title = nextTitle
+              this.writingTitles.add(record.id)
+              void this.bridge.writeTitle(record.id, record.cwd, nextTitle).finally(() => {
+                this.writingTitles.delete(record.id)
+              })
+              mutated = true
+            }
+          } else if (update.title === null) {
+            const seq = (this.titleSeq.get(record.id) ?? 0) + 1
+            this.titleSeq.set(record.id, seq)
+            const syncFirst = this.bridge.peekFirstUserPromptText(record.id)
+            if (syncFirst !== undefined) {
+              const fallback = firstLine(syncFirst) || (record.acpSessionId ?? record.profileLabel).slice(0, TITLE_LIMIT)
+              if (record.title !== fallback) {
+                record.title = fallback
+                this.writingTitles.add(record.id)
+                void this.bridge.writeTitle(record.id, record.cwd, fallback).finally(() => {
+                  this.writingTitles.delete(record.id)
+                })
+                mutated = true
+              }
+            } else {
+              void this.bridge.firstUserPromptText(record.id, record.cwd).then(firstText => {
+                if (this.records.get(record.id) !== record || record.titlePinned || this.titleSeq.get(record.id) !== seq) {
+                  return
+                }
+                const fallback = (firstText ? firstLine(firstText) : '') || (record.acpSessionId ?? record.profileLabel).slice(0, TITLE_LIMIT)
+                if (record.title === fallback) return
+                record.title = fallback
+                this.writingTitles.add(record.id)
+                void this.bridge.writeTitle(record.id, record.cwd, fallback).finally(() => {
+                  this.writingTitles.delete(record.id)
+                })
+                this.bump(record, { touchTime: false, immediate: true, catalog: true })
+                void this.persist(record.id)
+              }).catch(() => {})
+            }
+          }
+        }
+        if (mutated) {
           this.bump(record, { touchTime: false, immediate: true, catalog: true })
+          void this.persist(record.id)
         }
         return true
       }

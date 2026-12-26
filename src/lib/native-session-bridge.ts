@@ -231,6 +231,7 @@ interface TurnState {
 export type NativeTurnEndReason =
   | { readonly kind: 'completed' }
   | { readonly kind: 'cancelled' }
+  | { readonly kind: 'max-tokens' }
   | { readonly kind: 'interrupted' }
   | { readonly kind: 'error'; readonly message: string; readonly code?: string }
 
@@ -273,6 +274,24 @@ function emitEvent(ctx: Context, event: string, ...args: unknown[]): void {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function extractFirstUserPrompt(session: NativeSessionLike | undefined): string | undefined {
+  const events = session?.events
+  if (!Array.isArray(events)) return undefined
+  for (const event of events) {
+    if (event.type !== 'user/message') continue
+    const source = isRecord(event.data?.source) ? event.data.source : undefined
+    if (source !== undefined && ('acpSteer' in source || 'acpWake' in source)) continue
+    const content = event.data?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (isRecord(block) && block.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '') {
+        return block.text
+      }
+    }
+  }
+  return undefined
 }
 
 function foldLastTurn(session: NativeSessionLike): number {
@@ -937,6 +956,22 @@ export class NativeSessionBridge {
       status: normalizeTodoStatus(entry.status),
     }))
     handle.session.append([['todo/write', { todos }]])
+  }
+
+  /** Synchronously read the first non-steered user prompt text if the session is live in memory. */
+  peekFirstUserPromptText(sessionId: string): string | undefined {
+    const session = this.handles.get(sessionId)?.session
+      ?? getService<NativeSessionStoreService>(this.ctx, 'sessions')?.get(sessionId)
+    return extractFirstUserPrompt(session)
+  }
+
+  /** Read the first non-steered user prompt text from memory or storage. */
+  async firstUserPromptText(sessionId: string, cwd: string): Promise<string | undefined> {
+    const live = this.peekFirstUserPromptText(sessionId)
+    if (live !== undefined) return live
+    if (!this.available) return undefined
+    const handle = await this.ensureSession(sessionId, cwd)
+    return extractFirstUserPrompt(handle?.session)
   }
 
   /** Persist a user/session title on the native `Session` (`messageSeqs: []`). */
@@ -1750,9 +1785,11 @@ export class NativeSessionBridge {
     }
     const label = reason.kind === 'cancelled'
       ? 'Cancelled before completion'
-      : reason.kind === 'error'
-        ? reason.message
-        : 'Interrupted before completion'
+      : reason.kind === 'max-tokens'
+        ? 'Stopped at token limit before completion'
+        : reason.kind === 'error'
+          ? reason.message
+          : 'Interrupted before completion'
     if (state.name === 'bash') {
       state.output = state.output ? `${state.output}\n${label}` : label
       state.exitCode = -1
@@ -1788,6 +1825,8 @@ export class NativeSessionBridge {
         return { kind: 'completed' }
       case 'cancelled':
         return { kind: 'aborted', reason: { kind: 'user' } }
+      case 'max-tokens':
+        return { kind: 'max-tokens' }
       case 'interrupted':
         return { kind: 'interrupted' }
       case 'error':

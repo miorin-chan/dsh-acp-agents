@@ -1,5 +1,38 @@
 # 实现与验证
 
+## 2026-12-25 ACP v1 细节缺口补齐（权限上下文与回退、`StopReason`、`$/cancel_request`、`session_info_update`）
+
+- **范围**：补齐调研报告中剩余的 4 项协议细节缺口，不改变既有有意排除项与可选特性边界。
+- **实现**：
+  - [acp-core.ts](../src/lib/acp-core.ts) 与 [acp-session.ts](../src/lib/acp-session.ts)：
+    - `AcpConnection` 向 `onRequest` 传递原始 JSON-RPC `id` 并保证单请求 `respond` 幂等。
+    - 缓存最近 512 条 `tool_call` / `tool_call_update` 字段，
+      最小化 `session/request_permission`（仅含 `toolCallId`）自动合并缓存的标题、类型、
+      命令、差异与详情（内联字段优先）。
+    - 处理入站 `$/cancel_request`（含 `deferPermissionMicrotask: true` 预派发竞态），
+      以 `-32800`（`Request cancelled`）应答，
+      清理待决权限/提问并回调 `onPermissionCancelled` / `onElicitationCancelled`，不向 `onExtension` 泄露；
+      忽略未知或已结算 `requestId`。
+  - [native-session-bridge.ts](../src/lib/native-session-bridge.ts)、
+    [session-manager.ts](../src/lib/session-manager.ts)、
+    [session-protocol.ts](../src/lib/session-protocol.ts) 与 [session-store.ts](../src/client/session-store.ts)：
+    - 交互式 `sessionPermission: 'allow' | 'reject'` 改为复用 `findPermissionOption`（`*_once` →
+      `*_always` → `cancelled`）。
+    - 全部 5 种 ACP v1 `StopReason` 映射至原生 V4 `turn/end`（`end_turn` → `completed`、
+      `cancelled` → `aborted/user`、`max_tokens` → `max-tokens`、`refusal` → `error/ACP_REFUSAL`、
+      `max_turn_requests` → `error/ACP_MAX_TURN_REQUESTS`），非正常结束保持进程 `idle`，
+      摘要广播 `stopReason`，客户端追问队列在任意非 `end_turn` 停止原因下暂停自动发送。
+    - `session_info_update` 支持未固定标题时 `title: null` 回退至首条非插话用户消息首行（配单调 `titleSeq` 防止异
+      步回退覆盖用户重命名），并同步解析合法 ISO 8601 `updatedAt`（含 `attachExternalSession` 重放阶段），
+      忽略 `null` 与非法时间串。
+- **验证**：
+  - 扩充 `test/acp-session.test.mts`、`test/acp.test.mts` 与 `test/client-ownership.test.mts`（均含正反用例）：
+    - `npm test`：**331/331** 项单元测试通过（`fail 0`、`skipped 0`）。
+    - `DSH_INSTALL_DIR="/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh"` +
+      `DSH_NODE_EXECUTABLE="/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"` 运行 `npm run check`：
+      通过（见本轮最终输出）。
+  - 本轮变更未执行真实外部厂商 CLI 或无头浏览器端到端验证。
+
 ## 2026-12-25 ACP v1 协议完整度补齐（生命周期、工作区附加目录、MCP 与运行模式）
 
 - **范围**：对照 `@agentclientprotocol/sdk@1.4.0` `schema.json` 与 `@deepseek-ai/dsh-acp`

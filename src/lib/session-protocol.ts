@@ -264,7 +264,7 @@ export interface AcpConversationSummary {
   /** Pending form-elicitation requests in arrival order. Full schemas stay in the conversation view. */
   readonly pendingQuestions?: readonly AcpPendingQuestionSummary[]
   readonly cancelling: boolean
-  /** Published on cancellation so background clients suppress automatic follow-ups. */
+  /** Latest turn `stopReason` so clients can pause automatic follow-ups on non-normal endings. */
   readonly stopReason?: string
   readonly updatedAt: number
   readonly revision: number

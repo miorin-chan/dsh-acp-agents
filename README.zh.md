@@ -139,7 +139,7 @@ profiles:
 | `id` | 工具枚举值、provider 后缀与斜杠命令后缀（`/acp-<id>`）；小写字母、数字、连字符。 |
 | `command`、`args`、`env` | 子进程的精确启动方式；`env` 叠加在已清洗的父进程环境上。 |
 | `permission` | 仅处理单次委派（`ask_acp` / 斜杠命令）中收到的 `session/request_permission` 请求。`reject`（默认）优先选择 `reject_once`/`reject_always`（无拒绝项时回退 `cancelled`）；`allow` 优先选择 `allow_once`/`allow_always`。两者都不是沙箱，也不约束自治模式。 |
-| `sessionPermission` | 交互式多轮 ACP 会话的权限策略：`ask`（默认，渲染交互式权限卡片人工审批）、`allow` 或 `reject`。 |
+| `sessionPermission` | 交互式多轮 ACP 会话的权限策略：`ask`（默认，渲染交互式权限卡片人工审批）、`allow` 或 `reject`。自动策略优先 `*_once` 并回退 `*_always`（均无时返回 `cancelled`）；仅传 `toolCallId` 的权限请求会自动复用缓存的 `tool_call` 上下文，并支持 `$/cancel_request` 以 `-32800` 撤回在途审批或提问。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
 | `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，支持非空字符串或布尔值（例如 `{ mode: auto, fast: true }`；布尔值会携带 `type: 'boolean'`，并兼容顶层 `modes` 与 `session/set_mode`）；agent 没有广告该 id 时启动失败并列出可用 id。 |
 | `mcpServers` | 可选，按智能体配置的 MCP 服务器（`stdio`、`http`、`sse`；`env` 与 `headers` 均支持对象或 `{ name, value }[]`）。按 `name` 与全局 `mcpServers` 合并并原位覆盖，不会暴露给 `ask_acp` 模型参数。 |

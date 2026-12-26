@@ -113,6 +113,24 @@ for (const background of [false, true]) {
   })
 }
 
+test('non-normal ACP stop reasons pause queued follow-ups until a normal end_turn completes', async t => {
+  const { store, detail, actions } = await fixture(t)
+  let rev = 20
+  for (const stopReason of ['refusal', 'max_tokens', 'max_turn_requests']) {
+    assert.ok(store.enqueue(`after ${stopReason}`, 'a'))
+    detail(conversation('a', rev++, 'running'))
+    detail({ ...conversation('a', rev++), stopReason })
+    assert.deepEqual(actions, [])
+    assert.equal(store.getSnapshot().queues.a?.length, 1)
+    store.removeQueued(store.getSnapshot().queues.a![0]!.id, 'a')
+  }
+  assert.ok(store.enqueue('after end_turn', 'a'))
+  detail(conversation('a', rev++, 'running'))
+  detail({ ...conversation('a', rev++), stopReason: 'end_turn' })
+  assert.deepEqual(actions, [{ action: 'prompt', id: 'a', text: 'after end_turn' }])
+  assert.equal(store.getSnapshot().queues.a, undefined)
+})
+
 test('releasing a session locks ACP mutations, clears companion focus, and drops pending queues', async t => {
   const { store, state, detail, actions } = await fixture(t)
   assert.ok(store.enqueue('Pending item', 'a'))

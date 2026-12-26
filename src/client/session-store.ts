@@ -39,6 +39,10 @@ const PROFILE_KEY = 'dsh-acp-agents.session.last-profile'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
 
+function isNonNormalStopReason(stopReason: string | undefined): boolean {
+  return stopReason !== undefined && stopReason !== 'end_turn'
+}
+
 /** One prompt queued while an ACP conversation is busy. */
 export interface QueuedPrompt {
   readonly id: string
@@ -1073,7 +1077,7 @@ export class AcpSessionStore {
     const previous = this.lastStatuses.get(id)
     this.lastStatuses.set(id, status)
     if (conversation.released || status !== 'idle' || (previous !== 'running' && previous !== 'starting')) return false
-    if (this.suppressedAutoFlush.delete(id) || conversation.stopReason === 'cancelled') return false
+    if (this.suppressedAutoFlush.delete(id) || isNonNormalStopReason(conversation.stopReason)) return false
     if (!this.snapshot.queues[id]?.length) return false
     return !newStream || (currentConversation(this.snapshot, id)?.revision ?? 0) <= conversation.revision
   }
@@ -1107,7 +1111,7 @@ export class AcpSessionStore {
   private async flushNextQueued(id: string): Promise<void> {
     if (this.disposed || this.flushingIds.has(id)) return
     const current = currentConversation(this.snapshot, id)
-    if (!current || current.released || current.stopReason === 'cancelled') return
+    if (!current || current.released || isNonNormalStopReason(current.stopReason)) return
     const first = this.snapshot.queues[id]?.[0]
     if (first === undefined) return
     this.flushingIds.add(id)

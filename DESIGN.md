@@ -342,8 +342,20 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   从中控台打开且仅有一次性允许与拒绝时，独立操作栏把拒绝放在靠近触发点的一侧。
   其他组合随面板换行排布。Esc 和外部点击只关闭面板。
   停用中控台或注册失败时恢复输入区上方的审批卡和原快捷键。
-- **逐条权限策略**：交互式会话默认遵循 `profile.sessionPermission ?? 'ask'`（可在 `ask`、`allow`、
-  `reject` 间按 profile 配置）；每次权限请求只允许单一最终答复，取消、断开或退出时未决请求统一以 `cancelled` 结案。
+- **逐条权限策略**：交互式会话默认遵循 `profile.sessionPermission ?? 'ask'`（可在 `ask`、
+  `allow`、`reject` 间按 profile 配置）；`allow`/`reject` 自动策略优先选择 `allow_once`/`reject_once`
+  并回退 `allow_always`/`reject_always`（均未提供时结案为 `cancelled`）。
+  `session/request_permission` 仅传 `toolCallId` 时自动合并同会话最近缓存的 `tool_call` / `tool_call_update` 标题、
+  类型、命令、差异与详情（内联字段优先）。
+  每次权限请求只允许单一最终答复，取消、断开或退出时未决请求统一以 `cancelled` 结案；
+  收到 `$/cancel_request` 时以 JSON-RPC `-32800`（`Request cancelled`）应答并立即撤销待审批权限或待回答提
+  问（若已写入原生 `ask_user_question` 则结案为取消，不透传至 `onExtension`）。
+- **交互式 `StopReason` 映射与 `session_info_update`**：
+  全部 5 种 ACP v1 `StopReason` 均如实映射至原生 V4 `turn/end`（`end_turn` → `completed`；`cancelled` → `aborted/user`；
+  `max_tokens` → `max-tokens`；`refusal` → `error/ACP_REFUSAL`；`max_turn_requests` → `error/ACP_MAX_TURN_REQUESTS`），
+  非正常结束时保持子进程 `idle` 可继续对话并向客户端广播 `stopReason` 以暂停追问队列自动发送。
+  `session_info_update` 在标题未固定时支持 `title: null` 回退至首条用户消息首行（否则回落会话 ID / 配置档名），
+  并同步解析合法 ISO 8601 `updatedAt`（忽略 `null` 与非法时间串）。
 - **结构化表单提问（`elicitation/create`）**：仅在交互式会话的 `initialize` 握手中声明
   `clientCapabilities.elicitation.form: {}`（单次委派 `ask_acp` / `/acp-<profile>` 省略该能力，
   收到 `elicitation/create` 时直接返回 `{ action: 'decline' }` 以保持非阻塞）。

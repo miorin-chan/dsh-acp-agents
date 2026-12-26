@@ -45,6 +45,7 @@ import {
   type AcpMcpCapabilities,
   type AcpSessionCapabilities,
   type AcpSteerResult,
+  type JsonRpcId,
   type Respond,
 } from './acp-core.js'
 import { scheduleLongTimeout } from './deadline.js'
@@ -96,6 +97,7 @@ export interface AcpLifecycleRpcLaunch {
 /** One pending permission request as the session manager sees it. */
 export interface AcpPermissionRequest {
   readonly requestId: string
+  readonly toolCallId?: string
   readonly title: string
   readonly toolKind?: string
   readonly command?: string
@@ -127,8 +129,12 @@ export interface AcpSessionCallbacks {
   onNotification?(method: string, params: unknown): void
   /** Registers a live permission request for an answer, or returns false to cancel it. */
   onPermission(request: AcpPermissionRequest): boolean
+  /** Called when the agent cancels a pending permission request via `$/cancel_request`. */
+  onPermissionCancelled?(requestId: string): void
   /** Registers a live form-elicitation request for an answer, or returns false to cancel it. */
   onElicitation?(request: AcpElicitationRequest): boolean
+  /** Called when the agent cancels a pending form-elicitation request via `$/cancel_request`. */
+  onElicitationCancelled?(requestId: string): void
   /** Called once when the child exits unexpectedly or the ACP stream fails. */
   onExit(error: AcpError): void
   /** Optional observer for unexpected direct child exit before disposal. */
@@ -492,10 +498,50 @@ function startupBudgetSignal(
   }
 }
 
+const MAX_CACHED_TOOL_CALLS = 512
+
+function mergeExtractedToolFields(
+  base: ExtractedToolFields | undefined,
+  patch: ExtractedToolFields | undefined,
+): ExtractedToolFields | undefined {
+  if (base === undefined && patch === undefined) return undefined
+  if (base === undefined) return patch
+  if (patch === undefined) return base
+  const mergedDiffs = patch.diffs ?? base.diffs
+  const mergedLocations = patch.locations ?? base.locations
+  const truncated = base.truncated === true || patch.truncated === true
+  const title = patch.title ?? base.title
+  const toolKind = patch.toolKind ?? base.toolKind
+  const command = patch.command ?? base.command
+  const output = patch.output ?? base.output
+  const exitCode = patch.exitCode !== undefined ? patch.exitCode : base.exitCode
+  const rawInput = patch.rawInput !== undefined ? patch.rawInput : base.rawInput
+  const detail = patch.detail ?? base.detail
+  return {
+    ...truncated ? { truncated: true } : {},
+    ...title === undefined ? {} : { title },
+    ...toolKind === undefined ? {} : { toolKind },
+    ...command === undefined ? {} : { command },
+    ...output === undefined ? {} : { output },
+    ...exitCode === undefined ? {} : { exitCode },
+    ...mergedDiffs === undefined ? {} : { diffs: mergedDiffs.map(diff => ({ ...diff })) },
+    ...mergedLocations === undefined ? {} : { locations: mergedLocations.map(loc => ({ ...loc })) },
+    ...rawInput === undefined ? {} : { rawInput },
+    ...detail === undefined ? {} : { detail },
+  }
+}
+
 /** A live ACP child process bound to one interactive conversation. */
 export class AcpSessionProcess {
   private readonly permissions = new Map<string, (answer: AcpPermissionAnswer) => boolean>()
   private readonly elicitations = new Map<string, (answer: AcpElicitationAnswer) => boolean>()
+  private readonly inboundByRpcId = new Map<JsonRpcId, {
+    readonly kind: 'permission' | 'elicitation'
+    readonly requestId: string
+    readonly cancelRpc: () => void
+  }>()
+  private readonly rpcIdByRequestId = new Map<string, JsonRpcId>()
+  private readonly toolCalls = new Map<string, ExtractedToolFields>()
   private disposal: Promise<void> | undefined
   private failed = false
   private running = false
@@ -713,11 +759,25 @@ export class AcpSessionProcess {
     let startupCancelled = false
     const strictReceipt = launch.strictConfigReceipt === true
     const deferPermissions = launch.deferPermissionMicrotask === true
+    const preDispatchCancelled = new Map<JsonRpcId, () => void>()
 
     const connection = new AcpConnection(
       stdin,
       stdout,
       (method, params) => {
+        if (method === '$/cancel_request') {
+          const rawRequestId = isRecord(params) ? params.requestId : undefined
+          if (typeof rawRequestId === 'string' || typeof rawRequestId === 'number') {
+            const cancelPreDispatch = preDispatchCancelled.get(rawRequestId)
+            if (cancelPreDispatch !== undefined) {
+              preDispatchCancelled.delete(rawRequestId)
+              cancelPreDispatch()
+              return
+            }
+            instance?.handleCancelRequest(rawRequestId)
+          }
+          return
+        }
         if (method !== 'session/update') {
           if (instance !== undefined && !replayingHistory) {
             if (!isRecord(params) || params.sessionId === undefined || params.sessionId === activeSessionId) {
@@ -783,20 +843,31 @@ export class AcpSessionProcess {
           return
         }
         if (instance !== undefined) {
+          if (
+            (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+            && typeof update.toolCallId === 'string'
+            && update.toolCallId.trim() !== ''
+          ) {
+            instance.recordToolUpdate(update.toolCallId, update)
+          }
           callbacks.onUpdate(update, topMeta)
         }
       },
-      (method, params, respond) => {
+      (method, params, respond, rpcId) => {
         const dispatch = (): void => {
           if (!connection.isOpen) return
           if (instance === undefined) {
             respond({ error: { code: -32601, message: 'client is still starting' } })
           } else {
-            instance.handleRequest(method, params, respond)
+            instance.handleRequest(method, params, respond, rpcId)
           }
         }
         if (deferPermissions) {
+          preDispatchCancelled.set(rpcId, () => {
+            respond({ error: { code: -32800, message: 'Request cancelled' } })
+          })
           queueMicrotask(() => {
+            if (!preDispatchCancelled.delete(rpcId)) return
             try {
               dispatch()
             } catch {
@@ -1560,12 +1631,16 @@ export class AcpSessionProcess {
     const resolve = this.permissions.get(requestId)
     if (resolve === undefined) return false
     this.permissions.delete(requestId)
+    this.deleteInboundTracking(requestId)
     return resolve(optionId === undefined ? { outcome: 'cancelled' } : { outcome: 'selected', optionId })
   }
 
   /** Reject all outstanding permission prompts. */
   cancelPermissions(): void {
-    for (const resolve of this.permissions.values()) resolve({ outcome: 'cancelled' })
+    for (const [requestId, resolve] of this.permissions) {
+      this.deleteInboundTracking(requestId)
+      resolve({ outcome: 'cancelled' })
+    }
     this.permissions.clear()
   }
 
@@ -1575,12 +1650,16 @@ export class AcpSessionProcess {
     const resolve = this.elicitations.get(requestId)
     if (resolve === undefined) return false
     this.elicitations.delete(requestId)
+    this.deleteInboundTracking(requestId)
     return resolve(answer)
   }
 
   /** Cancel all outstanding form-elicitation requests. */
   cancelElicitations(): void {
-    for (const resolve of this.elicitations.values()) resolve({ action: 'cancel' })
+    for (const [requestId, resolve] of this.elicitations) {
+      this.deleteInboundTracking(requestId)
+      resolve({ action: 'cancel' })
+    }
     this.elicitations.clear()
   }
 
@@ -1630,9 +1709,50 @@ export class AcpSessionProcess {
     return this.disposal
   }
 
-  private handleRequest(method: string, params: unknown, respond: Respond): void {
+  private deleteInboundTracking(requestId: string): void {
+    const rpcId = this.rpcIdByRequestId.get(requestId)
+    if (rpcId !== undefined) {
+      this.rpcIdByRequestId.delete(requestId)
+      this.inboundByRpcId.delete(rpcId)
+    }
+  }
+
+  private recordToolFields(toolCallId: string, fields: ExtractedToolFields): ExtractedToolFields {
+    const merged = mergeExtractedToolFields(this.toolCalls.get(toolCallId), fields) ?? fields
+    this.toolCalls.delete(toolCallId)
+    this.toolCalls.set(toolCallId, merged)
+    while (this.toolCalls.size > MAX_CACHED_TOOL_CALLS) {
+      const oldest = this.toolCalls.keys().next().value
+      if (oldest === undefined) break
+      this.toolCalls.delete(oldest)
+    }
+    return merged
+  }
+
+  private recordToolUpdate(toolCallId: string, update: Record<string, unknown>): void {
+    this.recordToolFields(toolCallId, extractToolFields(update))
+  }
+
+  private handleCancelRequest(rpcId: JsonRpcId): void {
+    if (this.disposal !== undefined || this.failed) return
+    const entry = this.inboundByRpcId.get(rpcId)
+    if (entry === undefined) return
+    this.inboundByRpcId.delete(rpcId)
+    this.rpcIdByRequestId.delete(entry.requestId)
+    if (entry.kind === 'permission') {
+      this.permissions.delete(entry.requestId)
+      entry.cancelRpc()
+      this.callbacks.onPermissionCancelled?.(entry.requestId)
+    } else {
+      this.elicitations.delete(entry.requestId)
+      entry.cancelRpc()
+      this.callbacks.onElicitationCancelled?.(entry.requestId)
+    }
+  }
+
+  private handleRequest(method: string, params: unknown, respond: Respond, rpcId: JsonRpcId): void {
     if (method === 'elicitation/create') {
-      this.handleElicitationRequest(params, respond)
+      this.handleElicitationRequest(params, respond, rpcId)
       return
     }
     if (method !== 'session/request_permission') {
@@ -1648,14 +1768,28 @@ export class AcpSessionProcess {
       respond({ result: { outcome: { outcome: 'cancelled' } } })
       return
     }
-    const toolCall = isRecord(params.toolCall) ? extractToolFields(params.toolCall) : undefined
+    const rawToolCall = isRecord(params.toolCall) ? params.toolCall : undefined
+    const toolCallId = typeof rawToolCall?.toolCallId === 'string' && rawToolCall.toolCallId.trim() !== ''
+      ? rawToolCall.toolCallId
+      : undefined
+    const inlineFields = rawToolCall !== undefined ? extractToolFields(rawToolCall) : undefined
+    const toolCall = toolCallId !== undefined
+      ? (inlineFields !== undefined ? this.recordToolFields(toolCallId, inlineFields) : this.toolCalls.get(toolCallId))
+      : inlineFields
     const title = toolCall?.title
       ?? (typeof params.title === 'string' && params.title.trim() !== '' ? params.title : 'Permission required')
     const requestId = randomUUID()
     this.permissions.set(requestId, outcome => respond({ result: { outcome } }))
+    this.rpcIdByRequestId.set(requestId, rpcId)
+    this.inboundByRpcId.set(rpcId, {
+      kind: 'permission',
+      requestId,
+      cancelRpc: () => { respond({ error: { code: -32800, message: 'Request cancelled' } }) },
+    })
     try {
       const accepted = this.callbacks.onPermission({
         requestId,
+        ...toolCallId === undefined ? {} : { toolCallId },
         title,
         ...toolCall?.toolKind === undefined ? {} : { toolKind: toolCall.toolKind },
         ...toolCall?.command === undefined ? {} : { command: toolCall.command },
@@ -1667,11 +1801,14 @@ export class AcpSessionProcess {
         this.resolvePermission(requestId, undefined)
       }
     } catch (error) {
-      if (this.permissions.delete(requestId)) throw error
+      if (this.permissions.delete(requestId)) {
+        this.deleteInboundTracking(requestId)
+        throw error
+      }
     }
   }
 
-  private handleElicitationRequest(params: unknown, respond: Respond): void {
+  private handleElicitationRequest(params: unknown, respond: Respond, rpcId: JsonRpcId): void {
     if (
       this.disposal !== undefined
       || this.failed
@@ -1696,6 +1833,12 @@ export class AcpSessionProcess {
     }
     const requestId = randomUUID()
     this.elicitations.set(requestId, outcome => respond({ result: outcome }))
+    this.rpcIdByRequestId.set(requestId, rpcId)
+    this.inboundByRpcId.set(rpcId, {
+      kind: 'elicitation',
+      requestId,
+      cancelRpc: () => { respond({ error: { code: -32800, message: 'Request cancelled' } }) },
+    })
     try {
       const accepted = this.callbacks.onElicitation({
         requestId,
@@ -1706,7 +1849,10 @@ export class AcpSessionProcess {
         this.resolveElicitation(requestId, { action: 'cancel' })
       }
     } catch (error) {
-      if (this.elicitations.delete(requestId)) throw error
+      if (this.elicitations.delete(requestId)) {
+        this.deleteInboundTracking(requestId)
+        throw error
+      }
     }
   }
 

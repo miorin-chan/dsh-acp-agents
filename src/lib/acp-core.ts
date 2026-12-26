@@ -1017,7 +1017,7 @@ export class AcpConnection {
     private readonly stdin: Writable,
     private readonly stdout: Readable,
     private readonly onNotification: (method: string, params: unknown) => void,
-    private readonly onRequest: (method: string, params: unknown, respond: Respond) => void,
+    private readonly onRequest: (method: string, params: unknown, respond: Respond, id: JsonRpcId) => void,
     private readonly onClose?: (error: Error) => void,
   ) {
     // Always observe async stdin/stdout errors (for example EPIPE on a dead or
@@ -1177,9 +1177,14 @@ export class AcpConnection {
       }
       if (!isJsonRpcId(message.id)) return
       const { id, method, params } = message
-      const respond: Respond = (outcome) => this.respond(id, outcome)
+      let answered = false
+      const respond: Respond = (outcome) => {
+        if (answered) return false
+        answered = true
+        return this.respond(id, outcome)
+      }
       try {
-        this.onRequest(method, params, respond)
+        this.onRequest(method, params, respond, id)
       } catch {
         respond({ error: { code: -32603, message: 'client request handler failed' } })
       }

@@ -1235,3 +1235,235 @@ test('listExternalSessions and deleteExternalSession handle capability checks an
     /session\/delete failed.*-32603/u,
   )
 })
+
+test('merges cached tool_call context into minimal permission requests and falls back to *_always auto-policies', async t => {
+  const outcomes: unknown[] = []
+  let promptIdx = 0
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      promptIdx += 1
+      if (promptIdx === 1) {
+        api.update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-1',
+          title: 'Write config',
+          kind: 'edit',
+          status: 'pending',
+          content: [{ type: 'diff', path: '/tmp/a.ts', oldText: 'a', newText: 'b' }],
+        })
+        api.update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-1',
+          rawInput: { command: 'apply' },
+        })
+        outcomes.push(await api.requestPermission({
+          sessionId: 'sess-test',
+          toolCall: { toolCallId: 'tc-1' },
+          options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+        }, 'p-minimal'))
+        outcomes.push(await api.requestPermission({
+          sessionId: 'sess-test',
+          toolCall: { toolCallId: 'tc-1', title: 'Inline override title' },
+          options: [{ optionId: 'yes2', name: 'Allow', kind: 'allow_once' }],
+        }, 'p-inline'))
+      }
+      return 'end_turn'
+    },
+  }, { sessionPermission: 'ask' })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Test permission context merge',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => (h.manager.conversation(id)?.pendingPermissionRequests.length ?? 0) === 1)
+  const firstPerm = h.manager.conversation(id)!.pendingPermissionRequests[0]!
+  assert.equal(firstPerm.title, 'Write config')
+  assert.equal(firstPerm.toolKind, 'edit')
+  assert.equal(firstPerm.command, 'apply')
+  assert.deepEqual(firstPerm.diffs, [{ path: '/tmp/a.ts', oldText: 'a', newText: 'b' }])
+  await h.manager.act({ action: 'permission', id, requestId: firstPerm.requestId, optionId: 'yes' })
+
+  await waitUntil(() => (h.manager.conversation(id)?.pendingPermissionRequests.length ?? 0) === 1)
+  const secondPerm = h.manager.conversation(id)!.pendingPermissionRequests[0]!
+  assert.equal(secondPerm.title, 'Inline override title')
+  assert.equal(secondPerm.command, 'apply')
+  await h.manager.act({ action: 'permission', id, requestId: secondPerm.requestId, optionId: 'yes2' })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.deepEqual(outcomes, [
+    { outcome: { outcome: 'selected', optionId: 'yes' } },
+    { outcome: { outcome: 'selected', optionId: 'yes2' } },
+  ])
+
+  // Auto-policy allow/reject fall back to allow_always / reject_always, and cancel when unmatched.
+  for (const [policy, options, expected] of [
+    ['allow', [{ optionId: 'aa', name: 'Always allow', kind: 'allow_always' }], { outcome: { outcome: 'selected', optionId: 'aa' } }],
+    ['reject', [{ optionId: 'ra', name: 'Always reject', kind: 'reject_always' }], { outcome: { outcome: 'selected', optionId: 'ra' } }],
+    ['allow', [{ optionId: 'ro', name: 'Reject only', kind: 'reject_once' }], { outcome: { outcome: 'cancelled' } }],
+  ] as const) {
+    let autoOutcome: unknown
+    const autoHarness = makeHarness(t, {
+      onPrompt: async (_params, api) => {
+        autoOutcome = await api.requestPermission({
+          sessionId: 'sess-test',
+          toolCall: { toolCallId: 'tc-auto', title: 'Auto check' },
+          options: [...options],
+        })
+        return 'end_turn'
+      },
+    }, { sessionPermission: policy })
+    const autoId = await autoHarness.manager.act({
+      action: 'create',
+      profileId: 'codex',
+      cwd: process.cwd(),
+      initialPrompt: 'Auto policy fallback',
+    })
+    assert.ok(autoId !== undefined)
+    await waitUntil(() => autoHarness.manager.conversation(autoId)?.status === 'idle')
+    assert.deepEqual(autoOutcome, expected)
+  }
+})
+
+test('maps non-normal ACP StopReason values to native V4 turn/end while keeping session idle', async t => {
+  const cases = [
+    ['max_tokens', { kind: 'max-tokens' }],
+    ['refusal', { kind: 'error', error: { message: 'The ACP agent refused to continue this turn.', code: 'ACP_REFUSAL' } }],
+    ['max_turn_requests', { kind: 'error', error: { message: 'The ACP agent reached its maximum per-turn request limit.', code: 'ACP_MAX_TURN_REQUESTS' } }],
+    ['cancelled', { kind: 'aborted', reason: { kind: 'user' } }],
+  ] as const
+  let step = 0
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `turn-${String(step)}` } })
+      return cases[step++]![0]
+    },
+  })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'StopReason 0',
+  })
+  assert.ok(id !== undefined)
+  for (let i = 0; i < cases.length; i += 1) {
+    if (i > 0) await h.manager.act({ action: 'prompt', id, text: `StopReason ${String(i)}` })
+    await waitUntil(() => h.manager.conversation(id)?.status === 'idle' && h.manager.conversation(id)?.stopReason === cases[i]![0])
+    const summary = h.manager.state().conversations.find(item => item.id === id)
+    assert.equal(summary?.stopReason, cases[i]![0])
+    const events = h.native.stored.get(id)!.events
+    assertV4ToolInvariants(events)
+    const turnEnds = events.filter(ev => ev.type === 'turn/end')
+    assert.deepEqual(turnEnds.at(-1)?.data.reason, cases[i]![1])
+  }
+})
+
+test('handles $/cancel_request for pending permission and elicitation requests cleanly', async t => {
+  const extEvents: unknown[] = []
+  let permOutcome: unknown
+  let elicitOutcome: unknown
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      const p = api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { toolCallId: 'tc-perm', title: 'Run rm' },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      }, 'perm-rpc-1').then(res => { permOutcome = res })
+      const q = api.requestElicitation({
+        mode: 'form',
+        message: 'Pick',
+        requestedSchema: { type: 'object', properties: { pick: { type: 'string', enum: ['a', 'b'] } } },
+      }, 'elicit-rpc-1').then(res => { elicitOutcome = res })
+      // Wait for client to register both requests, then cancel both + send unknown id.
+      await new Promise(resolve => setTimeout(resolve, 40))
+      api.cancelRequest('nonexistent-id')
+      api.cancelRequest('perm-rpc-1')
+      api.cancelRequest('elicit-rpc-1')
+      await Promise.all([p, q])
+      return 'end_turn'
+    },
+  })
+  const service = h.manager.createCompanionService(h.ready)
+  t.after(service.onExtension('codex', ev => { extEvents.push(ev) }))
+
+  let observedPermId: string | undefined
+  let observedQuestionId: string | undefined
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Test cancel_request',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => {
+    const view = h.manager.conversation(id)
+    observedPermId = view?.pendingPermissionRequests[0]?.requestId ?? observedPermId
+    observedQuestionId = view?.pendingQuestionRequests[0]?.requestId ?? observedQuestionId
+    return view?.status === 'idle'
+  })
+
+  assert.ok(observedPermId !== undefined && observedQuestionId !== undefined)
+  assert.deepEqual(permOutcome, { code: -32800, message: 'Request cancelled' })
+  assert.deepEqual(elicitOutcome, { code: -32800, message: 'Request cancelled' })
+  assert.equal(h.manager.conversation(id)?.pendingPermission, false)
+  assert.equal(h.manager.conversation(id)?.pendingQuestion, false)
+  assert.equal(extEvents.some(ev => (ev as { method?: string }).method === '$/cancel_request'), false)
+  assertV4ToolInvariants(h.native.stored.get(id)!.events)
+
+  const actionRoute = h.routes.get(`${SESSION_API_PREFIX}/action`)!
+  const stalePermRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'permission', id, requestId: observedPermId, optionId: 'allow' }),
+  }))
+  assert.equal(stalePermRes.status, 409)
+  const staleQRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'question', id, requestId: observedQuestionId, outcome: 'decline' }),
+  }))
+  assert.equal(staleQRes.status, 409)
+})
+
+test('handles session_info_update title:null reset and ISO updatedAt without overriding pinned titles', async t => {
+  const validIso = '2026-12-25T12:00:00.000Z'
+  const validMs = Date.parse(validIso)
+  const laterIso = '2026-12-25T13:30:00.000Z'
+  const laterMs = Date.parse(laterIso)
+  let capturedApi: { update: (u: Record<string, unknown>) => void } | undefined
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      capturedApi = api
+      return 'end_turn'
+    },
+  })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Original prompt line\nSecond line',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.ok(capturedApi !== undefined)
+
+  capturedApi.update({ sessionUpdate: 'session_info_update', title: 'Dynamic Title', updatedAt: validIso })
+  await waitUntil(() => h.manager.conversation(id)?.title === 'Dynamic Title' && h.manager.conversation(id)?.updatedAt === validMs)
+
+  capturedApi.update({ sessionUpdate: 'session_info_update', title: null, updatedAt: null })
+  await waitUntil(() => h.manager.conversation(id)?.title === 'Original prompt line')
+  assert.equal(h.manager.conversation(id)?.updatedAt, validMs)
+
+  await h.manager.act({ action: 'rename', id, title: 'Pinned Title' })
+  capturedApi.update({ sessionUpdate: 'session_info_update', title: 'Should Be Ignored', updatedAt: 'not-a-date' })
+  capturedApi.update({ sessionUpdate: 'session_info_update', title: null, updatedAt: laterIso })
+  await waitUntil(() => h.manager.conversation(id)?.updatedAt === laterMs)
+  assert.equal(h.manager.conversation(id)?.title, 'Pinned Title')
+})

@@ -126,6 +126,8 @@ export interface FakeAgentApi {
   requestPermission(params: Message, id?: JsonRpcId): Promise<unknown>
   /** Send `elicitation/create` and await the client's outcome. */
   requestElicitation(params: Message, id?: JsonRpcId): Promise<unknown>
+  /** Send `$/cancel_request` for an in-flight inbound client request id. */
+  cancelRequest(requestId: JsonRpcId): void
   /** Close ACP stdout while the process can still wait for stdin EOF. */
   closeOutput(): void
   /** Resolve when the client sends `session/cancel` for this session. */
@@ -275,6 +277,9 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
         pending.set(id, { resolve: response.resolve })
         write({ id, method: 'elicitation/create', params })
         return response.promise
+      },
+      cancelRequest(requestId) {
+        write({ method: '$/cancel_request', params: { requestId } })
       },
       closeOutput() { fromChild.end() },
       cancelled: cancel.promise,

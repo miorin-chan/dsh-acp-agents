@@ -1184,3 +1184,29 @@ test('one-shot delegation forwards mcpServers and additionalDirectories with req
     /additionalDirectories/u,
   )
 })
+
+test('cancels coalesced pre-microtask permission request via $/cancel_request without counting denial', async () => {
+  let permOutcome: unknown
+  const fake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      const pending = api.requestPermission({
+        sessionId: 'sess-test',
+        toolCall: { toolCallId: 'tc-race', title: 'Race op' },
+        options: [{ optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+      }, 77)
+      api.cancelRequest(77)
+      permOutcome = await pending
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, { permission: 'reject' }))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.deepEqual(permOutcome, { code: -32800, message: 'Request cancelled' })
+    assert.equal(result.diagnostic, undefined)
+  } finally {
+    await run.dispose()
+  }
+})

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Support interactive ACP form elicitation (`elicitation/create`) by advertising `clientCapabilities.elicitation.form`,
+  decoding and validating structured questions with companion custom-answer fields,
+  logging answers as native `ask_user_question` transcript cards, and providing standalone
+  and Activity Hub review UIs (omitted and declined in one-shot delegation).
 - Keep the model menu's search field inside the menu, removing a needless horizontal scrollbar and its clipped border,
   and stop long search text from running under the clear button.
 - Apply the model menu's intended width of 240 to 400 pixels, which the host menu style used to override.

@@ -44,6 +44,8 @@ function session(id, requests) {
     hasSession: true,
     pendingPermission: requests.length > 0,
     pendingPermissions: requests.map((requestId, n) => ({ requestId, at: 10 + n, title: `Review ${requestId}` })),
+    pendingQuestion: false,
+    pendingQuestions: [],
   }
 }
 
@@ -93,6 +95,7 @@ async function mount(t) {
                   optionId: `id-${kind}`,
                 })),
           })),
+          pendingQuestionRequests: [],
         },
       })
     },

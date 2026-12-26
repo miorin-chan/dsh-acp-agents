@@ -94,6 +94,8 @@ export interface FakeAgentApi {
   notify(method: string, params?: unknown): void
   /** Send `session/request_permission` and await the client's outcome. */
   requestPermission(params: Message, id?: JsonRpcId): Promise<unknown>
+  /** Send `elicitation/create` and await the client's outcome. */
+  requestElicitation(params: Message, id?: JsonRpcId): Promise<unknown>
   /** Close ACP stdout while the process can still wait for stdin EOF. */
   closeOutput(): void
   /** Resolve when the client sends `session/cancel` for this session. */
@@ -232,6 +234,13 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
         const response = deferred<unknown>()
         pending.set(id, { resolve: response.resolve })
         write({ id, method: 'session/request_permission', params })
+        return response.promise
+      },
+      requestElicitation(params, customId) {
+        const id: JsonRpcId = customId ?? nextServerId++
+        const response = deferred<unknown>()
+        pending.set(id, { resolve: response.resolve })
+        write({ id, method: 'elicitation/create', params })
         return response.promise
       },
       closeOutput() { fromChild.end() },

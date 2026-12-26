@@ -268,10 +268,14 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   发送首条消息时记录所选工作区，复用已加载的客户端或启动新进程。启用可选的「输入消息转场」插件后，
   输入框会移动到首条消息在对话里的位置（在 ACP 对话里用自有输入框发送的后续消息照常显示）。
   双击当前标签可直接修改标题。
-- **ACP 审批**。启用侧栏中控台后，点击运行项可进入会话，点击「ACP 审批」可原地查看命令、变更和所有权限选项。
-  点击面板里的会话名可跳转到来源会话。
-  ACP 输入框下方的同名入口打开队列中第一条请求。按 Esc 或点击面板外部只收起面板。
-  停用中控台后，输入框上方恢复原审批卡和 Enter 放行、Esc 拒绝快捷键。
+- **ACP 审批与结构化提问**。交互式会话在握手中声明 `clientCapabilities.elicitation.form`，
+  支持 ACP 智能体通过 `elicitation/create` 发起结构化表单提问（如 Antigravity 的 `ask_question`）；
+  单次委派（`ask_acp` / `/acp-<profile>`）省略该能力并直接拒绝以保持非阻塞，`sessionPermission` 策略也不会自动代答提问。
+  启用侧栏中控台后，点击运行项可进入会话，点击「ACP 审批」可原地查看命令、变更和所有权限选项，
+  点击「待回答」可原地填写单选、多选、自定义文本、数值或确认框而不干扰主输入框草稿；
+  点击面板里的会话名可跳转到来源会话，按 Esc 或点击面板外部只收起面板。
+  停用中控台后，输入框上方恢复原审批卡（支持 Enter 放行、Esc 拒绝）与原生风格提问卡片。
+  已回答的提问会以标准 `ask_user_question` 事件写入原生会话日志，直接复用 DSH 内置问答卡片展示。
 - **原生对话原语、图标与输入栏**：直接复用 `'conversation'`/`'chat'`/`'common'` 共享词条并渲染 `UserMessageBubble`、
   `MarkdownText`、`DisclosureRow`、`ReadBlock`、`DiffBlock`、`TerminalBlock`、`CommandText`、`CodeBlock`、
   `FileTypeIcon` 与 `JsonTree`，末尾提供 `TextShimmer` 运行状态、输入区上方的计划进度条与运行期追问队列、
@@ -343,8 +347,9 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 
 ## 限制
 
-- **单次委派与多轮会话分工。** `ask_acp` 与 `/acp-<profile>` 仍然是一次性子代理委派，父会话只收最终助手文本；
-  多轮追问、完整工具 diff/终端流与逐条人工权限审批（`sessionPermission: ask`）均在交互式 **ACP** 面板中使用。
+- **单次委派与多轮会话分工。** `ask_acp` 与 `/acp-<profile>` 仍然是一次性子代理委派，
+  父会话只收最终助手文本，并直接拒绝 `elicitation/create` 以保持非阻塞；多轮追问、完整工具 diff/终端流、
+  逐条人工权限审批（`sessionPermission: ask`）与交互式结构化提问均在交互式 **ACP** 面板中使用。
 - **没有人工审批。** `permission: reject` 只回答子 agent 发来的 `session/request_permission` 请求，
   可能让需要向客户端申请权限的任务失败；`permission: allow` 会批准所有收到的请求。
   两者都不是沙箱，`permission: reject` 也不会约束 `mode: auto` 或 Codex `mode: agent` 等在自身策略内放行的自治模式。

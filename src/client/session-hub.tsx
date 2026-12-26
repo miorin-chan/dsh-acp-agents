@@ -1,7 +1,8 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
-import type { ConversationT, SessionT } from './locale.js'
+import { bindQuestionLocale, type ConversationT, type QuestionT, type SessionT } from './locale.js'
 import { PermissionReview } from './permission-review.js'
+import { QuestionReview } from './question-review.js'
 import { processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
 
@@ -15,7 +16,7 @@ interface Row {
   timestamp: number
   urgency: 'attention' | 'active' | 'warning' | 'info'
   current?: boolean
-  tone?: 'error'
+  tone?: 'brand' | 'error'
   interactive: boolean
   ariaHasPopup?: 'dialog'
   active?: boolean
@@ -34,10 +35,13 @@ interface Trigger extends Overlay {
 interface Owner {
   process: AcpProcessView
   conversation?: AcpConversationSummary
-  pending?: AcpConversationSummary['pendingPermissions']
+  pendingPermissions?: AcpConversationSummary['pendingPermissions']
+  pendingQuestions?: AcpConversationSummary['pendingQuestions']
+  frontmost?: 'permission' | 'question'
 }
 
 interface Review {
+  kind: 'permission' | 'question'
   processId: string
   conversation: AcpConversationSummary
   requestId: string
@@ -67,6 +71,7 @@ export function attachActivityHub(
   openConversation: (id: string) => void,
   onLocale: (listener: () => void) => (() => void) | undefined,
   openProcessMenu: (processId: string, point: { readonly x: number; readonly y: number }) => void,
+  tQuestion: QuestionT = bindQuestionLocale(undefined),
 ) {
   const hub = candidate as Partial<ActivityHub> | undefined
   if (hub?.version !== 1 || typeof hub.registerSource !== 'function') return () => {}
@@ -95,25 +100,49 @@ export function attachActivityHub(
       const conversation = conversationId === undefined ? undefined : conversations.get(conversationId)
       const stopping = status === 'stopping'
       const cancelling = !stopping && conversation?.cancelling
-      const pending = stopping || cancelling || conversation?.released ? undefined : conversation?.pendingPermissions
-      const first = pending?.[0]
-      const attention = !!first
+      const pendingPermissions = stopping || cancelling || conversation?.released ? undefined : conversation?.pendingPermissions
+      const pendingQuestions = stopping || cancelling || conversation?.released ? undefined : conversation?.pendingQuestions
+      const firstPerm = pendingPermissions?.[0]
+      const firstQuestion = pendingQuestions?.[0]
+      const frontmost: Owner['frontmost'] = firstPerm !== undefined && (firstQuestion === undefined || firstPerm.at <= firstQuestion.at)
+        ? 'permission'
+        : firstQuestion !== undefined
+          ? 'question'
+          : undefined
+      const attention = frontmost !== undefined
       const title = conversationId === undefined ? t('processPreload')
         : conversation ? conversation.title.trim() || t('newConversation') : profileLabel
-      const meta = first ? t('processPending', { count: pending.length })
-        : cancelling ? t('cancelling') : processStatusText(process, t)
-      owners.set(id, { process, conversation, pending })
+      const meta = frontmost === 'permission' && pendingPermissions !== undefined
+        ? t('processPending', { count: pendingPermissions.length })
+        : frontmost === 'question' && pendingQuestions !== undefined
+          ? t('processPendingQuestions', { count: pendingQuestions.length })
+          : cancelling ? t('cancelling') : processStatusText(process, t)
+      const frontTitle = frontmost === 'permission' ? firstPerm?.title : firstQuestion?.title
+      const frontAt = frontmost === 'permission' ? firstPerm?.at : firstQuestion?.at
+      owners.set(id, { process, conversation, pendingPermissions, pendingQuestions, frontmost })
       rows.push({
-        id, title, meta, kindLabel: attention ? t('permissionTag') : t('navLabel'),
+        id,
+        title,
+        meta,
+        kindLabel: frontmost === 'permission'
+          ? t('permissionTag')
+          : frontmost === 'question'
+            ? t('questionTag')
+            : t('navLabel'),
         subtitle: conversationId !== undefined && !conversation ? process.cwd : profileLabel,
-        tooltip: [title, `${profileLabel} · ${process.cwd}`, meta, first?.title].filter(Boolean).join('\n'),
-        timestamp: first?.at ?? process.startedAt,
+        tooltip: [title, `${profileLabel} · ${process.cwd}`, meta, frontTitle].filter(Boolean).join('\n'),
+        timestamp: frontAt ?? process.startedAt,
         urgency: attention ? 'attention' : stopping || cancelling ? 'warning' : status === 'idle' ? 'info' : 'active',
-        tone: !attention && !cancelling && status === 'idle' && conversation?.status === 'error' ? 'error' : undefined,
+        tone: frontmost === 'question'
+          ? 'brand'
+          : !attention && !cancelling && status === 'idle' && conversation?.status === 'error'
+            ? 'error'
+            : undefined,
         current: conversationId !== undefined ? conversationId === active.conversationId
           : active.view === 'hero' && catalog?.staged?.id === id && active.profileId === process.profileId && active.cwd === process.cwd,
         interactive: !!conversation || (conversationId === undefined && !stopping),
-        ariaHasPopup: first ? 'dialog' : undefined, active: selected?.processId === id,
+        ariaHasPopup: attention ? 'dialog' : undefined,
+        active: selected?.processId === id,
       })
     }
     for (const listener of listeners) listener()
@@ -165,7 +194,7 @@ export function attachActivityHub(
       onActivate(id, context) {
         const owner = owners.get(id)
         if (disposed || selected || !owner) return
-        const { process, conversation, pending } = owner
+        const { process, conversation, pendingPermissions, pendingQuestions, frontmost } = owner
         if (!conversation) {
           if (process.conversationId !== undefined || process.status === 'stopping' || (catalog?.staged && catalog.staged.id !== id)) return
           context.closePopover()
@@ -173,20 +202,54 @@ export function attachActivityHub(
           openPanel()
           return
         }
-        const requestId = pending?.[0]?.requestId
-        if (!requestId) return navigate(conversation.id, context)
-        if (!store.isPending(conversation.id, requestId)) return
-        selected = { processId: id, conversation, requestId, anchor: context.rowElement, trigger: context.event }
-        publish()
+        if (frontmost === 'permission') {
+          const requestId = pendingPermissions?.[0]?.requestId
+          if (!requestId) return navigate(conversation.id, context)
+          if (!store.isPending(conversation.id, requestId)) return
+          selected = { kind: 'permission', processId: id, conversation, requestId, anchor: context.rowElement, trigger: context.event }
+          publish()
+          return
+        }
+        if (frontmost === 'question') {
+          const requestId = pendingQuestions?.[0]?.requestId
+          if (!requestId) return navigate(conversation.id, context)
+          if (!store.isQuestionPending(conversation.id, requestId)) return
+          selected = { kind: 'question', processId: id, conversation, requestId, anchor: context.rowElement, trigger: context.event }
+          publish()
+          return
+        }
+        return navigate(conversation.id, context)
       },
       renderOverlay(overlay) {
         const current = useSyncExternalStore(subscribe, () => selected)
         if (!current) return null
+        if (current.kind === 'question') {
+          return (
+            <QuestionReview
+              key={current.requestId}
+              {...current}
+              store={store}
+              t={t}
+              tConv={tConv}
+              tQuestion={tQuestion}
+              onReview={requestId => {
+                const owner = owners.get(current.processId)
+                if (selected !== current || owner?.conversation?.id !== current.conversation.id
+                  || !owner.pendingQuestions?.some(item => item.requestId === requestId)) return
+                selected = { ...current, requestId }
+                publish()
+              }}
+              onClose={() => { if (selected === current) { selected = undefined; publish() } }}
+              openSource={() => navigate(current.conversation.id, overlay)}
+              focusHeading={overlay.focusHeading}
+            />
+          )
+        }
         return <PermissionReview key={current.requestId} {...current} store={store} t={t} tConv={tConv}
           onReview={requestId => {
             const owner = owners.get(current.processId)
             if (selected !== current || owner?.conversation?.id !== current.conversation.id
-              || !owner.pending?.some(item => item.requestId === requestId)) return
+              || !owner.pendingPermissions?.some(item => item.requestId === requestId)) return
             selected = { ...current, requestId }
             publish()
           }}

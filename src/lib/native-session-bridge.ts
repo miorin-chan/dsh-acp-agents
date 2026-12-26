@@ -22,6 +22,11 @@ import { extname, isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { AcpError, type NativeTokenUsage } from './acp-core.js'
 import type { ExtractedToolFields } from './acp-session.js'
+import {
+  parseRawQuestionToolInput,
+  type DshLoggedAnswer,
+  type DshLoggedQuestion,
+} from './elicitation.js'
 import type { AcpPlanItem, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from './session-protocol.js'
 
 const LANG_BY_EXT: Readonly<Record<string, string>> = {
@@ -171,8 +176,33 @@ interface ToolState {
   filePath?: string
   offset?: number
   limit?: number
+  advertisedQuestions?: readonly DshLoggedQuestion[]
+  questionAnswers?: DshLoggedAnswer[]
+  questionVerdict?: 'accepted' | 'declined' | 'cancelled'
+  sawAcpToolUpdate?: boolean
   cwd: string
 }
+
+type ElicitationOutcome =
+  | {
+      readonly kind: 'accepted'
+      readonly questions: readonly DshLoggedQuestion[]
+      readonly answers: readonly DshLoggedAnswer[]
+    }
+  | {
+      readonly kind: 'declined' | 'cancelled'
+      readonly questions: readonly DshLoggedQuestion[]
+    }
+
+type ElicitationBinding =
+  | { readonly kind: 'tool'; readonly acpToolCallId: string }
+  | {
+      readonly kind: 'deferred'
+      readonly acpToolCallId: string
+      readonly dshCallId: string
+      readonly questions: readonly DshLoggedQuestion[]
+      outcome?: ElicitationOutcome
+    }
 
 interface TurnState {
   readonly turn: number
@@ -192,6 +222,8 @@ interface TurnState {
   openToolIds: Set<string>
   pendingResults: ToolState[]
   pendingSteers: string[]
+  pendingDeferredElicitations: string[]
+  readonly elicitationBindings: Map<string, ElicitationBinding>
   readonly tools: Map<string, ToolState>
   closed: boolean
 }
@@ -411,6 +443,8 @@ export class NativeSessionBridge {
       openToolIds: new Set(),
       pendingResults: [],
       pendingSteers: [],
+      pendingDeferredElicitations: [],
+      elicitationBindings: new Map(),
       tools: new Map(),
       closed: false,
     }
@@ -549,6 +583,8 @@ export class NativeSessionBridge {
         openToolIds: new Set(),
         pendingResults: [],
         pendingSteers: [],
+        pendingDeferredElicitations: [],
+        elicitationBindings: new Map(),
         tools: new Map(),
         closed: false,
       }
@@ -733,6 +769,7 @@ export class NativeSessionBridge {
       }
       turn.tools.set(acpToolCallId, state)
     }
+    state.sawAcpToolUpdate = true
     this.mergeToolFields(state, fields, nextStatus)
 
     if (!state.advertised) {
@@ -771,6 +808,90 @@ export class NativeSessionBridge {
         this.flushSettledToolBatch(handle.session, turn)
       }
     }
+  }
+
+  /**
+   * Bind an ACP form-elicitation request to an `ask_user_question` tool call
+   * inside the native V4 session log without violating open tool-batch barriers.
+   */
+  openQuestionElicitation(
+    sessionId: string,
+    requestId: string,
+    toolCallId: string | undefined,
+    questions: readonly DshLoggedQuestion[],
+  ): void {
+    if (this.deferIfOpening(sessionId, () => { this.openQuestionElicitation(sessionId, requestId, toolCallId, questions) })) return
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (handle === undefined || turn === undefined || turn.closed) return
+    if (turn.elicitationBindings.has(requestId)) return
+
+    const matched = toolCallId !== undefined ? turn.tools.get(toolCallId) : undefined
+    if (matched !== undefined && matched.name === 'ask_user_question' && !matched.settled) {
+      turn.elicitationBindings.set(requestId, { kind: 'tool', acpToolCallId: matched.acpToolCallId })
+      return
+    }
+
+    const acpToolCallId = `elicitation:${requestId}`
+    const dshCallId = `call-${randomUUID()}`
+    if (turn.openToolIds.size > 0) {
+      turn.elicitationBindings.set(requestId, {
+        kind: 'deferred',
+        acpToolCallId,
+        dshCallId,
+        questions,
+      })
+      turn.pendingDeferredElicitations.push(requestId)
+      return
+    }
+
+    this.advertiseSyntheticQuestion(handle.session, turn, requestId, acpToolCallId, dshCallId, questions)
+  }
+
+  /**
+   * Record the outcome of an ACP form-elicitation request on its linked
+   * `ask_user_question` tool call, settling synthetic calls immediately once
+   * the current tool batch barrier is clear.
+   */
+  settleQuestionElicitation(
+    sessionId: string,
+    requestId: string,
+    outcome: ElicitationOutcome,
+  ): void {
+    if (this.deferIfOpening(sessionId, () => { this.settleQuestionElicitation(sessionId, requestId, outcome) })) return
+    const handle = this.handles.get(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (handle === undefined || turn === undefined || turn.closed) return
+
+    let binding = turn.elicitationBindings.get(requestId)
+    if (binding === undefined) {
+      const acpToolCallId = `elicitation:${requestId}`
+      const dshCallId = `call-${randomUUID()}`
+      if (turn.openToolIds.size > 0) {
+        binding = {
+          kind: 'deferred',
+          acpToolCallId,
+          dshCallId,
+          questions: outcome.questions,
+          outcome,
+        }
+        turn.elicitationBindings.set(requestId, binding)
+        turn.pendingDeferredElicitations.push(requestId)
+        return
+      }
+      this.advertiseSyntheticQuestion(handle.session, turn, requestId, acpToolCallId, dshCallId, outcome.questions)
+      binding = turn.elicitationBindings.get(requestId)
+      if (binding === undefined) return
+    }
+
+    if (binding.kind === 'deferred') {
+      binding.outcome = outcome
+      return
+    }
+
+    const state = turn.tools.get(binding.acpToolCallId)
+    if (state === undefined || state.settled) return
+    this.applyElicitationOutcome(handle.session, turn, state, outcome)
   }
 
   /** Record a plan update as a native `todo/write` event. */
@@ -861,6 +982,9 @@ export class NativeSessionBridge {
           state.resultReady = true
           this.appendInterruptedToolResult(handle.session, turn, state, reason)
         }
+      }
+      if (turn.pendingDeferredElicitations.length > 0) {
+        this.flushDeferredElicitations(handle.session, turn, reason)
       }
       if (turn.pendingSteers.length > 0) {
         this.advanceStep(handle.session, turn)
@@ -1211,6 +1335,142 @@ export class NativeSessionBridge {
     ])
   }
 
+  private advertiseSyntheticQuestion(
+    session: NativeSessionLike,
+    turn: TurnState,
+    requestId: string,
+    acpToolCallId: string,
+    dshCallId: string,
+    questions: readonly DshLoggedQuestion[],
+  ): ToolState {
+    if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
+      this.commitAssistantStream(session, turn)
+      this.advanceStep(session, turn)
+    }
+    const args = safeJsonStringify({ questions })
+    const state: ToolState = {
+      acpToolCallId,
+      dshCallId,
+      name: 'ask_user_question',
+      arguments: args,
+      title: questions[0]?.question ?? 'ask_user_question',
+      status: 'in_progress',
+      advertised: true,
+      resultReady: false,
+      settled: false,
+      advertisedQuestions: questions,
+      sawAcpToolUpdate: false,
+      cwd: turn.cwd,
+    }
+    turn.tools.set(acpToolCallId, state)
+    turn.elicitationBindings.set(requestId, { kind: 'tool', acpToolCallId })
+    this.commitAssistantStream(session, turn, [
+      { type: 'tool-call', id: dshCallId, name: 'ask_user_question', arguments: args },
+    ])
+    session.append([
+      ['tool/call', {
+        turn: turn.turn,
+        step: turn.step,
+        callId: dshCallId,
+        name: 'ask_user_question',
+        arguments: args,
+      }],
+    ])
+    turn.openToolIds.add(dshCallId)
+    return state
+  }
+
+  private applyElicitationOutcome(
+    session: NativeSessionLike,
+    turn: TurnState,
+    state: ToolState,
+    outcome: ElicitationOutcome,
+    settleIfOpen = true,
+  ): void {
+    if (outcome.kind === 'accepted') {
+      state.questionVerdict = 'accepted'
+      const existing = state.questionAnswers ?? []
+      const advertised = state.advertisedQuestions ?? []
+      let incoming = outcome.answers
+      if (advertised.length > 0) {
+        if (existing.length === 0 && incoming.length === advertised.length) {
+          incoming = incoming.map((answer, index) => ({
+            ...answer,
+            id: advertised[index]!.id,
+          }))
+        } else {
+          const advertisedIds = new Set(advertised.map(q => q.id))
+          const usedIds = new Set(existing.map(a => a.id))
+          incoming = incoming.map(answer => {
+            if (advertisedIds.has(answer.id) && !usedIds.has(answer.id)) {
+              usedIds.add(answer.id)
+              return answer
+            }
+            const nextSlot = advertised.find(q => !usedIds.has(q.id))
+            if (nextSlot !== undefined) {
+              usedIds.add(nextSlot.id)
+              return { ...answer, id: nextSlot.id }
+            }
+            return answer
+          })
+        }
+      }
+      const merged = new Map<string, DshLoggedAnswer>()
+      for (const answer of existing) merged.set(answer.id, answer)
+      for (const answer of incoming) merged.set(answer.id, answer)
+      state.questionAnswers = [...merged.values()]
+    } else if (outcome.kind === 'declined') {
+      state.questionVerdict = 'declined'
+    } else {
+      if (state.questionVerdict !== 'accepted' && state.questionVerdict !== 'declined') {
+        state.questionVerdict = 'cancelled'
+      }
+    }
+
+    if (settleIfOpen && !state.sawAcpToolUpdate && !state.resultReady) {
+      state.resultReady = true
+      state.status = outcome.kind === 'accepted' ? 'completed' : 'failed'
+      turn.openToolIds.delete(state.dshCallId)
+      turn.pendingResults.push(state)
+      if (turn.openToolIds.size === 0) {
+        this.flushSettledToolBatch(session, turn)
+      }
+    }
+  }
+
+  private flushDeferredElicitations(
+    session: NativeSessionLike,
+    turn: TurnState,
+    interruptReason?: NativeTurnEndReason,
+  ): void {
+    const queue = turn.pendingDeferredElicitations.splice(0)
+    for (const requestId of queue) {
+      const binding = turn.elicitationBindings.get(requestId)
+      if (binding === undefined || binding.kind !== 'deferred') continue
+      const state = this.advertiseSyntheticQuestion(
+        session,
+        turn,
+        requestId,
+        binding.acpToolCallId,
+        binding.dshCallId,
+        binding.questions,
+      )
+      if (binding.outcome !== undefined) {
+        this.applyElicitationOutcome(session, turn, state, binding.outcome, false)
+        state.resultReady = true
+        state.status = binding.outcome.kind === 'accepted' ? 'completed' : 'failed'
+        turn.openToolIds.delete(state.dshCallId)
+        this.appendToolResult(session, turn, state)
+        turn.stepSettledTools = true
+      } else if (interruptReason !== undefined) {
+        state.questionVerdict = 'cancelled'
+        state.resultReady = true
+        this.appendInterruptedToolResult(session, turn, state, interruptReason)
+        turn.stepSettledTools = true
+      }
+    }
+  }
+
   private flushSettledToolBatch(session: NativeSessionLike, turn: TurnState): void {
     if (turn.pendingResults.length === 0) return
     this.commitAssistantStream(session, turn)
@@ -1221,7 +1481,10 @@ export class NativeSessionBridge {
       }
     }
     turn.stepSettledTools = true
-    if (turn.pendingSteers.length > 0) {
+    if (turn.pendingDeferredElicitations.length > 0 && turn.openToolIds.size === 0) {
+      this.flushDeferredElicitations(session, turn)
+    }
+    if (turn.pendingSteers.length > 0 && turn.openToolIds.size === 0) {
       this.advanceStep(session, turn)
       for (const steerText of turn.pendingSteers.splice(0)) {
         this.emitSteerMessage(session, turn, steerText)
@@ -1337,6 +1600,15 @@ export class NativeSessionBridge {
       }
     }
 
+    const questionItems = parseRawQuestionToolInput(state.title, state.toolKind, state.rawInput)
+    if (questionItems !== undefined) {
+      state.advertisedQuestions = questionItems
+      return {
+        name: 'ask_user_question',
+        arguments: safeJsonStringify({ questions: questionItems }),
+      }
+    }
+
     return {
       name: 'acp_tool',
       arguments: safeJsonStringify({
@@ -1352,8 +1624,24 @@ export class NativeSessionBridge {
     let meta: Record<string, unknown> | undefined
     let text = ''
     let isError = failed
+    let errorObj: { readonly name: string; readonly code: string; readonly reason: string } | undefined
 
-    if (state.name === 'bash') {
+    if (state.name === 'ask_user_question') {
+      if (state.questionVerdict === 'declined') {
+        isError = true
+        text = 'the user cancelled ask_user_question'
+        errorObj = { name: 'UserQuestionError', code: 'ASK_CANCELLED', reason: text }
+      } else if (state.questionVerdict === 'cancelled') {
+        isError = true
+        text = 'ask_user_question was aborted before the user answered'
+        errorObj = { name: 'UserQuestionError', code: 'ASK_ABORTED', reason: text }
+      } else if (state.questionAnswers !== undefined && state.questionAnswers.length > 0) {
+        isError = false
+        text = JSON.stringify({ answers: state.questionAnswers })
+      } else {
+        text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+      }
+    } else if (state.name === 'bash') {
       // terminalCardModel requires isError: false and parses trailing `[exit code: N]`.
       isError = false
       const workdir = resolveFilePath(rawInputString(state.rawInput, ['workdir', 'cwd']), state.cwd) ?? state.cwd
@@ -1394,7 +1682,11 @@ export class NativeSessionBridge {
       turn: turn.turn,
       step: turn.step,
       ...meta === undefined ? {} : { meta },
-      ...isError ? { error: { name: 'AcpToolError', code: 'TOOL_FAILED', reason: text.slice(0, 500) } } : {},
+      ...isError
+        ? {
+            error: errorObj ?? { name: 'AcpToolError', code: 'TOOL_FAILED', reason: text.slice(0, 500) },
+          }
+        : {},
       message: {
         id: randomUUID(),
         role: 'tool',
@@ -1415,6 +1707,15 @@ export class NativeSessionBridge {
     state: ToolState,
     reason: NativeTurnEndReason,
   ): void {
+    if (state.name === 'ask_user_question') {
+      if (state.questionVerdict === 'accepted' || state.questionVerdict === 'declined') {
+        this.appendToolResult(session, turn, state)
+        return
+      }
+      state.questionVerdict = 'cancelled'
+      this.appendToolResult(session, turn, state)
+      return
+    }
     const label = reason.kind === 'cancelled'
       ? 'Cancelled before completion'
       : reason.kind === 'error'

@@ -40,6 +40,11 @@ import {
   type Respond,
 } from './acp-core.js'
 import { scheduleLongTimeout } from './deadline.js'
+import {
+  parseFormElicitationRequest,
+  type AcpElicitationResponse,
+  type ParsedFormElicitation,
+} from './elicitation.js'
 import type {
   AcpConfigOption,
   AcpConfigValue,
@@ -80,6 +85,16 @@ export type AcpPermissionAnswer =
   | { readonly outcome: 'selected'; readonly optionId: string }
   | { readonly outcome: 'cancelled' }
 
+/** One pending ACP v1 form-elicitation request as the session manager sees it. */
+export interface AcpElicitationRequest {
+  readonly requestId: string
+  readonly toolCallId?: string
+  readonly parsed: ParsedFormElicitation
+}
+
+/** The client's answer to one ACP v1 form-elicitation request. */
+export type AcpElicitationAnswer = AcpElicitationResponse
+
 /** Callbacks the session manager supplies. */
 export interface AcpSessionCallbacks {
   /** Receives live `session/update` notifications after startup/load completes. */
@@ -88,6 +103,8 @@ export interface AcpSessionCallbacks {
   onNotification?(method: string, params: unknown): void
   /** Registers a live permission request for an answer, or returns false to cancel it. */
   onPermission(request: AcpPermissionRequest): boolean
+  /** Registers a live form-elicitation request for an answer, or returns false to cancel it. */
+  onElicitation?(request: AcpElicitationRequest): boolean
   /** Called once when the child exits unexpectedly or the ACP stream fails. */
   onExit(error: AcpError): void
   /** Optional observer for unexpected direct child exit before disposal. */
@@ -127,6 +144,8 @@ export interface AcpSessionLaunch {
   readonly authHintOnSessionStageOnly?: boolean
   /** Defer incoming permission requests to a microtask so synchronous caller aborts settle as cancelled. */
   readonly deferPermissionMicrotask?: boolean
+  /** Advertise `clientCapabilities.elicitation.form: {}` (interactive sessions only; keep false for one-shot delegation). */
+  readonly enableFormElicitation?: boolean
   /** Customize cancellation errors raised during startup. */
   readonly classifyStartupAbort?: (stage: AcpFailureStage) => Error
   /** Customize startup error wrapping when rollback teardown itself fails. */
@@ -415,6 +434,7 @@ function startupBudgetSignal(
 /** A live ACP child process bound to one interactive conversation. */
 export class AcpSessionProcess {
   private readonly permissions = new Map<string, (answer: AcpPermissionAnswer) => boolean>()
+  private readonly elicitations = new Map<string, (answer: AcpElicitationAnswer) => boolean>()
   private disposal: Promise<void> | undefined
   private failed = false
   private running = false
@@ -610,7 +630,11 @@ export class AcpSessionProcess {
     }
 
     try {
-      const initialized = await initializeAcpConnection(connection, pending => runStartupRpc('initialize', pending))
+      const initialized = await initializeAcpConnection(
+        connection,
+        pending => runStartupRpc('initialize', pending),
+        { enableFormElicitation: launch.enableFormElicitation === true },
+      )
       authMethodNames = initialized.authMethodNames
       const canLoadSession = initialized.canLoadSession
       const canSteer = initialized.canSteer
@@ -1065,6 +1089,7 @@ export class AcpSessionProcess {
     if (forceNotify) {
       this.connection.notify('session/cancel', { sessionId: this.sessionId })
       this.cancelPermissions()
+      this.cancelElicitations()
     }
   }
 
@@ -1077,6 +1102,7 @@ export class AcpSessionProcess {
       sent = true
     }
     this.cancelPermissions()
+    this.cancelElicitations()
     return sent
   }
 
@@ -1129,6 +1155,21 @@ export class AcpSessionProcess {
     this.permissions.clear()
   }
 
+  /** Claim one outstanding form-elicitation request. Only the first answer can succeed. */
+  resolveElicitation(requestId: string, answer: AcpElicitationAnswer): boolean {
+    if (this.disposal !== undefined || this.failed) return false
+    const resolve = this.elicitations.get(requestId)
+    if (resolve === undefined) return false
+    this.elicitations.delete(requestId)
+    return resolve(answer)
+  }
+
+  /** Cancel all outstanding form-elicitation requests. */
+  cancelElicitations(): void {
+    for (const resolve of this.elicitations.values()) resolve({ action: 'cancel' })
+    this.elicitations.clear()
+  }
+
   /** Recheck an inconclusive teardown without sending more signals to the process group. */
   async verifyExit(): Promise<boolean> {
     return this.child.waitForExit(AbortSignal.timeout(this.disposeGraceMs))
@@ -1143,7 +1184,10 @@ export class AcpSessionProcess {
     this.disposal ??= Promise.resolve().then(async () => {
       this.sendCancel()
       const cancelSent = this.cancelSent
-      if (!cancelSent) this.cancelPermissions()
+      if (!cancelSent) {
+        this.cancelPermissions()
+        this.cancelElicitations()
+      }
       await teardownChildProcess({
         child: this.child,
         connection: this.connection,
@@ -1160,6 +1204,10 @@ export class AcpSessionProcess {
   }
 
   private handleRequest(method: string, params: unknown, respond: Respond): void {
+    if (method === 'elicitation/create') {
+      this.handleElicitationRequest(params, respond)
+      return
+    }
     if (method !== 'session/request_permission') {
       respond({ error: { code: -32601, message: `unsupported client method: ${method}` } })
       return
@@ -1196,11 +1244,51 @@ export class AcpSessionProcess {
     }
   }
 
+  private handleElicitationRequest(params: unknown, respond: Respond): void {
+    if (
+      this.disposal !== undefined
+      || this.failed
+      || !isRecord(params)
+      || (params.sessionId !== undefined && params.sessionId !== this.sessionId)
+    ) {
+      respond({ result: { action: 'cancel' } })
+      return
+    }
+    if (this.callbacks.onElicitation === undefined) {
+      respond({ result: { action: 'decline' } })
+      return
+    }
+    const parsed = parseFormElicitationRequest(params)
+    if (!parsed.ok) {
+      if (parsed.reason === 'unsupported-mode') {
+        respond({ result: { action: 'decline' } })
+      } else {
+        respond({ error: { code: -32602, message: 'invalid elicitation schema' } })
+      }
+      return
+    }
+    const requestId = randomUUID()
+    this.elicitations.set(requestId, outcome => respond({ result: outcome }))
+    try {
+      const accepted = this.callbacks.onElicitation({
+        requestId,
+        ...parsed.value.toolCallId === undefined ? {} : { toolCallId: parsed.value.toolCallId },
+        parsed: parsed.value,
+      })
+      if (!accepted) {
+        this.resolveElicitation(requestId, { action: 'cancel' })
+      }
+    } catch (error) {
+      if (this.elicitations.delete(requestId)) throw error
+    }
+  }
+
   private fail(error: AcpError): void {
     if (this.failed) return
     this.failed = true
     this.connection.close(error)
     this.cancelPermissions()
+    this.cancelElicitations()
     if (this.disposal === undefined) this.callbacks.onExit(error)
   }
 }

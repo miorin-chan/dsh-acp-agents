@@ -17,6 +17,7 @@ export type AcpReleaseBlocker =
   | 'running'
   | 'cancelling'
   | 'pending-permissions'
+  | 'pending-questions'
   | 'queued-prompts'
   | 'request-in-flight'
 
@@ -25,6 +26,7 @@ export interface AcpReleaseConditions {
   readonly status: AcpConversationStatus
   readonly cancelling: boolean
   readonly pendingPermissions: number
+  readonly pendingQuestions?: number
   readonly queuedPrompts?: number
   readonly openTurn?: boolean
   readonly activeTurn?: boolean
@@ -41,6 +43,7 @@ export function releaseBlockers(conditions: AcpReleaseConditions): AcpReleaseBlo
   }
   if (conditions.cancelling) blockers.push('cancelling')
   if (conditions.pendingPermissions > 0) blockers.push('pending-permissions')
+  if ((conditions.pendingQuestions ?? 0) > 0) blockers.push('pending-questions')
   if ((conditions.queuedPrompts ?? 0) > 0) blockers.push('queued-prompts')
   if (conditions.requestInFlight === true) blockers.push('request-in-flight')
   return blockers

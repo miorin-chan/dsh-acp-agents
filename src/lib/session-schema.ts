@@ -123,6 +123,17 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),
   z.object({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
   z.object({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
+  z.object({
+    action: z.literal('question'),
+    id: z.string().min(1),
+    requestId: z.string().min(1),
+    outcome: z.enum(['accept', 'decline']),
+    answers: z.array(z.object({
+      id: z.string().min(1),
+      selected: z.array(z.string()),
+      custom: z.string().max(100_000).optional(),
+    })).max(100).optional(),
+  }),
   z.object({ action: z.literal('disconnect'), id: z.string().min(1) }),
   z.object({ action: z.literal('restart'), id: z.string().min(1), fresh: z.boolean().optional() }),
   z.object({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),

@@ -1,0 +1,429 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  encodeFormElicitationAnswers,
+  parseFormElicitationRequest,
+  parseRawQuestionToolInput,
+  stripRecommendationMarker,
+  toCanonicalDshOptionLabel,
+} from '../lib/elicitation.js'
+
+test('stripRecommendationMarker removes leading and trailing EN/ZH markers cleanly', () => {
+  assert.deepEqual(stripRecommendationMarker('(Recommended) Option A'), { label: 'Option A', recommended: true })
+  assert.deepEqual(stripRecommendationMarker('（推荐） 方案甲'), { label: '方案甲', recommended: true })
+  assert.deepEqual(stripRecommendationMarker('（Recommended） Use Bun'), { label: 'Use Bun', recommended: true })
+  assert.deepEqual(stripRecommendationMarker('Use pnpm (Recommended)'), { label: 'Use pnpm', recommended: true })
+  assert.deepEqual(stripRecommendationMarker('保留原样 (推荐)'), { label: '保留原样', recommended: true })
+  assert.deepEqual(stripRecommendationMarker('Plain option'), { label: 'Plain option', recommended: false })
+  assert.deepEqual(stripRecommendationMarker('Recommended by docs'), { label: 'Recommended by docs', recommended: false })
+  assert.equal(toCanonicalDshOptionLabel('Option A', true), 'Option A (Recommended)')
+  assert.equal(toCanonicalDshOptionLabel('Option A', false), 'Option A')
+})
+
+test('parseFormElicitationRequest rejects unsupported modes and malformed schemas', () => {
+  assert.deepEqual(
+    parseFormElicitationRequest({ mode: 'url', url: 'https://example.com' }),
+    { ok: false, reason: 'unsupported-mode' },
+  )
+  assert.deepEqual(
+    parseFormElicitationRequest({ mode: 'form' }),
+    { ok: false, reason: 'bad-schema' },
+  )
+  assert.deepEqual(
+    parseFormElicitationRequest({ mode: 'form', requestedSchema: { type: 'array' } }),
+    { ok: false, reason: 'bad-schema' },
+  )
+  assert.deepEqual(
+    parseFormElicitationRequest({ mode: 'form', requestedSchema: { type: 'object', properties: 'nope' } }),
+    { ok: false, reason: 'bad-schema' },
+  )
+})
+
+test('single-select preserves exact wire values separately from stripped display labels and rejects custom when closed', () => {
+  const parsed = parseFormElicitationRequest({
+    mode: 'form',
+    message: 'Pick a layout',
+    requestedSchema: {
+      type: 'object',
+      required: ['layout'],
+      properties: {
+        layout: {
+          type: 'string',
+          title: 'Folder layout',
+          description: 'How top-level directories are grouped',
+          oneOf: [
+            { const: '(Recommended) flat', title: '(Recommended) Flat layout', description: 'One folder per character' },
+            { const: 'nested', title: 'Nested layout' },
+          ],
+          default: '(Recommended) flat',
+        },
+      },
+    },
+  })
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+
+  assert.equal(parsed.value.questions.length, 1)
+  const q = parsed.value.questions[0]!
+  assert.equal(q.kind, 'select')
+  if (q.kind !== 'select') return
+  assert.equal(q.allowCustom, false)
+  assert.equal(q.required, true)
+  assert.equal(q.options[0]?.label, 'Flat layout')
+  assert.equal(q.options[0]?.recommended, true)
+  assert.equal(q.options[0]?.description, 'One folder per character')
+  assert.deepEqual(q.defaultSelected, [q.options[0]!.value])
+  assert.equal(parsed.value.dshQuestions[0]?.options?.[0]?.label, 'Flat layout (Recommended)')
+
+  const rejectedCustom = encodeFormElicitationAnswers(parsed.value, [
+    { id: 'layout', selected: [], custom: 'something else' },
+  ])
+  assert.equal(rejectedCustom.ok, false)
+
+  const accepted = encodeFormElicitationAnswers(parsed.value, [
+    { id: 'layout', selected: [q.options[0]!.value] },
+  ])
+  assert.equal(accepted.ok, true)
+  if (!accepted.ok) return
+  assert.deepEqual(accepted.response, {
+    action: 'accept',
+    content: { layout: '(Recommended) flat' },
+  })
+  assert.deepEqual(accepted.dshAnswers, [
+    { id: 'layout', selected: ['Flat layout (Recommended)'] },
+  ])
+})
+
+test('companion custom-answer fields pair by _meta, suffix, and standalone other while stripping sentinel options', () => {
+  const parsed = parseFormElicitationRequest({
+    mode: 'form',
+    requestedSchema: {
+      type: 'object',
+      required: ['runtime', 'color'],
+      properties: {
+        runtime: {
+          type: 'string',
+          title: 'Runtime',
+          enum: ['node', 'deno', 'other'],
+        },
+        runtime_other: {
+          type: 'string',
+          title: 'Other runtime',
+        },
+        color: {
+          type: 'string',
+          title: 'Color',
+          enum: ['red', 'blue'],
+        },
+        custom_color_note: {
+          type: 'string',
+          _meta: { customAnswerFor: 'color' },
+        },
+      },
+    },
+  })
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+
+  assert.equal(parsed.value.questions.length, 2)
+  const runtime = parsed.value.questions[0]!
+  assert.equal(runtime.kind, 'select')
+  if (runtime.kind !== 'select') return
+  assert.equal(runtime.allowCustom, true)
+  assert.deepEqual(runtime.options.map(o => o.label), ['node', 'deno'])
+
+  const color = parsed.value.questions[1]!
+  assert.equal(color.kind, 'select')
+  if (color.kind !== 'select') return
+  assert.equal(color.allowCustom, true)
+  assert.deepEqual(color.options.map(o => o.label), ['red', 'blue'])
+
+  const encoded = encodeFormElicitationAnswers(parsed.value, [
+    { id: 'runtime', selected: [], custom: 'bun' },
+    { id: 'color', selected: [color.options[0]!.value], custom: 'crimson' },
+  ])
+  assert.equal(encoded.ok, true)
+  if (!encoded.ok) return
+  assert.deepEqual(encoded.response, {
+    action: 'accept',
+    content: {
+      runtime: 'other',
+      runtime_other: 'bun',
+      color: 'red',
+      custom_color_note: 'crimson',
+    },
+  })
+  assert.deepEqual(encoded.dshAnswers, [
+    { id: 'runtime', selected: [], custom: 'bun' },
+    { id: 'color', selected: ['red'], custom: 'crimson' },
+  ])
+
+  const singleStandaloneOther = parseFormElicitationRequest({
+    mode: 'form',
+    requestedSchema: {
+      type: 'object',
+      required: ['choice'],
+      properties: {
+        choice: { type: 'string', enum: ['a', 'b', 'Other'] },
+        customAnswer: { type: 'string' },
+      },
+    },
+  })
+  assert.equal(singleStandaloneOther.ok, true)
+  if (!singleStandaloneOther.ok) return
+  assert.equal(singleStandaloneOther.value.questions.length, 1)
+  const onlyQ = singleStandaloneOther.value.questions[0]!
+  assert.equal(onlyQ.kind, 'select')
+  if (onlyQ.kind !== 'select') return
+  assert.deepEqual(onlyQ.options.map(o => o.label), ['a', 'b'])
+  const encodedSingle = encodeFormElicitationAnswers(singleStandaloneOther.value, [
+    { id: 'choice', selected: [], custom: 'c' },
+  ])
+  assert.equal(encodedSingle.ok, true)
+  if (!encodedSingle.ok) return
+  assert.deepEqual(encodedSingle.response, {
+    action: 'accept',
+    content: { choice: 'Other', customAnswer: 'c' },
+  })
+})
+
+test('open oneOf string branch allows direct custom input and multi-select enforces minItems/maxItems', () => {
+  const parsed = parseFormElicitationRequest({
+    mode: 'form',
+    requestedSchema: {
+      type: 'object',
+      required: ['branch', 'tags'],
+      properties: {
+        branch: {
+          type: 'string',
+          anyOf: [
+            { const: 'main', title: 'main' },
+            { type: 'string' },
+          ],
+        },
+        tags: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 2,
+          items: {
+            anyOf: [
+              { const: 'ui', title: '(Recommended) UI' },
+              { const: 'api', title: 'API' },
+              { const: 'docs', title: 'Docs' },
+            ],
+          },
+        },
+      },
+    },
+  })
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+
+  const tags = parsed.value.questions[1]!
+  assert.equal(tags.kind, 'select')
+  if (tags.kind !== 'select') return
+  assert.equal(tags.multiSelect, true)
+  assert.equal(tags.minItems, 1)
+  assert.equal(tags.maxItems, 2)
+
+  assert.equal(encodeFormElicitationAnswers(parsed.value, [
+    { id: 'branch', selected: [], custom: 'feat/elicitation' },
+    { id: 'tags', selected: [] },
+  ]).ok, false)
+
+  assert.equal(encodeFormElicitationAnswers(parsed.value, [
+    { id: 'branch', selected: [], custom: 'feat/elicitation' },
+    { id: 'tags', selected: tags.options.map(o => o.value) },
+  ]).ok, false)
+
+  const ok = encodeFormElicitationAnswers(parsed.value, [
+    { id: 'branch', selected: [], custom: 'feat/elicitation' },
+    { id: 'tags', selected: [tags.options[0]!.value, tags.options[2]!.value] },
+  ])
+  assert.equal(ok.ok, true)
+  if (!ok.ok) return
+  assert.deepEqual(ok.response, {
+    action: 'accept',
+    content: { branch: 'feat/elicitation', tags: ['ui', 'docs'] },
+  })
+  assert.deepEqual(ok.dshAnswers[1], {
+    id: 'tags',
+    selected: ['UI (Recommended)', 'Docs'],
+  })
+})
+
+test('validates boolean, text bounds/pattern safety, number/integer bounds, optional skip, and empty confirm', () => {
+  const form = parseFormElicitationRequest({
+    mode: 'form',
+    requestedSchema: {
+      type: 'object',
+      required: ['confirm', 'name', 'port'],
+      properties: {
+        confirm: { type: 'boolean', title: 'Enable cache' },
+        name: { type: 'string', minLength: 2, maxLength: 5, pattern: '^[a-z]+$' },
+        badRegex: { type: 'string', pattern: '[unclosed' },
+        port: { type: 'integer', minimum: 1, maximum: 65535 },
+        ratio: { type: 'number', minimum: 0, maximum: 1 },
+      },
+    },
+  })
+  assert.equal(form.ok, true)
+  if (!form.ok) return
+
+  assert.equal(form.value.questions[0]?.kind, 'boolean')
+  assert.equal(form.value.questions[3]?.kind, 'number')
+  assert.equal(form.value.questions[3]?.kind === 'number' && form.value.questions[3].integer, true)
+  assert.equal(form.value.questions[4]?.kind, 'number')
+  assert.equal(form.value.questions[4]?.kind === 'number' && form.value.questions[4].integer, false)
+
+  // Rejects short text, pattern mismatch, non-integer, and out-of-range number.
+  assert.equal(encodeFormElicitationAnswers(form.value, [
+    { id: 'confirm', selected: ['true'] },
+    { id: 'name', selected: [], custom: 'a' },
+    { id: 'port', selected: [], custom: '8080' },
+  ]).ok, false)
+
+  assert.equal(encodeFormElicitationAnswers(form.value, [
+    { id: 'confirm', selected: ['true'] },
+    { id: 'name', selected: [], custom: 'ABC' },
+    { id: 'port', selected: [], custom: '8080' },
+  ]).ok, false)
+
+  assert.equal(encodeFormElicitationAnswers(form.value, [
+    { id: 'confirm', selected: ['true'] },
+    { id: 'name', selected: [], custom: 'ok' },
+    { id: 'port', selected: [], custom: '3.14' },
+  ]).ok, false)
+
+  assert.equal(encodeFormElicitationAnswers(form.value, [
+    { id: 'confirm', selected: ['true'] },
+    { id: 'name', selected: [], custom: 'ok' },
+    { id: 'port', selected: [], custom: '70000' },
+  ]).ok, false)
+
+  // Invalid regex pattern does not throw and optional fields can be skipped.
+  const ok = encodeFormElicitationAnswers(form.value, [
+    { id: 'confirm', selected: ['true'] },
+    { id: 'name', selected: [], custom: 'ok' },
+    { id: 'badRegex', selected: [], custom: 'anything' },
+    { id: 'port', selected: [], custom: '8080' },
+  ])
+  assert.equal(ok.ok, true)
+  if (!ok.ok) return
+  assert.deepEqual(ok.response, {
+    action: 'accept',
+    content: { confirm: true, name: 'ok', badRegex: 'anything', port: 8080 },
+  })
+
+  // Empty-properties schema acts as a confirmation dialog.
+  const empty = parseFormElicitationRequest({
+    mode: 'form',
+    message: 'Continue deployment?',
+    requestedSchema: { type: 'object', properties: {} },
+  })
+  assert.equal(empty.ok, true)
+  if (!empty.ok) return
+  assert.equal(empty.value.questions[0]?.kind, 'boolean')
+  assert.deepEqual(
+    encodeFormElicitationAnswers(empty.value, [{ id: empty.value.questions[0]!.id, selected: ['true'] }]),
+    {
+      ok: true,
+      response: { action: 'accept', content: {} },
+      dshAnswers: [{ id: empty.value.questions[0]!.id, selected: ['Yes'] }],
+    },
+  )
+  assert.deepEqual(
+    encodeFormElicitationAnswers(empty.value, [{ id: empty.value.questions[0]!.id, selected: ['false'] }]),
+    {
+      ok: true,
+      response: { action: 'decline' },
+      dshAnswers: [{ id: empty.value.questions[0]!.id, selected: ['No'] }],
+    },
+  )
+})
+
+test('parseRawQuestionToolInput recognizes supported agent question tools and rejects others', () => {
+  const input = {
+    questions: [
+      {
+        question: 'Which layout should we use?',
+        is_multi_select: false,
+        options: ['(Recommended) Flat', 'Nested'],
+      },
+      {
+        id: 'dup',
+        header: 'Checks',
+        question: 'Which checks?',
+        multiSelect: true,
+        options: [{ label: 'Lint (推荐)', description: 'Run eslint' }, { label: 'Tests' }],
+      },
+    ],
+  }
+  for (const title of ['Run ask_question', 'ask_user_question', 'AskUserQuestion', 'request_user_input', 'question']) {
+    const parsed = parseRawQuestionToolInput(title, 'other', input)
+    assert.ok(parsed !== undefined, `expected ${title} to be recognized`)
+    assert.equal(parsed.length, 2)
+    assert.equal(parsed[0]?.options?.[0]?.label, 'Flat (Recommended)')
+    assert.equal(parsed[1]?.multi_select, true)
+    assert.equal(parsed[1]?.options?.[0]?.label, 'Lint (Recommended)')
+    assert.equal(parsed[1]?.options?.[0]?.description, 'Run eslint')
+  }
+  assert.equal(parseRawQuestionToolInput('Read file', 'read', input), undefined)
+  assert.equal(parseRawQuestionToolInput('Run command', 'other', { command: 'ls' }), undefined)
+})
+
+test('parses and encodes live agy acp 1.5.26 elicitation/create payload for both option and free-form input', () => {
+  const parsed = parseFormElicitationRequest({
+    sessionId: '92b586ba-f90a-4b59-8c23-194a5a59f84e',
+    toolCallId: 'call_17712091098366605612',
+    mode: 'form',
+    message: 'The agent has a question.',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        q1: {
+          type: 'string',
+          title: 'Pick a color',
+          oneOf: [
+            { const: '1', title: '(Recommended) Blue' },
+            { const: '2', title: 'Green' },
+          ],
+        },
+        q1_other: {
+          type: 'string',
+          title: 'Other',
+          description: 'Optional free-form answer to: Pick a color',
+        },
+      },
+    },
+  })
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+
+  assert.equal(parsed.value.questions.length, 1)
+  const q = parsed.value.questions[0]!
+  assert.equal(q.kind, 'select')
+  if (q.kind !== 'select') return
+  assert.equal(q.id, 'q1')
+  assert.equal(q.question, 'Pick a color')
+  assert.equal(q.allowCustom, true)
+  assert.equal(q.required, false)
+  assert.deepEqual(q.options, [
+    { value: '1', label: 'Blue', recommended: true },
+    { value: '2', label: 'Green' },
+  ])
+
+  const picked = encodeFormElicitationAnswers(parsed.value, [{ id: 'q1', selected: ['1'] }])
+  assert.deepEqual(picked, {
+    ok: true,
+    response: { action: 'accept', content: { q1: '1' } },
+    dshAnswers: [{ id: 'q1', selected: ['Blue (Recommended)'] }],
+  })
+
+  const custom = encodeFormElicitationAnswers(parsed.value, [{ id: 'q1', selected: [], custom: 'Teal' }])
+  assert.deepEqual(custom, {
+    ok: true,
+    response: { action: 'accept', content: { q1_other: 'Teal' } },
+    dshAnswers: [{ id: 'q1', selected: [], custom: 'Teal' }],
+  })
+})

@@ -307,6 +307,28 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   停用中控台或注册失败时恢复输入区上方的审批卡和原快捷键。
 - **逐条权限策略**：交互式会话默认遵循 `profile.sessionPermission ?? 'ask'`（可在 `ask`、`allow`、
   `reject` 间按 profile 配置）；每次权限请求只允许单一最终答复，取消、断开或退出时未决请求统一以 `cancelled` 结案。
+- **结构化表单提问（`elicitation/create`）**：仅在交互式会话的 `initialize` 握手中声明
+  `clientCapabilities.elicitation.form: {}`（单次委派 `ask_acp` / `/acp-<profile>` 省略该能力，
+  收到 `elicitation/create` 时直接返回 `{ action: 'decline' }` 以保持非阻塞）。
+  交互式提问绝不随 `sessionPermission: 'allow' | 'reject'` 自动结案；取消、断开或异常退出时统一以
+`{ action: 'cancel' }` 结案，存在未决提问期间阻止运行中插话（HTTP `409`）并将 `pending-questions` 计入安全接管阻塞项。
+纯编解码模块 [elicitation.ts](src/lib/elicitation.ts) 严格分离 ACP wire 值（`const` / 原始 `enum`）与界面展示文案
+（剥离中英文 `(Recommended)` / `（推荐）` 标记），支持单选、多选、布尔、文本、数值/整数、空对象确认、开放联合分支、
+伴随自定义输入字段配对（`_meta.customAnswerFor`、后缀命名与独立 `other`/`customAnswer`）及正则安全校验；
+回写 DSH 原生转录时规范化为 ` (Recommended)` 以与 `ask_user_question` 选项及答案标签一致。
+`NativeSessionBridge` 将识别到的提问工具调用与 `elicitation/create`（含顺序多请求累加/重键与独立提问合成）桥接
+为标准 V4 `ask_user_question` 的 `tool/call` 与 `tool/result`（`{ answers }` / `ASK_CANCELLED` / `ASK_ABORTED`），
+并在外层工具批次未排空时延迟落盘以维持严格的 V4 与 DeepSeek Messages 配对不变量，
+从而直接复用 DSH 原生 `AskQuestionRow` 与 `AskQuestionCard`。
+前端按是否挂载 `dsh-activity-hub` 提供双套原生风格界面：
+无中控台时在输入框上方停靠 `AcpQuestionDock`（沿用 DSH 原生 `QuestionComposer` 布局、
+原语、单选自动翻页、输入框 `Enter` 推进/提交、纯输入题首展聚焦与最小化保留题目），
+有中控台时通过 `ComposerNotice tone="brand"` 与中控台 `tone: 'brand'` 待回答行打开 `QuestionReview`
+锚定面板（通过 `<label>` 点击转发避免 `InteractionPanel` 点击守卫吞掉文字点击，
+共用按 `AcpSessionStore` 生命周期自动回收的草稿与两步放弃确认，且 `QuestionNotice` 响应式订阅草稿脏态），
+两处共用同一套判别联合 `AcpQuestionItem`（`select` / `boolean` / `text` / `number`）、实时校验反馈与提交控制器，
+并向 `uiSession.registerPendingInteraction` 发布纯令牌 `{ key, kind: 'question', sessionId }`（同会话
+存在审批时审批令牌优先）。
 
 ### 三、插件详情页图形化运行时设置（`plugins.bundle.config`）
 

@@ -23,6 +23,7 @@ test('every unsafe state reports its blocker in a stable order', () => {
     status: 'running',
     cancelling: true,
     pendingPermissions: 1,
+    pendingQuestions: 1,
     queuedPrompts: 2,
     openTurn: true,
     activeTurn: true,
@@ -34,6 +35,7 @@ test('every unsafe state reports its blocker in a stable order', () => {
     'running',
     'cancelling',
     'pending-permissions',
+    'pending-questions',
     'queued-prompts',
     'request-in-flight',
   ])
@@ -41,5 +43,6 @@ test('every unsafe state reports its blocker in a stable order', () => {
   assert.deepEqual(releaseBlockers(idle({ status: 'starting' })), ['starting'])
   assert.deepEqual(releaseBlockers(idle({ openTurn: true })), ['running'])
   assert.deepEqual(releaseBlockers(idle({ pendingPermissions: 1 })), ['pending-permissions'])
+  assert.deepEqual(releaseBlockers(idle({ pendingQuestions: 1 })), ['pending-questions'])
   assert.deepEqual(releaseBlockers(idle({ queuedPrompts: 1 })), ['queued-prompts'])
 })

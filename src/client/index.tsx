@@ -40,7 +40,7 @@ import { AcpActivityItemContent } from './activity-view.js'
 import { AcpCollapsedNewButton, AcpRailNewButton } from './collapsed-new-session.js'
 import { registerCommandMenu } from './command-menu.js'
 import { AcpHeroPage } from './hero-page.js'
-import { labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
+import { bindQuestionLocale, labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
 import { MESSAGE_MOTION_SERVICE, readMessageMotion, type FlyFirstMessage } from './message-motion.js'
 import { attachNativeTakeover, syncNativeDraft } from './native-takeover.js'
 import {
@@ -275,6 +275,7 @@ export function apply(ctx: Context): void {
   const tConv: ConversationT = ctx.locale.bind
     ? ctx.locale.bind('conversation')
     : ((key: string) => key) as ConversationT
+  const tQuestion = bindQuestionLocale(ctx.locale as { bind?(ns: string): (key: string, vars?: Record<string, unknown>) => string })
 
   ctx.inject(['layout'], scope => {
     const nativeSessions = () => scope.get('sessions') as unknown as ISessions | undefined
@@ -403,6 +404,7 @@ export function apply(ctx: Context): void {
       scope.effect(() => attachNativeTakeover(scope, store, {
         t: tSession,
         tConv,
+        tQuestion,
         openDialog: request => { sessionDialogs.open(request) },
         submissionRuntime,
         voiceRuntime,
@@ -478,6 +480,7 @@ export function apply(ctx: Context): void {
             point,
           )
         },
+        tQuestion,
       ), 'acp-agents: interactive session activities')
     })
   })

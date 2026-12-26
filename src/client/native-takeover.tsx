@@ -34,9 +34,11 @@ import type {
   AcpConversationView,
   AcpWakeMeta,
 } from '../lib/session-protocol.js'
-import type { ConversationT, SessionT } from './locale.js'
+import type { ConversationT, QuestionT, SessionT } from './locale.js'
+import { bindQuestionLocale } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
 import { createSubmissionRuntime, type SubmissionRuntime } from './presentation-policy.js'
+import { AcpQuestionDock, QuestionNotice } from './question-review.js'
 import { releaseBlockersForConversation } from './release-dialog.js'
 import { runtimeSummaryText, summaryDotState, type SessionDialogRequest } from './session-actions.js'
 import { AcpComposer } from './session-composer.js'
@@ -83,6 +85,7 @@ export function syncNativeDraft(scope: Context, id: string, text: string): void 
 interface NativeTakeoverOptions {
   readonly t: SessionT
   readonly tConv: ConversationT
+  readonly tQuestion?: QuestionT | undefined
   readonly openDialog: (request: SessionDialogRequest) => void
   readonly submissionRuntime?: SubmissionRuntime | undefined
   readonly voiceRuntime?: VoiceRuntime | undefined
@@ -98,6 +101,7 @@ function resolveConversationView(
       createdAt: summary.updatedAt,
       configOptions: [],
       pendingPermissionRequests: [],
+      pendingQuestionRequests: [],
     }
   }
   if (summary.revision <= detail.revision) return detail
@@ -109,6 +113,7 @@ function resolveConversationView(
     ...detail.usage === undefined ? {} : { usage: detail.usage },
     ...detail.plan === undefined ? {} : { plan: detail.plan },
     pendingPermissionRequests: summary.pendingPermission ? detail.pendingPermissionRequests : [],
+    pendingQuestionRequests: summary.pendingQuestion ? detail.pendingQuestionRequests : [],
   }
 }
 
@@ -191,6 +196,7 @@ export function attachNativeTakeover(
   options: NativeTakeoverOptions,
 ): () => void {
   const { t, tConv, openDialog, voiceRuntime } = options
+  const tQuestion = options.tQuestion ?? bindQuestionLocale(scope.locale)
   const fallbackSubmission = createSubmissionRuntime()
   const activeSubmission = options.submissionRuntime ?? fallbackSubmission
   const slots = scope.slots as unknown as DynamicSlotHost
@@ -230,12 +236,18 @@ export function attachNativeTakeover(
     const readOnly = profileMissing || noLoadStopped
     const resumeFailed = !readOnly && !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
     const pending = view.pendingPermissionRequests
+    const pendingQuestions = view.pendingQuestionRequests
     const queuedItems = snapshot.queues[sessionId] ?? []
     const convBusy = snapshot.busyIds.includes(sessionId)
     const sending = snapshot.sendingIds.includes(sessionId)
     const steering = snapshot.steeringIds.includes(sessionId)
     const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
-    const canSteerNow = view.live && view.canSteer === true && view.status === 'running' && !cancelling && pending.length === 0
+    const canSteerNow = view.live
+      && view.canSteer === true
+      && view.status === 'running'
+      && !cancelling
+      && pending.length === 0
+      && pendingQuestions.length === 0
 
     const openRelease = (): void => { openDialog({ kind: 'release', sessionId }) }
     const canDockRelease = !readOnly
@@ -274,6 +286,17 @@ export function attachNativeTakeover(
             />
           ) : null}
 
+          {!snapshot.activityHub && pendingQuestions.length > 0 ? (
+            <AcpQuestionDock
+              store={store}
+              conversationId={sessionId}
+              pending={pendingQuestions}
+              t={t}
+              tConv={tConv}
+              tQuestion={tQuestion}
+            />
+          ) : null}
+
           {view.plan !== undefined && view.plan.entries.length > 0 ? (
             <AcpPlanDock conversationId={sessionId} plan={view.plan} tConv={tConv} />
           ) : null}
@@ -281,7 +304,12 @@ export function attachNativeTakeover(
           {queuedItems.length > 0 && !readOnly ? (
             <AcpQueueDock
               items={queuedItems}
-              canSendNow={view.status !== 'running' && view.status !== 'starting' && pending.length === 0}
+              canSendNow={
+                view.status !== 'running'
+                && view.status !== 'starting'
+                && pending.length === 0
+                && pendingQuestions.length === 0
+              }
               canSteerNow={canSteerNow}
               sending={sending}
               steering={steering}
@@ -354,7 +382,19 @@ export function attachNativeTakeover(
           )}
 
           {snapshot.activityHub && pending.length > 0 ? (
-            <PermissionNotice key={sessionId} store={store} conversation={view} pending={pending} t={t} tConv={tConv} />
+            <PermissionNotice key={`perm:${sessionId}`} store={store} conversation={view} pending={pending} t={t} tConv={tConv} />
+          ) : null}
+
+          {snapshot.activityHub && pendingQuestions.length > 0 ? (
+            <QuestionNotice
+              key={`q:${sessionId}`}
+              store={store}
+              conversation={view}
+              pending={pendingQuestions}
+              t={t}
+              tConv={tConv}
+              tQuestion={tQuestion}
+            />
           ) : null}
         </div>
       </div>
@@ -493,46 +533,56 @@ export function attachNativeTakeover(
 
   const pendingHost = readPendingInteractionHost(scope)
   const publishPending = pendingHost?.registerPendingInteraction(() => 0)
-  const publishedApprovals = new Map<string, { readonly key: string; readonly stop: () => void }>()
-  const clearApprovals = (): void => {
-    for (const entry of publishedApprovals.values()) entry.stop()
-    publishedApprovals.clear()
+  const publishedInteractions = new Map<string, { readonly key: string; readonly stop: () => void }>()
+  const clearPendingInteractions = (): void => {
+    for (const entry of publishedInteractions.values()) entry.stop()
+    publishedInteractions.clear()
   }
-  const syncApprovals = (): void => {
+  const syncPendingInteractions = (): void => {
     if (disposed || publishPending === undefined) return
     const snapshot = store.getSnapshot()
-    const desired = new Map<string, string>()
+    const desired = new Map<string, { readonly key: string; readonly kind: 'approval' | 'question' }>()
     for (const raw of snapshot.state?.conversations ?? []) {
       const conv = currentConversation(snapshot, raw.id) ?? raw
       if (conv.released || conv.cancelling || snapshot.cancellingIds.includes(conv.id)) continue
-      const pendingList = 'pendingPermissionRequests' in conv
+      const pendingPerms = 'pendingPermissionRequests' in conv
         ? (conv as AcpConversationView).pendingPermissionRequests
         : conv.pendingPermissions
-      const token = pendingList !== undefined
-        ? pendingList[0]?.requestId
+      const permToken = pendingPerms !== undefined
+        ? pendingPerms[0]?.requestId
         : (conv.pendingPermission ? 'pending' : undefined)
-      if (token !== undefined && token !== '') {
-        desired.set(conv.id, `acp-permission:${conv.id}:${token}`)
+      if (permToken !== undefined && permToken !== '') {
+        desired.set(conv.id, { key: `acp-permission:${conv.id}:${permToken}`, kind: 'approval' })
+        continue
+      }
+      const pendingQs = 'pendingQuestionRequests' in conv
+        ? (conv as AcpConversationView).pendingQuestionRequests
+        : conv.pendingQuestions
+      const qToken = pendingQs !== undefined
+        ? pendingQs[0]?.requestId
+        : (conv.pendingQuestion ? 'pending' : undefined)
+      if (qToken !== undefined && qToken !== '') {
+        desired.set(conv.id, { key: `acp-question:${conv.id}:${qToken}`, kind: 'question' })
       }
     }
-    for (const [id, entry] of [...publishedApprovals]) {
-      if (desired.get(id) !== entry.key) {
-        publishedApprovals.delete(id)
+    for (const [id, entry] of [...publishedInteractions]) {
+      if (desired.get(id)?.key !== entry.key) {
+        publishedInteractions.delete(id)
         entry.stop()
       }
     }
-    for (const [id, key] of desired) {
-      if (publishedApprovals.has(id)) continue
-      const stop = publishPending({ key, kind: 'approval', sessionId: id as SessionId }, async () => {})
-      publishedApprovals.set(id, { key, stop })
+    for (const [id, target] of desired) {
+      if (publishedInteractions.has(id)) continue
+      const stop = publishPending({ key: target.key, kind: target.kind, sessionId: id as SessionId }, async () => {})
+      publishedInteractions.set(id, { key: target.key, stop })
     }
   }
-  syncApprovals()
+  syncPendingInteractions()
   const stopStatusStore = sessionsHost === undefined && publishPending === undefined
     ? undefined
     : store.subscribe(() => {
         syncNativeSessions()
-        syncApprovals()
+        syncPendingInteractions()
       })
 
   const stopComposerSlot = slots.inject('conversation.composer', () => {
@@ -564,7 +614,7 @@ export function attachNativeTakeover(
     disposed = true
     stopStatusStore?.()
     stopRunningList?.()
-    clearApprovals()
+    clearPendingInteractions()
     if (sessionsHost !== undefined) {
       const { byId } = sessionsHost.list.getSnapshot()
       for (const id of assertedRunning) {

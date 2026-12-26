@@ -1115,3 +1115,32 @@ test('teardownMode detach closes stdin without terminating on normal exit, but f
   await timedRun.dispose()
   assert.ok(detachTimeout.events.includes('terminate'), `expected terminate on timeout, got ${JSON.stringify(detachTimeout.events)}`)
 })
+
+test('one-shot delegation omits elicitation capability and declines elicitation/create without blocking', async () => {
+  let outcome: unknown
+  const fake = createFakeAcp({
+    onPrompt: async (_params, api) => {
+      outcome = await api.requestElicitation({
+        mode: 'form',
+        message: 'Ask user during delegation',
+        requestedSchema: {
+          type: 'object',
+          properties: { choice: { type: 'string', enum: ['a', 'b'] } },
+        },
+      })
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'continued' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(textOf(result), 'continued')
+    assert.deepEqual(outcome, { action: 'decline' })
+    const init = fake.recorded.find(call => call.method === 'initialize')
+    assert.equal((init?.params as { clientCapabilities?: { elicitation?: unknown } })?.clientCapabilities?.elicitation, undefined)
+  } finally {
+    await run.dispose()
+  }
+})

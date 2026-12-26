@@ -26,6 +26,8 @@ function conversation(id: string, revision: number, status: AcpConversationView[
     canLoadSession: true,
     pendingPermission: false,
     pendingPermissionRequests: [],
+    pendingQuestion: false,
+    pendingQuestionRequests: [],
     cancelling: false,
     updatedAt: 2,
     createdAt: 1,

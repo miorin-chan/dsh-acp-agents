@@ -79,6 +79,86 @@ export interface AcpPendingPermission extends AcpPendingPermissionSummary {
   readonly options: readonly AcpPermissionOption[]
 }
 
+/** One selectable choice inside a structured ACP form-elicitation question. */
+export interface AcpQuestionOption {
+  readonly value: string
+  readonly label: string
+  readonly description?: string
+  readonly recommended?: boolean
+}
+
+interface AcpQuestionBase {
+  readonly id: string
+  readonly question: string
+  readonly header?: string
+  readonly detail?: string
+  readonly required: boolean
+}
+
+/** Choice-based question (single-select or multi-select) with optional free-form input. */
+export interface AcpSelectQuestionItem extends AcpQuestionBase {
+  readonly kind: 'select'
+  readonly options: readonly AcpQuestionOption[]
+  readonly multiSelect: boolean
+  readonly allowCustom: boolean
+  readonly defaultSelected?: readonly string[]
+  readonly minItems?: number
+  readonly maxItems?: number
+}
+
+/** Yes/No or empty-object confirmation question. */
+export interface AcpBooleanQuestionItem extends AcpQuestionBase {
+  readonly kind: 'boolean'
+  readonly defaultValue?: boolean
+}
+
+/** Free-form string question with optional JSON Schema length and pattern constraints. */
+export interface AcpTextQuestionItem extends AcpQuestionBase {
+  readonly kind: 'text'
+  readonly defaultValue?: string
+  readonly minLength?: number
+  readonly maxLength?: number
+  readonly pattern?: string
+}
+
+/** Numeric or integer question with optional inclusive bounds. */
+export interface AcpNumberQuestionItem extends AcpQuestionBase {
+  readonly kind: 'number'
+  readonly integer: boolean
+  readonly defaultValue?: string
+  readonly minimum?: number
+  readonly maximum?: number
+}
+
+/** Discriminated union of normalized questions from an ACP `elicitation/create` form request. */
+export type AcpQuestionItem =
+  | AcpSelectQuestionItem
+  | AcpBooleanQuestionItem
+  | AcpTextQuestionItem
+  | AcpNumberQuestionItem
+
+/** Slim summary of a pending form-elicitation request safe for catalog subscribers. */
+export interface AcpPendingQuestionSummary {
+  readonly requestId: string
+  readonly title: string
+  readonly questionCount: number
+  readonly at: number
+}
+
+/** Full pending form-elicitation request rendered inside the composer or review panel. */
+export interface AcpPendingQuestion extends AcpPendingQuestionSummary {
+  readonly toolCallId?: string
+  readonly message?: string
+  readonly questions: readonly AcpQuestionItem[]
+}
+
+/** One structured answer submitted by the user for an elicitation question. */
+export interface AcpQuestionAnswerItem {
+  readonly id: string
+  readonly selected: readonly string[]
+  readonly custom?: string
+}
+
 /** One entry in the latest ACP agent plan snapshot. */
 export interface AcpPlanItem {
   readonly content: string
@@ -132,6 +212,9 @@ export interface AcpConversationSummary {
   readonly pendingPermission: boolean
   /** Pending requests in arrival order. Full permission details stay in the conversation view. */
   readonly pendingPermissions?: readonly AcpPendingPermissionSummary[]
+  readonly pendingQuestion: boolean
+  /** Pending form-elicitation requests in arrival order. Full schemas stay in the conversation view. */
+  readonly pendingQuestions?: readonly AcpPendingQuestionSummary[]
   readonly cancelling: boolean
   /** Published on cancellation so background clients suppress automatic follow-ups. */
   readonly stopReason?: string
@@ -147,6 +230,7 @@ export interface AcpConversationView extends AcpConversationSummary {
   readonly usage?: AcpUsage
   readonly plan?: AcpPlanSnapshot
   readonly pendingPermissionRequests: readonly AcpPendingPermission[]
+  readonly pendingQuestionRequests: readonly AcpPendingQuestion[]
 }
 
 /** Stable facts the UI needs before creating a conversation. */
@@ -217,6 +301,12 @@ export type AcpActionRequest =
     | { readonly action: 'cancel'; readonly force?: boolean }
     | { readonly action: 'config'; readonly optionId: string; readonly value: AcpConfigValue }
     | { readonly action: 'permission'; readonly requestId: string; readonly optionId?: string }
+    | {
+        readonly action: 'question'
+        readonly requestId: string
+        readonly outcome: 'accept' | 'decline'
+        readonly answers?: readonly AcpQuestionAnswerItem[]
+      }
     | { readonly action: 'disconnect' }
     | { readonly action: 'restart'; readonly fresh?: boolean }
     | { readonly action: 'rename'; readonly title: string }

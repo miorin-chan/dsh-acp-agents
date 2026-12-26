@@ -32,7 +32,7 @@ import { currentConversation, type AcpSessionStore } from './session-store.js'
 
 export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
   if (conv.released) return 'done'
-  if (conv.pendingPermission) return 'warning'
+  if (conv.pendingPermission || conv.pendingQuestion) return 'warning'
   if (conv.status === 'running' || conv.status === 'starting') return 'ongoing'
   if (conv.status === 'error') return 'error'
   return 'idle'

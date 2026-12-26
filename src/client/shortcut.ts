@@ -149,7 +149,7 @@ export function createNewSessionShortcut() {
 }
 
 const DEFAULT_STOP_SEQUENCE_MS = 500
-const BLOCKED_STOP_TARGET = '[data-approval-key], iframe, .xterm, [inert]'
+const BLOCKED_STOP_TARGET = '[data-approval-key], [data-question-key], iframe, .xterm, [inert]'
 const STOP_RESET_EVENTS = ['compositionstart', 'compositionend', 'focusin', 'pointerdown'] as const
 
 function runningAcpConversation(store: AcpSessionStore, sessionId: string) {
@@ -160,6 +160,7 @@ function runningAcpConversation(store: AcpSessionStore, sessionId: string) {
     || conv.released
     || (conv.status !== 'running' && conv.status !== 'starting')
     || conv.pendingPermission
+    || conv.pendingQuestion
   ) {
     return undefined
   }

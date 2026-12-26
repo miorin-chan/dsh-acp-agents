@@ -11,6 +11,7 @@ const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {
   running: 'takeover.blockerRunning',
   cancelling: 'takeover.blockerCancelling',
   'pending-permissions': 'takeover.blockerPendingPermissions',
+  'pending-questions': 'takeover.blockerPendingQuestions',
   'queued-prompts': 'takeover.blockerQueuedPrompts',
   'request-in-flight': 'takeover.blockerRequestInFlight',
 }
@@ -36,6 +37,7 @@ export function releaseBlockersForConversation(
     status: conversation.status,
     cancelling: conversation.cancelling,
     pendingPermissions: conversation.pendingPermissions?.length ?? (conversation.pendingPermission ? 1 : 0),
+    pendingQuestions: conversation.pendingQuestions?.length ?? (conversation.pendingQuestion ? 1 : 0),
     queuedPrompts: options.queuedPrompts ?? 0,
     requestInFlight: options.requestInFlight ?? false,
   })

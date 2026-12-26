@@ -699,3 +699,150 @@ test('release keeps session un-released and clears isRunning when resolveAgent r
   assert.equal(h.manager.conversation(id)?.status, 'idle')
   assert.equal(h.manager.conversation(id)?.lastError, 'activation failed')
 })
+
+test('interactive sessions advertise elicitation.form, never auto-resolve it under allow policy, and validate HTTP question actions', async t => {
+  const outcomes: unknown[] = []
+  const h = makeHarness(t, {
+    loadSession: true,
+    steering: true,
+    onPrompt: async (_params, api) => {
+      const first = await api.requestElicitation({
+        mode: 'form',
+        message: 'Choose layout',
+        requestedSchema: {
+          type: 'object',
+          required: ['layout'],
+          properties: {
+            layout: {
+              type: 'string',
+              title: 'Layout',
+              oneOf: [
+                { const: '(Recommended) flat', title: '(Recommended) Flat' },
+                { const: 'nested', title: 'Nested' },
+              ],
+            },
+          },
+        },
+      })
+      outcomes.push(first)
+      const second = await api.requestElicitation({
+        mode: 'form',
+        message: 'Confirm proceed?',
+        requestedSchema: { type: 'object', properties: {} },
+      })
+      outcomes.push(second)
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'questions settled' } })
+      return 'end_turn'
+    },
+  }, { permission: 'allow' })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Ask me first',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.pendingQuestion === true)
+
+  const init = h.acps[0]!.recorded.find(rec => rec.method === 'initialize')
+  assert.deepEqual(
+    (init?.params as { clientCapabilities?: { elicitation?: unknown } })?.clientCapabilities?.elicitation,
+    { form: {} },
+  )
+
+  const conv1 = h.manager.conversation(id)!
+  assert.equal(conv1.pendingQuestionRequests.length, 1)
+  const req1 = conv1.pendingQuestionRequests[0]!
+  const actionRoute = h.routes.get(`${SESSION_API_PREFIX}/action`)!
+
+  // Steering and safe release are blocked while a question awaits an answer.
+  const steerRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'steer', id, text: 'ignore question' }),
+  }))
+  assert.equal(steerRes.status, 409)
+  await assert.rejects(h.manager.act({ action: 'release', id }), /pending-questions/)
+
+  // Invalid answer returns 400 and leaves the question pending for retry.
+  const badRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'question',
+      id,
+      requestId: req1.requestId,
+      outcome: 'accept',
+      answers: [{ id: 'layout', selected: ['non-existent'] }],
+    }),
+  }))
+  assert.equal(badRes.status, 400)
+  assert.equal(h.manager.conversation(id)?.pendingQuestion, true)
+
+  // Valid accept delivers exact ACP wire value (including `(Recommended)` prefix).
+  const okRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'question',
+      id,
+      requestId: req1.requestId,
+      outcome: 'accept',
+      answers: [{ id: 'layout', selected: [req1.questions[0]!.options![0]!.value] }],
+    }),
+  }))
+  assert.equal(okRes.status, 200)
+
+  await waitUntil(() => h.manager.conversation(id)?.pendingQuestionRequests.some(item => item.requestId !== req1.requestId) === true)
+  const req2 = h.manager.conversation(id)!.pendingQuestionRequests[0]!
+  const declineRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'question',
+      id,
+      requestId: req2.requestId,
+      outcome: 'decline',
+    }),
+  }))
+  assert.equal(declineRes.status, 200)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  assert.deepEqual(outcomes, [
+    { action: 'accept', content: { layout: '(Recommended) flat' } },
+    { action: 'decline' },
+  ])
+  assert.equal(h.manager.conversation(id)?.pendingQuestion, false)
+  assertV4ToolInvariants(h.native.stored.get(id)!.events)
+})
+
+test('cancelling a running turn resolves pending elicitations with cancel action', async t => {
+  let outcome: unknown
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      outcome = await api.requestElicitation({
+        mode: 'form',
+        message: 'Pick one',
+        requestedSchema: {
+          type: 'object',
+          properties: { pick: { type: 'string', enum: ['a', 'b'] } },
+        },
+      })
+      return 'cancelled'
+    },
+  })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Ask then cancel',
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.pendingQuestion === true)
+  await h.manager.act({ action: 'cancel', id })
+  await waitUntil(() => outcome !== undefined && h.manager.conversation(id)?.pendingQuestion === false)
+  assert.deepEqual(outcome, { action: 'cancel' })
+})

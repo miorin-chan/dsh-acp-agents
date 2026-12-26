@@ -746,3 +746,107 @@ test('NativeSessionBridge releaseToDsh wraps presets.select errors as session Ac
       && /preset disappeared/.test(error.message),
   )
 })
+
+test('NativeSessionBridge bridges raw ask_question tool calls and sequential elicitations into V4 ask_user_question events', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-f1f1f1f1-1111-4111-8111-111111111111'
+  await bridge.createSession({
+    sessionId,
+    cwd: process.cwd(),
+    title: 'Question bridge',
+    prompt: 'Ask me two questions',
+    profileId: 'antigravity',
+  })
+
+  // Raw ask_question tool_call followed by two sequential elicitations sharing its toolCallId.
+  bridge.upsertTool(sessionId, 'q-call-1', {
+    title: 'Run ask_question',
+    toolKind: 'other',
+    rawInput: {
+      questions: [
+        { question: 'Layout?', is_multi_select: false, options: ['(Recommended) Flat', 'Nested'] },
+        { question: 'Scope?', is_multi_select: true, options: ['Docs', 'Tests'] },
+      ],
+    },
+  }, 'in_progress')
+
+  bridge.openQuestionElicitation(sessionId, 'req-1', 'q-call-1', [
+    { id: 'layout', question: 'Layout?', options: [{ label: 'Flat (Recommended)' }, { label: 'Nested' }] },
+  ])
+  bridge.settleQuestionElicitation(sessionId, 'req-1', {
+    kind: 'accepted',
+    questions: [{ id: 'layout', question: 'Layout?', options: [{ label: 'Flat (Recommended)' }, { label: 'Nested' }] }],
+    answers: [{ id: 'layout', selected: ['Flat (Recommended)'] }],
+  })
+
+  bridge.openQuestionElicitation(sessionId, 'req-2', 'q-call-1', [
+    { id: 'scope', question: 'Scope?', options: [{ label: 'Docs' }, { label: 'Tests' }], multi_select: true },
+  ])
+  bridge.settleQuestionElicitation(sessionId, 'req-2', {
+    kind: 'accepted',
+    questions: [{ id: 'scope', question: 'Scope?', options: [{ label: 'Docs' }, { label: 'Tests' }], multi_select: true }],
+    answers: [{ id: 'scope', selected: ['Docs', 'Tests'] }],
+  })
+  bridge.upsertTool(sessionId, 'q-call-1', { output: 'Run ask_question completed' }, 'completed')
+
+  // Declined and cancelled standalone elicitations synthesize ask_user_question with ASK_CANCELLED / ASK_ABORTED.
+  bridge.openQuestionElicitation(sessionId, 'req-decline', undefined, [
+    { id: 'confirm', question: 'Proceed?' },
+  ])
+  bridge.settleQuestionElicitation(sessionId, 'req-decline', {
+    kind: 'declined',
+    questions: [{ id: 'confirm', question: 'Proceed?' }],
+  })
+
+  bridge.openQuestionElicitation(sessionId, 'req-cancel', undefined, [
+    { id: 'pick', question: 'Pick one?' },
+  ])
+  bridge.settleQuestionElicitation(sessionId, 'req-cancel', {
+    kind: 'cancelled',
+    questions: [{ id: 'pick', question: 'Pick one?' }],
+  })
+
+  // Deferred elicitation while an outer tool batch is open keeps strict V4 call/result pairing.
+  bridge.upsertTool(sessionId, 'outer-1', { title: 'Run wrapper', toolKind: 'other' }, 'in_progress')
+  bridge.openQuestionElicitation(sessionId, 'req-deferred', undefined, [
+    { id: 'nested', question: 'Continue nested step?' },
+  ])
+  bridge.settleQuestionElicitation(sessionId, 'req-deferred', {
+    kind: 'accepted',
+    questions: [{ id: 'nested', question: 'Continue nested step?' }],
+    answers: [{ id: 'nested', selected: ['Yes'] }],
+  })
+  bridge.upsertTool(sessionId, 'outer-1', { output: 'wrapped done' }, 'completed')
+
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+
+  const session = native.stored.get(sessionId)!
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+
+  const calls = session.events.filter(ev => ev.type === 'tool/call' && ev.data.name === 'ask_user_question')
+  assert.equal(calls.length, 4)
+
+  const callIdOf = (ev: { data: Record<string, unknown> }) => String(ev.data.callId)
+  const firstArgs = JSON.parse(calls[0]!.data.arguments as string) as { questions: { id: string }[] }
+  const firstResult = session.events.find(ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === callIdOf(calls[0]!))!
+  const firstPayload = JSON.parse((firstResult.data.message as { content: { text: string }[] }).content[0]!.text) as { answers: { id: string; selected: string[] }[] }
+  assert.equal(firstArgs.questions.length, 2)
+  assert.deepEqual(firstPayload.answers.map(a => a.id), firstArgs.questions.map(q => q.id))
+  assert.deepEqual(firstPayload.answers.map(a => a.selected), [['Flat (Recommended)'], ['Docs', 'Tests']])
+
+  const declineResult = session.events.find(ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === callIdOf(calls[1]!))!
+  assert.equal((declineResult.data.message as { isError: boolean }).isError, true)
+  assert.equal(((declineResult.data.error as { code?: string })?.code), 'ASK_CANCELLED')
+
+  const cancelResult = session.events.find(ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === callIdOf(calls[2]!))!
+  assert.equal((cancelResult.data.message as { isError: boolean }).isError, true)
+  assert.equal(((cancelResult.data.error as { code?: string })?.code), 'ASK_ABORTED')
+
+  const deferredResult = session.events.find(ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === callIdOf(calls[3]!))!
+  assert.equal((deferredResult.data.message as { isError: boolean }).isError, false)
+  assert.match((deferredResult.data.message as { content: { text: string }[] }).content[0]!.text, /Yes/)
+})

@@ -115,7 +115,7 @@ function mountClient(t, initialState, opts = {}) {
     if (url.pathname.endsWith('/conversation')) {
       const id = url.searchParams.get('id')
       const conv = details[id] ?? currentState.conversations.find(c => c.id === id)
-      return Response.json({ revision: conv.revision, conversation: { configOptions: [], pendingPermissionRequests: [], ...conv } })
+      return Response.json({ revision: conv.revision, conversation: { configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [], ...conv } })
     }
     if (url.pathname.endsWith('/action')) {
       const body = JSON.parse(init.body)
@@ -145,12 +145,14 @@ function mountClient(t, initialState, opts = {}) {
           live: true,
           hasSession: true,
           pendingPermission: false,
+          pendingQuestion: false,
           cancelling: false,
           updatedAt: Date.now(),
           revision: 1,
           createdAt: Date.now(),
           configOptions: [],
           pendingPermissionRequests: [],
+          pendingQuestionRequests: [],
         }
         details[createdId] = conv
         currentState = { ...currentState, revision: currentState.revision + 1, conversations: [conv, ...currentState.conversations] }
@@ -569,6 +571,7 @@ test('attachNativeTakeover dynamically mounts composer overlay, plan dock, wake 
     createdAt: 1,
     configOptions: [],
     pendingPermissionRequests: [],
+    pendingQuestionRequests: [],
     plan: {
       updatedAt: 5,
       entries: [{ content: 'Fix date bug', status: 'in_progress' }],
@@ -675,7 +678,7 @@ test('release confirmation reports blockers and requires an explicit force while
     conversations: [conv],
     processes: [],
   })
-  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
   const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
   await act(async () => {
     plugin.apply(f.scope)
@@ -740,7 +743,7 @@ test('header badge tooltip matches composer runtime wording while native context
     conversations: [conv],
     processes: [{ id: 'proc-1', conversationId: id, profileId: 'codex', profileLabel: 'Codex', cwd: '/work', startedAt: 1, status: 'idle' }],
   })
-  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
 
   const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
   await act(async () => {
@@ -810,7 +813,7 @@ test('composer mode chip and menu localize known ACP mode values and keep agent 
     currentValue: 'default',
     options: [{ value: 'default', name: 'Vendor default' }],
   }
-  f.details[id] = { ...conv, createdAt: 1, configOptions: [mode, sandbox], pendingPermissionRequests: [] }
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [mode, sandbox], pendingPermissionRequests: [], pendingQuestionRequests: [] }
 
   const rerender = () => f.root.render(h('div', {}, f.renderComposer(id)))
   await act(async () => {
@@ -1097,7 +1100,7 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
     conversations: [conv],
     processes: [],
   })
-  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
   const input = f.ensureSessionInput(id, 'Restored draft')
   const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
   const typeText = async text => {
@@ -1188,7 +1191,7 @@ test('syncs ACP composer drafts bidirectionally with native SessionInput across 
     conversations: [orphanConv],
     processes: [],
   })
-  f2.details[orphanId] = { ...orphanConv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  f2.details[orphanId] = { ...orphanConv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
   localStorage.setItem(`dsh.conversation.${orphanId}`, JSON.stringify({ draft: 'stale' }))
   const rerender2 = () => f2.root.render(h('div', {}, f2.renderHeader(orphanId), f2.renderComposer(orphanId), f2.renderOverlay()))
   await act(async () => {
@@ -1599,7 +1602,7 @@ test('AcpSessionDialogs keeps release modal open with inline error on failure wi
     conversations: [conv],
     processes: [],
   })
-  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
 
   // Mount header + composer + overlay so any global store.error bump would surface a Toast.
   const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderComposer(id), f.renderOverlay()))
@@ -1674,8 +1677,8 @@ test('ReleaseDialog stays safe while submitting and ignores stale settlements af
       return deferred.promise
     },
   })
-  f.details[idA] = { ...convA, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
-  f.details[idB] = { ...convB, createdAt: 1, configOptions: [], pendingPermissionRequests: [] }
+  f.details[idA] = { ...convA, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
+  f.details[idB] = { ...convB, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
   stateRef = {
     revision: 1,
     defaultCwd: '/work',

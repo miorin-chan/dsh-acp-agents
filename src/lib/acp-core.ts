@@ -530,6 +530,7 @@ export interface AcpInitializeResult {
 export async function initializeAcpConnection(
   connection: AcpConnection,
   runRpc: <T>(pending: Promise<T>) => Promise<T>,
+  options?: { readonly enableFormElicitation?: boolean },
 ): Promise<AcpInitializeResult> {
   const initialized = await runRpc(
     connection.request('initialize', {
@@ -537,6 +538,7 @@ export async function initializeAcpConnection(
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        ...options?.enableFormElicitation === true ? { elicitation: { form: {} } } : {},
       },
       clientInfo: { name: 'dsh-acp-agents', title: 'DSH ACP agents', version: CLIENT_VERSION },
     }),

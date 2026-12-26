@@ -1,5 +1,56 @@
 # 实现与验证
 
+## 2026-12-25 ACP 表单提问（`elicitation/create`）与原生问答转录复用
+
+- **问题**：此前交互式 ACP 会话未声明 `clientCapabilities.elicitation.form`，非权限 RPC 直接返回 `-32601`，
+  `NativeSessionBridge` 将 `ask_question` 工具调用落盘为普通 `acp_tool`，前端仅实现权限审批而无结构化问答 UI。
+- **实现**：
+  - [acp-core.ts](../src/lib/acp-core.ts) 与 [acp-session.ts](../src/lib/acp-session.ts)：
+    仅在交互式会话（`enableFormElicitation: true`）声明 `clientCapabilities.elicitation.form: {}`，
+    单次委派（`ask_acp` / `/acp-<profile>`）省略该能力并直接返回 `{ action: 'decline' }`。
+    `sessionPermission` 永不自动代答提问；取消、断开或异常退出时以 `{ action: 'cancel' }` 结案。
+  - [elicitation.ts](../src/lib/elicitation.ts)：新增纯编解码与提问工具输入归一化模块，
+    分离 ACP wire 值与剥离 `(Recommended)` / `（推荐）` 的展示文案，支持伴随自定义字段配对与哨兵选项移除、
+    开放联合分支、多选数量与文本/数值边界校验、安全正则匹配及空对象确认；
+    `dshAnswers` 统一规范化为 ` (Recommended)` 以严格匹配 `dshQuestions` 标签。
+  - [native-session-bridge.ts](../src/lib/native-session-bridge.ts)、[release-policy.ts](../src/lib/release-policy.ts)、
+    [session-manager.ts](../src/lib/session-manager.ts) 与 [session-schema.ts](../src/lib/session-schema.ts)：
+    新增 `action: 'question'` 接口、插话 `409` 与 `pending-questions` 接管阻塞校验；
+    将提问工具与单/多轮 `elicitation/create`（含工具批次屏障延迟与顺序多请求重键）映射为标准 V4 `ask_user_question`
+    事件（`{ answers }` / `ASK_CANCELLED` / `ASK_ABORTED`）。
+  - [question-review.tsx](../src/client/question-review.tsx)、
+    [native-takeover.tsx](../src/client/native-takeover.tsx)、[session-hub.tsx](../src/client/session-hub.tsx)、
+    [session-styles.ts](../src/client/session-styles.ts) 及 8 语言词条：
+    将 `AcpQuestionItem` 收敛为判别联合（`select` / `boolean` / `text` / `number`），
+    由统一的 `useQuestionController` 与按 `AcpSessionStore` 自动回收的草稿注册表驱动无中
+    控台独立 `AcpQuestionDock`（支持单选自动翻页、`Enter` 推进/提交、纯输入题首展聚焦、
+    最小化保留题目与 `field-sizing: content`）与有中控台 `QuestionNotice`（响应式草稿摘要）+ `QuestionReview`
+    锚定面板（补齐 `<label onClick>` 控制转发、修复实时校验文案展示并复用 `:has(:checked)` 精简样式），
+    向 `uiSession.registerPendingInteraction` 发布纯 `kind: 'question'` 令牌（同会话有审批时审批优先）。
+- **验证**：
+  - **真实 `agy acp` 协议探测**：通过编译后的 `lib/acp-session.js` 连接 `/opt/homebrew/bin/agy acp`（`1.5.26`），
+    确认握手发送 `clientCapabilities.elicitation.form: {}` 后真实收到 `elicitation/create`（`mode: 'form'`，
+    `toolCallId` 关联，`q1` 为 `{ const: '1', title: '(Recommended) Blue' }` / `{ const: '2', title: 'Green' }`
+    的 `oneOf` 搭配 `q1_other` 伴随文本字段且省略 `required`）。
+    `lib/elicitation.js` 零改动完成解析与配对，回传 `{"action":"accept","content":{"q1":"1"}}` 后，
+    `agy acp` 正常完成工具调用并回复 `Blue`（`stopReason: "end_turn"`）。
+  - **无头 Chrome 实机 Web E2E**（一次性 `DSH_HOME`、`@miorin/dsh-plugin-shots`、
+    本地假 stdio ACP 脚本复刻 `agy acp` 线格式，零异常、零控制台错误）：
+    - `standalone` 亮色主题：`AcpQuestionDock` 正常停靠无横向溢出，
+      预选推荐项「方案甲」并提交，agent 收到 `{"action":"accept","content":{"q1":"1"}}`，
+      对话流直接渲染 DSH 原生 `AskQuestionRow` / `AskQuestionCard`（`[data-tool="ask_user_question"]`，
+      `提问 · 等待回答` → `选择目录结构 / 方案甲 (Recommended)`），不再出现原始 `acp_tool · Run ask_question`。
+    - `dsh-activity-hub` 暗色主题：隐藏独立 dock，中控台展示「待回答 · 待回答 1 项」行，
+      `ComposerNotice` 使用 brand 配色；待 `InteractionPanel` 入场动画解除 `.diu-actions` 的 `inert` 后，
+      真实指针点击选项文字 `<label>`（先切「方案乙」再切回「方案甲」）并提交成功，中控台恢复「空闲保活」，
+      对话流同样渲染原生 `AskQuestionCard`。
+  - **单元与契约测试**：新增 [elicitation.test.mts](../test/elicitation.test.mts)（含 `agy acp` `1.5.26` 实测载荷
+    回归）与 [question-review.test.mts](../test/question-review.test.mts)（含真实指针 `<label>` 点击转发、
+    非法整数实时错误提示、单选自动翻页、`Enter` 推进、最小化保留题目、草稿摘要响应与过期草稿回收），
+    并扩展 `acp.test.mts`、`acp-session.test.mts`、`native-session-bridge.test.mts`、
+    `release-policy.test.mts` 及既有客户端夹具；当前全量 325 项单元测试、`npm run check`、`dsh-notices`、
+    `new-dsh-plugin`、`check-md-links`、`reflow md --check` 与 `npm pack --dry-run --json` 全部通过。
+
 ## 2026-12-21 会话告一段落接管入口与顶栏原生 `AgentPresetLabel` 徽标
 
 - [native-takeover.tsx](../src/client/native-takeover.tsx)、[session-actions.tsx](../src/client/session-actions.tsx)、

@@ -22,6 +22,7 @@ import {
   AcpResumeUnsupportedError,
   AcpSessionProcess,
   extractToolFields,
+  type AcpElicitationRequest,
   type AcpPermissionRequest,
 } from './acp-session.js'
 import type {
@@ -32,6 +33,7 @@ import type {
 } from './companion.js'
 import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
+import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
 import { NativeSessionBridge } from './native-session-bridge.js'
 import { releaseBlockers, type AcpReleaseBlocker } from './release-policy.js'
 import { sameProfileLaunchConfig, type AcpRuntimeSettingsStore, type SettingsChangeSource } from './runtime-settings.js'
@@ -43,7 +45,10 @@ import {
   type AcpConversationView,
   type AcpPendingPermission,
   type AcpPendingPermissionSummary,
+  type AcpPendingQuestion,
+  type AcpPendingQuestionSummary,
   type AcpProcessView,
+  type AcpQuestionAnswerItem,
   type AcpStagedSessionView,
   type AcpStateView,
   type AcpToolStatus,
@@ -160,6 +165,22 @@ function slimPermissionSummary(permission: AcpPendingPermission): AcpPendingPerm
   return { requestId: permission.requestId, title, at: permission.at }
 }
 
+interface PendingQuestionRecord {
+  readonly view: AcpPendingQuestion
+  readonly parsed: ParsedFormElicitation
+}
+
+function slimQuestionSummary(question: AcpPendingQuestion): AcpPendingQuestionSummary {
+  const heading = question.title.trim().split(/[\r\n]/u, 1)[0] ?? ''
+  const title = truncateSafe(heading, TITLE_LIMIT - 1).replace('\n', '')
+  return {
+    requestId: question.requestId,
+    title,
+    questionCount: question.questionCount,
+    at: question.at,
+  }
+}
+
 const EFFORT_FALLBACK_IDS = ['reasoning_effort', 'effort', 'thought_level'] as const
 
 /** Owns thin ACP session bindings, native `Session` streaming, and live ACP processes. */
@@ -170,6 +191,7 @@ export class AcpSessionManager {
   private readonly preferenceWrites = new Map<string, Promise<void>>()
   private readonly mutatedPreferences = new Set<string>()
   private readonly permissions = new Map<string, AcpPendingPermission[]>()
+  private readonly questions = new Map<string, PendingQuestionRecord[]>()
   private readonly openTools = new Map<string, Set<string>>()
   private readonly writingTitles = new Set<string>()
   private readonly children = new Map<string, ManagedChild>()
@@ -439,6 +461,7 @@ export class AcpSessionManager {
     const record = this.records.get(id)
     if (record === undefined) return undefined
     const pendingPermissionRequests = this.permissions.get(id) ?? []
+    const pendingQuestionRecords = this.questions.get(id) ?? []
     return {
       ...this.summaryOf(record),
       createdAt: record.createdAt,
@@ -452,6 +475,7 @@ export class AcpSessionManager {
         options: item.options.map(opt => ({ ...opt })),
         ...item.diffs === undefined ? {} : { diffs: item.diffs.map(diff => ({ ...diff })) },
       })),
+      pendingQuestionRequests: pendingQuestionRecords.map(item => structuredClone(item.view)),
     }
   }
 
@@ -493,6 +517,9 @@ export class AcpSessionManager {
         return undefined
       }
       case 'permission': await this.answerPermission(request.id, request.requestId, request.optionId); return undefined
+      case 'question':
+        await this.answerQuestion(request.id, request.requestId, request.outcome, request.answers)
+        return undefined
       case 'disconnect': await this.disconnect(request.id); return undefined
       case 'restart': await this.restart(request.id, request.fresh === true); return undefined
       case 'rename': await this.rename(request.id, request.title); return undefined
@@ -540,8 +567,25 @@ export class AcpSessionManager {
     return list !== undefined && list.length > 0
   }
 
+  private hasPendingQuestion(id: string): boolean {
+    const list = this.questions.get(id)
+    return list !== undefined && list.length > 0
+  }
+
   private clearPendingPermissions(id: string): void {
     this.permissions.delete(id)
+  }
+
+  private clearPendingQuestions(id: string): void {
+    const list = this.questions.get(id)
+    this.questions.delete(id)
+    if (list === undefined || list.length === 0) return
+    for (const item of list) {
+      this.bridge.settleQuestionElicitation(id, item.view.requestId, {
+        kind: 'cancelled',
+        questions: item.parsed.dshQuestions,
+      })
+    }
   }
 
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
@@ -550,6 +594,8 @@ export class AcpSessionManager {
     const canSteer = runtime?.canSteer ?? record.canSteer
     const pendingList = this.permissions.get(record.id) ?? []
     const pendingPermissions = pendingList.map(slimPermissionSummary)
+    const questionList = this.questions.get(record.id) ?? []
+    const pendingQuestions = questionList.map(item => slimQuestionSummary(item.view))
     return {
       id: record.id,
       title: record.title,
@@ -566,6 +612,8 @@ export class AcpSessionManager {
       ...canSteer === undefined ? {} : { canSteer },
       pendingPermission: pendingPermissions.length > 0,
       ...pendingPermissions.length === 0 ? {} : { pendingPermissions },
+      pendingQuestion: pendingQuestions.length > 0,
+      ...pendingQuestions.length === 0 ? {} : { pendingQuestions },
       cancelling: this.cancelling.has(record.id),
       ...record.stopReason === 'cancelled' ? { stopReason: record.stopReason } : {},
       updatedAt: record.updatedAt,
@@ -749,6 +797,7 @@ export class AcpSessionManager {
         && !this.starts.has(id)
         && !this.waking.has(id)
         && !this.hasPendingPermission(id)
+        && !this.hasPendingQuestion(id)
       ) {
         this.clearIdleTimer(id)
         void this.hibernateRuntime(id, record)
@@ -777,6 +826,7 @@ export class AcpSessionManager {
       status: record.status,
       cancelling: this.cancelling.has(id),
       pendingPermissions: this.permissions.get(id)?.length ?? 0,
+      pendingQuestions: this.questions.get(id)?.length ?? 0,
       openTurn: this.bridge.hasOpenTurn(id),
       activeTurn: this.isTurnActive(record),
       starting: this.starts.has(id) || this.waking.has(id),
@@ -793,6 +843,7 @@ export class AcpSessionManager {
       && !this.starts.has(id)
       && !this.waking.has(id)
       && !this.hasPendingPermission(id)
+      && !this.hasPendingQuestion(id)
       && (record.canLoadSession === true || this.activeProfile(record.profileId) === undefined)
     ) {
       this.clearIdleTimer(id)
@@ -813,6 +864,7 @@ export class AcpSessionManager {
       || record.canLoadSession !== true
       || !this.runtimes.has(record.id)
       || this.hasPendingPermission(record.id)
+      || this.hasPendingQuestion(record.id)
     ) {
       return
     }
@@ -830,6 +882,7 @@ export class AcpSessionManager {
         || this.starts.has(id)
         || this.waking.has(id)
         || this.hasPendingPermission(id)
+        || this.hasPendingQuestion(id)
       ) {
         return
       }
@@ -1063,6 +1116,7 @@ export class AcpSessionManager {
           disposeGraceMs: this.config.disposeGraceMs,
           ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
           spawn: spec => this.spawnTracked(spec, staged.id, profile, cwd, sink.record?.id),
+          enableFormElicitation: true,
           ...profile.model === undefined ? {} : { model: profile.model },
           ...profile.effort === undefined ? {} : { effort: profile.effort },
           ...this.launchPreferenceArgs(profile.id),
@@ -1098,6 +1152,11 @@ export class AcpSessionManager {
             const record = sink.record
             if (record === undefined || process === undefined || this.runtimes.get(record.id) !== process) return false
             return this.handleLivePermission(record, process, profile, request)
+          },
+          onElicitation: request => {
+            const record = sink.record
+            if (record === undefined || process === undefined || this.runtimes.get(record.id) !== process) return false
+            return this.handleLiveElicitation(record, process, request)
           },
           onExit: error => {
             startupFailure = error
@@ -1448,6 +1507,7 @@ export class AcpSessionManager {
           disposeGraceMs: this.config.disposeGraceMs,
           ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
           spawn: spec => this.spawnTracked(spec, newId(), profile, record.cwd, id),
+          enableFormElicitation: true,
           ...resumeSessionId === undefined
             ? this.launchPreferenceArgs(profile.id)
             : { resumeSessionId, restoreConfigOptions: cloneConfigOptions(record.configOptions) },
@@ -1468,6 +1528,9 @@ export class AcpSessionManager {
           },
           onPermission: request => (
             live() && process !== undefined ? this.handleLivePermission(record, process, profile, request) : false
+          ),
+          onElicitation: request => (
+            live() && process !== undefined ? this.handleLiveElicitation(record, process, request) : false
           ),
           onExit: error => {
             startupFailure = error
@@ -1696,6 +1759,7 @@ export class AcpSessionManager {
     this.openTools.delete(id)
     const cancelled = this.cancelling.delete(id)
     this.clearPendingPermissions(id)
+    this.clearPendingQuestions(id)
     if (outcome !== 'quiet' && outcome.error !== undefined) {
       record.status = 'error'
       record.lastError = outcome.error
@@ -1761,6 +1825,9 @@ export class AcpSessionManager {
       if (this.hasPendingPermission(id)) {
         throw new AcpError('session', 'answer the pending permission request before steering')
       }
+      if (this.hasPendingQuestion(id)) {
+        throw new AcpError('session', 'answer the pending question before steering')
+      }
       if (this.autonomousTurns.has(id)) {
         throw new AcpError('session', 'cannot steer an autonomous turn without an active prompt')
       }
@@ -1789,6 +1856,7 @@ export class AcpSessionManager {
           && record.status === 'idle'
           && !this.cancelling.has(id)
           && !this.hasPendingPermission(id)
+          && !this.hasPendingQuestion(id)
         ) {
           await this.prompt(id, trimmed)
           return
@@ -1822,6 +1890,7 @@ export class AcpSessionManager {
           && record.status === 'idle'
           && !this.cancelling.has(id)
           && !this.hasPendingPermission(id)
+          && !this.hasPendingQuestion(id)
         ) {
           await this.prompt(id, trimmed)
           return
@@ -1913,7 +1982,9 @@ export class AcpSessionManager {
       const turnUsage = isRecord(result) ? readTokenUsage(result.usage) : undefined
       const cancelled = this.cancelling.delete(id)
       process.cancelPermissions()
+      process.cancelElicitations()
       this.clearPendingPermissions(id)
+      this.clearPendingQuestions(id)
       this.openTools.delete(id)
       record.stopReason = cancelled ? 'cancelled' : stopReason
       record.status = 'idle'
@@ -1925,7 +1996,9 @@ export class AcpSessionManager {
       if (this.runtimes.get(id) !== process) return
       this.cancelling.delete(id)
       process.cancelPermissions()
+      process.cancelElicitations()
       this.clearPendingPermissions(id)
+      this.clearPendingQuestions(id)
       this.openTools.delete(id)
       if (process.isClosed) void this.stopRuntime(id)
       record.status = 'error'
@@ -1961,6 +2034,7 @@ export class AcpSessionManager {
         if (auto.onCancel !== undefined && !force && !this.cancelling.has(id)) {
           this.cancelling.add(id)
           this.clearPendingPermissions(id)
+          this.clearPendingQuestions(id)
           this.bump(record, { touchTime: false, immediate: true })
           void this.persist(id)
           return
@@ -1970,6 +2044,7 @@ export class AcpSessionManager {
         this.cancelling.delete(id)
         this.clearIdleTimer(id)
         this.clearPendingPermissions(id)
+        this.clearPendingQuestions(id)
         record.stopReason = 'cancelled'
         record.status = 'idle'
         await this.bridge.settleTurn(id, { kind: 'cancelled' })
@@ -1985,6 +2060,7 @@ export class AcpSessionManager {
         this.cancelling.delete(id)
         this.clearIdleTimer(id)
         this.clearPendingPermissions(id)
+        this.clearPendingQuestions(id)
         record.stopReason = 'cancelled'
         record.status = 'idle'
         await this.bridge.settleTurn(id, { kind: 'cancelled' })
@@ -1996,6 +2072,7 @@ export class AcpSessionManager {
       this.cancelling.add(id)
       process?.cancel(true)
       this.clearPendingPermissions(id)
+      this.clearPendingQuestions(id)
       this.bump(record, { touchTime: false, immediate: true })
       void this.persist(id)
       if (auto.quietTimer !== undefined) clearTimeout(auto.quietTimer)
@@ -2013,6 +2090,7 @@ export class AcpSessionManager {
       this.openTools.delete(id)
       this.clearIdleTimer(id)
       this.clearPendingPermissions(id)
+      this.clearPendingQuestions(id)
       record.stopReason = 'cancelled'
       record.status = 'idle'
       await this.bridge.settleTurn(id, { kind: 'cancelled' })
@@ -2024,6 +2102,7 @@ export class AcpSessionManager {
     this.cancelling.add(id)
     process.cancel()
     this.clearPendingPermissions(id)
+    this.clearPendingQuestions(id)
     this.bump(record, { touchTime: false, immediate: true })
     void this.persist(id)
   }
@@ -2125,6 +2204,83 @@ export class AcpSessionManager {
     }
   }
 
+  /** Clarifying questions never auto-resolve via `sessionPermission`. */
+  private addQuestion(record: ConversationRecord, request: AcpElicitationRequest): void {
+    const view: AcpPendingQuestion = {
+      requestId: request.requestId,
+      title: request.parsed.title,
+      questionCount: request.parsed.questions.length,
+      at: Date.now(),
+      ...request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId },
+      ...request.parsed.message === undefined ? {} : { message: request.parsed.message },
+      questions: request.parsed.questions,
+    }
+    const list = this.questions.get(record.id) ?? []
+    list.push({ view, parsed: request.parsed })
+    this.questions.set(record.id, list)
+    this.bridge.openQuestionElicitation(record.id, request.requestId, request.toolCallId, request.parsed.dshQuestions)
+    this.bump(record, { touchTime: true, immediate: true })
+  }
+
+  private async answerQuestion(
+    id: string,
+    requestId: string,
+    outcome: 'accept' | 'decline',
+    answers: readonly AcpQuestionAnswerItem[] | undefined,
+  ): Promise<void> {
+    const record = this.recordOf(id)
+    const process = this.runtimes.get(id)
+    const list = this.questions.get(id)
+    const index = list?.findIndex(candidate => candidate.view.requestId === requestId) ?? -1
+    const entry = index >= 0 ? list?.[index] : undefined
+    if (process === undefined || entry === undefined || list === undefined) {
+      throw new AcpError('session', 'the ACP question is no longer pending')
+    }
+
+    const settlePending = (
+      settlement:
+        | { readonly kind: 'accepted'; readonly answers: readonly DshLoggedAnswer[] }
+        | { readonly kind: 'declined' | 'cancelled' },
+    ): void => {
+      list.splice(index, 1)
+      if (list.length === 0) this.questions.delete(id)
+      this.bridge.settleQuestionElicitation(
+        id,
+        requestId,
+        settlement.kind === 'accepted'
+          ? { kind: 'accepted', questions: entry.parsed.dshQuestions, answers: settlement.answers }
+          : { kind: settlement.kind, questions: entry.parsed.dshQuestions },
+      )
+      this.bump(record, { touchTime: true, immediate: true })
+      if (settlement.kind !== 'cancelled' && this.autonomousTurns.get(id)?.origin === 'acp') {
+        this.scheduleAutonomousQuietSettle(record)
+      }
+    }
+
+    if (outcome === 'decline') {
+      if (!process.resolveElicitation(requestId, { action: 'decline' })) {
+        settlePending({ kind: 'cancelled' })
+        throw new AcpError('session', 'the ACP question is no longer pending')
+      }
+      settlePending({ kind: 'declined' })
+      return
+    }
+
+    const encoded = encodeFormElicitationAnswers(entry.parsed, answers ?? [])
+    if (!encoded.ok) {
+      throw new AcpError('configuration', encoded.message)
+    }
+    if (!process.resolveElicitation(requestId, encoded.response)) {
+      settlePending({ kind: 'cancelled' })
+      throw new AcpError('session', 'the ACP question is no longer pending')
+    }
+    settlePending(
+      encoded.response.action === 'decline'
+        ? { kind: 'declined' }
+        : { kind: 'accepted', answers: encoded.dshAnswers },
+    )
+  }
+
   private async disconnect(id: string): Promise<void> {
     const record = this.records.get(id)
     if (record === undefined) return
@@ -2137,6 +2293,7 @@ export class AcpSessionManager {
     if (!hadStart && !hadRuntime && !hadAutonomous) return
     if (hadStart) this.startCancelled.add(id)
     this.clearPendingPermissions(id)
+    this.clearPendingQuestions(id)
     if (record.status === 'running' || this.bridge.hasOpenTurn(id)) {
       record.stopReason = 'cancelled'
       await this.bridge.settleTurn(id, { kind: 'cancelled' })
@@ -2177,6 +2334,7 @@ export class AcpSessionManager {
     record.stopReason = undefined
     record.lastError = undefined
     this.clearPendingPermissions(id)
+    this.clearPendingQuestions(id)
     this.bump(record, { touchTime: false, immediate: true })
     const stopping = this.stopRuntime(id)
     try {
@@ -2247,6 +2405,7 @@ export class AcpSessionManager {
       this.clearAutonomousTurn(id)
       this.openTools.delete(id)
       this.clearPendingPermissions(id)
+      this.clearPendingQuestions(id)
       this.cancelling.delete(id)
       this.startCancelled.add(id)
       await this.stopRuntime(id)
@@ -2279,6 +2438,7 @@ export class AcpSessionManager {
     this.clearAutonomousTurn(id)
     this.openTools.delete(id)
     this.clearPendingPermissions(id)
+    this.clearPendingQuestions(id)
     const existed = this.records.delete(id)
     if (existed) {
       this.catalogRevision += 1
@@ -2304,6 +2464,7 @@ export class AcpSessionManager {
     record.status = 'error'
     record.lastError = error.message
     this.clearPendingPermissions(record.id)
+    this.clearPendingQuestions(record.id)
     void this.bridge.settleTurn(record.id, { kind: 'error', message: error.message })
     this.bump(record, { touchTime: true, immediate: true })
     void this.persist(record.id)
@@ -2354,7 +2515,7 @@ export class AcpSessionManager {
       clearTimeout(active.quietTimer)
       active.quietTimer = undefined
     }
-    if (this.hasPendingPermission(id)) return
+    if (this.hasPendingPermission(id) || this.hasPendingQuestion(id)) return
     if ((this.openTools.get(id)?.size ?? 0) > 0) return
     const delayMs = this.cancelling.has(id) ? Math.min(this.autonomousQuietMs, 250) : this.autonomousQuietMs
     active.quietTimer = setTimeout(() => {
@@ -2449,6 +2610,39 @@ export class AcpSessionManager {
     ) {
       this.openAcpAutonomousTurn(record, { source: 'acp:autonomous', summary: '' })
       this.addPermission(record, process, request, this.sessionPermissionOf(profile))
+      this.scheduleAutonomousQuietSettle(record)
+      return true
+    }
+    return false
+  }
+
+  private handleLiveElicitation(
+    record: ConversationRecord,
+    process: AcpSessionProcess,
+    request: AcpElicitationRequest,
+  ): boolean {
+    if (process.isRunning) {
+      this.addQuestion(record, request)
+      return true
+    }
+    const existingAuto = this.autonomousTurns.get(record.id)
+    if (existingAuto?.origin === 'acp') {
+      if (existingAuto.quietTimer !== undefined) {
+        clearTimeout(existingAuto.quietTimer)
+        existingAuto.quietTimer = undefined
+      }
+      this.addQuestion(record, request)
+      this.scheduleAutonomousQuietSettle(record)
+      return true
+    }
+    if (
+      record.status === 'idle'
+      && !this.starts.has(record.id)
+      && !this.waking.has(record.id)
+      && existingAuto === undefined
+    ) {
+      this.openAcpAutonomousTurn(record, { source: 'acp:autonomous', summary: '' })
+      this.addQuestion(record, request)
       this.scheduleAutonomousQuietSettle(record)
       return true
     }

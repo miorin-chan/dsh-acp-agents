@@ -22,6 +22,8 @@ import type {
   AcpConversationSummary,
   AcpConversationView,
   AcpPendingPermission,
+  AcpPendingQuestionSummary,
+  AcpQuestionAnswerItem,
   AcpStateView,
 } from '../lib/session-protocol.js'
 import {
@@ -67,6 +69,7 @@ export interface SessionStoreSnapshot {
   readonly steeringIds: readonly string[]
   readonly cancellingIds: readonly string[]
   readonly answeringPermissions: readonly string[]
+  readonly answeringQuestions: readonly string[]
   readonly activityHub: boolean
 }
 
@@ -92,6 +95,7 @@ const EMPTY: SessionStoreSnapshot = {
   steeringIds: [],
   cancellingIds: [],
   answeringPermissions: [],
+  answeringQuestions: [],
   activityHub: false,
 }
 
@@ -746,6 +750,12 @@ export class AcpSessionStore {
     return !summary?.cancelling && !!summary?.pendingPermissions?.some(p => p.requestId === requestId)
   }
 
+  isQuestionPending(id: string, requestId: string): boolean {
+    if (!this.canMutate(id)) return false
+    const summary = this.snapshot.state?.conversations.find(item => item.id === id)
+    return !summary?.cancelling && !!summary?.pendingQuestions?.some(q => q.requestId === requestId)
+  }
+
   /** Answer a pending permission request by its exact UUID. */
   async answerPermission(id: string, request: AcpPendingPermission, optionId: string | undefined, panel = false): Promise<boolean> {
     const { requestId } = request
@@ -772,6 +782,48 @@ export class AcpSessionStore {
     } finally {
       if (!accepted || !panel || !this.isPending(id, requestId)) {
         this.update({ answeringPermissions: this.snapshot.answeringPermissions.filter(item => item !== requestId) })
+      }
+    }
+  }
+
+  /** Answer or decline a pending form-elicitation question request by its exact UUID. */
+  async answerQuestion(
+    id: string,
+    entry: Pick<AcpPendingQuestionSummary, 'requestId'>,
+    outcome: 'accept' | 'decline',
+    answers?: readonly AcpQuestionAnswerItem[],
+    rethrow = false,
+  ): Promise<boolean> {
+    const { requestId } = entry
+    const { answeringQuestions } = this.snapshot
+    const isCurrent = () => this.canMutate(id) && (
+      this.isQuestionPending(id, requestId)
+      || (this.snapshot.active?.id === id
+        && !this.snapshot.active.cancelling
+        && this.snapshot.active.pendingQuestionRequests.some(item => item.requestId === requestId))
+    )
+    if (answeringQuestions.includes(requestId) || !isCurrent()) return false
+    this.update({ answeringQuestions: [...answeringQuestions, requestId] })
+    let accepted = false
+    try {
+      if (!isCurrent()) return false
+      await runAction({
+        action: 'question',
+        id,
+        requestId,
+        outcome,
+        ...outcome === 'accept' && answers !== undefined ? { answers } : {},
+      }, new AbortController().signal)
+      accepted = true
+      if (!this.hasLiveStream) await this.refresh()
+      return true
+    } catch (error) {
+      this.handleFailure(error)
+      if (rethrow) throw error
+      return false
+    } finally {
+      if (!accepted || !rethrow || !this.isQuestionPending(id, requestId)) {
+        this.update({ answeringQuestions: this.snapshot.answeringQuestions.filter(item => item !== requestId) })
       }
     }
   }
@@ -997,12 +1049,16 @@ export class AcpSessionStore {
       const answeringPermissions = this.snapshot.answeringPermissions.filter(requestId => state.conversations.some(conv =>
         !conv.released && !conv.cancelling && conv.pendingPermissions?.some(p => p.requestId === requestId),
       ))
+      const answeringQuestions = this.snapshot.answeringQuestions.filter(requestId => state.conversations.some(conv =>
+        !conv.released && !conv.cancelling && conv.pendingQuestions?.some(q => q.requestId === requestId),
+      ))
       this.update({
         loaded: true,
         unavailable: false,
         state,
         stagedFocus,
         answeringPermissions,
+        answeringQuestions,
         ...clearingInitialError ? { error: undefined } : {},
         cancellingIds,
       })

@@ -307,12 +307,16 @@ The row disappears on exit and the sidebar keeps the conversation.
   With the optional Sent message motion plugin on, the input box moves to that message’s place
   in the chat (later messages sent from ACP’s own composer appear as before).
   Double-click the selected tab to rename the conversation.
-- **ACP approval**. With Activity hub enabled, select a running session to open it
-  or a pending request to review its command, changes and available options in place.
-  The source link takes you to the conversation.
-  The prompt below the ACP composer opens the same review for the first pending request.
-  Escape or an outside click closes the review without answering.
-  Without Activity hub, use the original card above the composer and its Enter and Escape shortcuts.
+- **ACP approval & structured questions**. Interactive sessions advertise `clientCapabilities.elicitation.form`
+  so ACP agents can send `elicitation/create` form prompts (for example Antigravity `ask_question`).
+  One-shot delegation (`ask_acp` / `/acp-<profile>`) omits the capability and declines incoming elicitations
+  to stay non-blocking, and `sessionPermission` never auto-answers questions.
+  With Activity hub enabled, select a running session to open it, a pending approval
+  to review its command, changes and options, or a pending question to answer choices,
+  custom text, numbers or confirmations in place without disturbing the composer draft;
+  the source link takes you to the conversation and Escape or an outside click closes without answering.
+  Without Activity hub, use the standalone approval or question card above the composer.
+  Settled questions are logged as native `ask_user_question` tool events so DSH renders its built-in transcript card.
 - **Native transcript primitives, icons & composer**: Renders user bubbles, streaming Markdown,
   collapsible thought summaries, `ReadBlock`, `DiffBlock`, `TerminalBlock`, `CommandText`, `CodeBlock`,
   `FileTypeIcon`, and `JsonTree` cards using DSH's shared `'conversation'`/`'chat'`/`'common'` labels,
@@ -407,8 +411,9 @@ The row disappears on exit and the sidebar keeps the conversation.
 ## Limits
 
 - **Delegation vs. interactive sessions.** `ask_acp` and `/acp-<profile>` remain one-shot delegations
-  whose final assistant text returns to the parent model; multi-turn follow-ups, rich tool diffs/terminals,
-  and human permission approval (`sessionPermission: ask`) live in the interactive **ACP** panel.
+  whose final assistant text returns to the parent model and that decline `elicitation/create` prompts without blocking;
+  multi-turn follow-ups, rich tool diffs/terminals, human permission approval (`sessionPermission: ask`),
+  and interactive structured questions live in the interactive **ACP** panel.
 - **No human approval.** `permission: reject` only answers incoming `session/request_permission` requests
   and can block tasks that ask the client for approval; `permission: allow` grants every incoming request.
   Neither is a sandbox, and `permission: reject` does not constrain autonomous session modes (such as `mode: auto`

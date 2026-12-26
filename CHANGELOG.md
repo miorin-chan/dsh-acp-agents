@@ -24,6 +24,8 @@
 - Retire the standalone `acp-sessions` panel, `sidebar.panellist` launcher, collapsed-sidebar quick button,
   `collapsedNewButton` setting (tolerating legacy saved records on load), `acp.session.new` (`Mod+Shift+N`) shortcut,
   `hero-page.tsx`, `collapsed-new-session.tsx`, `composer-draft.ts`, and `docs/hero-native-reuse-constraint.md`.
+- Remove the trailing status dot (`StateDot`) from the top-bar `ACP · <profile>` session header badge
+  to match native `AgentPresetLabel`; directory and runtime state remain in its hover tooltip.
 - Add `dshPresetsGroup`, `acpAgentsGroup`, `imageUnsupported`, and `questionReopen` across all eight locales
   and remove retired `session.navNewSession` and `settings.collapsedNew*` keys.
 - Advertise `clientCapabilities.session.configOptions.boolean: {}` during `initialize`

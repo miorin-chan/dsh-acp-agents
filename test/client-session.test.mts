@@ -530,7 +530,7 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   const headerBadge = document.querySelector('[data-acp-header-badge="codex"]')
   assert.equal(headerBadge.textContent, 'ACP · Codex')
   assert.ok(headerBadge.querySelector('[data-primitive="IconAgentPresetOutlineRegular"]'))
-  assert.ok(!headerBadge.querySelector('[data-primitive="StateDot"]'), 'idle header badge stays quiet')
+  assert.ok(!headerBadge.querySelector('[data-primitive="StateDot"]'), 'header badge omits status dot')
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector('[data-acp-composer="active"]'))
   assert.equal(f.composerRegs.size, 0, 'no temporary conversation.composer registered when nothing is pending')
@@ -609,9 +609,9 @@ test('release confirmation reports blockers and requires an explicit force while
   await act(async () => { plugin.apply(f.scope); rerender() })
   await act(async () => { f.events().dispatchEvent(new Event('open')); rerender() })
 
-  assert.equal(
-    document.querySelector('[data-acp-header-badge="codex"] [data-primitive="StateDot"]')?.getAttribute('data-state'),
-    'ongoing',
+  assert.ok(
+    !document.querySelector('[data-acp-header-badge="codex"] [data-primitive="StateDot"]'),
+    'running header badge omits status dot',
   )
   assert.ok(!document.querySelector('[data-acp-release="composer"]'))
 

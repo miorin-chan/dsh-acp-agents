@@ -31,7 +31,6 @@ import {
   IconInfoOutlineRegular,
   IconQuestionOutlineRegular,
   IconWarningOutlineRegular,
-  StateDot,
   Toast,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -48,7 +47,7 @@ import type { ConversationT, QuestionT, SessionT } from './locale.js'
 import { bindQuestionLocale } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
 import { AcpQuestionDock, QuestionNotice } from './question-review.js'
-import { runtimeSummaryText, summaryDotState, type SessionDialogRequest } from './session-actions.js'
+import { runtimeSummaryText, type SessionDialogRequest } from './session-actions.js'
 import { AcpContextMeter } from './session-composer.js'
 import { AcpApprovalDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
 import { currentConversation, type AcpSessionStore } from './session-store.js'
@@ -631,7 +630,6 @@ export function attachNativeTakeover(
     if (conv === undefined) return null
 
     const runtime = conv.released ? undefined : runtimeSummaryText(conv, t)
-    const dotState = conv.released ? 'idle' : summaryDotState(conv)
     const badge = (
       <span
         className="acp-header-badge"
@@ -642,7 +640,6 @@ export function attachNativeTakeover(
       >
         <IconAgentPresetOutlineRegular size={14} className="acp-header-badge-icon" />
         <span className="acp-header-badge-text">{`${t('navLabel')} · ${conv.profileLabel}`}</span>
-        {dotState !== 'idle' ? <StateDot state={dotState} size={6} /> : null}
       </span>
     )
     return (

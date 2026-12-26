@@ -30,14 +30,6 @@ import type { ConversationT, SessionT } from './locale.js'
 import { ReleaseDialog } from './release-dialog.js'
 import { currentConversation, type AcpSessionStore } from './session-store.js'
 
-export function summaryDotState(conv: AcpConversationSummary): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
-  if (conv.released) return 'done'
-  if (conv.pendingPermission || conv.pendingQuestion) return 'warning'
-  if (conv.status === 'running' || conv.status === 'starting') return 'ongoing'
-  if (conv.status === 'error') return 'error'
-  return 'idle'
-}
-
 export function runtimeSummaryText(conv: AcpConversationSummary, t: SessionT): string {
   if (conv.released) return t('takeover.complete')
   if (conv.status === 'starting') return conv.hasSession ? t('resuming') : t('creating')

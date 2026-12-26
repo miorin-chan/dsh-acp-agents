@@ -24,6 +24,8 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PermissionPolicy, SessionPermissionPolicy, TeardownMode } from '../lib/config.js'
 import type { AcpPresetLoginHintKey } from '../lib/presets.js'
 import type {
+  AcpConfigValue,
+  AcpMcpServerConfig,
   AcpPresetView,
   AcpProfileDefinitionInput,
   AcpProfileDefinitionView,
@@ -40,6 +42,7 @@ const ALLOWED_JSON_KEYS = new Set([
   'args',
   'env',
   'sessionOptions',
+  'mcpServers',
   'permission',
   'sessionPermission',
   'model',
@@ -61,6 +64,7 @@ export interface AgentEditorDraft {
   readonly argsText: string
   readonly envText: string
   readonly sessionOptionsText: string
+  readonly mcpServersText: string
   readonly permission: PermissionPolicy
   readonly sessionPermission: SessionPermissionPolicy
   readonly model: string
@@ -77,6 +81,163 @@ type SettingsT = PropsLocale<typeof SETTINGS_NS>['t']
 
 function recordToLines(record: Readonly<Record<string, string>>): string {
   return Object.entries(record).map(([key, value]) => `${key}=${value}`).join('\n')
+}
+
+function sessionOptionsToLines(record: Readonly<Record<string, AcpConfigValue>>): string {
+  return Object.entries(record).map(([key, value]) => {
+    if (typeof value === 'boolean') return `${key}=${String(value)}`
+    if (value === 'true' || value === 'false' || (value.startsWith('"') && value.endsWith('"'))) {
+      return `${key}=${JSON.stringify(value)}`
+    }
+    return `${key}=${value}`
+  }).join('\n')
+}
+
+function parseSessionOptionsLines(
+  text: string,
+): { readonly ok: true; readonly record: Record<string, AcpConfigValue> } | { readonly ok: false; readonly reason: 'format' | 'emptyValue' } {
+  const out: Record<string, AcpConfigValue> = {}
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) return { ok: false, reason: 'format' }
+    const key = line.slice(0, eq).trim()
+    const rawVal = line.slice(eq + 1).trim()
+    if (key === '') return { ok: false, reason: 'format' }
+    if (rawVal === '') return { ok: false, reason: 'emptyValue' }
+    if (rawVal === 'true') {
+      out[key] = true
+    } else if (rawVal === 'false') {
+      out[key] = false
+    } else if (rawVal.startsWith('"') && rawVal.endsWith('"')) {
+      try {
+        const unquoted = JSON.parse(rawVal) as unknown
+        if (typeof unquoted !== 'string' || unquoted.trim() === '') return { ok: false, reason: 'emptyValue' }
+        out[key] = unquoted
+      } catch {
+        out[key] = rawVal
+      }
+    } else {
+      out[key] = rawVal
+    }
+  }
+  return { ok: true, record: out }
+}
+
+function mcpServersToText(servers: readonly AcpMcpServerConfig[] | undefined): string {
+  if (servers === undefined || servers.length === 0) return ''
+  return JSON.stringify(servers, null, 2)
+}
+
+function redactMcpServer(server: AcpMcpServerConfig): Record<string, unknown> {
+  if (server.type === 'stdio') {
+    return {
+      type: 'stdio',
+      name: server.name,
+      command: server.command,
+      args: [...server.args],
+    }
+  }
+  return {
+    type: server.type,
+    name: server.name,
+    url: server.url,
+  }
+}
+
+function parsePairsField(value: unknown): Record<string, string> | null {
+  if (value === undefined) return {}
+  if (Array.isArray(value)) {
+    const out: Record<string, string> = {}
+    for (const item of value) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
+      const obj = item as Record<string, unknown>
+      if (typeof obj.name !== 'string' || obj.name.trim() === '' || typeof obj.value !== 'string') return null
+      out[obj.name] = obj.value
+    }
+    return out
+  }
+  if (typeof value !== 'object' || value === null) return null
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof v !== 'string') return null
+    out[k] = v
+  }
+  return out
+}
+
+/** Validate an array of ACP v1 stable MCP server entries in the browser. */
+export function parseMcpServersValue(raw: unknown): ValidationResult<readonly AcpMcpServerConfig[]> {
+  if (!Array.isArray(raw)) return { ok: false, message: 'must be an array' }
+  const seen = new Set<string>()
+  const parsed: AcpMcpServerConfig[] = []
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      return { ok: false, message: 'entry must be an object' }
+    }
+    const obj = item as Record<string, unknown>
+    const rawType = obj.type === undefined ? 'stdio' : obj.type
+    if (rawType !== 'stdio' && rawType !== 'http' && rawType !== 'sse') {
+      return { ok: false, message: `unsupported transport "${String(rawType)}"` }
+    }
+    const name = typeof obj.name === 'string' ? obj.name.trim() : ''
+    if (name === '') return { ok: false, message: 'server name is required' }
+    if (seen.has(name)) return { ok: false, message: `duplicate server name "${name}"` }
+    seen.add(name)
+    if (rawType === 'stdio') {
+      for (const k of Object.keys(obj)) {
+        if (!['type', 'name', 'command', 'args', 'env'].includes(k)) return { ok: false, message: `unknown field "${k}"` }
+      }
+      const command = typeof obj.command === 'string' ? obj.command.trim() : ''
+      if (command === '') return { ok: false, message: `command is required for "${name}"` }
+      const args = obj.args === undefined ? [] : obj.args
+      if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')) {
+        return { ok: false, message: `args must be strings for "${name}"` }
+      }
+      const env = parsePairsField(obj.env)
+      if (env === null) return { ok: false, message: `invalid env for "${name}"` }
+      parsed.push({ type: 'stdio', name, command, args: [...args], env })
+    } else {
+      for (const k of Object.keys(obj)) {
+        if (!['type', 'name', 'url', 'headers'].includes(k)) return { ok: false, message: `unknown field "${k}"` }
+      }
+      const urlRaw = typeof obj.url === 'string' ? obj.url.trim() : ''
+      let validUrl = false
+      try {
+        const u = new URL(urlRaw)
+        validUrl = u.protocol === 'http:' || u.protocol === 'https:'
+      } catch {
+        validUrl = false
+      }
+      if (!validUrl) return { ok: false, message: `invalid http(s) url for "${name}"` }
+      const headers = parsePairsField(obj.headers)
+      if (headers === null) return { ok: false, message: `invalid headers for "${name}"` }
+      parsed.push({ type: rawType, name, url: urlRaw, headers })
+    }
+  }
+  return { ok: true, value: parsed }
+}
+
+/** Parse optional JSON textarea text into validated MCP servers (`''` -> `[]`). */
+export function parseMcpServersText(text: string): ValidationResult<readonly AcpMcpServerConfig[]> {
+  const trimmed = text.trim()
+  if (trimmed === '') return { ok: true, value: [] }
+  let raw: unknown
+  try {
+    raw = JSON.parse(trimmed)
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+  return parseMcpServersValue(raw)
+}
+
+function summarizeMcpServers(servers: readonly AcpMcpServerConfig[]): readonly string[] {
+  return servers.map(server =>
+    server.type === 'stdio'
+      ? `${server.name} (stdio: ${formatCommandPreview(server.command, server.args)})`
+      : `${server.name} (${server.type}: ${server.url})`,
+  )
 }
 
 function parseLinesArray(text: string): string[] {
@@ -124,6 +285,7 @@ export function emptyAgentDraft(): AgentEditorDraft {
     argsText: '',
     envText: '',
     sessionOptionsText: '',
+    mcpServersText: '',
     permission: 'reject',
     sessionPermission: 'ask',
     model: '',
@@ -151,7 +313,8 @@ export function draftFromPreset(
     command: preset.command,
     argsText: preset.args.join('\n'),
     envText: recordToLines(preset.env),
-    sessionOptionsText: recordToLines(preset.sessionOptions),
+    sessionOptionsText: sessionOptionsToLines(preset.sessionOptions),
+    mcpServersText: mcpServersToText(preset.mcpServers),
     permission: preset.permission,
     sessionPermission: preset.sessionPermission ?? 'ask',
     model: preset.model ?? '',
@@ -176,7 +339,8 @@ export function draftFromDefinition(
     command: definition.command,
     argsText: definition.args.join('\n'),
     envText: recordToLines(definition.env),
-    sessionOptionsText: recordToLines(definition.sessionOptions),
+    sessionOptionsText: sessionOptionsToLines(definition.sessionOptions),
+    mcpServersText: mcpServersToText(definition.mcpServers),
     permission: definition.permission,
     sessionPermission: definition.sessionPermission ?? 'ask',
     model: definition.model ?? '',
@@ -190,11 +354,12 @@ export function draftFromDefinition(
   }
 }
 
-/** Build a clean JSON string representing the draft (optionally omitting `env` for safe sharing). */
+/** Build a clean JSON string representing the draft (optionally omitting `env` and MCP secrets for safe sharing). */
 export function draftToJson(draft: AgentEditorDraft, options?: { readonly omitEnv?: boolean }): string {
   const args = parseLinesArray(draft.argsText)
   const envParsed = parseKvLines(draft.envText, false)
-  const optParsed = parseKvLines(draft.sessionOptionsText, true)
+  const optParsed = parseSessionOptionsLines(draft.sessionOptionsText)
+  const mcpParsed = parseMcpServersText(draft.mcpServersText)
   const obj: Record<string, unknown> = {
     id: draft.id.trim(),
     label: draft.label.trim() || draft.id.trim(),
@@ -204,6 +369,11 @@ export function draftToJson(draft: AgentEditorDraft, options?: { readonly omitEn
   }
   if (draft.sessionPermission !== 'ask') obj.sessionPermission = draft.sessionPermission
   if (optParsed.ok && Object.keys(optParsed.record).length > 0) obj.sessionOptions = optParsed.record
+  if (mcpParsed.ok && mcpParsed.value.length > 0) {
+    obj.mcpServers = options?.omitEnv === true
+      ? mcpParsed.value.map(redactMcpServer)
+      : mcpParsed.value
+  }
   if (!options?.omitEnv && envParsed.ok && Object.keys(envParsed.record).length > 0) obj.env = envParsed.record
   if (draft.model.trim() !== '') obj.model = draft.model.trim()
   if (draft.effort.trim() !== '') obj.effort = draft.effort.trim()
@@ -262,12 +432,17 @@ export function validateFormDraft(
   const envParsed = parseKvLines(draft.envText, false)
   if (!envParsed.ok) return { ok: false, message: t('errKvFormat') }
 
-  const optParsed = parseKvLines(draft.sessionOptionsText, true)
+  const optParsed = parseSessionOptionsLines(draft.sessionOptionsText)
   if (!optParsed.ok) {
     return {
       ok: false,
       message: optParsed.reason === 'emptyValue' ? t('errSessionOptionValue') : t('errKvFormat'),
     }
+  }
+
+  const mcpParsed = parseMcpServersText(draft.mcpServersText)
+  if (!mcpParsed.ok) {
+    return { ok: false, message: `${t('errMcpInvalid')} (${mcpParsed.message})` }
   }
 
   let timeoutMs: number | undefined
@@ -296,6 +471,7 @@ export function validateFormDraft(
       args,
       env: envParsed.record,
       sessionOptions: optParsed.record,
+      ...mcpParsed.value.length === 0 ? {} : { mcpServers: mcpParsed.value },
       permission: draft.permission,
       ...draft.sessionPermission === 'ask' ? {} : { sessionPermission: draft.sessionPermission },
       ...model === '' ? {} : { model },
@@ -369,17 +545,31 @@ export function parseJsonDefinition(
     }
   }
 
-  const sessionOptions: Record<string, string> = {}
+  const sessionOptions: Record<string, AcpConfigValue> = {}
   if (obj.sessionOptions !== undefined) {
     if (typeof obj.sessionOptions !== 'object' || obj.sessionOptions === null || Array.isArray(obj.sessionOptions)) {
       return { ok: false, message: `${t('errJsonInvalid')} (sessionOptions)` }
     }
     for (const [k, v] of Object.entries(obj.sessionOptions as Record<string, unknown>)) {
+      if (typeof v === 'boolean') {
+        if (k.trim() === '') return { ok: false, message: `${t('errJsonInvalid')} (sessionOptions.${k})` }
+        sessionOptions[k] = v
+        continue
+      }
       if (k.trim() === '' || typeof v !== 'string' || v.trim() === '') {
         return { ok: false, message: `${t('errJsonInvalid')} (sessionOptions.${k})` }
       }
       sessionOptions[k] = v
     }
+  }
+
+  let mcpServers: readonly AcpMcpServerConfig[] | undefined
+  if (obj.mcpServers !== undefined) {
+    const parsedMcp = parseMcpServersValue(obj.mcpServers)
+    if (!parsedMcp.ok) {
+      return { ok: false, message: `${t('errMcpInvalid')} (${parsedMcp.message})` }
+    }
+    mcpServers = parsedMcp.value
   }
 
   const permissionVal = obj.permission ?? 'reject'
@@ -434,6 +624,7 @@ export function parseJsonDefinition(
     args,
     env,
     sessionOptions,
+    ...mcpServers === undefined || mcpServers.length === 0 ? {} : { mcpServers },
     permission: permissionVal,
     ...sessionPermVal === undefined || sessionPermVal === 'ask' ? {} : { sessionPermission: sessionPermVal },
     ...model === undefined ? {} : { model },
@@ -452,6 +643,7 @@ export function parseJsonDefinition(
     args,
     env,
     sessionOptions,
+    ...mcpServers === undefined || mcpServers.length === 0 ? {} : { mcpServers },
     permission: permissionVal,
     ...sessionPermVal === undefined ? {} : { sessionPermission: sessionPermVal },
     ...model === undefined ? {} : { model },
@@ -514,6 +706,7 @@ export function AcpAgentEditorModal({
     setCopiedJson(false)
     const hasAdvanced = nextDraft.envText !== ''
       || nextDraft.sessionOptionsText !== ''
+      || nextDraft.mcpServersText !== ''
       || nextDraft.model !== ''
       || nextDraft.effort !== ''
       || nextDraft.modelConfigId !== ''
@@ -587,14 +780,17 @@ export function AcpAgentEditorModal({
           command: parsed.value.input.command,
           args: parsed.value.input.args ?? [],
           envKeys: Object.keys(parsed.value.input.env ?? {}),
+          mcpSummary: summarizeMcpServers(parsed.value.input.mcpServers ?? []),
         }
       }
     }
     const envParsed = parseKvLines(draft.envText, false)
+    const mcpParsed = parseMcpServersText(draft.mcpServersText)
     return {
       command: draft.command,
       args: parseLinesArray(draft.argsText),
       envKeys: envParsed.ok ? Object.keys(envParsed.record) : [],
+      mcpSummary: mcpParsed.ok ? summarizeMcpServers(mcpParsed.value) : [],
     }
   })()
 
@@ -850,6 +1046,24 @@ export function AcpAgentEditorModal({
                 </div>
 
                 <div className="acp-editor-field">
+                  <label className="acp-editor-label" htmlFor={`${baseId}-mcp`}>{t('fieldMcpServers')}</label>
+                  <textarea
+                    id={`${baseId}-mcp`}
+                    className="acp-editor-textarea"
+                    rows={4}
+                    aria-label={t('fieldMcpServers')}
+                    value={draft.mcpServersText}
+                    placeholder={'[\n  { "type": "http", "name": "docs", "url": "https://mcp.example.com" }\n]'}
+                    disabled={saving}
+                    onChange={event => {
+                      setDraft(prev => ({ ...prev, mcpServersText: event.target.value }))
+                      setError(undefined)
+                    }}
+                  />
+                  <span className="acp-editor-hint">{t('fieldMcpServersHint')}</span>
+                </div>
+
+                <div className="acp-editor-field">
                   <label className="acp-editor-label" htmlFor={`${baseId}-env`}>{t('fieldEnv')}</label>
                   <textarea
                     id={`${baseId}-env`}
@@ -983,6 +1197,11 @@ export function AcpAgentEditorModal({
           {previewSource.envKeys.length > 0 && (
             <span className="acp-editor-hint">
               {`${t('commandPreviewEnv')}: ${previewSource.envKeys.join(', ')}`}
+            </span>
+          )}
+          {previewSource.mcpSummary.length > 0 && (
+            <span className="acp-editor-hint">
+              {`${t('commandPreviewMcp')}: ${previewSource.mcpSummary.join('; ')}`}
             </span>
           )}
           <span className="acp-editor-hint">{t('commandPreviewNote')}</span>

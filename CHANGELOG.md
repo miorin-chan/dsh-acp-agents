@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Support stable ACP v1 session lifecycle: prefer `session/resume`
+  on interactive reconnect (supporting resume-only agents), send bounded `session/close` on graceful teardown,
+  support `session/delete` with `deleteRemoteOnReleaseOrArchive` (default `true`, deleting remote sessions
+  after successful DSH takeover or `workspace/session-archived` while `workspace/session-stop` only disconnects;
+  explicit ACP delete always attempts remote deletion), and expose `session/list` plus external session attachment
+  via `GET /api/acp-agents/sessions/external` and `acpSessions`.
+- Forward multi-root workspace `additionalDirectories` (automatically from workspace environments
+  and explicitly on `ask_acp`) and support two-level global plus per-agent `mcpServers` (`stdio`, `http`,
+  `sse`) with `mcpCapabilities` validation, detail-page UI controls, staged Hero invalidation on global MCP edits,
+  and `env`/`headers` redaction in shareable JSON.
+- Support boolean `sessionOptions` (sending `type: "boolean"` on `session/set_config_option`)
+  with lossless form/JSON round-tripping, and negotiate/switch top-level `modes` (`SessionModeState`)
+  via `session/set_mode`.
 - Support interactive ACP form elicitation (`elicitation/create`) by advertising `clientCapabilities.elicitation.form`,
   decoding and validating structured questions with companion custom-answer fields,
   logging answers as native `ask_user_question` transcript cards, and providing standalone

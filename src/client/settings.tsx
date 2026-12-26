@@ -47,6 +47,7 @@ import {
   MAX_IDLE_TIMEOUT_MINUTES,
   SETTINGS_API_PATH,
   type AcpEffectiveSettingsView,
+  type AcpMcpServerConfig,
   type AcpPresetView,
   type AcpProfileDefinitionInput,
   type AcpProfileSettingsPatch,
@@ -54,7 +55,7 @@ import {
   type AcpSettingsPatch,
   type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
-import { AcpAgentEditorModal } from './agent-editor.js'
+import { AcpAgentEditorModal, parseMcpServersText } from './agent-editor.js'
 import type { SETTINGS_NS } from './settings-locales.js'
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
@@ -98,8 +99,12 @@ const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
   defaultSessions: true,
   collapsedNewButton: true,
   defaultCollapsedNewButton: true,
+  deleteRemoteOnReleaseOrArchive: true,
+  defaultDeleteRemoteOnReleaseOrArchive: true,
   sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   defaultSessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+  mcpServers: [],
+  defaultMcpServers: [],
   hasOverrides: false,
   profiles: [],
   presets: ACP_PRESETS,
@@ -375,6 +380,11 @@ const EXTRA_STYLES = `
 }
 `
 
+function formatMcpServersDraft(servers: readonly AcpMcpServerConfig[] | undefined): string {
+  if (servers === undefined || servers.length === 0) return ''
+  return JSON.stringify(servers, null, 2)
+}
+
 function msToMinutesString(ms: number): string {
   return String(Math.max(0, Math.round(ms / 60_000)))
 }
@@ -427,6 +437,8 @@ function AcpSettingsPanelBody({
   const [settings, setSettings] = useState<AcpEffectiveSettingsView>(DEFAULT_SETTINGS)
   const [idleDraft, setIdleDraft] = useState<string>(() => msToMinutesString(DEFAULT_IDLE_TIMEOUT_MS))
   const [idleError, setIdleError] = useState<string | undefined>(undefined)
+  const [globalMcpDraft, setGlobalMcpDraft] = useState<string>('')
+  const [globalMcpError, setGlobalMcpError] = useState<string | undefined>(undefined)
   const [profileIdleDrafts, setProfileIdleDrafts] = useState<Readonly<Record<string, string>>>({})
   const [profileIdleErrors, setProfileIdleErrors] = useState<Readonly<Record<string, string>>>({})
   const [pendingProfiles, setPendingProfiles] = useState<Readonly<Record<string, ProfilePendingEntry>>>({})
@@ -438,7 +450,9 @@ function AcpSettingsPanelBody({
 
   const sessionsId = useId()
   const collapsedNewId = useId()
+  const deleteRemoteId = useId()
   const idleId = useId()
+  const globalMcpId = useId()
   const profilesBaseId = useId()
 
   useEffect(() => {
@@ -452,6 +466,8 @@ function AcpSettingsPanelBody({
         })
         setIdleDraft(msToMinutesString(response.settings.sessionIdleTimeoutMs))
         setIdleError(undefined)
+        setGlobalMcpDraft(formatMcpServersDraft(response.settings.mcpServers))
+        setGlobalMcpError(undefined)
         setProfileIdleDrafts(buildProfileIdleDrafts(response.settings.profiles))
         setProfileIdleErrors({})
         setStatus('ready')
@@ -474,6 +490,8 @@ function AcpSettingsPanelBody({
       setSettings(normalized)
       setIdleDraft(msToMinutesString(normalized.sessionIdleTimeoutMs))
       setIdleError(undefined)
+      setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
+      setGlobalMcpError(undefined)
       setProfileIdleDrafts(buildProfileIdleDrafts(normalized.profiles))
       setProfileIdleErrors({})
       onSettingsSaved?.(normalized)
@@ -485,11 +503,14 @@ function AcpSettingsPanelBody({
 
   const saveSessions = useKnobSave<boolean>(next => persistPatch({ sessions: next }))
   const saveCollapsedNew = useKnobSave<boolean>(next => persistPatch({ collapsedNewButton: next }))
+  const saveDeleteRemote = useKnobSave<boolean>(next => persistPatch({ deleteRemoteOnReleaseOrArchive: next }))
   const saveIdleTimeout = useKnobSave<number | null>(next => persistPatch({ sessionIdleTimeoutMs: next }))
+  const saveGlobalMcp = useKnobSave<readonly AcpMcpServerConfig[] | null>(next => persistPatch({ mcpServers: next }))
   const saveResetAll = useKnobSave<boolean>(() => persistPatch({ reset: true }))
 
   const activeSessions = saveSessions.pending ?? settings.sessions
   const activeCollapsedNew = saveCollapsedNew.pending ?? settings.collapsedNewButton
+  const activeDeleteRemote = saveDeleteRemote.pending ?? settings.deleteRemoteOnReleaseOrArchive
   const canEdit = status === 'ready'
   const sourceStatus = status === 'error' ? 'unavailable' : status
 
@@ -516,11 +537,23 @@ function AcpSettingsPanelBody({
     saving: saveCollapsedNew.pending !== undefined,
     failed: saveCollapsedNew.failed,
   })
+  const deleteRemoteFeedback = knobsFeedbackKey({
+    status: sourceStatus,
+    writable: true,
+    saving: saveDeleteRemote.pending !== undefined,
+    failed: saveDeleteRemote.failed,
+  })
   const idleFeedback = knobsFeedbackKey({
     status: sourceStatus,
     writable: true,
     saving: saveIdleTimeout.pending !== undefined,
     failed: saveIdleTimeout.failed,
+  })
+  const globalMcpFeedback = knobsFeedbackKey({
+    status: sourceStatus,
+    writable: true,
+    saving: saveGlobalMcp.pending !== undefined,
+    failed: saveGlobalMcp.failed,
   })
 
   const delegationOptions = useMemo<readonly SegmentedControlOption<PermissionPolicy>[]>(() => [
@@ -553,6 +586,17 @@ function AcpSettingsPanelBody({
     const nextMs = parsed * 60_000
     if (!canEdit || nextMs === settings.sessionIdleTimeoutMs) return
     void saveIdleTimeout.commit(nextMs)
+  }
+
+  const commitGlobalMcp = (): void => {
+    const parsed = parseMcpServersText(globalMcpDraft)
+    if (!parsed.ok) {
+      setGlobalMcpError(`${t('errMcpInvalid')} (${parsed.message})`)
+      return
+    }
+    setGlobalMcpError(undefined)
+    if (!canEdit) return
+    void saveGlobalMcp.commit(parsed.value)
   }
 
   const commitProfileField = async <K extends keyof ProfilePendingEntry>(
@@ -637,6 +681,7 @@ function AcpSettingsPanelBody({
             disabled={saveResetAll.pending !== undefined}
             onClick={() => {
               setIdleError(undefined)
+              setGlobalMcpError(undefined)
               setProfileIdleErrors({})
               setFailedProfiles({})
               void saveResetAll.commit(true)
@@ -700,6 +745,30 @@ function AcpSettingsPanelBody({
         />
 
         <KnobRow
+          aria-busy={saveDeleteRemote.pending !== undefined || status === 'loading' || undefined}
+          icon={<IconTrashOutlineRegular size={16} />}
+          title={t('deleteRemoteTitle')}
+          indicator={saveDeleteRemote.pending !== undefined && <StateDot state="ongoing" size={12} />}
+          description={t('deleteRemoteDesc')}
+          descriptionId={`${deleteRemoteId}-help`}
+          feedback={deleteRemoteFeedback === undefined
+            ? undefined
+            : { id: `${deleteRemoteId}-status`, text: t(deleteRemoteFeedback), tone: knobsFeedbackTone(deleteRemoteFeedback) }}
+          control={
+            <Switch
+              checked={activeDeleteRemote}
+              label={t('deleteRemoteTitle')}
+              describedBy={`${deleteRemoteId}-help`}
+              disabled={!canEdit || saveDeleteRemote.pending !== undefined}
+              onChange={next => {
+                if (!canEdit || next === settings.deleteRemoteOnReleaseOrArchive) return
+                void saveDeleteRemote.commit(next)
+              }}
+            />
+          }
+        />
+
+        <KnobRow
           aria-busy={saveIdleTimeout.pending !== undefined || status === 'loading' || undefined}
           icon={<IconAlarmClockOutlineMedium size={16} />}
           title={t('idleTimeoutTitle')}
@@ -753,6 +822,60 @@ function AcpSettingsPanelBody({
             </div>
           }
         />
+
+        <KnobItem className="acp-settings-profile-card" data-acp-global-mcp="">
+          <div className="acp-editor-json-head">
+            <label className="acp-editor-label" htmlFor={globalMcpId}>{t('globalMcpTitle')}</label>
+            <div className={KNOBS_INPUT_GROUP_CLASS}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!canEdit || saveGlobalMcp.pending !== undefined}
+                onClick={commitGlobalMcp}
+              >
+                {t('globalMcpSave')}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className={KNOBS_RESET_BUTTON_CLASS}
+                disabled={
+                  !canEdit
+                  || saveGlobalMcp.pending !== undefined
+                  || JSON.stringify(settings.mcpServers) === JSON.stringify(settings.defaultMcpServers)
+                }
+                onClick={() => {
+                  setGlobalMcpError(undefined)
+                  setGlobalMcpDraft(formatMcpServersDraft(settings.defaultMcpServers))
+                  void saveGlobalMcp.commit(null)
+                }}
+              >
+                {t('globalMcpReset')}
+              </Button>
+            </div>
+          </div>
+          <p className="acp-editor-hint">{t('globalMcpDesc')}</p>
+          <textarea
+            id={globalMcpId}
+            className="acp-editor-textarea"
+            rows={4}
+            aria-label={t('globalMcpTitle')}
+            value={globalMcpDraft}
+            placeholder={'[\n  { "type": "http", "name": "docs", "url": "https://mcp.example.com" }\n]'}
+            disabled={!canEdit || saveGlobalMcp.pending !== undefined}
+            onChange={event => {
+              setGlobalMcpDraft(event.target.value)
+              setGlobalMcpError(undefined)
+            }}
+          />
+          {globalMcpError !== undefined ? (
+            <p className="knobs-feedback" role="alert">{globalMcpError}</p>
+          ) : globalMcpFeedback !== undefined && (
+            <p className="knobs-feedback" role={knobsFeedbackTone(globalMcpFeedback)}>
+              {t(globalMcpFeedback)}
+            </p>
+          )}
+        </KnobItem>
 
         <KnobItem className="acp-settings-subhead">
           <span>{t('profilesHeading')}</span>

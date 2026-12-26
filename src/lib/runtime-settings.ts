@@ -17,6 +17,7 @@ import type { Domain, DomainFacility, DomainSpec, DomainTableSpec, KvTable } fro
 import {
   MAX_TIMER_DELAY_MS,
   PROFILE_ID_PATTERN,
+  parseMcpServers,
   parseProfileConfig,
   type AcpAgentsConfig,
   type PermissionPolicy,
@@ -27,7 +28,9 @@ import { ACP_PRESETS } from './presets.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   MAX_IDLE_TIMEOUT_MS,
+  type AcpConfigValue,
   type AcpEffectiveSettingsView,
+  type AcpMcpServerConfig,
   type AcpPresetView,
   type AcpProfileDefinitionView,
   type AcpProfileSettingsView,
@@ -38,13 +41,39 @@ const ALLOWED_TOP_KEYS = new Set([
   'reset',
   'sessions',
   'collapsedNewButton',
+  'deleteRemoteOnReleaseOrArchive',
   'sessionIdleTimeoutMs',
+  'mcpServers',
   'profiles',
   'upsertProfile',
   'deleteProfile',
   'restoreProfile',
 ])
 const ALLOWED_PROFILE_KEYS = new Set(['enabled', 'permission', 'sessionPermission', 'idleTimeoutMs'])
+
+const storedConfigValueSchema = z.union([z.string().min(1), z.boolean()])
+
+const storedMcpServerSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('stdio'),
+    name: z.string().min(1),
+    command: z.string().min(1),
+    args: z.array(z.string()),
+    env: z.record(z.string(), z.string()),
+  }),
+  z.object({
+    type: z.literal('http'),
+    name: z.string().min(1),
+    url: z.string().min(1),
+    headers: z.record(z.string(), z.string()),
+  }),
+  z.object({
+    type: z.literal('sse'),
+    name: z.string().min(1),
+    url: z.string().min(1),
+    headers: z.record(z.string(), z.string()),
+  }),
+])
 
 const storedProfileOverridesSchema = z.object({
   enabled: z.boolean().optional(),
@@ -59,7 +88,8 @@ const storedProfileDefinitionSchema = z.object({
   command: z.string().min(1),
   args: z.array(z.string()),
   env: z.record(z.string(), z.string()),
-  sessionOptions: z.record(z.string(), z.string()),
+  sessionOptions: z.record(z.string(), storedConfigValueSchema),
+  mcpServers: z.array(storedMcpServerSchema).optional(),
   permission: z.enum(['reject', 'allow']),
   sessionPermission: z.enum(['ask', 'allow', 'reject']).optional(),
   model: z.string().min(1).optional(),
@@ -76,7 +106,9 @@ const storedProfileDefinitionSchema = z.object({
 const storedOverridesSchema = z.object({
   sessions: z.boolean().optional(),
   collapsedNewButton: z.boolean().optional(),
+  deleteRemoteOnReleaseOrArchive: z.boolean().optional(),
   sessionIdleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
+  mcpServers: z.array(storedMcpServerSchema).optional(),
   profiles: z.record(z.string(), storedProfileOverridesSchema).optional(),
   customProfiles: z.record(z.string(), storedProfileDefinitionSchema).optional(),
   removedProfiles: z.array(z.string().regex(PROFILE_ID_PATTERN)).optional(),
@@ -129,6 +161,50 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+type MutableMcpServer = z.infer<typeof storedMcpServerSchema>
+
+function cloneMcpServer(server: AcpMcpServerConfig): MutableMcpServer {
+  if (server.type === 'stdio') {
+    return {
+      type: 'stdio',
+      name: server.name,
+      command: server.command,
+      args: [...server.args],
+      env: { ...server.env },
+    }
+  }
+  return {
+    type: server.type,
+    name: server.name,
+    url: server.url,
+    headers: { ...server.headers },
+  }
+}
+
+/** Whether two MCP server lists match in order and every field. */
+export function sameMcpServers(
+  a: readonly AcpMcpServerConfig[] | undefined,
+  b: readonly AcpMcpServerConfig[] | undefined,
+): boolean {
+  const listA = a ?? []
+  const listB = b ?? []
+  if (listA.length !== listB.length) return false
+  return listA.every((left, index) => {
+    const right = listB[index]
+    if (right === undefined || left.type !== right.type || left.name !== right.name) return false
+    if (left.type === 'stdio' && right.type === 'stdio') {
+      return left.command === right.command
+        && left.args.length === right.args.length
+        && left.args.every((arg, argIdx) => arg === right.args[argIdx])
+        && sameStringRecord(left.env, right.env)
+    }
+    if (left.type !== 'stdio' && right.type !== 'stdio') {
+      return left.url === right.url && sameStringRecord(left.headers, right.headers)
+    }
+    return false
+  })
+}
+
 function cloneProfileDefinition(source: StoredProfileDefinition): StoredProfileDefinition {
   return {
     id: source.id,
@@ -137,6 +213,7 @@ function cloneProfileDefinition(source: StoredProfileDefinition): StoredProfileD
     args: [...source.args],
     env: { ...source.env },
     sessionOptions: { ...source.sessionOptions },
+    ...source.mcpServers === undefined ? {} : { mcpServers: source.mcpServers.map(cloneMcpServer) },
     permission: source.permission,
     ...source.sessionPermission === undefined ? {} : { sessionPermission: source.sessionPermission },
     ...source.model === undefined ? {} : { model: source.model },
@@ -159,6 +236,7 @@ function profileConfigToView(profile: ProfileConfig): AcpProfileDefinitionView {
     args: [...profile.args],
     env: { ...profile.env },
     sessionOptions: { ...profile.sessionOptions },
+    ...profile.mcpServers === undefined ? {} : { mcpServers: profile.mcpServers.map(cloneMcpServer) },
     permission: profile.permission,
     ...profile.sessionPermission === undefined ? {} : { sessionPermission: profile.sessionPermission },
     ...profile.model === undefined ? {} : { model: profile.model },
@@ -179,6 +257,7 @@ function storedToProfileConfig(stored: StoredProfileDefinition): ProfileConfig {
     args: [...stored.args],
     env: { ...stored.env },
     sessionOptions: { ...stored.sessionOptions },
+    ...stored.mcpServers === undefined ? {} : { mcpServers: stored.mcpServers.map(cloneMcpServer) },
     permission: stored.permission,
     ...stored.sessionPermission === undefined ? {} : { sessionPermission: stored.sessionPermission },
     ...stored.model === undefined ? {} : { model: stored.model },
@@ -198,6 +277,16 @@ function sameStringRecord(a: Readonly<Record<string, string>>, b: Readonly<Recor
   return keysA.every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
 }
 
+function sameConfigValueRecord(
+  a: Readonly<Record<string, AcpConfigValue>>,
+  b: Readonly<Record<string, AcpConfigValue>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  return keysA.every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
+}
+
 function sameCoreProfileFields(a: ProfileConfig, b: ProfileConfig): boolean {
   return a.id === b.id
     && a.label === b.label
@@ -205,7 +294,8 @@ function sameCoreProfileFields(a: ProfileConfig, b: ProfileConfig): boolean {
     && a.args.length === b.args.length
     && a.args.every((arg, index) => arg === b.args[index])
     && sameStringRecord(a.env, b.env)
-    && sameStringRecord(a.sessionOptions, b.sessionOptions)
+    && sameConfigValueRecord(a.sessionOptions, b.sessionOptions)
+    && sameMcpServers(a.mcpServers, b.mcpServers)
     && a.model === b.model
     && a.effort === b.effort
     && a.modelConfigId === b.modelConfigId
@@ -236,7 +326,9 @@ function cloneOverrides(source: StoredSettingsOverrides): StoredSettingsOverride
   return {
     ...source.sessions === undefined ? {} : { sessions: source.sessions },
     ...source.collapsedNewButton === undefined ? {} : { collapsedNewButton: source.collapsedNewButton },
+    ...source.deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive: source.deleteRemoteOnReleaseOrArchive },
     ...source.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: source.sessionIdleTimeoutMs },
+    ...source.mcpServers === undefined ? {} : { mcpServers: source.mcpServers.map(cloneMcpServer) },
     ...Object.keys(profiles).length === 0 ? {} : { profiles },
     ...Object.keys(customProfiles).length === 0 ? {} : { customProfiles },
     ...removedProfiles === undefined || removedProfiles.length === 0 ? {} : { removedProfiles },
@@ -253,7 +345,9 @@ function hasAnyProfileOverride(entry: StoredProfileOverrides): boolean {
 function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
   if (overrides.sessions !== undefined) return true
   if (overrides.collapsedNewButton !== undefined) return true
+  if (overrides.deleteRemoteOnReleaseOrArchive !== undefined) return true
   if (overrides.sessionIdleTimeoutMs !== undefined) return true
+  if (overrides.mcpServers !== undefined) return true
   if (overrides.customProfiles !== undefined && Object.keys(overrides.customProfiles).length > 0) return true
   if (overrides.removedProfiles !== undefined && overrides.removedProfiles.length > 0) return true
   if (overrides.profiles !== undefined) {
@@ -319,8 +413,16 @@ export class AcpRuntimeSettingsStore {
     return true
   }
 
+  private get defaultDeleteRemoteOnReleaseOrArchive(): boolean {
+    return this.config.deleteRemoteOnReleaseOrArchive !== false
+  }
+
   private get defaultSessionIdleTimeoutMs(): number {
     return this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+  }
+
+  private get defaultMcpServers(): readonly AcpMcpServerConfig[] {
+    return this.config.mcpServers
   }
 
   /** Whether interactive multi-turn sessions are currently enabled. */
@@ -331,6 +433,16 @@ export class AcpRuntimeSettingsStore {
   /** Whether the collapsed-sidebar top-left "New ACP session" button is enabled. */
   collapsedNewButtonEnabled(): boolean {
     return this.overrides.collapsedNewButton ?? this.defaultCollapsedNewButton
+  }
+
+  /** Whether remote ACP sessions should be deleted via `session/delete` after DSH takeover or archive. */
+  deleteRemoteOnReleaseOrArchiveEnabled(): boolean {
+    return this.overrides.deleteRemoteOnReleaseOrArchive ?? this.defaultDeleteRemoteOnReleaseOrArchive
+  }
+
+  /** Effective plugin-level MCP servers forwarded to external ACP agents. */
+  globalMcpServers(): readonly AcpMcpServerConfig[] {
+    return this.overrides.mcpServers ?? this.defaultMcpServers
   }
 
   /** Effective idle hibernation timeout in milliseconds (`0` disables hibernation). */
@@ -423,8 +535,12 @@ export class AcpRuntimeSettingsStore {
       defaultSessions: this.defaultSessions,
       collapsedNewButton: this.collapsedNewButtonEnabled(),
       defaultCollapsedNewButton: this.defaultCollapsedNewButton,
+      deleteRemoteOnReleaseOrArchive: this.deleteRemoteOnReleaseOrArchiveEnabled(),
+      defaultDeleteRemoteOnReleaseOrArchive: this.defaultDeleteRemoteOnReleaseOrArchive,
       sessionIdleTimeoutMs: this.sessionIdleTimeoutMs(),
       defaultSessionIdleTimeoutMs: this.defaultSessionIdleTimeoutMs,
+      mcpServers: this.globalMcpServers().map(cloneMcpServer),
+      defaultMcpServers: this.defaultMcpServers.map(cloneMcpServer),
       hasOverrides: hasAnyOverride(this.overrides),
       profiles,
       presets: PRESET_VIEWS,
@@ -497,7 +613,9 @@ export class AcpRuntimeSettingsStore {
     const base = raw.reset === true ? {} : cloneOverrides(this.overrides)
     let nextSessions = base.sessions
     let nextCollapsedNew = base.collapsedNewButton
+    let nextDeleteRemote = base.deleteRemoteOnReleaseOrArchive
     let nextIdleMs = base.sessionIdleTimeoutMs
+    let nextMcpServers = base.mcpServers
     const nextProfiles: Record<string, StoredProfileOverrides> = {}
     if (base.profiles !== undefined) {
       for (const [id, entry] of Object.entries(base.profiles)) {
@@ -529,6 +647,32 @@ export class AcpRuntimeSettingsStore {
         nextCollapsedNew = raw.collapsedNewButton === this.defaultCollapsedNewButton ? undefined : raw.collapsedNewButton
       } else {
         throw new AcpSettingsValidationError('collapsedNewButton must be a boolean or null')
+      }
+    }
+
+    if ('deleteRemoteOnReleaseOrArchive' in raw) {
+      if (raw.deleteRemoteOnReleaseOrArchive === null) {
+        nextDeleteRemote = undefined
+      } else if (typeof raw.deleteRemoteOnReleaseOrArchive === 'boolean') {
+        nextDeleteRemote = raw.deleteRemoteOnReleaseOrArchive === this.defaultDeleteRemoteOnReleaseOrArchive
+          ? undefined
+          : raw.deleteRemoteOnReleaseOrArchive
+      } else {
+        throw new AcpSettingsValidationError('deleteRemoteOnReleaseOrArchive must be a boolean or null')
+      }
+    }
+
+    if ('mcpServers' in raw) {
+      if (raw.mcpServers === null) {
+        nextMcpServers = undefined
+      } else {
+        let parsed: readonly AcpMcpServerConfig[]
+        try {
+          parsed = parseMcpServers(raw.mcpServers, 'mcpServers')
+        } catch (error) {
+          throw new AcpSettingsValidationError(error instanceof Error ? error.message : String(error))
+        }
+        nextMcpServers = sameMcpServers(parsed, this.defaultMcpServers) ? undefined : parsed.map(cloneMcpServer)
       }
     }
 
@@ -756,7 +900,9 @@ export class AcpRuntimeSettingsStore {
     const next = this.pruneOverrides({
       ...nextSessions === undefined ? {} : { sessions: nextSessions },
       ...nextCollapsedNew === undefined ? {} : { collapsedNewButton: nextCollapsedNew },
+      ...nextDeleteRemote === undefined ? {} : { deleteRemoteOnReleaseOrArchive: nextDeleteRemote },
       ...nextIdleMs === undefined ? {} : { sessionIdleTimeoutMs: nextIdleMs },
+      ...nextMcpServers === undefined ? {} : { mcpServers: nextMcpServers },
       ...Object.keys(nextProfiles).length === 0 ? {} : { profiles: nextProfiles },
       ...Object.keys(nextCustom).length === 0 ? {} : { customProfiles: nextCustom },
       ...nextRemoved.size === 0 ? {} : { removedProfiles: [...nextRemoved] },
@@ -809,15 +955,17 @@ export class AcpRuntimeSettingsStore {
     } catch (error) {
       throw new AcpSettingsValidationError(error instanceof Error ? error.message : String(error))
     }
+    const { mcpServers: parsedMcpServers, ...parsedRest } = parsed
     const priorCustom = existingCustom[parsed.id]
     const priorOverride = existingOverrides[parsed.id]
     const effectiveEnabled = enabled ?? priorCustom?.enabled ?? priorOverride?.enabled ?? true
     const effectivePresetId = presetId ?? priorCustom?.presetId
     return {
-      ...parsed,
+      ...parsedRest,
       args: [...parsed.args],
       env: { ...parsed.env },
       sessionOptions: { ...parsed.sessionOptions },
+      ...parsedMcpServers === undefined ? {} : { mcpServers: parsedMcpServers.map(cloneMcpServer) },
       ...effectiveEnabled === false ? { enabled: false } : {},
       ...effectivePresetId === undefined ? {} : { presetId: effectivePresetId },
     }
@@ -882,9 +1030,15 @@ export class AcpRuntimeSettingsStore {
     const collapsedNewButton = candidate.collapsedNewButton === this.defaultCollapsedNewButton
       ? undefined
       : candidate.collapsedNewButton
+    const deleteRemoteOnReleaseOrArchive = candidate.deleteRemoteOnReleaseOrArchive === this.defaultDeleteRemoteOnReleaseOrArchive
+      ? undefined
+      : candidate.deleteRemoteOnReleaseOrArchive
     const sessionIdleTimeoutMs = candidate.sessionIdleTimeoutMs === this.defaultSessionIdleTimeoutMs
       ? undefined
       : candidate.sessionIdleTimeoutMs
+    const mcpServers = candidate.mcpServers !== undefined && sameMcpServers(candidate.mcpServers, this.defaultMcpServers)
+      ? undefined
+      : candidate.mcpServers?.map(cloneMcpServer)
 
     const removed = new Set<string>()
     if (candidate.removedProfiles !== undefined) {
@@ -953,7 +1107,9 @@ export class AcpRuntimeSettingsStore {
     return {
       ...sessions === undefined ? {} : { sessions },
       ...collapsedNewButton === undefined ? {} : { collapsedNewButton },
+      ...deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive },
       ...sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs },
+      ...mcpServers === undefined ? {} : { mcpServers },
       ...Object.keys(profiles).length === 0 ? {} : { profiles },
       ...Object.keys(customProfiles).length === 0 ? {} : { customProfiles },
       ...removedProfiles.length === 0 ? {} : { removedProfiles },

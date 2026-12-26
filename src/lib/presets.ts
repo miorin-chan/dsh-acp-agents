@@ -10,6 +10,7 @@
  */
 
 import type { PermissionPolicy, SessionPermissionPolicy, TeardownMode } from './config.js'
+import type { AcpConfigValue, AcpMcpServerConfig } from './session-protocol.js'
 
 /** Localization key for a template's short prerequisite/sign-in hint. */
 export type AcpPresetLoginHintKey = 'codex' | 'claude' | 'antigravity' | 'opencode'
@@ -21,7 +22,8 @@ export interface AcpPresetDefinition {
   readonly command: string
   readonly args: readonly string[]
   readonly env: Readonly<Record<string, string>>
-  readonly sessionOptions: Readonly<Record<string, string>>
+  readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
+  readonly mcpServers?: readonly AcpMcpServerConfig[]
   readonly permission: PermissionPolicy
   readonly sessionPermission?: SessionPermissionPolicy
   readonly model?: string

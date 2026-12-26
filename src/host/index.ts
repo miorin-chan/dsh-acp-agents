@@ -78,14 +78,20 @@ export function apply(ctx: Context, rawConfig: unknown): void {
         }
         return rest
       })
-      const stopArchivedSession = (request: unknown): void => {
+      const stopSession = (request: unknown): void => {
         const sessionId = (request as { sessionId?: string })?.sessionId
         if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
           void manager.stopForArchive(sessionId)
         }
       }
-      const offWorkspaceStop = on.call(scope, 'workspace/session-stop', stopArchivedSession)
-      const offWorkspaceArchived = on.call(scope, 'workspace/session-archived', stopArchivedSession)
+      const archiveSession = (request: unknown): void => {
+        const sessionId = (request as { sessionId?: string })?.sessionId
+        if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
+          void manager.handleArchived(sessionId)
+        }
+      }
+      const offWorkspaceStop = on.call(scope, 'workspace/session-stop', stopSession)
+      const offWorkspaceArchived = on.call(scope, 'workspace/session-archived', archiveSession)
       scope.effect(() => () => {
         offPreStep?.()
         offSessionEvent?.()
@@ -126,7 +132,15 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     for (const profile of active) {
       if (registeredProviders.has(profile.id)) continue
       const dispose = ctx.subagents.registerProvider(
-        createProvider(ctx, profile, config, overrides, resolvePermission, () => settingsStore.activeProfile(profile.id)),
+        createProvider(
+          ctx,
+          profile,
+          config,
+          overrides,
+          resolvePermission,
+          () => settingsStore.activeProfile(profile.id),
+          () => settingsStore.globalMcpServers(),
+        ),
       )
       registeredProviders.set(profile.id, typeof dispose === 'function' ? dispose : () => {})
     }

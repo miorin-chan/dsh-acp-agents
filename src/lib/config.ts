@@ -8,6 +8,8 @@
  * @module @miorin/dsh-acp-agents/config
  */
 
+import type { AcpConfigValue, AcpMcpServerConfig } from './session-protocol.js'
+
 /** How a profile answers ACP permission requests during delegation. */
 export type PermissionPolicy = 'reject' | 'allow'
 
@@ -30,7 +32,9 @@ export interface ProfileConfig {
   /** Extra environment entries layered over the scrubbed parent environment. */
   readonly env: Readonly<Record<string, string>>
   /** ACP session config options applied by exact id, such as `mode`. */
-  readonly sessionOptions: Readonly<Record<string, string>>
+  readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
+  /** Per-profile MCP servers merged over plugin-level `mcpServers` by name. */
+  readonly mcpServers?: readonly AcpMcpServerConfig[]
   /** Fixed answer to the child's permission requests during delegation. */
   readonly permission: PermissionPolicy
   /** Interactive session permission policy; defaults to `ask` when omitted. */
@@ -63,6 +67,10 @@ export interface AcpAgentsConfig {
   readonly disposeGraceMs: number
   /** Enable interactive multi-turn sessions in the Web UI (defaults to true). */
   readonly sessions?: boolean
+  /** Delete remote ACP sessions via `session/delete` after successful DSH takeover or archive (defaults to true). */
+  readonly deleteRemoteOnReleaseOrArchive?: boolean
+  /** Plugin-level MCP servers forwarded to external ACP agents (overridden per profile by name). */
+  readonly mcpServers: readonly AcpMcpServerConfig[]
   /** Default working directory for new interactive sessions. */
   readonly defaultCwd?: string
   /** Optional per-turn timeout for interactive sessions in ms (`0` disables inherited timeout; unlimited by default). */
@@ -73,12 +81,15 @@ export interface AcpAgentsConfig {
 
 const PROFILE_KEYS = new Set([
   'id', 'label', 'command', 'args', 'env', 'permission', 'sessionPermission', 'sessionOptions',
-  'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs', 'idleTimeoutMs', 'teardownMode',
+  'mcpServers', 'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs', 'idleTimeoutMs', 'teardownMode',
 ])
 const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
-  'disposeEofGraceMs', 'disposeGraceMs', 'sessions', 'defaultCwd', 'sessionTimeoutMs', 'sessionIdleTimeoutMs',
+  'disposeEofGraceMs', 'disposeGraceMs', 'sessions', 'deleteRemoteOnReleaseOrArchive',
+  'mcpServers', 'defaultCwd', 'sessionTimeoutMs', 'sessionIdleTimeoutMs',
 ])
+const MCP_STDIO_KEYS = new Set(['type', 'name', 'command', 'args', 'env'])
+const MCP_REMOTE_KEYS = new Set(['type', 'name', 'url', 'headers'])
 export const PROFILE_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/u
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/u
 const DEFAULT_MAX_OUTPUT_CHARS = 100_000
@@ -155,16 +166,87 @@ function stringRecord(value: unknown, path: string): Readonly<Record<string, str
   return Object.fromEntries(entries)
 }
 
-function sessionOptionsRecord(value: unknown, path: string): Readonly<Record<string, string>> {
+function sessionOptionsRecord(value: unknown, path: string): Readonly<Record<string, AcpConfigValue>> {
   if (value === undefined) return {}
   const source = record(value, path)
-  const entries: [string, string][] = []
+  const entries: [string, AcpConfigValue][] = []
   for (const [key, entry] of Object.entries(source)) {
     if (key.trim() === '') invalid(path, 'option ids must be non-empty strings')
-    if (typeof entry !== 'string' || entry.trim() === '') invalid(`${path}.${key}`, 'must be a non-empty string')
+    if (typeof entry === 'boolean') {
+      entries.push([key, entry])
+      continue
+    }
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      invalid(`${path}.${key}`, 'must be a non-empty string or boolean')
+    }
     entries.push([key, entry])
   }
   return Object.fromEntries(entries)
+}
+
+function mcpPairsRecord(value: unknown, path: string): Readonly<Record<string, string>> {
+  if (value === undefined) return {}
+  if (Array.isArray(value)) {
+    const out: Record<string, string> = {}
+    for (const [index, entry] of value.entries()) {
+      const item = record(entry, `${path}[${String(index)}]`)
+      onlyKeys(item, new Set(['name', 'value']), `${path}[${String(index)}]`)
+      const key = requiredString(item.name, `${path}[${String(index)}].name`)
+      if (typeof item.value !== 'string') invalid(`${path}[${String(index)}].value`, 'must be a string')
+      out[key] = item.value
+    }
+    return out
+  }
+  return stringRecord(value, path)
+}
+
+function parseHttpUrl(value: unknown, path: string): string {
+  const raw = requiredString(value, path)
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    invalid(path, 'must be a valid http or https URL')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    invalid(path, 'must use the http or https scheme')
+  }
+  return raw
+}
+
+/** Parse and validate a list of ACP v1 stable MCP server configurations (`stdio`, `http`, `sse`). */
+export function parseMcpServers(value: unknown, path = 'mcpServers'): readonly AcpMcpServerConfig[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) invalid(path, 'must be an array')
+  const seenNames = new Set<string>()
+  return value.map((entry, index) => {
+    const itemPath = `${path}[${String(index)}]`
+    const raw = record(entry, itemPath)
+    const rawType = raw.type === undefined ? 'stdio' : raw.type
+    if (rawType !== 'stdio' && rawType !== 'http' && rawType !== 'sse') {
+      invalid(`${itemPath}.type`, 'must be "stdio", "http", or "sse"')
+    }
+    const name = requiredString(raw.name, `${itemPath}.name`)
+    if (seenNames.has(name)) invalid(`${itemPath}.name`, `duplicates MCP server "${name}"`)
+    seenNames.add(name)
+    if (rawType === 'stdio') {
+      onlyKeys(raw, MCP_STDIO_KEYS, itemPath)
+      return {
+        type: 'stdio' as const,
+        name,
+        command: requiredString(raw.command, `${itemPath}.command`),
+        args: stringArray(raw.args, `${itemPath}.args`),
+        env: mcpPairsRecord(raw.env, `${itemPath}.env`),
+      }
+    }
+    onlyKeys(raw, MCP_REMOTE_KEYS, itemPath)
+    return {
+      type: rawType,
+      name,
+      url: parseHttpUrl(raw.url, `${itemPath}.url`),
+      headers: mcpPairsRecord(raw.headers, `${itemPath}.headers`),
+    }
+  })
 }
 
 function permission(value: unknown, path: string): PermissionPolicy {
@@ -209,6 +291,7 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
     invalid(`${path}.idleTimeoutMs`, `must be no greater than ${String(MAX_TIMER_DELAY_MS)}`)
   }
   const teardown = teardownMode(raw.teardownMode, `${path}.teardownMode`)
+  const mcpServers = raw.mcpServers === undefined ? undefined : parseMcpServers(raw.mcpServers, `${path}.mcpServers`)
   return {
     id,
     label,
@@ -216,6 +299,7 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
     args: stringArray(raw.args, `${path}.args`),
     env: stringRecord(raw.env, `${path}.env`),
     sessionOptions: sessionOptionsRecord(raw.sessionOptions, `${path}.sessionOptions`),
+    ...mcpServers === undefined ? {} : { mcpServers },
     permission: permission(raw.permission, `${path}.permission`),
     ...sessionPerm === undefined ? {} : { sessionPermission: sessionPerm },
     ...model === undefined ? {} : { model },
@@ -250,6 +334,11 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
   if (!TOOL_NAME.test(toolName)) invalid('config.toolName', 'must start with a lowercase letter and contain only lowercase letters, digits, or underscores')
 
   const sessions = optionalBoolean(source.sessions, 'config.sessions')
+  const deleteRemoteOnReleaseOrArchive = optionalBoolean(
+    source.deleteRemoteOnReleaseOrArchive,
+    'config.deleteRemoteOnReleaseOrArchive',
+  )
+  const mcpServers = parseMcpServers(source.mcpServers, 'config.mcpServers')
   const defaultCwd = optionalString(source.defaultCwd, 'config.defaultCwd')
   const timeoutMs = optionalNonNegativeInteger(source.timeoutMs, 'config.timeoutMs')
   const sessionTimeoutMs = optionalNonNegativeInteger(source.sessionTimeoutMs, 'config.sessionTimeoutMs')
@@ -267,6 +356,8 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
     disposeEofGraceMs: positiveInteger(source.disposeEofGraceMs, 'config.disposeEofGraceMs', DEFAULT_DISPOSE_EOF_GRACE_MS, MAX_TIMER_DELAY_MS),
     disposeGraceMs: positiveInteger(source.disposeGraceMs, 'config.disposeGraceMs', DEFAULT_DISPOSE_GRACE_MS, MAX_TIMER_DELAY_MS),
     ...sessions === undefined ? {} : { sessions },
+    ...deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive },
+    mcpServers,
     ...defaultCwd === undefined ? {} : { defaultCwd },
     ...sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs },
     ...sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs },

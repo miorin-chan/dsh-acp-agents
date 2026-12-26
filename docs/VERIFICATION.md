@@ -1,5 +1,49 @@
 # 实现与验证
 
+## 2026-12-25 ACP v1 协议完整度补齐（生命周期、工作区附加目录、MCP 与运行模式）
+
+- **范围**：对照 `@agentclientprotocol/sdk@1.4.0` `schema.json` 与 `@deepseek-ai/dsh-acp`
+  （详见工作区 `research/acp-plugin/2026-12-25-acp-v1-completeness/report.md`），
+  在保留未提交 `elicitation` 改动的前提下补齐 Stable ACP v1 能力；`authenticate`、`logout`、
+  非会话类额外 `initialize` 能力与独立外部 `session/list` 界面列表按决定有意排除。
+- **实现**：
+  - [config.ts](../src/lib/config.ts)、
+    [acp-core.ts](../src/lib/acp-core.ts) 与 [acp-session.ts](../src/lib/acp-session.ts)：
+    - 修复 `session/set_config_option` 布尔值缺少 `type: 'boolean'`，扩展 `sessionOptions` 支持 `string | boolean`。
+    - 兼容顶层 `modes`（`SessionModeState`）与 `session/set_mode`（在 `configOptions` 缺失 `mode` 时自动
+      合成并在 `config_option_update` / `current_mode_update` 中保持同步，豁免 `strictConfigReceipt`）。
+    - 新增 `session/resume`（交互续聊 `'suppress'` 优先使用，支持仅广告 `resume` 的 agent）、
+      限时 `session/close`（非强制 `dispose` 且未删远端时发送）、
+      `session/delete` 与静态 `listExternalSessions` / `deleteExternalSession`。
+    - 新增 `additionalDirectories` 规范化/去重/能力校验（自动从 `workspaceRegistry.environments` 读取多
+      根工作区附加目录，`ask_acp` 显式非空参数强制校验）与双层 `mcpServers`（`stdio` 线上省略 `type`，
+      `http`/`sse` 按 `mcpCapabilities` 校验，`env`/`headers` 统一序列化为 `{ name, value }[]`）。
+  - [runtime-settings.ts](../src/lib/runtime-settings.ts)、[session-manager.ts](../src/lib/session-manager.ts)、
+    [session-routes.ts](../src/lib/session-routes.ts)、[companion.ts](../src/lib/companion.ts)、
+    [native-session-bridge.ts](../src/lib/native-session-bridge.ts) 与 [host/index.ts](../src/host/index.ts)：
+    - 新增默认开启的 `deleteRemoteOnReleaseOrArchive` 开关；`workspace/session-stop` 仅断开进程，
+      `workspace/session-archived` 与成功完成 `bridge.releaseToDsh` 后（并置 `canDeleteSession = false` 防
+      重复删除）best-effort 调用 `session/delete`，显式 `delete` 始终尝试远端删除。
+    - 开放 `GET /api/acp-agents/sessions/external`、`acpSessions.listExternalSessions` /
+      `acpSessions.attachExternalSession` 与 `attach_external`（`'replay'` 合并连续 `user_message_chunk` 写入 V4 事件；
+      仅 `resume` 时创建 0 回合空会话；拒绝重复挂载同一外部 `acpSessionId`）。
+    - 在 `StagedRuntime` 快照 `mcpServersSnapshot`，全局 `mcpServers` 变更时自动回收空闲预加载 Hero 客户端。
+  - [settings.tsx](../src/client/settings.tsx)、[agent-editor.tsx](../src/client/agent-editor.tsx) 与 8 语词典：
+    新增 `deleteRemoteOnReleaseOrArchive` 开关、全局与单智能体 `mcpServers` JSON 编辑器、
+    无损布尔/字符串 `sessionOptions` 表单/JSON 往返、MCP 摘要预览，
+    并在复制可分享 JSON 时同时脱敏 `profile.env` 与 MCP `env`/`headers`。
+- **验证**：
+  - 扩充 `test/config.test.mts`、`test/acp-session.test.mts`、`test/acp.test.mts`、`test/tool.test.mts`、
+    `test/host.test.mts`、`test/companion.test.mts` 与 `test/settings.test.mts`（均配对合法与拒绝/异常用例）：
+    - `npm test`：**325/325** 项单元测试通过（含原有 `elicitation` 全部用例）。
+    - `DSH_INSTALL_DIR="/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh"` +
+      `DSH_NODE_EXECUTABLE="/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"` 运行 `npm run check`：
+      通过（`build:tools`、`build:types`、325/325 单测、`tsc`、`build.mjs --check`、
+      `sync-types.mjs --check` 匹配 `DSH 0.4.0-alpha.1 / cordis 4.2.2-alpha.3`）。
+    - `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`：通过。
+  - 本轮变更未执行真实外部厂商 CLI 或无头浏览器端到端验证；
+    所有协议线格式与 UI 行为由 `fixtures/fake-agent.mts` 及 `react-test-renderer` 组件测试覆盖。
+
 ## 2026-12-25 ACP 表单提问（`elicitation/create`）与原生问答转录复用
 
 - **问题**：此前交互式 ACP 会话未声明 `clientCapabilities.elicitation.form`，非权限 RPC 直接返回 `-32601`，

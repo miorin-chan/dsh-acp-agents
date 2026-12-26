@@ -7,8 +7,11 @@
  */
 
 import { readFileSync } from 'node:fs'
+import { isAbsolute, resolve as resolvePath } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
+import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
+import type { AcpExternalSessionInfo, AcpExternalSessionListResult, AcpMcpServerConfig } from './session-protocol.js'
 
 /** Where an ACP run or session failed; safe to expose in a diagnostic. */
 export type AcpFailureStage = 'spawn' | 'initialize' | 'session' | 'configuration' | 'prompt' | 'process'
@@ -517,15 +520,59 @@ export function formatStartupRpcError(
   return new AcpError(stage, `the agent rejected ${label} (ACP code ${String(error.code)})${hint}`)
 }
 
+/** ACP v1 MCP transport capabilities advertised by the agent during `initialize`. */
+export interface AcpMcpCapabilities {
+  readonly http: boolean
+  readonly sse: boolean
+}
+
+/** ACP v1 stable session lifecycle capabilities advertised by the agent during `initialize`. */
+export interface AcpSessionCapabilities {
+  readonly list: boolean
+  readonly delete: boolean
+  readonly additionalDirectories: boolean
+  readonly resume: boolean
+  readonly close: boolean
+}
+
+/** Parsed top-level `modes` (`SessionModeState`) returned by `session/new`, `session/load`, or `session/resume`. */
+export interface AcpSessionModeState {
+  readonly currentModeId: string
+  readonly availableModes: readonly AcpConfigChoice[]
+}
+
+/** Wire representation of an ACP v1 `McpServer` entry (`stdio` omits `type`). */
+export type AcpWireMcpServer =
+  | {
+      readonly name: string
+      readonly command: string
+      readonly args: readonly string[]
+      readonly env: readonly { readonly name: string; readonly value: string }[]
+    }
+  | {
+      readonly type: 'http'
+      readonly name: string
+      readonly url: string
+      readonly headers: readonly { readonly name: string; readonly value: string }[]
+    }
+  | {
+      readonly type: 'sse'
+      readonly name: string
+      readonly url: string
+      readonly headers: readonly { readonly name: string; readonly value: string }[]
+    }
+
 export interface AcpInitializeResult {
   readonly authMethodNames: readonly string[]
   readonly canLoadSession: boolean
   readonly canSteer: boolean
+  readonly mcpCapabilities: AcpMcpCapabilities
+  readonly sessionCapabilities: AcpSessionCapabilities
 }
 
 /**
  * Send ACP v1 `initialize`, enforce `protocolVersion === 1`, and extract
- * `authMethods`, `agentCapabilities.loadSession`, and top-level `_meta.steering`.
+ * `authMethods`, `agentCapabilities`, and top-level `_meta.steering`.
  */
 export async function initializeAcpConnection(
   connection: AcpConnection,
@@ -547,12 +594,209 @@ export async function initializeAcpConnection(
     throw new AcpError('initialize', 'the agent does not support ACP protocol version 1')
   }
   const authMethodNames = extractAuthMethodNames(initialized.authMethods)
-  const canLoadSession = isRecord(initialized.agentCapabilities)
-    && initialized.agentCapabilities.loadSession === true
+  const agentCaps = isRecord(initialized.agentCapabilities) ? initialized.agentCapabilities : undefined
+  const canLoadSession = agentCaps?.loadSession === true
+  const rawMcpCaps = isRecord(agentCaps?.mcpCapabilities) ? agentCaps.mcpCapabilities : undefined
+  const mcpCapabilities: AcpMcpCapabilities = {
+    http: rawMcpCaps?.http === true,
+    sse: rawMcpCaps?.sse === true,
+  }
+  const rawSessionCaps = isRecord(agentCaps?.sessionCapabilities) ? agentCaps.sessionCapabilities : undefined
+  const sessionCapabilities: AcpSessionCapabilities = {
+    list: isRecord(rawSessionCaps?.list),
+    delete: isRecord(rawSessionCaps?.delete),
+    additionalDirectories: isRecord(rawSessionCaps?.additionalDirectories),
+    resume: isRecord(rawSessionCaps?.resume),
+    close: isRecord(rawSessionCaps?.close),
+  }
   const canSteer = isRecord(initialized._meta)
     && isRecord(initialized._meta.steering)
     && initialized._meta.steering.supported === true
-  return { authMethodNames, canLoadSession, canSteer }
+  return { authMethodNames, canLoadSession, canSteer, mcpCapabilities, sessionCapabilities }
+}
+
+/** Build ACP v1 `session/set_config_option` wire params (`type: "boolean"` required for booleans). */
+export function buildSetConfigOptionParams(
+  sessionId: string,
+  configId: string,
+  value: AcpConfigValue,
+): { readonly sessionId: string; readonly configId: string; readonly type?: 'boolean'; readonly value: AcpConfigValue } {
+  return typeof value === 'boolean'
+    ? { sessionId, configId, type: 'boolean', value }
+    : { sessionId, configId, value }
+}
+
+/** Parse top-level ACP `modes` (`SessionModeState`) from a session setup response. */
+export function parseSessionModeState(raw: unknown): AcpSessionModeState | undefined {
+  if (!isRecord(raw) || typeof raw.currentModeId !== 'string' || !Array.isArray(raw.availableModes)) {
+    return undefined
+  }
+  const availableModes: AcpConfigChoice[] = []
+  for (const item of raw.availableModes) {
+    if (!isRecord(item) || typeof item.id !== 'string' || item.id === '') continue
+    const name = typeof item.name === 'string' && item.name.trim() !== '' ? item.name : item.id
+    availableModes.push({
+      value: item.id,
+      name,
+      ...typeof item.description === 'string' ? { description: item.description } : {},
+    })
+  }
+  return { currentModeId: raw.currentModeId, availableModes }
+}
+
+/** Convert ACP top-level `modes` into a normalized `select` config option for uniform UI/persistence. */
+export function synthesizeModeConfigOption(modeState: AcpSessionModeState): NormalizedConfigOption {
+  return {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    currentValue: modeState.currentModeId,
+    options: modeState.availableModes.map(choice => ({ ...choice })),
+  }
+}
+
+/** Merge plugin-level and per-profile MCP servers by `name` (profile overrides global in place, appends new). */
+export function resolveEffectiveMcpServers(
+  globalServers: readonly AcpMcpServerConfig[] | undefined,
+  profileServers: readonly AcpMcpServerConfig[] | undefined,
+): readonly AcpMcpServerConfig[] {
+  const merged: AcpMcpServerConfig[] = []
+  const indexByName = new Map<string, number>()
+  for (const server of globalServers ?? []) {
+    indexByName.set(server.name, merged.length)
+    merged.push(server)
+  }
+  for (const server of profileServers ?? []) {
+    const existing = indexByName.get(server.name)
+    if (existing !== undefined) {
+      merged[existing] = server
+    } else {
+      indexByName.set(server.name, merged.length)
+      merged.push(server)
+    }
+  }
+  return merged
+}
+
+/** Validate configured MCP servers against `agentCapabilities.mcpCapabilities` and convert to wire shape. */
+export function serializeMcpServersForAgent(
+  servers: readonly AcpMcpServerConfig[],
+  mcpCapabilities: AcpMcpCapabilities,
+): readonly AcpWireMcpServer[] {
+  return servers.map(server => {
+    if (server.type === 'stdio') {
+      return {
+        name: server.name,
+        command: server.command,
+        args: [...server.args],
+        env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+      }
+    }
+    if (server.type === 'http' && !mcpCapabilities.http) {
+      throw new AcpError(
+        'configuration',
+        `this ACP agent does not support HTTP MCP servers (configured "${server.name}")`,
+      )
+    }
+    if (server.type === 'sse' && !mcpCapabilities.sse) {
+      throw new AcpError(
+        'configuration',
+        `this ACP agent does not support SSE MCP servers (configured "${server.name}")`,
+      )
+    }
+    return {
+      type: server.type,
+      name: server.name,
+      url: server.url,
+      headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
+    }
+  })
+}
+
+/** Resolve, deduplicate, and exclude `baseCwd` from additional workspace directory roots. */
+export function normalizeAdditionalDirectories(
+  dirs: readonly string[] | undefined,
+  baseCwd: string,
+): readonly string[] {
+  if (dirs === undefined || dirs.length === 0) return []
+  const normalizedBase = resolvePath(baseCwd)
+  const seen = new Set<string>([normalizedBase])
+  const result: string[] = []
+  for (const entry of dirs) {
+    const trimmed = entry.trim()
+    if (trimmed === '') continue
+    const abs = isAbsolute(trimmed) ? resolvePath(trimmed) : resolvePath(normalizedBase, trimmed)
+    if (seen.has(abs)) continue
+    seen.add(abs)
+    result.push(abs)
+  }
+  return result
+}
+
+/** Read additional directory roots from DSH `workspaceRegistry.environments`, excluding `cwd`. */
+export function readWorkspaceAdditionalDirectories(
+  ctx: Context,
+  cwd: string,
+  workspaceId?: string,
+): readonly string[] {
+  const registry = (ctx as { get?: (name: string) => unknown }).get?.('workspaceRegistry') as {
+    readonly get?: (id: string) => { readonly defaultEnvironmentId?: string } | undefined
+    readonly list?: () => readonly { readonly defaultEnvironmentId?: string }[]
+    readonly environments?: {
+      readonly get?: (id: string) => { readonly resources?: readonly { readonly kind?: string; readonly path?: string }[] } | undefined
+      readonly mainDirectory?: (id: string) => string
+    }
+  } | undefined
+  if (registry?.environments?.get === undefined) return []
+  let workspace = workspaceId !== undefined ? registry.get?.(workspaceId) : undefined
+  if (workspace === undefined && typeof registry.list === 'function') {
+    workspace = registry.list().find(entry => {
+      if (typeof entry.defaultEnvironmentId !== 'string' || entry.defaultEnvironmentId === '') return false
+      try {
+        return registry.environments?.mainDirectory?.(entry.defaultEnvironmentId) === cwd
+      } catch {
+        return false
+      }
+    })
+  }
+  const envId = workspace?.defaultEnvironmentId
+  if (typeof envId !== 'string' || envId === '') return []
+  const env = registry.environments.get(envId)
+  if (!Array.isArray(env?.resources)) return []
+  const extras = env.resources.flatMap(resource =>
+    resource.kind === 'dir' && typeof resource.path === 'string' && resource.path !== ''
+      ? [resource.path]
+      : [],
+  )
+  return normalizeAdditionalDirectories(extras, cwd)
+}
+
+/** Parse one page of ACP `session/list` results. */
+export function parseExternalSessionList(raw: unknown): AcpExternalSessionListResult {
+  if (!isRecord(raw) || !Array.isArray(raw.sessions)) {
+    throw new AcpError('session', 'the ACP agent returned an invalid session/list response')
+  }
+  const sessions: AcpExternalSessionInfo[] = []
+  for (const item of raw.sessions) {
+    if (!isRecord(item) || typeof item.sessionId !== 'string' || item.sessionId === '') continue
+    if (typeof item.cwd !== 'string' || item.cwd === '') continue
+    const additionalDirectories = Array.isArray(item.additionalDirectories)
+      ? item.additionalDirectories.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+      : undefined
+    sessions.push({
+      sessionId: item.sessionId,
+      cwd: item.cwd,
+      ...additionalDirectories === undefined || additionalDirectories.length === 0 ? {} : { additionalDirectories },
+      ...typeof item.title === 'string' ? { title: item.title } : {},
+      ...typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {},
+    })
+  }
+  const nextCursor = typeof raw.nextCursor === 'string' && raw.nextCursor !== '' ? raw.nextCursor : undefined
+  return {
+    sessions,
+    ...nextCursor === undefined ? {} : { nextCursor },
+  }
 }
 
 /** Minimal option shape accepted by {@link negotiateSessionOptions}. */
@@ -572,7 +816,7 @@ export interface NegotiateSessionOptionsSpec<T extends NegotiableConfigOption> {
   readonly effort?: string
   readonly modelConfigId?: string
   readonly effortConfigId?: string
-  readonly sessionOptions?: Readonly<Record<string, string>>
+  readonly sessionOptions?: Readonly<Record<string, AcpConfigValue>>
 }
 
 /** Validate one requested option value against the agent's advertised type and choices. */

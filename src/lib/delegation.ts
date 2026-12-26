@@ -41,6 +41,7 @@ export interface AcpDelegationRequest {
   readonly model?: string
   readonly effort?: string
   readonly cwd?: string
+  readonly additionalDirectories?: readonly string[]
 }
 
 export interface AcpDelegationDeps {
@@ -224,6 +225,10 @@ export async function runAcpDelegation(
     onActivity: activity.running,
     ...request.model === undefined ? {} : { model: request.model },
     ...request.effort === undefined ? {} : { effort: request.effort },
+    ...request.additionalDirectories === undefined ? {} : {
+      additionalDirectories: request.additionalDirectories,
+      additionalDirectoriesRequired: request.additionalDirectories.length > 0,
+    },
   })
 
   try {

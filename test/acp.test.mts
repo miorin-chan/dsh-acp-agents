@@ -1144,3 +1144,43 @@ test('one-shot delegation omits elicitation capability and declines elicitation/
     await run.dispose()
   }
 })
+
+test('one-shot delegation forwards mcpServers and additionalDirectories with required flag enforcement', async () => {
+  const fake = createFakeAcp({
+    mcpCapabilities: { http: true },
+    sessionCapabilities: { additionalDirectories: true },
+    onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
+    mcpServers: [
+      { type: 'stdio', name: 'local', command: 'node', args: ['srv.js'], env: { KEY: 'v' } },
+      { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: { 'X-T': '1' } },
+    ],
+    additionalDirectories: ['/tmp/shared', 'extra'],
+    additionalDirectoriesRequired: true,
+  }))
+  try {
+    const result = await run.result
+    assert.equal(result.stopReason, 'completed')
+    const sessionNewParams = fake.recorded.find(call => call.method === 'session/new')?.params as Record<string, unknown>
+    assert.deepEqual(sessionNewParams.additionalDirectories, ['/tmp/shared', '/tmp/acp-workspace/extra'])
+    assert.deepEqual(sessionNewParams.mcpServers, [
+      { name: 'local', command: 'node', args: ['srv.js'], env: [{ name: 'KEY', value: 'v' }] },
+      { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: [{ name: 'X-T', value: '1' }] },
+    ])
+  } finally {
+    await run.dispose()
+  }
+
+  const unsupported = createFakeAcp({})
+  await assert.rejects(
+    () => startAcpRun(request(new AbortController().signal), spec(unsupported, {
+      additionalDirectories: ['/tmp/shared'],
+      additionalDirectoriesRequired: true,
+    })),
+    /additionalDirectories/u,
+  )
+})

@@ -67,6 +67,36 @@ export interface FakeAgentOptions {
   readonly afterPromptResponse?: (api: FakeAgentApi) => void
   /** Advertise `agentCapabilities.loadSession: true` from `initialize`. */
   readonly loadSession?: boolean
+  /** Advertise `agentCapabilities.sessionCapabilities` entries from `initialize`. */
+  readonly sessionCapabilities?: {
+    readonly list?: boolean
+    readonly delete?: boolean
+    readonly additionalDirectories?: boolean
+    readonly resume?: boolean
+    readonly close?: boolean
+  }
+  /** Advertise `agentCapabilities.mcpCapabilities` entries from `initialize`. */
+  readonly mcpCapabilities?: { readonly http?: boolean; readonly sse?: boolean }
+  /** Top-level `modes` (`SessionModeState`) returned from `session/new`, `session/load`, or `session/resume`. */
+  readonly modes?: {
+    readonly currentModeId: string
+    readonly availableModes: readonly { readonly id: string; readonly name: string; readonly description?: string }[]
+  }
+  /** Strictly require `type: "boolean"` on `session/set_config_option` for boolean options. */
+  readonly strictBooleanConfig?: boolean
+  /** Scripted JSON-RPC error returned for `session/resume`. */
+  readonly resumeSessionError?: { readonly code: number, readonly message: string }
+  /** Hook called during `session/resume`; may return replacement `configOptions`. */
+  readonly onResumeSession?: (params: Message, api: FakeAgentApi) => readonly unknown[] | void
+  /** Scripted external sessions returned by `session/list`. */
+  readonly externalSessions?: readonly Message[]
+  readonly externalSessionsNextCursor?: string
+  /** Scripted JSON-RPC error returned for `session/delete`. */
+  readonly deleteSessionError?: { readonly code: number, readonly message: string }
+  /** Scripted JSON-RPC error returned for `session/close`. */
+  readonly closeSessionError?: { readonly code: number, readonly message: string }
+  /** Never reply to `session/close` to test bounded teardown. */
+  readonly silentCloseSession?: boolean
   /** Advertise top-level `_meta.steering.supported: true` from `initialize`. */
   readonly steering?: boolean
   /** Override top-level `_meta` returned from `initialize`. */
@@ -155,6 +185,9 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
   function spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
     let sessionId = options.sessionId ?? 'sess-test'
     let pendingOptions = options.configOptions ?? []
+    let pendingModes = options.modes === undefined
+      ? undefined
+      : { currentModeId: options.modes.currentModeId, availableModes: options.modes.availableModes.map(m => ({ ...m })) }
     spawnSpecs.push(spec)
     const toChild = new PassThrough()
     const fromChild = new PassThrough()
@@ -274,8 +307,19 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
             case 'initialize': {
               if (options.silentInitialize === true) return
               await options.onInitialize?.()
+              const sessionCaps: Message = {}
+              if (options.sessionCapabilities?.list === true) sessionCaps.list = {}
+              if (options.sessionCapabilities?.delete === true) sessionCaps.delete = {}
+              if (options.sessionCapabilities?.additionalDirectories === true) sessionCaps.additionalDirectories = {}
+              if (options.sessionCapabilities?.resume === true) sessionCaps.resume = {}
+              if (options.sessionCapabilities?.close === true) sessionCaps.close = {}
+              const mcpCaps: Message = {}
+              if (options.mcpCapabilities?.http === true) mcpCaps.http = true
+              if (options.mcpCapabilities?.sse === true) mcpCaps.sse = true
               const agentCapabilities: Message = {
                 ...options.loadSession === true ? { loadSession: true } : {},
+                ...Object.keys(sessionCaps).length === 0 ? {} : { sessionCapabilities: sessionCaps },
+                ...Object.keys(mcpCaps).length === 0 ? {} : { mcpCapabilities: mcpCaps },
                 ...options.agentCapabilitiesMeta === undefined ? {} : { _meta: options.agentCapabilitiesMeta },
               }
               const topMeta = options.initializeMeta ?? (options.steering === true
@@ -311,11 +355,77 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 id: requestId,
                 result: {
                   configOptions: pendingOptions,
+                  ...pendingModes === undefined ? {} : { modes: pendingModes },
                   models: options.models,
                 },
               })
               options.afterConfigResponse?.(api)
               options.onSessionReady?.(api, sessionId)
+              return
+            }
+            case 'session/resume': {
+              const req = (params !== null && typeof params === 'object' ? params : {}) as Message
+              const targetSessionId = typeof req.sessionId === 'string' && req.sessionId !== '' ? req.sessionId : sessionId
+              if (options.resumeSessionError !== undefined) {
+                write({ id: requestId, error: options.resumeSessionError })
+                return
+              }
+              sessionId = targetSessionId
+              const nextOptions = options.onResumeSession?.(req, api)
+              if (nextOptions !== undefined) pendingOptions = nextOptions
+              write({
+                id: requestId,
+                result: {
+                  configOptions: pendingOptions,
+                  ...pendingModes === undefined ? {} : { modes: pendingModes },
+                  models: options.models,
+                },
+              })
+              options.afterConfigResponse?.(api)
+              options.onSessionReady?.(api, sessionId)
+              return
+            }
+            case 'session/list': {
+              const req = (params !== null && typeof params === 'object' ? params : {}) as Message
+              const cwdFilter = typeof req.cwd === 'string' && req.cwd !== '' ? req.cwd : undefined
+              const list = (options.externalSessions ?? []).filter(entry =>
+                cwdFilter === undefined || entry.cwd === cwdFilter,
+              )
+              write({
+                id: requestId,
+                result: {
+                  sessions: list,
+                  ...options.externalSessionsNextCursor === undefined ? {} : { nextCursor: options.externalSessionsNextCursor },
+                },
+              })
+              return
+            }
+            case 'session/delete': {
+              if (options.deleteSessionError !== undefined) {
+                write({ id: requestId, error: options.deleteSessionError })
+                return
+              }
+              write({ id: requestId, result: {} })
+              return
+            }
+            case 'session/close': {
+              if (options.silentCloseSession === true) return
+              if (options.closeSessionError !== undefined) {
+                write({ id: requestId, error: options.closeSessionError })
+                return
+              }
+              write({ id: requestId, result: {} })
+              return
+            }
+            case 'session/set_mode': {
+              const req = (params !== null && typeof params === 'object' ? params : {}) as Message
+              const modeId = typeof req.modeId === 'string' ? req.modeId : ''
+              if (pendingModes === undefined || !pendingModes.availableModes.some(m => m.id === modeId)) {
+                write({ id: requestId, error: { code: -32602, message: `unknown mode "${modeId}"` } })
+                return
+              }
+              pendingModes = { ...pendingModes, currentModeId: modeId }
+              write({ id: requestId, result: {} })
               return
             }
             case 'session/new': {
@@ -329,6 +439,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 result: {
                   sessionId,
                   configOptions: pendingOptions,
+                  ...pendingModes === undefined ? {} : { modes: pendingModes },
                   models: options.models,
                 },
               })
@@ -343,6 +454,13 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
                 return
               }
               const selection = params as Message
+              const target = pendingOptions.find(option =>
+                option !== null && typeof option === 'object' && 'id' in option && option.id === selection.configId,
+              ) as Message | undefined
+              if (options.strictBooleanConfig === true && target?.type === 'boolean' && selection.type !== 'boolean') {
+                write({ id: requestId, error: { code: -32602, message: 'boolean config option requires type: "boolean"' } })
+                return
+              }
               const applied = pendingOptions.map(option => {
                 if (option !== null && typeof option === 'object' && 'id' in option && option.id === selection.configId) {
                   return { ...option, currentValue: selection.value }

@@ -222,3 +222,109 @@ test('validates per-profile idleTimeoutMs and teardownMode with paired rejection
     /teardownMode must be "kill" or "detach"/u,
   )
 })
+
+test('accepts boolean sessionOptions values while rejecting other non-string values', () => {
+  const valid = normalizeConfig({
+    profiles: [{
+      id: 'x',
+      command: 'x',
+      sessionOptions: { mode: 'auto', fast: true, strict: false, flagText: 'true' },
+    }],
+  })
+  assert.deepEqual(valid.profiles[0]?.sessionOptions, {
+    mode: 'auto',
+    fast: true,
+    strict: false,
+    flagText: 'true',
+  })
+
+  for (const badValue of [123, null, ['a'], { nested: true }, '  ']) {
+    assert.throws(
+      () => normalizeConfig({
+        profiles: [{ id: 'x', command: 'x', sessionOptions: { flag: badValue } }],
+      }),
+      /sessionOptions\.flag must be a non-empty string or boolean/u,
+    )
+  }
+})
+
+test('validates top-level and per-profile mcpServers and deleteRemoteOnReleaseOrArchive', () => {
+  const valid = normalizeConfig({
+    deleteRemoteOnReleaseOrArchive: false,
+    mcpServers: [
+      {
+        name: 'local-fs',
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'],
+        env: { API_TOKEN: 'secret-global' },
+      },
+      {
+        type: 'http',
+        name: 'docs',
+        url: 'https://mcp.example.com/v1',
+        headers: [{ name: 'Authorization', value: 'Bearer abc' }],
+      },
+    ],
+    profiles: [{
+      id: 'codex',
+      command: 'fake-codex',
+      mcpServers: [
+        {
+          type: 'stdio',
+          name: 'local-fs',
+          command: 'node',
+          args: ['fs.js'],
+          env: [{ name: 'ROOT', value: '/work' }],
+        },
+        {
+          type: 'sse',
+          name: 'events',
+          url: 'http://127.0.0.1:4100/sse',
+          headers: { 'X-Key': '1' },
+        },
+      ],
+    }],
+  })
+  assert.equal(valid.deleteRemoteOnReleaseOrArchive, false)
+  assert.equal(valid.mcpServers?.length, 2)
+  assert.equal(valid.mcpServers?.[0]?.type, 'stdio')
+  assert.deepEqual(valid.mcpServers?.[1], {
+    type: 'http',
+    name: 'docs',
+    url: 'https://mcp.example.com/v1',
+    headers: { Authorization: 'Bearer abc' },
+  })
+  assert.deepEqual(valid.profiles[0]?.mcpServers?.[0], {
+    type: 'stdio',
+    name: 'local-fs',
+    command: 'node',
+    args: ['fs.js'],
+    env: { ROOT: '/work' },
+  })
+  assert.equal(valid.profiles[0]?.mcpServers?.[1]?.type, 'sse')
+
+  const invalidMcpCases: readonly [unknown, RegExp][] = [
+    [[{ name: 'dup', command: 'a' }, { name: 'dup', command: 'b' }], /duplicate/iu],
+    [[{ type: 'http', name: 'bad-url', url: 'ftp://example.com' }], /http/iu],
+    [[{ type: 'sse', name: 'bad-url', url: 'not-a-url' }], /url/iu],
+    [[{ type: 'stdio', name: 'no-cmd', command: '' }], /command/iu],
+    [[{ type: 'http', name: 'no-url' }], /url/iu],
+    [[{ type: 'acp', name: 'unstable', endpoint: 'http://localhost' }], /stdio.*http.*sse|unsupported/iu],
+    [[{ type: 'stdio', name: 'bad-env', command: 'a', env: [{ name: '', value: 'v' }] }], /name/iu],
+  ]
+  for (const [mcpServers, pattern] of invalidMcpCases) {
+    assert.throws(
+      () => normalizeConfig({ mcpServers, profiles: [] }),
+      pattern,
+    )
+    assert.throws(
+      () => normalizeConfig({ profiles: [{ id: 'p', command: 'p', mcpServers }] }),
+      pattern,
+    )
+  }
+
+  assert.throws(
+    () => normalizeConfig({ deleteRemoteOnReleaseOrArchive: 'true', profiles: [] }),
+    /boolean/iu,
+  )
+})

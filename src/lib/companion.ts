@@ -10,9 +10,11 @@
 
 import type {} from '@deepseek-ai/cordis'
 import type {
+  AcpAttachExternalSessionInput,
   AcpConversationStatus,
   AcpConversationSummary,
   AcpConversationView,
+  AcpExternalSessionListResult,
   AcpWakeMeta,
 } from './session-protocol.js'
 
@@ -74,6 +76,13 @@ export interface AcpSessionsService {
   listSummaries(): readonly AcpConversationSummary[]
   /** Read-only snapshot of one conversation (`profileId`, `cwd`, `acpSessionId`, `status`, `live`), or `undefined`. */
   getConversation(id: string): AcpConversationView | undefined
+  /** List existing external sessions owned by one ACP agent profile via `session/list`. */
+  listExternalSessions(
+    profileId: string,
+    options?: { readonly cwd?: string; readonly cursor?: string },
+  ): Promise<AcpExternalSessionListResult>
+  /** Attach an existing external ACP session into a native DSH `Session` via `session/load` or `session/resume`. */
+  attachExternalSession(input: AcpAttachExternalSessionInput): Promise<string>
   /** Subscribe to conversation catalog and transcript state changes. */
   subscribe(listener: (change: AcpSessionChangeEvent) => void): () => void
   /** Subscribe to non-standard ACP notifications and unhandled/`_meta` updates for one `profileId`. */

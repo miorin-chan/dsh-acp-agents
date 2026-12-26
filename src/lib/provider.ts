@@ -15,7 +15,9 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.js'
 import { AcpError, safeDiagnostic, startAcpRun, type AcpActivity } from './acp.js'
+import { readWorkspaceAdditionalDirectories, resolveEffectiveMcpServers } from './acp-core.js'
 import { createAcpDeadline, resolveTimeoutMs, type AcpDeadline } from './deadline.js'
+import type { AcpMcpServerConfig } from './session-protocol.js'
 
 /** The tool's running deadline and any per-invocation model or effort selection. */
 export interface AcpRunOverride {
@@ -24,6 +26,8 @@ export interface AcpRunOverride {
   readonly onActivity?: (activity: AcpActivity) => void
   readonly model?: string
   readonly effort?: string
+  readonly additionalDirectories?: readonly string[]
+  readonly additionalDirectoriesRequired?: boolean
 }
 
 /** Private per-bundle handoff from `createTool` to `createProvider`, keyed by the fresh prompt array. */
@@ -80,6 +84,7 @@ export function createProvider(
   overrides?: AcpRunOverrides,
   resolvePermission?: (profile: ProfileConfig) => PermissionPolicy,
   resolveProfile?: () => ProfileConfig | undefined,
+  resolveGlobalMcpServers?: () => readonly AcpMcpServerConfig[],
 ): SubagentProvider {
   return {
     name: `acp:${profile.id}`,
@@ -97,6 +102,16 @@ export function createProvider(
       const override = overrides?.take(request.prompt)
       const model = override?.model ?? active.model
       const effort = override?.effort ?? active.effort
+      const mcpServers = resolveEffectiveMcpServers(
+        resolveGlobalMcpServers ? resolveGlobalMcpServers() : config.mcpServers,
+        active.mcpServers,
+      )
+      const additionalDirectories = override?.additionalDirectories !== undefined
+        ? override.additionalDirectories
+        : readWorkspaceAdditionalDirectories(ctx, request.cwd)
+      const additionalDirectoriesRequired = override?.additionalDirectories !== undefined
+        ? override.additionalDirectoriesRequired === true
+        : false
       const effectiveTimeoutMs = resolveTimeoutMs(active.timeoutMs, config.timeoutMs)
       const deadline = override !== undefined
         ? override.deadline
@@ -112,6 +127,9 @@ export function createProvider(
         args: active.args,
         env: active.env,
         sessionOptions: active.sessionOptions,
+        mcpServers,
+        additionalDirectories,
+        additionalDirectoriesRequired,
         permission: resolvePermission ? resolvePermission(active) : active.permission,
         ...model === undefined ? {} : { model },
         ...effort === undefined ? {} : { effort },

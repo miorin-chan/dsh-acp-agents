@@ -17,7 +17,19 @@ import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-d
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
-import { AcpError, findOption, isRecord, optionValues, parseConfigOptions, readTokenUsage, readUsage, textOf, truncateSafe } from './acp-core.js'
+import {
+  AcpError,
+  findOption,
+  isRecord,
+  optionValues,
+  parseConfigOptions,
+  readTokenUsage,
+  readUsage,
+  readWorkspaceAdditionalDirectories,
+  resolveEffectiveMcpServers,
+  textOf,
+  truncateSafe,
+} from './acp-core.js'
 import {
   AcpResumeUnsupportedError,
   AcpSessionProcess,
@@ -36,13 +48,21 @@ import { resolveTimeoutMs } from './deadline.js'
 import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
 import { NativeSessionBridge } from './native-session-bridge.js'
 import { releaseBlockers, type AcpReleaseBlocker } from './release-policy.js'
-import { sameProfileLaunchConfig, type AcpRuntimeSettingsStore, type SettingsChangeSource } from './runtime-settings.js'
+import {
+  sameMcpServers,
+  sameProfileLaunchConfig,
+  type AcpRuntimeSettingsStore,
+  type SettingsChangeSource,
+} from './runtime-settings.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
+  type AcpAttachExternalSessionInput,
   type AcpConfigOption,
   type AcpConfigValue,
   type AcpConversationSummary,
   type AcpConversationView,
+  type AcpExternalSessionListResult,
+  type AcpMcpServerConfig,
   type AcpPendingPermission,
   type AcpPendingPermissionSummary,
   type AcpPendingQuestion,
@@ -100,6 +120,7 @@ interface StagedRuntime {
   readonly profileId: string
   readonly profileLabel: string
   readonly profileSnapshot: ProfileConfig
+  readonly mcpServersSnapshot: readonly AcpMcpServerConfig[]
   readonly cwd: string
   status: 'starting' | 'ready'
   configOptions: ConversationRecord['configOptions']
@@ -261,10 +282,38 @@ export class AcpSessionManager {
     return record.status === 'running' || record.status === 'starting' || this.autonomousTurns.has(sessionId)
   }
 
-  /** Stop an ACP-owned session cleanly when DSH archives it from the workspace. */
+  /** Stop an ACP-owned session cleanly (disconnect only; does not delete remote session). */
   async stopForArchive(id: string): Promise<void> {
     if (!this.isAcpOwned(id)) return
     await this.disconnect(id)
+  }
+
+  /** Handle DSH archiving an ACP-owned session: disconnect and optionally delete remote session. */
+  async handleArchived(id: string): Promise<void> {
+    if (!this.isAcpOwned(id)) return
+    const record = this.records.get(id)
+    if (record === undefined) return
+    const live = this.runtimes.get(id)
+    const shouldDeleteRemote = this.deleteRemoteOnReleaseOrArchiveEnabled()
+      && record.acpSessionId !== undefined
+      && record.canDeleteSession !== false
+    let deletedRemote = false
+    if (shouldDeleteRemote && live !== undefined && !live.isClosed && !this.isTurnActive(record, live)) {
+      deletedRemote = await this.deleteRemoteBestEffort(record, live)
+      await this.disconnect(id)
+    } else {
+      await this.disconnect(id)
+      if (shouldDeleteRemote) {
+        deletedRemote = await this.deleteRemoteBestEffort(record)
+      }
+    }
+    if (deletedRemote && this.records.get(id) === record) {
+      record.acpSessionId = undefined
+      record.canLoadSession = false
+      record.canDeleteSession = false
+      this.bump(record, { touchTime: false, immediate: true, catalog: true })
+      await this.persist(id)
+    }
   }
 
   /** Mirror an external native `session/title` rename into the thin binding record. */
@@ -317,6 +366,16 @@ export class AcpSessionManager {
         const view = this.conversation(id)
         if (view === undefined) return undefined
         return structuredClone(view)
+      },
+      listExternalSessions: async (profileId, options) => {
+        await ready
+        this.assertSessionsEnabled()
+        return this.listExternalSessions(profileId, options)
+      },
+      attachExternalSession: async input => {
+        await ready
+        this.assertSessionsEnabled()
+        return this.attachExternalSession(input)
       },
       subscribe: listener => this.subscribe(listener),
       onExtension: (profileId, listener) => this.onExtension(profileId, listener),
@@ -502,6 +561,8 @@ export class AcpSessionManager {
           request.stagedId,
           request.workspaceId,
         )
+      case 'attach_external':
+        return this.attachExternalSession(request)
       case 'stage': return this.stage(request.profileId, request.cwd)
       case 'stop_process': await this.stopChild(request.id); return undefined
       case 'unstage': await this.unstage(request.id); return undefined
@@ -591,6 +652,7 @@ export class AcpSessionManager {
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
     const runtime = this.runtimes.get(record.id)
     const canLoadSession = runtime?.canLoadSession ?? record.canLoadSession
+    const canDeleteSession = runtime?.canDeleteSession ?? record.canDeleteSession
     const canSteer = runtime?.canSteer ?? record.canSteer
     const pendingList = this.permissions.get(record.id) ?? []
     const pendingPermissions = pendingList.map(slimPermissionSummary)
@@ -609,6 +671,7 @@ export class AcpSessionManager {
       hasSession: record.acpSessionId !== undefined,
       ...record.acpSessionId === undefined ? {} : { acpSessionId: record.acpSessionId },
       ...canLoadSession === undefined ? {} : { canLoadSession },
+      ...canDeleteSession === undefined ? {} : { canDeleteSession },
       ...canSteer === undefined ? {} : { canSteer },
       pendingPermission: pendingPermissions.length > 0,
       ...pendingPermissions.length === 0 ? {} : { pendingPermissions },
@@ -661,6 +724,371 @@ export class AcpSessionManager {
     return this.runtimeSettings
       ? this.runtimeSettings.sessionPermissionOf(profile)
       : (profile.sessionPermission ?? 'ask')
+  }
+
+  private effectiveMcpServersFor(profile: ProfileConfig): readonly AcpMcpServerConfig[] {
+    const globalServers = this.runtimeSettings !== undefined
+      ? this.runtimeSettings.globalMcpServers()
+      : this.config.mcpServers
+    return resolveEffectiveMcpServers(globalServers, profile.mcpServers)
+  }
+
+  private deleteRemoteOnReleaseOrArchiveEnabled(): boolean {
+    return this.runtimeSettings !== undefined
+      ? this.runtimeSettings.deleteRemoteOnReleaseOrArchiveEnabled()
+      : (this.config.deleteRemoteOnReleaseOrArchive !== false)
+  }
+
+  private async deleteRemoteBestEffort(
+    record: Pick<ConversationRecord, 'profileId' | 'cwd' | 'acpSessionId' | 'canDeleteSession'>,
+    liveProcess?: AcpSessionProcess,
+  ): Promise<boolean> {
+    const targetSessionId = record.acpSessionId
+    if (targetSessionId === undefined || record.canDeleteSession === false) return false
+    if (liveProcess !== undefined && !liveProcess.isClosed) {
+      if (!liveProcess.canDeleteSession) return false
+      try {
+        await liveProcess.deleteSession(targetSessionId)
+        return true
+      } catch (error) {
+        this.ctx.logger?.warn?.(
+          `acp-agents[${record.profileId}]: failed to delete remote ACP session ${targetSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        return false
+      }
+    }
+    const profile = this.activeProfile(record.profileId)
+      ?? this.runtimeSettings?.managedProfile(record.profileId)?.profile
+      ?? this.profiles.get(record.profileId)
+    if (profile === undefined) return false
+    try {
+      const outcome = await AcpSessionProcess.deleteExternalSession(
+        {
+          command: profile.command,
+          args: profile.args,
+          env: profile.env,
+          cwd: record.cwd,
+          disposeEofGraceMs: this.config.disposeEofGraceMs,
+          disposeGraceMs: this.config.disposeGraceMs,
+          ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
+          spawn: spec => this.spawn(spec),
+          onDiagnostic: message => {
+            this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+          },
+        },
+        targetSessionId,
+        AbortSignal.timeout(30_000),
+      )
+      return outcome === 'deleted'
+    } catch (error) {
+      this.ctx.logger?.warn?.(
+        `acp-agents[${record.profileId}]: failed to delete remote ACP session ${targetSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return false
+    }
+  }
+
+  /** List existing external sessions owned by an ACP agent via `session/list`. */
+  async listExternalSessions(
+    profileId: string,
+    options?: { readonly cwd?: string; readonly cursor?: string },
+  ): Promise<AcpExternalSessionListResult> {
+    this.assertSessionsEnabled()
+    const profile = this.profileOf(profileId)
+    const cwd = options?.cwd !== undefined && options.cwd.trim() !== ''
+      ? options.cwd
+      : this.defaultDirectory
+    if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
+    return await AcpSessionProcess.listExternalSessions(
+      {
+        command: profile.command,
+        args: profile.args,
+        env: profile.env,
+        cwd,
+        disposeEofGraceMs: this.config.disposeEofGraceMs,
+        disposeGraceMs: this.config.disposeGraceMs,
+        ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
+        spawn: spec => this.spawn(spec),
+        onDiagnostic: message => {
+          this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+        },
+      },
+      {
+        ...options?.cwd === undefined ? {} : { cwd: options.cwd },
+        ...options?.cursor === undefined ? {} : { cursor: options.cursor },
+      },
+      AbortSignal.timeout(30_000),
+    )
+  }
+
+  /** Attach an existing external ACP CLI session into a new native DSH `Session` (`session/load` or `session/resume`). */
+  async attachExternalSession(input: AcpAttachExternalSessionInput): Promise<string> {
+    this.assertSessionsEnabled()
+    const profile = this.profileOf(input.profileId)
+    if (!isAbsolute(input.cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
+    const externalSessionId = input.sessionId.trim()
+    if (externalSessionId === '') throw new AcpError('configuration', 'external sessionId is required')
+    for (const existing of this.records.values()) {
+      if (existing.profileId === profile.id && existing.acpSessionId === externalSessionId) {
+        throw new AcpError('session', `external ACP session "${externalSessionId}" is already attached in DSH`)
+      }
+    }
+    if (input.workspaceId !== undefined) {
+      const registry = this.ctx.get('workspaceRegistry')
+      const workspace = registry?.get(input.workspaceId as Parameters<NonNullable<typeof registry>['get']>[0])
+      let workspacePath: string | undefined
+      if (registry && workspace) {
+        try {
+          workspacePath = registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+        } catch {
+          workspacePath = undefined
+        }
+      }
+      if (workspacePath !== input.cwd) {
+        throw new AcpError('configuration', 'the selected workspace no longer matches this directory')
+      }
+    }
+
+    const id = newSessionId()
+    const childId = newId()
+    const sink: StagedSink = { record: undefined }
+    const replayUpdates: Record<string, unknown>[] = []
+    const controller = new AbortController()
+    const additionalDirectories = readWorkspaceAdditionalDirectories(this.ctx, input.cwd, input.workspaceId)
+    const mcpServers = this.effectiveMcpServersFor(profile)
+
+    let process: AcpSessionProcess | undefined
+    try {
+      process = await AcpSessionProcess.start({
+        command: profile.command,
+        args: profile.args,
+        env: profile.env,
+        cwd: input.cwd,
+        disposeEofGraceMs: this.config.disposeEofGraceMs,
+        disposeGraceMs: this.config.disposeGraceMs,
+        ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
+        spawn: spec => this.spawnTracked(spec, childId, profile, input.cwd),
+        enableFormElicitation: true,
+        resumeSessionId: externalSessionId,
+        resumeHistoryMode: 'replay',
+        onReplayUpdate: update => { replayUpdates.push(update) },
+        mcpServers,
+        additionalDirectories,
+        additionalDirectoriesRequired: false,
+        ...profile.model === undefined ? {} : { model: profile.model },
+        ...profile.effort === undefined ? {} : { effort: profile.effort },
+        ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
+        ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
+        sessionOptions: profile.sessionOptions,
+        onDiagnostic: message => {
+          this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+        },
+      }, {
+        onUpdate: (update, meta) => {
+          const rec = sink.record
+          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
+            this.handleLiveUpdate(rec, process, update, meta)
+          }
+        },
+        onNotification: (method, params) => {
+          const rec = sink.record
+          if (rec !== undefined && process !== undefined && this.runtimes.get(rec.id) === process) {
+            this.handleLiveNotification(rec, process, method, params)
+          }
+        },
+        onPermission: request => {
+          const rec = sink.record
+          if (rec === undefined || process === undefined || this.runtimes.get(rec.id) !== process) return false
+          return this.handleLivePermission(rec, process, profile, request)
+        },
+        onElicitation: request => {
+          const rec = sink.record
+          if (rec === undefined || process === undefined || this.runtimes.get(rec.id) !== process) return false
+          return this.handleLiveElicitation(rec, process, request)
+        },
+        onExit: error => {
+          const rec = sink.record
+          if (rec !== undefined && process !== undefined) {
+            this.handleExit(rec, process, error)
+          }
+        },
+      }, controller.signal)
+
+      if (this.disposal !== undefined) {
+        await this.disposeProcess(process)
+        throw new AcpError('session', 'the ACP session manager is closed')
+      }
+
+      let derivedTitle = input.title?.trim().slice(0, TITLE_LIMIT) ?? ''
+      let titlePinned = derivedTitle !== ''
+      if (!titlePinned) {
+        for (const update of replayUpdates) {
+          if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string' && update.title.trim() !== '') {
+            derivedTitle = truncateSafe(update.title.trim(), TITLE_LIMIT)
+          }
+        }
+      }
+      if (derivedTitle === '') {
+        const firstUser = replayUpdates.find(u => u.sessionUpdate === 'user_message_chunk' && textOf(u.content, false)?.trim())
+        const firstText = firstUser ? textOf(firstUser.content, false) : undefined
+        derivedTitle = firstText ? firstLine(firstText) : externalSessionId.slice(0, TITLE_LIMIT)
+      }
+
+      const now = Date.now()
+      const record: ConversationRecord = {
+        id,
+        profileId: profile.id,
+        profileLabel: profile.label,
+        title: derivedTitle,
+        cwd: input.cwd,
+        ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
+        createdAt: now,
+        updatedAt: now,
+        revision: 1,
+        status: 'idle',
+        acpSessionId: process.sessionId,
+        canLoadSession: process.canLoadSession,
+        canDeleteSession: process.canDeleteSession,
+        canSteer: process.canSteer,
+        configOptions: cloneConfigOptions(process.configOptions),
+        ...titlePinned ? { titlePinned: true } : {},
+      }
+      const model = this.activeModelOf(record, process)
+
+      let openedNative = false
+      let turnOpen = false
+      let pendingUserText = ''
+      const flushUserTurn = async (): Promise<void> => {
+        if (pendingUserText === '') return
+        const prompt = pendingUserText
+        pendingUserText = ''
+        if (turnOpen) {
+          await this.bridge.settleTurn(id, { kind: 'completed' })
+          turnOpen = false
+        }
+        if (!openedNative) {
+          await this.bridge.createSession({
+            sessionId: id,
+            cwd: input.cwd,
+            ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
+            title: derivedTitle,
+            prompt,
+            profileId: profile.id,
+            model,
+          })
+          openedNative = true
+          turnOpen = true
+        } else {
+          await this.bridge.openTurn({
+            sessionId: id,
+            cwd: input.cwd,
+            profileId: profile.id,
+            model,
+            prompt,
+          })
+          turnOpen = true
+        }
+      }
+
+      const ensureTurnForReplay = async (): Promise<void> => {
+        await flushUserTurn()
+        if (!openedNative) {
+          await this.bridge.createEmptySession({
+            sessionId: id,
+            cwd: input.cwd,
+            ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
+            title: derivedTitle,
+          })
+          openedNative = true
+        }
+        if (!turnOpen) {
+          await this.bridge.openTurn({
+            sessionId: id,
+            cwd: input.cwd,
+            profileId: profile.id,
+            model,
+          })
+          turnOpen = true
+        }
+      }
+
+      for (const update of replayUpdates) {
+        const kind = update.sessionUpdate
+        if (kind === 'user_message_chunk') {
+          const text = textOf(update.content, false)
+          if (text !== undefined && text !== '') pendingUserText += text
+          continue
+        }
+        if (kind === 'agent_message_chunk') {
+          const text = textOf(update.content, false)
+          if (text === undefined || text === '') continue
+          await ensureTurnForReplay()
+          const messageId = typeof update.messageId === 'string' && update.messageId !== '' ? update.messageId : undefined
+          this.bridge.pushMessageDelta(id, text, messageId)
+          continue
+        }
+        if (kind === 'agent_thought_chunk') {
+          const text = textOf(update.content, false)
+          if (text === undefined || text === '') continue
+          await ensureTurnForReplay()
+          this.bridge.pushThoughtDelta(id, text)
+          continue
+        }
+        if (kind === 'tool_call' || kind === 'tool_call_update') {
+          const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : undefined
+          if (toolCallId === undefined) continue
+          await ensureTurnForReplay()
+          this.bridge.upsertTool(id, toolCallId, extractToolFields(update), toolStatus(update.status))
+          continue
+        }
+        if (kind === 'plan') {
+          const raw = Array.isArray(update.entries) ? update.entries : []
+          const entries = raw.flatMap(item => isRecord(item) && typeof item.content === 'string'
+            ? [{
+                content: item.content,
+                status: typeof item.status === 'string' ? item.status : 'pending',
+                ...typeof item.priority === 'string' ? { priority: item.priority } : {},
+              }]
+            : [])
+          record.plan = { entries, updatedAt: Date.now() }
+          await ensureTurnForReplay()
+          this.bridge.writeTodos(id, entries)
+          continue
+        }
+        if (kind === 'usage_update') {
+          const parsed = readUsage(update)
+          if (parsed !== undefined) record.usage = parsed
+        }
+      }
+
+      await flushUserTurn()
+      if (turnOpen) {
+        await this.bridge.settleTurn(id, { kind: 'completed' })
+      }
+      if (!openedNative) {
+        await this.bridge.createEmptySession({
+          sessionId: id,
+          cwd: input.cwd,
+          ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
+          title: derivedTitle,
+        })
+      }
+
+      const child = this.children.get(childId)
+      if (child) child.conversationId = id
+      sink.record = record
+      this.records.set(id, record)
+      this.runtimes.set(id, process)
+      this.syncBridgeModelAndContext(record, process)
+      this.catalogRevision += 1
+      this.emit({ kind: 'state', immediate: true })
+      this.scheduleIdleTimer(record)
+      await this.persist(id)
+      return id
+    } catch (error) {
+      await this.disposeProcess(process)
+      throw error
+    }
   }
 
   private snapshotProfiles(): ReadonlyMap<string, ProfileConfig> {
@@ -783,7 +1211,12 @@ export class AcpSessionManager {
     const sessionsEnabled = this.runtimeSettings.sessionsEnabled()
     if (this.staged !== undefined) {
       const stagedProfile = this.activeProfile(this.staged.profileId)
-      if (!sessionsEnabled || stagedProfile === undefined || !sameProfileLaunchConfig(stagedProfile, this.staged.profileSnapshot)) {
+      if (
+        !sessionsEnabled
+        || stagedProfile === undefined
+        || !sameProfileLaunchConfig(stagedProfile, this.staged.profileSnapshot)
+        || !sameMcpServers(this.effectiveMcpServersFor(stagedProfile), this.staged.mcpServersSnapshot)
+      ) {
         void this.disposeStaged(this.staged)
       }
     }
@@ -1082,6 +1515,7 @@ export class AcpSessionManager {
     }
     this.assertOpen()
 
+    const effectiveMcpServers = this.effectiveMcpServersFor(profile)
     const controller = new AbortController()
     const { signal } = controller
     const sink: StagedSink = { record: undefined }
@@ -1090,6 +1524,7 @@ export class AcpSessionManager {
       profileId: profile.id,
       profileLabel: profile.label,
       profileSnapshot: profile,
+      mcpServersSnapshot: effectiveMcpServers,
       cwd,
       status: 'starting',
       configOptions: [],
@@ -1117,6 +1552,9 @@ export class AcpSessionManager {
           ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
           spawn: spec => this.spawnTracked(spec, staged.id, profile, cwd, sink.record?.id),
           enableFormElicitation: true,
+          mcpServers: effectiveMcpServers,
+          additionalDirectories: readWorkspaceAdditionalDirectories(this.ctx, cwd),
+          additionalDirectoriesRequired: false,
           ...profile.model === undefined ? {} : { model: profile.model },
           ...profile.effort === undefined ? {} : { effort: profile.effort },
           ...this.launchPreferenceArgs(profile.id),
@@ -1369,6 +1807,7 @@ export class AcpSessionManager {
         this.runtimes.set(record.id, process)
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
+        record.canDeleteSession = process.canDeleteSession
         record.canSteer = process.canSteer
         if (process.configOptions.length > 0) {
           record.configOptions = cloneConfigOptions(process.configOptions)
@@ -1427,6 +1866,7 @@ export class AcpSessionManager {
       this.runtimes.set(id, process)
       record.acpSessionId = process.sessionId
       record.canLoadSession = process.canLoadSession
+      record.canDeleteSession = process.canDeleteSession
       record.canSteer = process.canSteer
       record.configOptions = cloneConfigOptions(process.configOptions)
       await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false })
@@ -1508,6 +1948,9 @@ export class AcpSessionManager {
           ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
           spawn: spec => this.spawnTracked(spec, newId(), profile, record.cwd, id),
           enableFormElicitation: true,
+          mcpServers: this.effectiveMcpServersFor(profile),
+          additionalDirectories: readWorkspaceAdditionalDirectories(this.ctx, record.cwd, record.workspaceId),
+          additionalDirectoriesRequired: false,
           ...resumeSessionId === undefined
             ? this.launchPreferenceArgs(profile.id)
             : { resumeSessionId, restoreConfigOptions: cloneConfigOptions(record.configOptions) },
@@ -1544,6 +1987,7 @@ export class AcpSessionManager {
         this.runtimes.set(id, process)
         record.acpSessionId = process.sessionId
         record.canLoadSession = process.canLoadSession
+        record.canDeleteSession = process.canDeleteSession
         record.canSteer = process.canSteer
         if (process.configOptions.length > 0 || resumeSessionId === undefined) {
           record.configOptions = cloneConfigOptions(process.configOptions)
@@ -2426,6 +2870,13 @@ export class AcpSessionManager {
       record.plan = undefined
       this.bump(record, { touchTime: true, immediate: true, catalog: true })
       await this.persist(id)
+      if (this.deleteRemoteOnReleaseOrArchiveEnabled() && record.acpSessionId !== undefined && record.canDeleteSession !== false) {
+        const deleted = await this.deleteRemoteBestEffort(record)
+        if (deleted && this.records.get(id) === record) {
+          record.canDeleteSession = false
+          await this.persist(id)
+        }
+      }
     } finally {
       this.releasing.delete(id)
       this.startCancelled.delete(id)
@@ -2439,12 +2890,22 @@ export class AcpSessionManager {
     this.openTools.delete(id)
     this.clearPendingPermissions(id)
     this.clearPendingQuestions(id)
+    const record = this.records.get(id)
+    const live = this.runtimes.get(id)
     const existed = this.records.delete(id)
     if (existed) {
       this.catalogRevision += 1
       this.emit({ kind: 'deleted', id, immediate: true })
     }
-    await this.stopRuntime(id)
+    if (live !== undefined && !live.isClosed && record?.acpSessionId !== undefined && record.canDeleteSession !== false) {
+      await this.deleteRemoteBestEffort(record, live)
+      await this.stopRuntime(id)
+    } else {
+      await this.stopRuntime(id)
+      if (record?.acpSessionId !== undefined && record.canDeleteSession !== false) {
+        await this.deleteRemoteBestEffort(record)
+      }
+    }
     await this.bridge.forget(id)
     await this.writes.get(id)?.catch(() => {})
     this.writes.delete(id)

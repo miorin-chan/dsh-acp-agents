@@ -14,6 +14,52 @@ export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 /** One selectable ACP session configuration value. */
 export type AcpConfigValue = string | boolean
 
+/** One configured MCP server passed to ACP `session/new`, `session/load`, or `session/resume`. */
+export type AcpMcpServerConfig =
+  | {
+      readonly type: 'stdio'
+      readonly name: string
+      readonly command: string
+      readonly args: readonly string[]
+      readonly env: Readonly<Record<string, string>>
+    }
+  | {
+      readonly type: 'http'
+      readonly name: string
+      readonly url: string
+      readonly headers: Readonly<Record<string, string>>
+    }
+  | {
+      readonly type: 'sse'
+      readonly name: string
+      readonly url: string
+      readonly headers: Readonly<Record<string, string>>
+    }
+
+/** One external session summary returned by ACP `session/list`. */
+export interface AcpExternalSessionInfo {
+  readonly sessionId: string
+  readonly cwd: string
+  readonly additionalDirectories?: readonly string[]
+  readonly title?: string
+  readonly updatedAt?: string
+}
+
+/** One page returned by ACP `session/list`. */
+export interface AcpExternalSessionListResult {
+  readonly sessions: readonly AcpExternalSessionInfo[]
+  readonly nextCursor?: string
+}
+
+/** Input for attaching an existing external ACP CLI session into DSH. */
+export interface AcpAttachExternalSessionInput {
+  readonly profileId: string
+  readonly sessionId: string
+  readonly cwd: string
+  readonly workspaceId?: string
+  readonly title?: string
+}
+
 /** One selectable choice inside a `select` config option. */
 export interface AcpConfigChoice {
   readonly value: string
@@ -205,8 +251,10 @@ export interface AcpConversationSummary {
   readonly hasSession: boolean
   /** Current ACP session id on the agent side, when established. */
   readonly acpSessionId?: string
-  /** Whether the agent advertised `agentCapabilities.loadSession: true` (undefined until known). */
+  /** Whether the agent advertised `agentCapabilities.loadSession: true` or `sessionCapabilities.resume` (undefined until known). */
   readonly canLoadSession?: boolean
+  /** Whether the agent advertised `sessionCapabilities.delete` (undefined until known). */
+  readonly canDeleteSession?: boolean
   /** Whether the agent advertised top-level `_meta.steering.supported: true` (undefined until known). */
   readonly canSteer?: boolean
   readonly pendingPermission: boolean
@@ -291,6 +339,14 @@ export type AcpActionRequest =
       readonly initialPrompt: string
       readonly stagedId?: string
     }
+  | {
+      readonly action: 'attach_external'
+      readonly profileId: string
+      readonly sessionId: string
+      readonly cwd: string
+      readonly workspaceId?: string
+      readonly title?: string
+    }
   | { readonly action: 'stage'; readonly profileId: string; readonly cwd: string }
   | { readonly action: 'stop_process'; readonly id: string }
   | { readonly action: 'unstage'; readonly id?: string }
@@ -348,7 +404,8 @@ export interface AcpProfileDefinitionView {
   readonly command: string
   readonly args: readonly string[]
   readonly env: Readonly<Record<string, string>>
-  readonly sessionOptions: Readonly<Record<string, string>>
+  readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
+  readonly mcpServers?: readonly AcpMcpServerConfig[]
   readonly permission: 'reject' | 'allow'
   readonly sessionPermission?: 'ask' | 'allow' | 'reject'
   readonly model?: string
@@ -391,8 +448,12 @@ export interface AcpEffectiveSettingsView {
   readonly defaultSessions: boolean
   readonly collapsedNewButton: boolean
   readonly defaultCollapsedNewButton: boolean
+  readonly deleteRemoteOnReleaseOrArchive: boolean
+  readonly defaultDeleteRemoteOnReleaseOrArchive: boolean
   readonly sessionIdleTimeoutMs: number
   readonly defaultSessionIdleTimeoutMs: number
+  readonly mcpServers: readonly AcpMcpServerConfig[]
+  readonly defaultMcpServers: readonly AcpMcpServerConfig[]
   readonly hasOverrides: boolean
   readonly profiles: readonly AcpProfileSettingsView[]
   readonly presets: readonly AcpPresetView[]
@@ -419,7 +480,8 @@ export interface AcpProfileDefinitionInput {
   readonly command: string
   readonly args?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
-  readonly sessionOptions?: Readonly<Record<string, string>>
+  readonly sessionOptions?: Readonly<Record<string, AcpConfigValue>>
+  readonly mcpServers?: readonly AcpMcpServerConfig[]
   readonly permission?: 'reject' | 'allow'
   readonly sessionPermission?: 'ask' | 'allow' | 'reject'
   readonly model?: string
@@ -438,7 +500,9 @@ export interface AcpSettingsPatch {
   readonly reset?: boolean
   readonly sessions?: boolean | null
   readonly collapsedNewButton?: boolean | null
+  readonly deleteRemoteOnReleaseOrArchive?: boolean | null
   readonly sessionIdleTimeoutMs?: number | null
+  readonly mcpServers?: readonly AcpMcpServerConfig[] | null
   readonly profiles?: Readonly<Record<string, AcpProfileSettingsPatch | null>>
   readonly upsertProfile?: AcpProfileDefinitionInput
   readonly deleteProfile?: string

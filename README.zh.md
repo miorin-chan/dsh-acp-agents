@@ -83,13 +83,17 @@ profiles:
 
 - 实时开关交互式多轮会话（`sessions`）。
 - 控制收起侧栏后左上角「新建 ACP 对话」快捷按钮的显隐（`collapsedNewButton`）。
+- 控制在「由 DSH 接管」成功或归档会话后是否自动调用远端 `session/delete`（`deleteRemoteOnReleaseOrArchive`，
+  默认开启；显式执行 ACP 删除始终尝试清理远端）。
+- 配置全局 `mcpServers`（`stdio`、`http`、`sse` JSON 数组）并转发给所有外部 ACP 智能体；单智能体条目按 `name` 原位覆盖。
 - 以分钟为单位设置全局可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠），
   并支持按智能体单独覆写空闲休眠时长（例如将常驻型设为 `0` 常驻，其余照常休眠）。
 - 按智能体独立启用或停用（`enabled` 开关），停用后立即从 `ask_acp`、斜杠命令与新建会话选择器隐藏，
   同时保留配置与历史会话。
 - 从内置纯数据模板（Codex、Claude Code、Antigravity、OpenCode）预填，
-  或通过**表单（stdio 命令）**与**JSON 定义**两种通用形式新增、编辑、恢复默认或删除 ACP 智能体；
-  保存前展示完整启动命令预览，复制可分享 JSON 时自动省略环境变量值。
+  或通过**表单（stdio 命令，含无损布尔/字符串 `sessionOptions` 与单智能体 `mcpServers`）**与**JSON 定义**两种
+  通用形式新增、编辑、恢复默认或删除 ACP 智能体；保存前展示完整启动命令与 MCP 摘要预览，
+  复制可分享 JSON 时自动省略 `env` 与所有 MCP `env`/`headers` 值。
 - 按智能体调整单次委派权限策略（`reject` / `allow`）与交互式会话权限策略（`ask` / `allow` / `reject`）。
 - 单独或一键重置宿主覆写项，回到 `cordis.patch.yml` 基线配置。
 
@@ -137,7 +141,8 @@ profiles:
 | `permission` | 仅处理单次委派（`ask_acp` / 斜杠命令）中收到的 `session/request_permission` 请求。`reject`（默认）优先选择 `reject_once`/`reject_always`（无拒绝项时回退 `cancelled`）；`allow` 优先选择 `allow_once`/`allow_always`。两者都不是沙箱，也不约束自治模式。 |
 | `sessionPermission` | 交互式多轮 ACP 会话的权限策略：`ask`（默认，渲染交互式权限卡片人工审批）、`allow` 或 `reject`。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
-| `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，例如 `{ mode: auto }`；agent 没有广告该 id 时启动失败并列出可用 id。 |
+| `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，支持非空字符串或布尔值（例如 `{ mode: auto, fast: true }`；布尔值会携带 `type: 'boolean'`，并兼容顶层 `modes` 与 `session/set_mode`）；agent 没有广告该 id 时启动失败并列出可用 id。 |
+| `mcpServers` | 可选，按智能体配置的 MCP 服务器（`stdio`、`http`、`sse`；`env` 与 `headers` 均支持对象或 `{ name, value }[]`）。按 `name` 与全局 `mcpServers` 合并并原位覆盖，不会暴露给 `ask_acp` 模型参数。 |
 | `modelConfigId`、`effortConfigId` | 自动按 category/id 发现不适用时，显式指定的配置项 id。 |
 | `timeoutMs` | 可选，每个 profile 的取消预算（毫秒）；省略时沿用插件 `timeoutMs`（默认不限时），设为 `0` 可关闭继承的插件时限。 |
 | `idleTimeoutMs` | 可选，按 profile 覆写可恢复（`session/load`）交互式会话的空闲自动休眠时长（毫秒，`0`–`2147483647`）；`0` 表示该 profile 禁用空闲休眠，省略时继承全局 `sessionIdleTimeoutMs`。 |
@@ -152,9 +157,11 @@ profiles:
 | `timeoutMs` | 无（不限时） | 可选，委派任务的默认取消预算（毫秒）；省略或设为 `0` 不限时。 |
 | `maxOutputChars` | 100000 | 委派最终答案保留的 Unicode 码点数上限。 |
 | `sessions` | `true` | 在宿主提供 `connection` / `layout` 服务时是否启用交互式多轮 ACP 会话路由与面板。 |
+| `deleteRemoteOnReleaseOrArchive` | `true` | 在「由 DSH 接管」成功或归档会话（`workspace/session-archived`）后自动尝试调用远端 `session/delete`；`workspace/session-stop` 仅断开进程。显式执行 ACP 删除始终尝试清理远端。 |
+| `mcpServers` | `[]` | 可选，全局 MCP 服务器配置（`stdio`、`http`、`sse`），转发至所有外部 ACP 智能体并可按 `name` 在 profile 覆写；agent 缺少 `mcpCapabilities.http` 或 `mcpCapabilities.sse` 时明确报错。 |
 | `defaultCwd` | 工作区默认目录 | 可选，新建交互式 ACP 会话时的默认工作目录。 |
 | `sessionTimeoutMs` | `profile.timeoutMs` 或不限时 | 可选，交互式 ACP 会话单轮 prompt 的超时预算（毫秒）；省略或设为 `0` 不限时（`0` 覆盖 `profile.timeoutMs`）。 |
-| `sessionIdleTimeoutMs` | 15 分钟 | 可选，支持 `session/load` 的交互式会话空闲自动休眠时长（毫秒）；设为 `0` 关闭自动休眠。 |
+| `sessionIdleTimeoutMs` | 15 分钟 | 可选，支持 `session/resume` 或 `session/load` 的交互式会话空闲自动休眠时长（毫秒）；设为 `0` 关闭自动休眠。 |
 | `disposeEofGraceMs` | 6000 | 强制终止前的退出宽限。取消时，在这段时间内先应答在途权限请求，再关闭 stdin 等待退出。 |
 | `disposeGraceMs` | 3000 | 逐级终止与等待进程范围静默的上限。 |
 
@@ -169,9 +176,14 @@ ask_acp({
   model: "gpt-5.4",
   effort: "high",
   prompt: "Review this module for race conditions.",
-  cwd: "."
+  cwd: ".",
+  additionalDirectories: ["../shared"]
 })
 ```
+
+可选参数 `additionalDirectories` 在 agent 声明 `sessionCapabilities.additionalDirectories`
+时透传额外工作区根目录（相对路径按 `cwd` 解析）。
+显式传入非空目录但 agent 不支持时明确报错；省略时自动继承多根工作区附加目录，遇不支持静默跳过。
 
 结果是 `started` 与子 agent 的名字，答案稍后以完成通知到达。
 需要同一次调用拿到最终文本时加 `wait: true`。
@@ -300,8 +312,15 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   也支持在追问队列中单条插话或空输入框按 `Cmd/Ctrl+Enter` 顺序插话全部排队消息；
   请求携带 `idleBehavior: 'promptRequired'`，遇回合刚好结束的竞态由 Host 自动无缝回退为标准 `session/prompt`，
   未声明该能力或等待权限审批时自动保持纯排队。
-- **上下文恢复与全新重开**。重新连接时，若 agent 支持 `loadSession`，插件会用 `session/load` 接续上下文并过滤重复回放。
-  恢复被拒时会提示错误。选择**全新开始**会保留可见历史，开启新的上下文。
+- **恢复、关闭、删除与外部会话接入**。
+  重新连接优先使用 `session/resume`（未广告时回退 `session/load` 并过滤重复回放），
+  非强制断开/休眠时若支持则发送限时 `session/close`。
+  恢复被拒时会直接报错，不回退 `session/new`。
+  `GET /api/acp-agents/sessions/external` 与 `acpSessions` 伴侣服务提供 `listExternalSessions`
+  （`session/list`）与 `attachExternalSession`（`attach_external`，优先经 `session/load` 重放，
+  仅支持 `resume` 时创建空会话）；插件不单独实现外部会话列表 UI（由 DSH 侧栏负责）。
+  登录类 RPC（`authenticate`、`logout`）有意排除，由外部 CLI 自行管理。
+  选择**全新开始**会保留可见历史，开启新的上下文。
 - **轮次历史**。重新连接后，新记录仍保留各轮已知的结束原因、工具活动和该轮最后一次上报的计划。
   伴侣插件可通过 `acpSessions.getConversation(id)` 读取这些信息和本地截断标记。
   回合结束时可能没有最终答复。旧记录可能缺少这些字段。

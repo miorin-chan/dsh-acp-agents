@@ -638,3 +638,52 @@ test('imposes no default timeout, lets timeoutMs:0 disable configured limits, an
     )
   }
 })
+
+test('validates additionalDirectories and keeps mcpServers out of the ask_acp tool schema', async () => {
+  const capturedOverrides: ({ readonly additionalDirectories?: readonly string[]; readonly additionalDirectoriesRequired?: boolean } | undefined)[] = []
+  const overrides = createRunOverrides()
+  let starts = 0
+  const ctx = {
+    logger: { warn() {} },
+    subagents: {
+      async startActivation(request: RecordedCall) {
+        starts += 1
+        capturedOverrides.push(overrides.take(request.prompt ?? []))
+        return {
+          childId: `child-${String(starts)}`,
+          name: `agent-${String(starts)}`,
+          result: Promise.resolve({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }),
+          dispose: async () => {},
+        }
+      },
+    },
+  }
+  const definition = createTool(ctx as never, config(), overrides) as unknown as Tool & {
+    parameters: { additionalProperties?: boolean; properties: Record<string, unknown> }
+  }
+  assert.equal(definition.parameters.additionalProperties, false)
+  assert.equal('mcpServers' in definition.parameters.properties, false)
+  assert.equal('additionalDirectories' in definition.parameters.properties, true)
+
+  for (const badDirs of ['not-an-array', [''], ['   '], [42]]) {
+    await assert.rejects(
+      () => definition.execute(
+        { profile: 'codex', prompt: 'inspect', additionalDirectories: badDirs },
+        makeExec(),
+      ),
+      /additionalDirectories/u,
+    )
+  }
+  assert.equal(starts, 0)
+
+  await definition.execute(
+    { profile: 'codex', prompt: 'inspect', additionalDirectories: ['/tmp/extra', 'rel'] },
+    makeExec(),
+  )
+  assert.deepEqual(capturedOverrides[0]?.additionalDirectories, ['/tmp/extra', 'rel'])
+  assert.equal(capturedOverrides[0]?.additionalDirectoriesRequired, true)
+
+  await definition.execute({ profile: 'codex', prompt: 'empty dirs', additionalDirectories: [] }, makeExec())
+  assert.deepEqual(capturedOverrides[1]?.additionalDirectories, [])
+  assert.equal(capturedOverrides[1]?.additionalDirectoriesRequired, false)
+})

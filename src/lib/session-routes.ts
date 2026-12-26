@@ -262,6 +262,37 @@ export function registerSessionRoutes(
   }))
 
   disposers.push(scope.connection.fetch.register({
+    path: `${SESSION_API_PREFIX}/external`,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: wrap(async request => {
+      await ready
+      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+      const url = new URL(request.url)
+      const profileId = url.searchParams.get('profileId')
+      if (profileId === null || profileId.trim() === '') {
+        return failure('invalid-profile', 'a profileId query parameter is required', 400)
+      }
+      const cwd = url.searchParams.get('cwd') ?? undefined
+      const cursor = url.searchParams.get('cursor') ?? undefined
+      try {
+        const result = await manager.listExternalSessions(profileId.trim(), {
+          ...cwd !== undefined && cwd.trim() !== '' ? { cwd } : {},
+          ...cursor !== undefined && cursor.trim() !== '' ? { cursor } : {},
+        })
+        return json({ ok: true, ...result })
+      } catch (error) {
+        if (error instanceof AcpError) {
+          const status = error.stage === 'session' ? 409 : 400
+          return failure(error.stage, error.message, status)
+        }
+        scope.logger.warn(`acp-agents: external session listing failed: ${error instanceof Error ? error.message : String(error)}`)
+        return failure('internal', 'the ACP request failed', 500)
+      }
+    }),
+  }))
+
+  disposers.push(scope.connection.fetch.register({
     path: `${SESSION_API_PREFIX}/action`,
     methods: ['POST'],
     requestBody: 'buffered',

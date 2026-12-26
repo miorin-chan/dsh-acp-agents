@@ -496,3 +496,122 @@ test('standalone host slash commands register and unregister live when agents ar
 
   for (const dispose of disposers) dispose()
 })
+
+test('forwards merged global+profile mcpServers and workspace additionalDirectories to delegated runs', async () => {
+  const routes = new Map<string, { fetch: (req: Request) => Promise<Response> }>()
+  const providers = new Map<string, { start: (req: unknown) => Promise<{ id: string; result: Promise<unknown>; dispose: () => Promise<void> }> }>()
+  const included: { get(name: string, scope?: unknown): unknown }[] = []
+  const disposers: (() => void)[] = []
+  const fake = createFakeAcp({
+    mcpCapabilities: { http: true },
+    sessionCapabilities: { additionalDirectories: true },
+    onPrompt: (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  })
+  const wsRegistry = {
+    list: () => [{ id: 'ws-1', defaultEnvironmentId: 'env-1' }],
+    environments: {
+      mainDirectory: (envId: string) => {
+        if (envId !== 'env-1') throw new Error('unknown env')
+        return '/tmp/acp-workspace'
+      },
+      get: (envId: string) => envId === 'env-1'
+        ? {
+            resources: [
+              { kind: 'dir', path: '/tmp/acp-workspace' },
+              { kind: 'dir', path: '/tmp/sibling-root' },
+            ],
+          }
+        : undefined,
+    },
+  }
+  const ctx: Record<string, unknown> = {
+    effect(fn: () => (() => void) | void) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+    },
+    get: (name: string) => (name === 'workspaceRegistry' ? wsRegistry : undefined),
+    inject(deps: readonly string[], fn: (scope: Record<string, unknown>) => void) {
+      if (deps.includes('connection') && !deps.includes('webApp')) {
+        fn({
+          ...ctx,
+          connection: {
+            fetch: {
+              register(route: { path: string; fetch: (req: Request) => Promise<Response> }) {
+                routes.set(route.path, route)
+                return async () => { routes.delete(route.path) }
+              },
+            },
+          },
+        })
+      }
+    },
+    logger: { warn: () => {}, debug: () => {} },
+    subagents: {
+      registerProvider(provider: { name: string; start: (req: unknown) => Promise<{ id: string; result: Promise<unknown>; dispose: () => Promise<void> }> }) {
+        providers.set(provider.name, provider)
+        return () => { providers.delete(provider.name) }
+      },
+      async startActivation(request: Record<string, unknown>) {
+        const run = await providers.get(String(request.provider))!.start({
+          cwd: '/tmp/acp-workspace',
+          prompt: request.prompt,
+          parent: request.parent,
+          signal: request.signal,
+        })
+        return { childId: run.id, name: 'agent-1', result: run.result, dispose: () => run.dispose() }
+      },
+    },
+    tools: {
+      include(registry: { get(name: string, scope?: unknown): unknown }) {
+        included.push(registry)
+        return () => {}
+      },
+    },
+    subprocess: { spawn: (spec: unknown) => fake.spawn(spec as never) },
+  }
+
+  apply(ctx as never, {
+    mcpServers: [
+      { type: 'stdio', name: 'shared', command: 'global-cmd', args: [], env: { G: '1' } },
+      { type: 'http', name: 'docs', url: 'https://global.example.com' },
+    ],
+    profiles: [{
+      id: 'codex',
+      command: 'fake-codex',
+      mcpServers: [
+        { type: 'stdio', name: 'shared', command: 'profile-cmd', args: ['--p'], env: { P: '2' } },
+      ],
+    }],
+  })
+
+  // Update global MCP live via settings endpoint and confirm merge order (profile overrides global in place).
+  const settingsRoute = routes.get('/api/acp-agents/settings')!
+  const patchRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mcpServers: [
+        { type: 'stdio', name: 'shared', command: 'live-global', args: [], env: { L: '1' } },
+        { type: 'http', name: 'live-docs', url: 'https://live.example.com' },
+      ],
+    }),
+  }))
+  assert.equal(patchRes.status, 200)
+
+  const askAcp = included[0]!.get('ask_acp') as {
+    execute: (args: unknown, exec: unknown) => Promise<{ text: string }>
+  }
+  const exec = { agent: { session: { header: {} } }, signal: new AbortController().signal }
+  assert.equal((await askAcp.execute({ profile: 'codex', prompt: 'run', wait: true }, exec)).text, 'ok')
+  const params = fake.recorded.find(call => call.method === 'session/new')?.params as Record<string, unknown>
+  assert.deepEqual(params.additionalDirectories, ['/tmp/sibling-root'])
+  assert.deepEqual(params.mcpServers, [
+    { name: 'shared', command: 'profile-cmd', args: ['--p'], env: [{ name: 'P', value: '2' }] },
+    { type: 'http', name: 'live-docs', url: 'https://live.example.com', headers: [] },
+  ])
+
+  for (const dispose of disposers) dispose()
+})

@@ -254,7 +254,44 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
     `canLoadSession` 与 `acpSessionId`；输入区底栏与「更多」菜单以轻量文字如实反映当前是「进程运行中」、
     「进程运行中 · 仅当前进程内保活」、「进程已休眠 · 发送时自动恢复」还是「进程已停止 · 不支持恢复上下文」；
     中控台状态点与顶栏 `StateDot` 只反映对话活动、待审批与错误状态，不用绿点表示空闲进程常驻内存。
-  - **严格 `session/load`（不静默回退 `session/new`）与会话配置恢复**：
+  - **会话生命周期与工作区/MCP/模式完整度（ACP v1 Stable）**：
+    - **有意排除项**：外部 ACP CLI 自行管理登录态，
+      因此插件有意排除 `authenticate`、`logout` 以及非会话类额外 `initialize` 能力；
+      同时不在插件 UI 中重复实现外部 `session/list` 列表面板（由 DSH 原生侧栏与 `dsh-session-list` 统一承担会话列表）。
+    - **会话恢复与退出（`session/resume` / `session/load` / `session/close`）**：
+      交互式续聊在 `'suppress'` 模式下优先调用 `session/resume`（即使同时广告 `loadSession`），
+      仅广告 `sessionCapabilities.resume` 的 agent 也可正常续聊与空闲休眠；
+      接入外部既有会话时在 `'replay'` 模式优先使用 `session/load` 将历史重放写入原生 V4
+      事件（连续 `user_message_chunk` 合并为同一用户回合），仅支持 `resume` 时创建 0 回合空原生会话。
+      非强制断开/休眠且未删远端时，若广告 `sessionCapabilities.close`，
+      在 EOF 梯子前发送限时 `session/close`（`forceKill: true` 或已调用 `deleteSession` 时跳过）。
+    - **远端会话删除与外部枚举**：新增默认开启的 `deleteRemoteOnReleaseOrArchive` 开关（支持 `acp_settings` 热切换）。
+      当开启时，仅在 `bridge.releaseToDsh` **成功之后**（并置 `canDeleteSession = false` 防
+      重复删除）与收到 `workspace/session-archived` 时 best-effort 调用 `session/delete`
+      （归档后同时清空 `acpSessionId` 与 `canLoadSession` / `canDeleteSession`）；
+      `workspace/session-stop` 仅断开本地进程而不删除远端会话；显式 ACP `delete` 动作始终尝试远端删除。
+      协议与伴侣层通过 `GET /api/acp-agents/sessions/external`、`acpSessions.listExternalSessions`、
+      `acpSessions.attachExternalSession` 与 `attach_external` 动作开放枚举和挂载，
+      并拒绝重复挂载同一外部 `acpSessionId`。
+    - **工作区 `additionalDirectories`**：自动从 `workspaceRegistry.environments` 解析并去重（排除主 `cwd`）附加目录；
+      仅在 agent 广告 `sessionCapabilities.additionalDirectories` 时随 `session/new` / `load` / `resume` 发送。
+      `ask_acp` 显式传入非空 `additionalDirectories`（相对路径按 `cwd` 解析）时标记为必填，
+      若目标 agent 未声明支持则以 `AcpError('configuration', ...)` 明确失败；
+      未显式传入时自动附带多根工作区目录且遇不支持静默省略。
+    - **双层 `mcpServers`**：
+      仅由所有者在全局（`config.mcpServers` / `acp_settings`）与按智能体（`profile.mcpServers`）配置，
+      绝不暴露为 `ask_acp` LLM 工具参数。
+      按 `name` 合并（profile 原位覆盖全局并追加新项）；`stdio` 线上载荷省略 `type` 字段，
+      `env` 与 `headers` 统一序列化为 `{ name, value }[]`；
+      未声明 `mcpCapabilities.http` 或 `mcpCapabilities.sse` 时明确失败。
+      分享 JSON 复制同时脱敏 `profile.env` 与所有 MCP `env`/`headers`；
+      变更全局 `mcpServers` 会使空闲预加载 Hero 客户端失效重建。
+    - **布尔配置项与顶层 `modes`**：`sessionOptions` 支持 `string | boolean`；
+      向 `session/set_config_option` 下发布尔值时严格携带 `type: 'boolean'`。
+      当 agent 仅返回顶层 `modes`（`SessionModeState`）而未在 `configOptions` 公布 `mode` 时，
+      自动合成 `mode` 配置项，经 `session/set_mode` 完成协商、恢复与切换（豁免 `strictConfigReceipt`），
+      并在后续 `config_option_update` / `current_mode_update` 中保持同步。
+  - **严格 `session/resume` / `session/load`（不静默回退 `session/new`）与会话配置恢复**：
     恢复已有会话时若 agent 广告 `agentCapabilities.loadSession: true`，
     调用 `session/load` 恢复上下文并抑制加载期回放的历史通知，随后按「模型 → 推理档位 → 其它选项 → 权限/模式」
     顺序经 `session/set_config_option` 恢复该会话持久保存的 `configOptions`（确保权限模式与模型/档位在休眠、断开、
@@ -343,9 +380,10 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 - **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
   即使 `cordis.patch.yml` 初始设为 `sessions: false` 也可在详情页重新开启；
   关闭后 `/api/acp-agents/sessions/*` 立即返回 `404`、关闭在途 SSE 连接并休眠空闲进程，
-  不中断运行中轮次）、收起态快捷新建按钮显隐（`collapsedNewButton`，
-  `sessions` 关闭时联动禁用）、可恢复会话空闲休眠时长（分钟输入 `0`–`1440`，`0` 关闭，
-  支持一键恢复基线）以及每个 ACP 智能体的启用/停用开关（`enabled`）、单次委派权限策略（`permission`:
+  不中断运行中轮次）、收起态快捷新建按钮显隐（`collapsedNewButton`，`sessions` 关闭时联动禁用）、
+  接管或归档后自动删除远端会话开关（`deleteRemoteOnReleaseOrArchive`，默认开启）、
+  全局 MCP 服务器列表（`mcpServers` JSON）、可恢复会话空闲休眠时长（分钟输入 `0`–`1440`，
+  `0` 关闭，支持一键恢复基线）以及每个 ACP 智能体的启用/停用开关（`enabled`）、单次委派权限策略（`permission`:
   `reject`/`allow`，即时作用于下一次委派）、交互式会话权限策略（`sessionPermission`: `ask`/`allow`/`reject`，
   即时作用于运行中及新建的交互式会话权限请求）与空闲休眠分钟数覆写（`idleTimeoutMs`: `0`–`1440` 分钟，
   支持设为 `0` 常驻或重置为继承全局/基线值并实时重排活跃会话定时器），并提供一键恢复默认覆写。
@@ -353,7 +391,8 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   Antigravity、OpenCode 等，不携带代码或独立机制，点击仅将字段复制到编辑器中预填，
   目录更新不会静默改写已有定义，且支持显式「恢复模板默认值」与「恢复配置默认值」）。
   新增与编辑共用两种双向同步的通用定义形式：
-  **表单（stdio 命令、逐行参数、权限策略及可折叠高级选项）**与**JSON 定义（支持粘贴导入与自动省略 `env` 敏感值的可分享复制）**；
+  **表单（stdio 命令、逐行参数、权限策略及可折叠高级选项，含无损布尔/字符串 `sessionOptions` 与 `mcpServers`）**与
+  **JSON 定义（支持粘贴导入与自动省略 `env` 及 MCP `env`/`headers` 敏感值的可分享复制）**；
   保存前固定展示完整启动命令、参数与附加环境变量键名供所有者确认。
   智能体启停、增删或编辑后由运行时注册表即时同步至 `acp:<id>` provider、
   `ask_acp` 工具枚举（仅在启用 ID 集合变化时重注册工具以保持单步引用与前缀稳定）、

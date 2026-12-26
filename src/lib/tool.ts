@@ -33,6 +33,7 @@ interface AskAcpCall {
   readonly model?: string
   readonly effort?: string
   readonly cwd?: string
+  readonly additionalDirectories?: readonly string[]
   readonly wait: boolean
   readonly timeoutMs?: number
 }
@@ -53,6 +54,17 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
   return value
 }
 
+function optionalStringArray(value: unknown, name: string): readonly string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new Error(`${name} must be an array of non-empty strings`)
+  return value.map((entry, index) => {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      throw new Error(`${name}[${String(index)}] must be a non-empty string`)
+    }
+    return entry
+  })
+}
+
 function parseCall(args: unknown, config: AcpAgentsConfig, profiles: readonly ProfileConfig[]): AskAcpCall {
   if (!isRecord(args)) throw new Error(`${config.toolName} arguments must be an object`)
   if (typeof args.profile !== 'string') throw new Error('profile is required')
@@ -70,6 +82,7 @@ function parseCall(args: unknown, config: AcpAgentsConfig, profiles: readonly Pr
   const model = optionalText(args.model, 'model')
   const effort = optionalText(args.effort, 'effort')
   const cwd = optionalText(args.cwd, 'cwd')
+  const additionalDirectories = optionalStringArray(args.additionalDirectories, 'additionalDirectories')
   const requestedTimeout = args.timeoutMs
   if (requestedTimeout !== undefined && (typeof requestedTimeout !== 'number'
     || !Number.isSafeInteger(requestedTimeout)
@@ -84,6 +97,7 @@ function parseCall(args: unknown, config: AcpAgentsConfig, profiles: readonly Pr
     ...model === undefined ? {} : { model },
     ...effort === undefined ? {} : { effort },
     ...cwd === undefined ? {} : { cwd },
+    ...additionalDirectories === undefined ? {} : { additionalDirectories },
     wait: optionalBoolean(args.wait, 'wait') ?? false,
     ...timeoutMs === undefined ? {} : { timeoutMs },
   }
@@ -148,6 +162,11 @@ export function createTool(
         cwd: {
           type: 'string',
           description: 'Working directory for the child. Relative paths resolve against the current session directory; omit to inherit it.',
+        },
+        additionalDirectories: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional additional workspace directory roots passed when the agent supports sessionCapabilities.additionalDirectories. Relative paths resolve against cwd; omit to inherit workspace directories automatically.',
         },
         wait: {
           type: 'boolean',
@@ -219,6 +238,7 @@ export function createTool(
         ...call.model === undefined ? {} : { model: call.model },
         ...call.effort === undefined ? {} : { effort: call.effort },
         ...call.cwd === undefined ? {} : { cwd: call.cwd },
+        ...call.additionalDirectories === undefined ? {} : { additionalDirectories: call.additionalDirectories },
       }, { overrides, publish })
     },
   } as unknown as ToolDefinition

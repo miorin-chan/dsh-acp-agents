@@ -31,6 +31,7 @@ import {
   safeDiagnostic,
   textOf,
   type AcpConfigOption,
+  type AcpConfigValue,
   type AcpFailureStage,
   type AcpUsage,
 } from './acp-core.js'
@@ -38,6 +39,7 @@ import { AcpSessionProcess } from './acp-session.js'
 import { singleLineTitle } from './activity.js'
 import type { PermissionPolicy, TeardownMode } from './config.js'
 import { AcpTimeoutError } from './deadline.js'
+import type { AcpMcpServerConfig } from './session-protocol.js'
 
 export { AcpError, safeDiagnostic }
 export type { AcpConfigOption, AcpFailureStage }
@@ -69,7 +71,13 @@ export interface AcpRunSpec {
   readonly args: readonly string[]
   readonly env: Readonly<Record<string, string>>
   /** Additional options applied by exact id, with model and effort taking precedence. */
-  readonly sessionOptions: Readonly<Record<string, string>>
+  readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
+  /** Effective MCP servers passed on `session/new`. */
+  readonly mcpServers?: readonly AcpMcpServerConfig[]
+  /** Additional workspace directory roots passed on `session/new` when supported. */
+  readonly additionalDirectories?: readonly string[]
+  /** When true, fail startup if `additionalDirectories` are provided but unsupported by the agent. */
+  readonly additionalDirectoriesRequired?: boolean
   readonly permission: PermissionPolicy
   readonly model?: string
   readonly effort?: string
@@ -201,6 +209,9 @@ export async function startAcpRun(
       ...spec.modelConfigId === undefined ? {} : { modelConfigId: spec.modelConfigId },
       ...spec.effortConfigId === undefined ? {} : { effortConfigId: spec.effortConfigId },
       sessionOptions: spec.sessionOptions,
+      ...spec.mcpServers === undefined ? {} : { mcpServers: spec.mcpServers },
+      ...spec.additionalDirectories === undefined ? {} : { additionalDirectories: spec.additionalDirectories },
+      ...spec.additionalDirectoriesRequired === undefined ? {} : { additionalDirectoriesRequired: spec.additionalDirectoriesRequired },
       strictConfigReceipt: true,
       authHintOnSessionStageOnly: true,
       deferPermissionMicrotask: true,

@@ -4,6 +4,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { normalizeConfig } from '../lib/config.js'
+import { AcpError } from '../lib/acp-core.js'
+import { AcpSessionProcess } from '../lib/acp-session.js'
 import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
 import { SESSION_API_PREFIX } from '../lib/session-routes.js'
@@ -845,4 +847,391 @@ test('cancelling a running turn resolves pending elicitations with cancel action
   await h.manager.act({ action: 'cancel', id })
   await waitUntil(() => outcome !== undefined && h.manager.conversation(id)?.pendingQuestion === false)
   assert.deepEqual(outcome, { action: 'cancel' })
+})
+
+test('sends type:boolean on strictBooleanConfig for startup and live setConfigOption', async t => {
+  const fake = createFakeAcp({
+    strictBooleanConfig: true,
+    configOptions: [
+      { id: 'plan_mode', name: 'Plan mode', type: 'boolean', currentValue: false },
+    ],
+  })
+  const proc = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/ws',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: fake.spawn,
+    sessionOptions: { plan_mode: true },
+    strictConfigReceipt: true,
+  }, {
+    onUpdate() {},
+    onPermission: () => false,
+    onExit() {},
+  }, new AbortController().signal)
+  t.after(() => proc.dispose())
+
+  assert.equal(proc.configOptions.find(opt => opt.id === 'plan_mode')?.currentValue, true)
+  const setCalls = fake.recorded.filter(r => r.method === 'session/set_config_option')
+  assert.deepEqual(setCalls[0]?.params, {
+    sessionId: 'sess-test',
+    configId: 'plan_mode',
+    type: 'boolean',
+    value: true,
+  })
+
+  await proc.setConfigOption('plan_mode', false)
+  assert.equal(proc.configOptions.find(opt => opt.id === 'plan_mode')?.currentValue, false)
+  assert.deepEqual(fake.recorded.filter(r => r.method === 'session/set_config_option')[1]?.params, {
+    sessionId: 'sess-test',
+    configId: 'plan_mode',
+    type: 'boolean',
+    value: false,
+  })
+})
+
+test('synthesizes top-level modes, uses session/set_mode without strict receipt failures, and preserves across updates', async t => {
+  const fake = createFakeAcp({
+    sessionCapabilities: { resume: true },
+    configOptions: [
+      { id: 'model', category: 'model', type: 'select', currentValue: 'm1', options: [{ value: 'm1' }, { value: 'm2' }] },
+    ],
+    modes: {
+      currentModeId: 'ask',
+      availableModes: [
+        { id: 'ask', name: 'Ask' },
+        { id: 'agent', name: 'Agent' },
+        { id: 'plan', name: 'Plan' },
+      ],
+    },
+    onResumeSession(_params, api) {
+      api.update({
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          { id: 'model', category: 'model', type: 'select', currentValue: 'm2', options: [{ value: 'm1' }, { value: 'm2' }] },
+        ],
+      })
+    },
+  })
+  const proc = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/ws',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: fake.spawn,
+    sessionOptions: { mode: 'agent' },
+    strictConfigReceipt: true,
+  }, {
+    onUpdate() {},
+    onPermission: () => false,
+    onExit() {},
+  }, new AbortController().signal)
+  assert.equal(proc.configOptions.find(opt => opt.id === 'mode')?.currentValue, 'agent')
+  assert.deepEqual(
+    fake.recorded.find(r => r.method === 'session/set_mode')?.params,
+    { sessionId: 'sess-test', modeId: 'agent' },
+  )
+
+  await proc.setConfigOption('mode', 'plan')
+  assert.equal(proc.configOptions.find(opt => opt.id === 'mode')?.currentValue, 'plan')
+  const savedConfig = proc.configOptions
+  await proc.dispose()
+
+  let fake2Api: { update: (u: Record<string, unknown>) => void } | undefined
+  const fake2 = createFakeAcp({
+    sessionCapabilities: { resume: true },
+    configOptions: [
+      { id: 'model', category: 'model', type: 'select', currentValue: 'm1', options: [{ value: 'm1' }, { value: 'm2' }] },
+    ],
+    modes: {
+      currentModeId: 'ask',
+      availableModes: [
+        { id: 'ask', name: 'Ask' },
+        { id: 'agent', name: 'Agent' },
+        { id: 'plan', name: 'Plan' },
+      ],
+    },
+    onSessionReady(api) {
+      fake2Api = api
+    },
+  })
+  const resumed = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/ws',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: fake2.spawn,
+    resumeSessionId: 'sess-test',
+    restoreConfigOptions: savedConfig,
+    strictConfigReceipt: true,
+  }, {
+    onUpdate() {},
+    onPermission: () => false,
+    onExit() {},
+  }, new AbortController().signal)
+  t.after(() => resumed.dispose())
+  assert.equal(resumed.configOptions.find(opt => opt.id === 'mode')?.currentValue, 'plan')
+  assert.ok(fake2Api !== undefined)
+  fake2Api.update({
+    sessionUpdate: 'config_option_update',
+    configOptions: [
+      { id: 'model', category: 'model', type: 'select', currentValue: 'm2', options: [{ value: 'm1' }, { value: 'm2' }] },
+    ],
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(resumed.configOptions.find(opt => opt.id === 'mode')?.currentValue, 'plan')
+  assert.equal(resumed.configOptions.find(opt => opt.id === 'model')?.currentValue, 'm2')
+  fake2Api.update({ sessionUpdate: 'current_mode_update', currentModeId: 'ask' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(resumed.configOptions.find(opt => opt.id === 'mode')?.currentValue, 'ask')
+})
+
+test('selects session/resume vs session/load by resumeHistoryMode and supports resume-only agents', async t => {
+  // Default ('suppress') prefers session/resume even when loadSession is also advertised.
+  const bothSuppress = createFakeAcp({ loadSession: true, sessionCapabilities: { resume: true } })
+  const p1 = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/ws',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: bothSuppress.spawn,
+    resumeSessionId: 'sess-1',
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  assert.equal(p1.canLoadSession, true)
+  assert.equal(p1.canLoadTranscript, true)
+  assert.equal(p1.canResumeSession, true)
+  assert.ok(bothSuppress.recorded.some(r => r.method === 'session/resume'))
+  assert.equal(bothSuppress.recorded.some(r => r.method === 'session/load'), false)
+  await p1.dispose()
+
+  // Resume-only agent works without loadSession.
+  const resumeOnly = createFakeAcp({ sessionCapabilities: { resume: true } })
+  const p2 = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/ws',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: resumeOnly.spawn,
+    resumeSessionId: 'sess-2',
+    resumeHistoryMode: 'replay',
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  assert.equal(p2.canLoadSession, true)
+  assert.equal(p2.canLoadTranscript, false)
+  assert.ok(resumeOnly.recorded.some(r => r.method === 'session/resume'))
+  await p2.dispose()
+
+  // 'replay' mode prefers session/load and delivers replayed updates to onReplayUpdate.
+  const replayed: Record<string, unknown>[] = []
+  const bothReplay = createFakeAcp({
+    loadSession: true,
+    sessionCapabilities: { resume: true },
+    loadSessionReplayUpdates: [
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi' } },
+    ],
+  })
+  const p3 = await AcpSessionProcess.start({
+    command: 'fake-acp',
+    args: [],
+    env: {},
+    cwd: '/tmp/ws',
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+    spawn: bothReplay.spawn,
+    resumeSessionId: 'sess-3',
+    resumeHistoryMode: 'replay',
+    onReplayUpdate: update => { replayed.push(update) },
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  assert.ok(bothReplay.recorded.some(r => r.method === 'session/load'))
+  assert.equal(bothReplay.recorded.some(r => r.method === 'session/resume'), false)
+  assert.equal(replayed.length, 2)
+  await p3.dispose()
+})
+
+test('sends session/close on graceful dispose, skips on forceKill or after deleteSession, and bounds silent close', async () => {
+  const normal = createFakeAcp({ sessionCapabilities: { close: true } })
+  const pNormal = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: normal.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  await pNormal.dispose()
+  assert.equal(normal.recorded.filter(r => r.method === 'session/close').length, 1)
+
+  const forced = createFakeAcp({ sessionCapabilities: { close: true } })
+  const pForced = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: forced.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  await pForced.dispose({ forceKill: true })
+  assert.equal(forced.recorded.some(r => r.method === 'session/close'), false)
+
+  const deleted = createFakeAcp({ sessionCapabilities: { close: true, delete: true } })
+  const pDeleted = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: deleted.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  await pDeleted.deleteSession()
+  await pDeleted.dispose()
+  assert.equal(deleted.recorded.filter(r => r.method === 'session/delete').length, 1)
+  assert.equal(deleted.recorded.some(r => r.method === 'session/close'), false)
+
+  const silent = createFakeAcp({ sessionCapabilities: { close: true }, silentCloseSession: true })
+  const pSilent = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: silent.spawn,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  const startedAt = Date.now()
+  await pSilent.dispose()
+  assert.ok(Date.now() - startedAt < 2_000)
+})
+
+test('serializes stdio/http/sse mcpServers without stdio type and enforces mcpCapabilities', async () => {
+  const supported = createFakeAcp({ mcpCapabilities: { http: true, sse: true } })
+  const proc = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: supported.spawn,
+    mcpServers: [
+      { type: 'stdio', name: 'fs', command: 'node', args: ['fs.js'], env: { ROOT: '/tmp' } },
+      { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer 1' } },
+      { type: 'sse', name: 'events', url: 'https://sse.example.com', headers: { 'X-App': 'dsh' } },
+    ],
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  const wireServers = ((supported.recorded.find(r => r.method === 'session/new')?.params as Record<string, unknown>)?.mcpServers ?? []) as Record<string, unknown>[]
+  assert.equal(wireServers.length, 3)
+  assert.equal('type' in wireServers[0]!, false)
+  assert.deepEqual(wireServers[0], { name: 'fs', command: 'node', args: ['fs.js'], env: [{ name: 'ROOT', value: '/tmp' }] })
+  assert.deepEqual(wireServers[1], { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: [{ name: 'Authorization', value: 'Bearer 1' }] })
+  assert.deepEqual(wireServers[2], { type: 'sse', name: 'events', url: 'https://sse.example.com', headers: [{ name: 'X-App', value: 'dsh' }] })
+  await proc.dispose()
+
+  const noHttp = createFakeAcp({ mcpCapabilities: { sse: true } })
+  await assert.rejects(
+    () => AcpSessionProcess.start({
+      command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+      disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noHttp.spawn,
+      mcpServers: [{ type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: {} }],
+    }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal),
+    error => error instanceof AcpError && error.stage === 'configuration' && /HTTP MCP/u.test(error.message),
+  )
+
+  const noSse = createFakeAcp({ mcpCapabilities: { http: true } })
+  await assert.rejects(
+    () => AcpSessionProcess.start({
+      command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+      disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noSse.spawn,
+      mcpServers: [{ type: 'sse', name: 'events', url: 'https://sse.example.com', headers: {} }],
+    }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal),
+    error => error instanceof AcpError && error.stage === 'configuration' && /SSE MCP/u.test(error.message),
+  )
+})
+
+test('normalizes additionalDirectories and enforces additionalDirectoriesRequired', async () => {
+  const withCap = createFakeAcp({ sessionCapabilities: { additionalDirectories: true }, loadSession: true })
+  const p1 = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: withCap.spawn,
+    additionalDirectories: ['/tmp/ws', '/tmp/extra', '/tmp/extra', 'sub'],
+    additionalDirectoriesRequired: true,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  assert.deepEqual(
+    (withCap.recorded.find(r => r.method === 'session/new')?.params as Record<string, unknown>)?.additionalDirectories,
+    ['/tmp/extra', '/tmp/ws/sub'],
+  )
+  await p1.dispose()
+
+  const noCapOptional = createFakeAcp({})
+  const p2 = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noCapOptional.spawn,
+    additionalDirectories: ['/tmp/extra'],
+    additionalDirectoriesRequired: false,
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  assert.equal(
+    'additionalDirectories' in (noCapOptional.recorded.find(r => r.method === 'session/new')?.params as Record<string, unknown>),
+    false,
+  )
+  await p2.dispose()
+
+  const noCapRequired = createFakeAcp({})
+  await assert.rejects(
+    () => AcpSessionProcess.start({
+      command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+      disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noCapRequired.spawn,
+      additionalDirectories: ['/tmp/extra'],
+      additionalDirectoriesRequired: true,
+    }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal),
+    error => error instanceof AcpError && error.stage === 'configuration' && /additionalDirectories/u.test(error.message),
+  )
+})
+
+test('listExternalSessions and deleteExternalSession handle capability checks and RPC errors', async () => {
+  const listFake = createFakeAcp({
+    sessionCapabilities: { list: true, delete: true },
+    externalSessions: [
+      { sessionId: 'ext-1', cwd: '/tmp/ws', title: 'External 1', additionalDirectories: ['/tmp/lib'] },
+    ],
+    externalSessionsNextCursor: 'cursor-2',
+  })
+  const listed = await AcpSessionProcess.listExternalSessions({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+    disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: listFake.spawn,
+  }, { cwd: '/tmp/ws', cursor: 'cursor-1' }, AbortSignal.timeout(2_000))
+  assert.deepEqual(listed, {
+    sessions: [{ sessionId: 'ext-1', cwd: '/tmp/ws', title: 'External 1', additionalDirectories: ['/tmp/lib'] }],
+    nextCursor: 'cursor-2',
+  })
+  assert.deepEqual(listFake.recorded.find(r => r.method === 'session/list')?.params, {
+    cwd: '/tmp/ws',
+    cursor: 'cursor-1',
+  })
+
+  const noListFake = createFakeAcp({})
+  await assert.rejects(
+    () => AcpSessionProcess.listExternalSessions({
+      command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+      disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noListFake.spawn,
+    }, undefined, AbortSignal.timeout(2_000)),
+    /does not support session\/list/u,
+  )
+
+  const deleteFake = createFakeAcp({ sessionCapabilities: { delete: true } })
+  assert.equal(
+    await AcpSessionProcess.deleteExternalSession({
+      command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+      disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: deleteFake.spawn,
+    }, 'ext-1', AbortSignal.timeout(2_000)),
+    'deleted',
+  )
+  assert.deepEqual(deleteFake.recorded.find(r => r.method === 'session/delete')?.params, { sessionId: 'ext-1' })
+
+  const noDeleteFake = createFakeAcp({})
+  assert.equal(
+    await AcpSessionProcess.deleteExternalSession({
+      command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+      disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noDeleteFake.spawn,
+    }, 'ext-1', AbortSignal.timeout(2_000)),
+    'unsupported',
+  )
+
+  const errorDeleteFake = createFakeAcp({
+    sessionCapabilities: { delete: true },
+    deleteSessionError: { code: -32603, message: 'boom' },
+  })
+  await assert.rejects(
+    () => AcpSessionProcess.deleteExternalSession({
+      command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
+      disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: errorDeleteFake.spawn,
+    }, 'ext-1', AbortSignal.timeout(2_000)),
+    /session\/delete failed.*-32603/u,
+  )
 })

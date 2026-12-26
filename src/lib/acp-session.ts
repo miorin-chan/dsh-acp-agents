@@ -20,15 +20,21 @@ import {
   AcpRpcError,
   authRequiredHint,
   awaitStartup,
+  buildSetConfigOptionParams,
   classifySpawnError,
   findOption,
   formatStartupRpcError,
   initializeAcpConnection,
   isRecord,
   negotiateSessionOptions,
+  normalizeAdditionalDirectories,
   parseConfigOptions,
+  parseExternalSessionList,
+  parseSessionModeState,
   readOptions,
+  serializeMcpServersForAgent,
   spawnAcpChild,
+  synthesizeModeConfigOption,
   teardownChildProcess,
   textOf,
   truncateSafe,
@@ -36,6 +42,8 @@ import {
   waitWithin,
   type AcpConfigOption as RawAcpConfigOption,
   type AcpFailureStage,
+  type AcpMcpCapabilities,
+  type AcpSessionCapabilities,
   type AcpSteerResult,
   type Respond,
 } from './acp-core.js'
@@ -48,6 +56,8 @@ import {
 import type {
   AcpConfigOption,
   AcpConfigValue,
+  AcpExternalSessionListResult,
+  AcpMcpServerConfig,
   AcpPermissionOption,
   AcpToolDiff,
   AcpToolLocation,
@@ -61,12 +71,26 @@ const DIFF_TEXT_LIMIT = 64_000
 const DIFF_TOTAL_LIMIT = 200_000
 const MAX_DIFFS_PER_TOOL = 20
 
-/** Thrown when `resumeSessionId` is requested on an ACP agent that does not advertise `loadSession`. */
+/** Thrown when `resumeSessionId` is requested on an ACP agent that does not advertise `session/resume` or `loadSession`. */
 export class AcpResumeUnsupportedError extends AcpError {
   constructor(message: string) {
     super('session', message)
     this.name = 'AcpResumeUnsupportedError'
   }
+}
+
+/** Minimal launch configuration for short-lived `session/list` and `session/delete` RPCs. */
+export interface AcpLifecycleRpcLaunch {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly env: Readonly<Record<string, string>>
+  readonly cwd: string
+  readonly disposeEofGraceMs: number
+  readonly disposeGraceMs: number
+  readonly teardownMode?: 'kill' | 'detach'
+  readonly startupTimeoutMs?: number | null
+  readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
+  readonly onDiagnostic?: (message: string) => void
 }
 
 /** One pending permission request as the session manager sees it. */
@@ -125,8 +149,18 @@ export interface AcpSessionLaunch {
   readonly startupTimeoutMs?: number | null
   readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
   readonly resumeSessionId?: string
-  /** Previously established session config options to restore after `session/load`. */
+  /** History handling when resuming: `'suppress'` prefers `session/resume`; `'replay'` prefers `session/load`. */
+  readonly resumeHistoryMode?: 'suppress' | 'replay'
+  /** Receives `session/update` notifications replayed during `session/load` when `resumeHistoryMode === 'replay'`. */
+  readonly onReplayUpdate?: (update: Record<string, unknown>) => void
+  /** Previously established session config options to restore after `session/resume` or `session/load`. */
   readonly restoreConfigOptions?: readonly AcpConfigOption[]
+  /** Effective MCP servers passed on `session/new`, `session/resume`, and `session/load`. */
+  readonly mcpServers?: readonly AcpMcpServerConfig[]
+  /** Additional workspace root directories passed when the agent advertises `sessionCapabilities.additionalDirectories`. */
+  readonly additionalDirectories?: readonly string[]
+  /** When true, fail startup if `additionalDirectories` are supplied but the agent does not advertise support. */
+  readonly additionalDirectoriesRequired?: boolean
   readonly model?: string
   readonly effort?: string
   /** Best-effort remembered interactive model; takes precedence over `model` when offered, skipping cleanly if stale. */
@@ -135,7 +169,7 @@ export interface AcpSessionLaunch {
   readonly preferredEffort?: string
   readonly modelConfigId?: string
   readonly effortConfigId?: string
-  readonly sessionOptions?: Readonly<Record<string, string>>
+  readonly sessionOptions?: Readonly<Record<string, AcpConfigValue>>
   /** Invoked when a remembered `preferredModel` or `preferredEffort` is absent, unsupported, or rejected on startup. */
   readonly onStalePreference?: (field: 'model' | 'effort', value: string, reason: string) => void
   /** Require `session/set_config_option` to return an explicit `configOptions` snapshot and validate raw options. */
@@ -333,6 +367,33 @@ function isModeConfigOption(option: { readonly id: string; readonly category?: s
   return option.id === 'mode' || option.category === 'mode'
 }
 
+function hasModeConfigOption(options: readonly { readonly id: string; readonly category?: string }[]): boolean {
+  return options.some(isModeConfigOption)
+}
+
+function mergeTopLevelModes(
+  rawModes: unknown,
+  currentOptions: AcpConfigOption[],
+  currentRawOptions: RawAcpConfigOption[],
+): { options: AcpConfigOption[]; rawOptions: RawAcpConfigOption[]; usingTopLevelModes: boolean } | undefined {
+  const modeState = parseSessionModeState(rawModes)
+  if (modeState === undefined || hasModeConfigOption(currentOptions)) return undefined
+  const synth = synthesizeModeConfigOption(modeState)
+  const rawSynth: RawAcpConfigOption = {
+    id: synth.id,
+    name: synth.name,
+    category: synth.category,
+    type: synth.type,
+    currentValue: synth.currentValue,
+    ...synth.options === undefined ? {} : { options: synth.options },
+  }
+  return {
+    options: [...currentOptions, synth],
+    rawOptions: [...currentRawOptions, rawSynth],
+    usingTopLevelModes: true,
+  }
+}
+
 /**
  * Order saved config options for post-`session/load` restoration:
  * model -> effort -> other options -> mode (permission mode last so earlier
@@ -439,6 +500,8 @@ export class AcpSessionProcess {
   private failed = false
   private running = false
   private cancelSent = false
+  private remoteDeleted = false
+  private usingTopLevelModes = false
   private currentPrompt: Promise<unknown> | undefined
   private options: AcpConfigOption[] = []
   private rawOptions: RawAcpConfigOption[] = []
@@ -451,10 +514,18 @@ export class AcpSessionProcess {
     readonly sessionId: string,
     readonly resumed: boolean,
     readonly canLoadSession: boolean,
+    readonly canLoadTranscript: boolean,
+    readonly canResumeSession: boolean,
+    readonly canCloseSession: boolean,
+    readonly canDeleteSession: boolean,
+    readonly canListSessions: boolean,
     readonly canSteer: boolean,
+    readonly mcpCapabilities: AcpMcpCapabilities,
+    readonly sessionCapabilities: AcpSessionCapabilities,
     readonly authMethodNames: readonly string[],
     options: readonly AcpConfigOption[],
     rawOptions: readonly RawAcpConfigOption[],
+    usingTopLevelModes: boolean,
     readonly legacyModelId: string | undefined,
     private readonly disposeEofGraceMs: number,
     private readonly disposeGraceMs: number,
@@ -464,12 +535,151 @@ export class AcpSessionProcess {
   ) {
     this.options = [...options]
     this.rawOptions = [...rawOptions]
+    this.usingTopLevelModes = usingTopLevelModes
+  }
+
+  /** Run a short-lived ACP subprocess for one pre-session lifecycle RPC (`session/list` or `session/delete`). */
+  private static async withLifecycleConnection<T>(
+    launch: AcpLifecycleRpcLaunch,
+    signal: AbortSignal,
+    run: (ctx: {
+      readonly connection: AcpConnection
+      readonly runRpc: <R>(stage: AcpFailureStage, promise: Promise<R>) => Promise<R>
+      readonly sessionCapabilities: AcpSessionCapabilities
+      readonly authMethodNames: readonly string[]
+    }) => Promise<T>,
+  ): Promise<T> {
+    if (signal.aborted) throw new AcpError('spawn', 'ACP lifecycle request was cancelled')
+    const { child, stdin, stdout } = await spawnAcpChild({
+      command: launch.command,
+      args: launch.args,
+      cwd: launch.cwd,
+      env: launch.env,
+      disposeGraceMs: launch.disposeGraceMs,
+      spawn: launch.spawn,
+    })
+    let startupCancelled = false
+    const connection = new AcpConnection(
+      stdin,
+      stdout,
+      () => {},
+      (_method, _params, respond) => {
+        respond({ error: { code: -32601, message: 'unsupported client method' } })
+      },
+    )
+    const processExit = child.done.then(
+      (outcome) => {
+        connection.close(new AcpError('process', `ACP agent exited (code ${String(outcome.exitCode ?? 'none')})`))
+      },
+      (error: unknown) => {
+        connection.close(classifySpawnError(error, launch.command) ?? new AcpError('process', `the ACP agent "${launch.command}" failed`))
+      },
+    )
+    const onAbort = (): void => {
+      startupCancelled = true
+      connection.close(new AcpError('session', 'ACP lifecycle request was cancelled'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    const rpcTimeoutMs = launch.startupTimeoutMs === null
+      ? INITIALIZE_TIMEOUT_MS
+      : (launch.startupTimeoutMs ?? INITIALIZE_TIMEOUT_MS)
+    const runRpc = async <R>(stage: AcpFailureStage, promise: Promise<R>): Promise<R> => {
+      if (launch.startupTimeoutMs === null) {
+        return await awaitStartup(promise, signal, stage, 'ACP lifecycle request was cancelled')
+      }
+      const budget = startupBudgetSignal(signal, stage, rpcTimeoutMs)
+      try {
+        return await awaitStartup(promise, budget.signal, stage, () => budget.reasonOf().message)
+      } finally {
+        budget.cleanup()
+      }
+    }
+    try {
+      const initialized = await initializeAcpConnection(connection, pending => runRpc('initialize', pending))
+      return await run({
+        connection,
+        runRpc,
+        sessionCapabilities: initialized.sessionCapabilities,
+        authMethodNames: initialized.authMethodNames,
+      })
+    } catch (error) {
+      if (startupCancelled || signal.aborted) {
+        throw new AcpError('session', 'ACP lifecycle request was cancelled')
+      }
+      if (error instanceof AcpRpcError) {
+        throw new AcpError('session', `ACP lifecycle RPC failed (code ${String(error.code)}${error.message ? `: ${error.message}` : ''})`)
+      }
+      throw error instanceof AcpError ? error : new AcpError('session', error instanceof Error ? error.message : String(error))
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      await teardownChildProcess({
+        child,
+        connection,
+        cancelSent: false,
+        processExit,
+        disposeEofGraceMs: launch.disposeEofGraceMs,
+        disposeGraceMs: launch.disposeGraceMs,
+        mode: launch.teardownMode ?? 'kill',
+        onDiagnostic: launch.onDiagnostic,
+      }).catch(cleanupError => {
+        launch.onDiagnostic?.(`ACP lifecycle cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`)
+      })
+    }
+  }
+
+  /** List external sessions owned by an ACP agent via `session/list` using a short-lived subprocess. */
+  static async listExternalSessions(
+    launch: AcpLifecycleRpcLaunch,
+    params: { readonly cwd?: string | null; readonly cursor?: string | null } | undefined,
+    signal: AbortSignal,
+  ): Promise<AcpExternalSessionListResult> {
+    return await AcpSessionProcess.withLifecycleConnection(launch, signal, async ({ connection, runRpc, sessionCapabilities, authMethodNames }) => {
+      if (!sessionCapabilities.list) {
+        throw new AcpError('session', 'this ACP agent does not support session/list')
+      }
+      try {
+        const result = await runRpc('session', connection.request('session/list', {
+          ...params?.cwd !== undefined && params.cwd !== null && params.cwd.trim() !== '' ? { cwd: params.cwd } : {},
+          ...params?.cursor !== undefined && params.cursor !== null && params.cursor !== '' ? { cursor: params.cursor } : {},
+        }))
+        return parseExternalSessionList(result)
+      } catch (error) {
+        if (error instanceof AcpRpcError) {
+          const hint = authRequiredHint(error.code, authMethodNames)
+          const detail = error.message.trim()
+          throw new AcpError('session', `ACP session/list failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`)
+        }
+        throw error
+      }
+    })
+  }
+
+  /** Delete one remote session via `session/delete` using a short-lived subprocess. */
+  static async deleteExternalSession(
+    launch: AcpLifecycleRpcLaunch,
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<'deleted' | 'unsupported'> {
+    return await AcpSessionProcess.withLifecycleConnection(launch, signal, async ({ connection, runRpc, sessionCapabilities, authMethodNames }) => {
+      if (!sessionCapabilities.delete) return 'unsupported'
+      try {
+        await runRpc('session', connection.request('session/delete', { sessionId }))
+        return 'deleted'
+      } catch (error) {
+        if (error instanceof AcpRpcError) {
+          const hint = authRequiredHint(error.code, authMethodNames)
+          const detail = error.message.trim()
+          throw new AcpError('session', `ACP session/delete failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`)
+        }
+        throw error
+      }
+    })
   }
 
   /**
-   * Launch one profile, initialize v1, open or resume a session (`session/load`
-   * falling back to `session/new`), apply defaults when starting fresh, and
-   * return the live process.
+   * Launch one profile, initialize v1, open or resume a session (`session/resume`
+   * or `session/load`, or `session/new`), apply defaults when starting fresh,
+   * and return the live process.
    */
   static async start(
     launch: AcpSessionLaunch,
@@ -492,8 +702,10 @@ export class AcpSessionProcess {
     let instance: AcpSessionProcess | undefined
     let activeSessionId: string | undefined
     let replayingHistory = false
+    const replayMode = launch.resumeHistoryMode ?? 'suppress'
     let options: AcpConfigOption[] = []
     let rawOptions: RawAcpConfigOption[] = []
+    let usingTopLevelModes = false
     let legacyModelId: string | undefined
     let authMethodNames: readonly string[] = []
     let childFailure: unknown
@@ -520,14 +732,31 @@ export class AcpSessionProcess {
         const topMeta = isRecord(params._meta) ? params._meta : undefined
         if (update.sessionUpdate === 'config_option_update') {
           const nextRaw = readOptions(update.configOptions)
-          if (nextRaw !== undefined) {
+          let parsed = parseConfigOptions(update.configOptions)
+          if (parsed.length > 0 || (strictReceipt && nextRaw !== undefined)) {
+            if (hasModeConfigOption(parsed)) {
+              usingTopLevelModes = false
+            } else if (usingTopLevelModes) {
+              const modeOpt = options.find(isModeConfigOption)
+              if (modeOpt !== undefined) parsed = [...parsed, modeOpt]
+            }
+            options = parsed
+            if (nextRaw !== undefined) {
+              let mergedRaw = nextRaw
+              if (usingTopLevelModes && !hasModeConfigOption(mergedRaw)) {
+                const rawModeOpt = rawOptions.find(isModeConfigOption)
+                if (rawModeOpt !== undefined) mergedRaw = [...mergedRaw, rawModeOpt]
+              }
+              rawOptions = mergedRaw
+            }
+            if (instance !== undefined) {
+              instance.options = options
+              instance.rawOptions = rawOptions
+              instance.usingTopLevelModes = usingTopLevelModes
+            }
+          } else if (nextRaw !== undefined) {
             rawOptions = nextRaw
             if (instance !== undefined) instance.rawOptions = nextRaw
-          }
-          const parsed = parseConfigOptions(update.configOptions)
-          if (parsed.length > 0 || (strictReceipt && nextRaw !== undefined)) {
-            options = parsed
-            if (instance !== undefined) instance.options = parsed
           }
           if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update, topMeta)
           return
@@ -535,10 +764,10 @@ export class AcpSessionProcess {
         if (update.sessionUpdate === 'current_mode_update') {
           const mode = typeof update.currentModeId === 'string' ? update.currentModeId : undefined
           if (mode !== undefined) {
-            options = options.map(opt => opt.id === 'mode' || opt.category === 'mode'
+            options = options.map(opt => isModeConfigOption(opt)
               ? { ...opt, currentValue: mode }
               : opt)
-            rawOptions = rawOptions.map(opt => opt.id === 'mode' || opt.category === 'mode'
+            rawOptions = rawOptions.map(opt => isModeConfigOption(opt)
               ? { ...opt, currentValue: mode }
               : opt)
             if (instance !== undefined) {
@@ -549,7 +778,11 @@ export class AcpSessionProcess {
           if (instance !== undefined && !replayingHistory) callbacks.onUpdate(update, topMeta)
           return
         }
-        if (instance !== undefined && !replayingHistory) {
+        if (replayingHistory) {
+          if (replayMode === 'replay') launch.onReplayUpdate?.(update)
+          return
+        }
+        if (instance !== undefined) {
           callbacks.onUpdate(update, topMeta)
         }
       },
@@ -636,8 +869,28 @@ export class AcpSessionProcess {
         { enableFormElicitation: launch.enableFormElicitation === true },
       )
       authMethodNames = initialized.authMethodNames
-      const canLoadSession = initialized.canLoadSession
+      const canLoadTranscript = initialized.canLoadSession
+      const canResumeSession = initialized.sessionCapabilities.resume
+      const canLoadSession = canLoadTranscript || canResumeSession
       const canSteer = initialized.canSteer
+      const mcpCapabilities = initialized.mcpCapabilities
+      const sessionCapabilities = initialized.sessionCapabilities
+
+      startupStage = 'configuration'
+      const wireMcpServers = serializeMcpServersForAgent(launch.mcpServers ?? [], mcpCapabilities)
+      const normalizedAdditionalDirs = normalizeAdditionalDirectories(launch.additionalDirectories, launch.cwd)
+      if (normalizedAdditionalDirs.length > 0 && !sessionCapabilities.additionalDirectories) {
+        if (launch.additionalDirectoriesRequired === true) {
+          throw new AcpError(
+            'configuration',
+            'this ACP agent does not support additionalDirectories',
+          )
+        }
+        launch.onDiagnostic?.('omitted additionalDirectories because agent did not advertise sessionCapabilities.additionalDirectories')
+      }
+      const wireAdditionalDirs = normalizedAdditionalDirs.length > 0 && sessionCapabilities.additionalDirectories
+        ? normalizedAdditionalDirs
+        : undefined
 
       startupStage = 'session'
       if (signal.aborted) throw new AcpError('session', 'ACP session startup was cancelled')
@@ -645,58 +898,100 @@ export class AcpSessionProcess {
       let sessionId: string | undefined
       let resumed = false
 
+      const applySessionSetupOptions = (payload: unknown): void => {
+        if (!isRecord(payload)) return
+        const nextRaw = readOptions(payload.configOptions)
+        if (nextRaw !== undefined) rawOptions = nextRaw
+        const parsed = parseConfigOptions(payload.configOptions)
+        if (parsed.length > 0) options = parsed
+        const merged = mergeTopLevelModes(payload.modes, options, rawOptions)
+        if (merged !== undefined) {
+          options = merged.options
+          rawOptions = merged.rawOptions
+          usingTopLevelModes = merged.usingTopLevelModes
+        }
+        if (isRecord(payload.models) && typeof payload.models.currentModelId === 'string') {
+          legacyModelId = payload.models.currentModelId
+        }
+      }
+
       if (launch.resumeSessionId !== undefined) {
-        if (!canLoadSession) {
+        const useResume = replayMode === 'replay'
+          ? (canLoadTranscript ? false : canResumeSession)
+          : (canResumeSession ? true : false)
+        const canPerform = useResume ? canResumeSession : canLoadTranscript
+        if (!canPerform) {
           throw new AcpResumeUnsupportedError(
-            'this ACP agent does not support session/load; previous context cannot be resumed',
+            'this ACP agent does not support session/resume or session/load; previous context cannot be resumed',
           )
         }
         activeSessionId = launch.resumeSessionId
-        replayingHistory = true
-        try {
-          await runStartupRpc(
-            'session',
-            connection.request('session/load', {
-              sessionId: launch.resumeSessionId,
-              cwd: launch.cwd,
-              mcpServers: [],
-            }, (loaded) => {
-              if (isRecord(loaded) && loaded.configOptions !== undefined) {
-                const parsed = parseConfigOptions(loaded.configOptions)
-                if (parsed.length > 0) options = parsed
-              }
-            }),
-          )
-          sessionId = launch.resumeSessionId
-          resumed = true
-        } catch (error) {
-          if (error instanceof AcpRpcError) {
-            const hint = authRequiredHint(error.code, authMethodNames)
-            const detail = error.message.trim()
-            throw new AcpError(
+        if (useResume) {
+          try {
+            await runStartupRpc(
               'session',
-              `ACP session/load failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`,
+              connection.request('session/resume', {
+                sessionId: launch.resumeSessionId,
+                cwd: launch.cwd,
+                ...wireAdditionalDirs === undefined ? {} : { additionalDirectories: wireAdditionalDirs },
+                ...wireMcpServers.length === 0 ? {} : { mcpServers: wireMcpServers },
+              }, applySessionSetupOptions),
             )
+            sessionId = launch.resumeSessionId
+            resumed = true
+          } catch (error) {
+            if (error instanceof AcpRpcError) {
+              const hint = authRequiredHint(error.code, authMethodNames)
+              const detail = error.message.trim()
+              throw new AcpError(
+                'session',
+                `ACP session/resume failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`,
+              )
+            }
+            throw error
           }
-          throw error
-        } finally {
-          replayingHistory = false
+        } else {
+          replayingHistory = true
+          try {
+            await runStartupRpc(
+              'session',
+              connection.request('session/load', {
+                sessionId: launch.resumeSessionId,
+                cwd: launch.cwd,
+                mcpServers: wireMcpServers,
+                ...wireAdditionalDirs === undefined ? {} : { additionalDirectories: wireAdditionalDirs },
+              }, applySessionSetupOptions),
+            )
+            sessionId = launch.resumeSessionId
+            resumed = true
+          } catch (error) {
+            if (error instanceof AcpRpcError) {
+              const hint = authRequiredHint(error.code, authMethodNames)
+              const detail = error.message.trim()
+              throw new AcpError(
+                'session',
+                `ACP session/load failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`,
+              )
+            }
+            throw error
+          } finally {
+            replayingHistory = false
+          }
         }
       } else {
         await runStartupRpc(
           'session',
-          connection.request('session/new', { cwd: launch.cwd, mcpServers: [] }, (created) => {
+          connection.request('session/new', {
+            cwd: launch.cwd,
+            mcpServers: wireMcpServers,
+            ...wireAdditionalDirs === undefined ? {} : { additionalDirectories: wireAdditionalDirs },
+          }, (created) => {
             if (!isRecord(created) || typeof created.sessionId !== 'string' || created.sessionId === '') {
               throw new AcpError('session', 'the ACP agent did not return a session id')
             }
             sessionId = created.sessionId
             activeSessionId = sessionId
-            rawOptions = readOptions(created.configOptions) ?? []
-            const parsed = parseConfigOptions(created.configOptions)
-            if (parsed.length > 0) options = parsed
-            if (isRecord(created.models) && typeof created.models.currentModelId === 'string') {
-              legacyModelId = created.models.currentModelId
-            }
+            applySessionSetupOptions(created)
           }),
         )
       }
@@ -704,29 +999,56 @@ export class AcpSessionProcess {
       if (sessionId === undefined) {
         throw new AcpError('session', 'the ACP agent did not return a session id')
       }
+      const establishedSessionId = sessionId
 
       const applyOptionRpc = async (configId: string, value: AcpConfigValue): Promise<boolean> => {
+        if (usingTopLevelModes && configId === 'mode') {
+          if (typeof value !== 'string') {
+            throw new AcpError('configuration', 'the agent exposes "mode" as select, not boolean')
+          }
+          await runStartupRpc(
+            'configuration',
+            connection.request('session/set_mode', { sessionId: establishedSessionId, modeId: value }),
+          )
+          options = options.map(opt => isModeConfigOption(opt) ? { ...opt, currentValue: value } : opt)
+          rawOptions = rawOptions.map(opt => isModeConfigOption(opt) ? { ...opt, currentValue: value } : opt)
+          return false
+        }
         let receivedOptions = false
         await runStartupRpc(
           'configuration',
-          connection.request('session/set_config_option', {
-            sessionId,
-            configId,
-            value,
-          }, (response) => {
-            const nextRaw = readOptions(isRecord(response) ? response.configOptions : undefined)
-            if (strictReceipt && nextRaw === undefined) {
-              throw new AcpError('configuration', `the agent did not return configOptions after setting "${configId}"`)
-            }
-            if (nextRaw !== undefined) rawOptions = nextRaw
-            const next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
-            if (next.length > 0 || (strictReceipt && nextRaw !== undefined)) {
-              options = next
-              receivedOptions = true
-            } else {
-              options = options.map(opt => opt.id === configId ? { ...opt, currentValue: value } : opt)
-            }
-          }),
+          connection.request(
+            'session/set_config_option',
+            buildSetConfigOptionParams(establishedSessionId, configId, value),
+            (response) => {
+              const nextRaw = readOptions(isRecord(response) ? response.configOptions : undefined)
+              if (strictReceipt && nextRaw === undefined) {
+                throw new AcpError('configuration', `the agent did not return configOptions after setting "${configId}"`)
+              }
+              let next = isRecord(response) ? parseConfigOptions(response.configOptions) : []
+              if (next.length > 0 || (strictReceipt && nextRaw !== undefined)) {
+                if (hasModeConfigOption(next)) {
+                  usingTopLevelModes = false
+                } else if (usingTopLevelModes) {
+                  const modeOpt = options.find(isModeConfigOption)
+                  if (modeOpt !== undefined) next = [...next, modeOpt]
+                }
+                options = next
+                if (nextRaw !== undefined) {
+                  let mergedRaw = nextRaw
+                  if (usingTopLevelModes && !hasModeConfigOption(mergedRaw)) {
+                    const rawModeOpt = rawOptions.find(isModeConfigOption)
+                    if (rawModeOpt !== undefined) mergedRaw = [...mergedRaw, rawModeOpt]
+                  }
+                  rawOptions = mergedRaw
+                }
+                receivedOptions = true
+              } else {
+                if (nextRaw !== undefined) rawOptions = nextRaw
+                options = options.map(opt => opt.id === configId ? { ...opt, currentValue: value } : opt)
+              }
+            },
+          ),
         )
         return receivedOptions
       }
@@ -781,13 +1103,13 @@ export class AcpSessionProcess {
         let staticModelId: string | undefined
         if (handledModelId === undefined && launch.preferredEffort !== undefined) {
           const modelOpt = findModel()
-          const staticModel = launch.model
+          const rawStaticModel = launch.model
             ?? (modelOpt !== undefined && modelOpt.id !== findEffort()?.id ? launch.sessionOptions?.[modelOpt.id] : undefined)
-          if (staticModel !== undefined) {
+          if (typeof rawStaticModel === 'string') {
             await negotiateSessionOptions({
               getOptions: currentOptions,
               applyOption: async (option, value) => { await applyOptionRpc(option.id, value) },
-              model: staticModel,
+              model: rawStaticModel,
               modelConfigId: launch.modelConfigId,
             })
             staticModelId = modelOpt?.id
@@ -881,10 +1203,18 @@ export class AcpSessionProcess {
         sessionId,
         resumed,
         canLoadSession,
+        canLoadTranscript,
+        canResumeSession,
+        sessionCapabilities.close,
+        sessionCapabilities.delete,
+        sessionCapabilities.list,
         canSteer,
+        mcpCapabilities,
+        sessionCapabilities,
         authMethodNames,
         options,
         rawOptions,
+        usingTopLevelModes,
         legacyModelId,
         launch.disposeEofGraceMs,
         launch.disposeGraceMs,
@@ -1106,7 +1436,7 @@ export class AcpSessionProcess {
     return sent
   }
 
-  /** Apply one session configuration value. */
+  /** Apply one session configuration value (routing top-level `modes` via `session/set_mode`). */
   async setConfigOption(id: string, value: AcpConfigValue): Promise<void> {
     if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
     const current = this.options.find(opt => opt.id === id)
@@ -1117,22 +1447,106 @@ export class AcpSessionProcess {
 
     const budget = startupBudgetSignal(new AbortController().signal, 'configuration', this.rpcTimeoutMs)
     try {
+      if (this.usingTopLevelModes && id === 'mode') {
+        await awaitStartup(
+          this.connection.request('session/set_mode', {
+            sessionId: this.sessionId,
+            modeId: value,
+          }),
+          budget.signal,
+          'configuration',
+          () => budget.reasonOf().message,
+        )
+        this.options = this.options.map(option => isModeConfigOption(option) ? { ...option, currentValue: value } : option)
+        this.rawOptions = this.rawOptions.map(option => isModeConfigOption(option) ? { ...option, currentValue: value } : option)
+        return
+      }
       const result = await awaitStartup(
-        this.connection.request('session/set_config_option', {
-          sessionId: this.sessionId,
-          configId: id,
-          value,
-        }),
+        this.connection.request(
+          'session/set_config_option',
+          buildSetConfigOptionParams(this.sessionId, id, value),
+        ),
         budget.signal,
         'configuration',
         () => budget.reasonOf().message,
       )
-      const next = isRecord(result) ? parseConfigOptions(result.configOptions) : []
-      if (next.length > 0) this.options = next
-      else this.options = this.options.map(option => option.id === id ? { ...option, currentValue: value } : option)
+      const nextRaw = isRecord(result) ? readOptions(result.configOptions) : undefined
+      let next = isRecord(result) ? parseConfigOptions(result.configOptions) : []
+      if (next.length > 0) {
+        if (hasModeConfigOption(next)) {
+          this.usingTopLevelModes = false
+        } else if (this.usingTopLevelModes) {
+          const modeOpt = this.options.find(isModeConfigOption)
+          if (modeOpt !== undefined) next = [...next, modeOpt]
+        }
+        this.options = next
+        if (nextRaw !== undefined) {
+          let mergedRaw = nextRaw
+          if (this.usingTopLevelModes && !hasModeConfigOption(mergedRaw)) {
+            const rawModeOpt = this.rawOptions.find(isModeConfigOption)
+            if (rawModeOpt !== undefined) mergedRaw = [...mergedRaw, rawModeOpt]
+          }
+          this.rawOptions = mergedRaw
+        }
+      } else {
+        this.options = this.options.map(option => option.id === id ? { ...option, currentValue: value } : option)
+      }
     } catch (error) {
       if (error instanceof AcpRpcError) {
         throw new AcpError('configuration', error.message || `ACP configuration failed (code ${String(error.code)})`)
+      }
+      throw error
+    } finally {
+      budget.cleanup()
+    }
+  }
+
+  /** List external sessions on this live ACP connection via `session/list`. */
+  async listSessions(params?: { readonly cwd?: string | null; readonly cursor?: string | null }): Promise<AcpExternalSessionListResult> {
+    if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
+    if (!this.canListSessions) throw new AcpError('session', 'this ACP agent does not support session/list')
+    const budget = startupBudgetSignal(new AbortController().signal, 'session', this.rpcTimeoutMs)
+    try {
+      const result = await awaitStartup(
+        this.connection.request('session/list', {
+          ...params?.cwd !== undefined && params.cwd !== null && params.cwd.trim() !== '' ? { cwd: params.cwd } : {},
+          ...params?.cursor !== undefined && params.cursor !== null && params.cursor !== '' ? { cursor: params.cursor } : {},
+        }),
+        budget.signal,
+        'session',
+        () => budget.reasonOf().message,
+      )
+      return parseExternalSessionList(result)
+    } catch (error) {
+      if (error instanceof AcpRpcError) {
+        const hint = authRequiredHint(error.code, this.authMethodNames)
+        const detail = error.message.trim()
+        throw new AcpError('session', `ACP session/list failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`)
+      }
+      throw error
+    } finally {
+      budget.cleanup()
+    }
+  }
+
+  /** Delete one remote session on this live ACP connection via `session/delete`. */
+  async deleteSession(targetSessionId: string = this.sessionId): Promise<void> {
+    if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
+    if (!this.canDeleteSession) throw new AcpError('session', 'this ACP agent does not support session/delete')
+    const budget = startupBudgetSignal(new AbortController().signal, 'session', this.rpcTimeoutMs)
+    try {
+      await awaitStartup(
+        this.connection.request('session/delete', { sessionId: targetSessionId }),
+        budget.signal,
+        'session',
+        () => budget.reasonOf().message,
+      )
+      if (targetSessionId === this.sessionId) this.remoteDeleted = true
+    } catch (error) {
+      if (error instanceof AcpRpcError) {
+        const hint = authRequiredHint(error.code, this.authMethodNames)
+        const detail = error.message.trim()
+        throw new AcpError('session', `ACP session/delete failed (code ${String(error.code)}${detail === '' ? '' : `: ${detail}`})${hint}`)
       }
       throw error
     } finally {
@@ -1175,7 +1589,7 @@ export class AcpSessionProcess {
     return this.child.waitForExit(AbortSignal.timeout(this.disposeGraceMs))
   }
 
-  /** Close the connection using the EOF-first teardown ladder (or detach bridge mode unless `forceKill`). */
+  /** Close the connection using the EOF-first teardown ladder (sending `session/close` first when supported). */
   dispose(options?: { readonly forceKill?: boolean }): Promise<void> {
     const forceKill = options?.forceKill === true
     if (forceKill && this.disposal !== undefined) {
@@ -1187,6 +1601,19 @@ export class AcpSessionProcess {
       if (!cancelSent) {
         this.cancelPermissions()
         this.cancelElicitations()
+      }
+      if (!forceKill && !this.remoteDeleted && this.canCloseSession && this.connection.isOpen && !this.failed) {
+        const closeTimeoutMs = Math.min(2_000, Math.max(250, Math.floor(this.disposeEofGraceMs / 2)))
+        try {
+          await waitWithin(
+            this.connection.request('session/close', { sessionId: this.sessionId }).catch(error => {
+              this.onDiagnostic?.(`ACP session/close failed: ${error instanceof Error ? error.message : String(error)}`)
+            }),
+            closeTimeoutMs,
+          )
+        } catch (error) {
+          this.onDiagnostic?.(`ACP session/close failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
       await teardownChildProcess({
         child: this.child,

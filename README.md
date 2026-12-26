@@ -92,16 +92,21 @@ Open **Plugins → ACP agent profiles** to manage host settings and ACP agents
 without restarting DSH or editing `cordis.patch.yml`.
 Changes take effect live without interrupting active turns:
 
-- Toggle interactive multi-turn ACP sessions (`sessions`) on or off live.
+- Toggle interactive multi-turn sessions (`sessions`) on or off live.
 - Show or hide the **New ACP session** shortcut when the sidebar is collapsed (`collapsedNewButton`).
+- Toggle automatic remote `session/delete` after a successful DSH takeover or archive (`deleteRemoteOnReleaseOrArchive`,
+  defaults to `true`; explicit ACP deletion always attempts remote deletion).
+- Configure global `mcpServers` (`stdio`, `http`, or `sse` JSON array) forwarded to every external ACP agent;
+  per-agent entries override matching names in place.
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
   or override idle hibernation per agent (including `0` to keep one agent connected while others hibernate).
 - Enable or disable each ACP agent individually with its toggle switch; disabled agents stay saved
   and keep their historical sessions readable while disappearing from `ask_acp`, slash commands, and the Hero launcher.
 - Add, edit, restore, or delete ACP agents from built-in pure-data templates (Codex,
   Claude Code, Antigravity, OpenCode) or from scratch using either of two synced formats:
-  a **stdio command form** or a **JSON definition editor** (with a launch-command preview before saving,
-  and automatic `env` redaction when copying shareable JSON).
+  a **stdio command form** (with lossless boolean/string `sessionOptions` and per-agent `mcpServers`)
+  or a **JSON definition editor** (with a launch-command and MCP summary preview before saving,
+  and automatic `env` plus MCP `env`/`headers` redaction when copying shareable JSON).
 - Adjust per-agent delegation permission (`reject` / `allow`)
   and interactive session permission (`ask` / `allow` / `reject`).
 - Reset individual or all host overrides to the `cordis.patch.yml` baseline.
@@ -150,7 +155,8 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | `permission` | Answers incoming `session/request_permission` requests in one-shot delegation (`ask_acp` / slash commands). `reject` (default) selects `reject_once`/`reject_always` (falling back to `cancelled`); `allow` selects `allow_once`/`allow_always`. Neither option is a sandbox or constrains autonomous modes. |
 | `sessionPermission` | Permission policy for interactive multi-turn ACP sessions: `ask` (default interactive approval cards), `allow`, or `reject`. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
-| `sessionOptions` | Other ACP config options applied by exact id, such as `{ mode: auto }`; an id the agent does not advertise fails startup with the available ids. |
+| `sessionOptions` | Other ACP config options applied by exact id, accepting non-empty strings or booleans (for example `{ mode: auto, fast: true }`; booleans send `type: 'boolean'`, and top-level `modes` are also supported via `session/set_mode`). An id the agent does not advertise fails startup with the available ids. |
+| `mcpServers` | Optional per-profile MCP servers (`stdio`, `http`, or `sse`; `env` and `headers` accept records or `{ name, value }[]`). Merged with global `mcpServers` by `name`, overriding matches in place. Never exposed as an `ask_acp` tool argument. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |
 | `timeoutMs` | Optional per-profile cancellation budget in milliseconds; inherits plugin `timeoutMs` when omitted (unlimited by default), or `0` to disable an inherited plugin timeout. |
 | `idleTimeoutMs` | Optional per-profile idle hibernation timeout in milliseconds for resumable (`session/load`) interactive sessions (`0`–`2147483647`); `0` disables idle hibernation for that profile while omitting inherits `sessionIdleTimeoutMs`. |
@@ -165,9 +171,11 @@ Plugin-wide fields:
 | `timeoutMs` | None (unlimited) | Optional default cancellation budget in milliseconds for delegation; omit or set `0` for no time limit. |
 | `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the delegation final answer. |
 | `sessions` | `true` | Enable interactive multi-turn ACP session routes and UI panel when `connection` / `layout` services exist. |
+| `deleteRemoteOnReleaseOrArchive` | `true` | Call remote `session/delete` after a successful DSH takeover or when DSH archives the session (`workspace/session-archived`); `workspace/session-stop` only disconnects. Explicit ACP delete always attempts remote deletion. |
+| `mcpServers` | `[]` | Optional global MCP server definitions (`stdio`, `http`, or `sse`) forwarded to every ACP agent and overridable per profile by `name`. Fails clearly if an agent lacks `mcpCapabilities.http` or `mcpCapabilities.sse`. |
 | `defaultCwd` | workspace default | Optional default working directory pre-filled when creating interactive ACP sessions. |
 | `sessionTimeoutMs` | `profile.timeoutMs` or none (unlimited) | Optional per-turn prompt cancellation timeout in milliseconds for interactive ACP sessions; omit or set `0` for no time limit (`0` overrides `profile.timeoutMs`). |
-| `sessionIdleTimeoutMs` | 15 minutes | Optional idle hibernation timeout in milliseconds for resumable (`session/load`) interactive sessions; set `0` to disable hibernation. |
+| `sessionIdleTimeoutMs` | 15 minutes | Optional idle hibernation timeout in milliseconds for resumable (`session/resume` or `session/load`) interactive sessions; set `0` to disable hibernation. |
 | `disposeEofGraceMs` | 6000 | Grace before forced termination. On cancellation, this includes time to answer in-flight permission requests before closing stdin. |
 | `disposeGraceMs` | 3000 | Bound for the terminal escalation and the managed-range wait. |
 
@@ -182,9 +190,15 @@ ask_acp({
   model: "gpt-5.4",
   effort: "high",
   prompt: "Review this module for race conditions.",
-  cwd: "."
+  cwd: ".",
+  additionalDirectories: ["../shared"]
 })
 ```
+
+The optional `additionalDirectories` array forwards extra workspace roots
+when the agent advertises `sessionCapabilities.additionalDirectories` (relative paths resolve against `cwd`).
+Explicit non-empty entries fail clearly if the agent lacks support;
+omitting the argument inherits multi-root workspace directories automatically and skips them silently when unsupported.
 
 The result is `started` plus the child's name, and the child's answer arrives later as a completion notice.
 Add `wait: true` to hold the call open and get the final text inline instead.
@@ -346,8 +360,14 @@ The row disappears on exit and the sidebar keeps the conversation.
   in FIFO order on empty-draft `Cmd/Ctrl+Enter`.
   Requests opt into `idleBehavior: 'promptRequired'` so an idle race falls back cleanly
   to a Host-owned `session/prompt`, while agents without steering capability or turns awaiting approval stay queue-only.
-- **Resume & restart**. Reconnecting uses `session/load` when supported and suppresses duplicate replay.
-  A rejected resume reports an error.
+- **Resume, close, delete, and external sessions**.
+  Reconnecting prefers `session/resume` when advertised (otherwise falling back to `session/load`
+  with duplicate replay suppressed), and graceful non-forced teardown sends a bounded `session/close` when advertised.
+  A rejected resume reports an error without falling back to `session/new`. `GET /api/acp-agents/sessions/external`
+  and the `acpSessions` companion service expose `listExternalSessions` (`session/list`)
+  and `attachExternalSession` (`attach_external`, preferring `session/load` replay or creating an empty session
+  on `session/resume`-only agents); there is no standalone plugin UI list because DSH's sidebar owns session lists.
+  Authentication RPCs (`authenticate`, `logout`) are intentionally excluded because external CLIs own their login state.
   **Start fresh** keeps the visible history and starts a new context.
 - **Turn history**. New turns retain their reported stop reason, tool activity and latest plan across reconnects.
   Companion plugins can read these facts and local truncation flags via `acpSessions.getConversation(id)`.

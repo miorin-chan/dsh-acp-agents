@@ -473,6 +473,38 @@ export class NativeSessionBridge {
     return true
   }
 
+  /** Create an empty native `Session` (no active turn), attach it to the workspace, and persist its title. */
+  async createEmptySession(input: {
+    readonly sessionId: string
+    readonly cwd: string
+    readonly workspaceId?: string
+    readonly title: string
+  }): Promise<boolean> {
+    const sessionData = getService<NativeSessionDataService>(this.ctx, 'sessionData')
+    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+    if (sessionData === undefined || sessions === undefined) return false
+
+    const data = await sessionData.create(input.sessionId, { cwd: input.cwd })
+    const session = sessions.prepare(data, { mode: 'create' })
+    await data.flush()
+    const detach = sessions.enter(session)
+    sessions.announce(session)
+    this.handles.set(input.sessionId, {
+      sessionId: input.sessionId,
+      session,
+      data,
+      detach,
+      borrowed: false,
+      cwd: input.cwd,
+    })
+    session.append([
+      ['session/title', { title: input.title, messageSeqs: [], source: { kind: 'user' } }],
+    ])
+    await sessions.flush(session)
+    await this.attachWorkspace(input.sessionId, input.cwd, input.workspaceId)
+    return true
+  }
+
   /**
    * Ensure a writable native `Session` handle exists.
    * Borrows an already-live session (e.g. promoted by `WebController.follow`)

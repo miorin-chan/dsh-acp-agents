@@ -1,3 +1,4 @@
+import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import type { ActivityRow } from '../lib/activity.js'
 
 const ACTIVE_POLL_MS = 2500
@@ -34,8 +35,8 @@ function isRow(value: unknown): value is ActivityRow {
 async function loadRows(sessionId: string, signal: AbortSignal): Promise<readonly ActivityRow[]> {
   const url = new URL('api/acp-agents/activity', document.baseURI)
   url.searchParams.set('sessionId', sessionId)
-  const response = await fetch(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), credentials: 'same-origin', cache: 'no-store',
+  const response = await fetchBridge(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   })
   if (response.status === 401 || response.status === 403 || response.status === 404) return EMPTY
   if (!response.ok) throw new Error(`ACP activity request failed (${response.status})`)

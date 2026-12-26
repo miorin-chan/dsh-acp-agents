@@ -4,6 +4,7 @@
  * @module @miorin/dsh-acp-agents/client/session-api
  */
 
+import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import type {
   AcpActionRequest,
   AcpActionResult,
@@ -52,11 +53,7 @@ function messageOf(value: unknown): string | undefined {
 export async function loadState(signal: AbortSignal, sinceRevision?: number): Promise<AcpStateView | undefined> {
   const url = endpoint('state')
   if (sinceRevision !== undefined) url.searchParams.set('sinceRevision', String(sinceRevision))
-  const response = await fetch(url, {
-    signal,
-    credentials: 'same-origin',
-    cache: 'no-store',
-  })
+  const response = await fetchBridge(url, { signal })
   if (response.status === 204) return undefined
   const data = await readJson(response)
   if (!response.ok || typeof data !== 'object' || data === null) {
@@ -74,11 +71,7 @@ export async function loadConversation(
   const url = endpoint('conversation')
   url.searchParams.set('id', id)
   if (sinceRevision !== undefined) url.searchParams.set('sinceRevision', String(sinceRevision))
-  const response = await fetch(url, {
-    signal,
-    credentials: 'same-origin',
-    cache: 'no-store',
-  })
+  const response = await fetchBridge(url, { signal })
   if (response.status === 204) return undefined
   const data = await readJson(response) as AcpConversationDetail | undefined
   if (!response.ok || data === undefined || typeof data !== 'object' || data.conversation === undefined) {
@@ -93,13 +86,10 @@ export async function loadConversation(
 
 /** Execute one session action on the Host. */
 export async function runAction(request: AcpActionRequest, signal: AbortSignal): Promise<string | undefined> {
-  const response = await fetch(endpoint('action'), {
+  const response = await fetchBridge(endpoint('action'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
+    json: request,
     signal,
-    credentials: 'same-origin',
-    cache: 'no-store',
   })
   const data = await readJson(response) as AcpActionResult | undefined
   if (!response.ok || !data || data.ok !== true) {

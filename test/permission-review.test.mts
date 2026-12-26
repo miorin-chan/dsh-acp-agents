@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
+import { createMockSseStream, toUrl } from './sse-mock.mts'
 
 const { plugin, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
 let trusted = false
@@ -97,7 +98,12 @@ async function mount(t, { renderFactorySlot } = {}) {
       })
     },
   }
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput, init) => {
+    const url = toUrl(rawInput)
+    if (url.pathname.endsWith('/events')) {
+      events = createMockSseStream(init)
+      return events.response
+    }
     if (url.pathname.endsWith('/state')) return response.state()
     if (url.pathname.endsWith('/conversation')) {
       const id = url.searchParams.get('id')
@@ -108,10 +114,6 @@ async function mount(t, { renderFactorySlot } = {}) {
     actions.push(JSON.parse(init.body))
     return response.action()
   })
-  globalThis.EventSource = class extends window.EventTarget {
-    constructor() { super(); events = this }
-    close() { this.closed = true }
-  }
   const hub = {
     version: 1,
     registerSource(feed) {
@@ -157,11 +159,14 @@ async function mount(t, { renderFactorySlot } = {}) {
     scope.disposeSync()
     assert.ok(events.closed)
     localStorage.clear()
-    delete globalThis.EventSource
   })
   await act(async () => { plugin.apply(scope); render() })
-  await act(async () => { events.dispatchEvent(new Event('open')); render() })
-  await act(async () => { events.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) })); render() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); render() })
+  await act(async () => {
+    events.emit('state', state)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    render()
+  })
   return {
     source,
     actions,
@@ -174,9 +179,8 @@ async function mount(t, { renderFactorySlot } = {}) {
     open: id => act(async () => source.onActivate(id, context)),
     disconnect: () => act(async () => { scope.removeService('sidebarActivityHub'); render() }),
     update: (conversations, processes = conversations.map(child)) => act(async () => {
-      events.dispatchEvent(new window.MessageEvent('state', {
-        data: JSON.stringify({ ...state, revision: ++state.revision, conversations, processes }),
-      }))
+      events.emit('state', { ...state, revision: ++state.revision, conversations, processes })
+      await new Promise(resolve => setTimeout(resolve, 0))
       render()
     }),
   }

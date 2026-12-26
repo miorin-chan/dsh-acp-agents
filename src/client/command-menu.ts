@@ -3,6 +3,7 @@ import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-con
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { CommandClaim, InputTriggerSource, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import { commandLabels, COMMAND_NS } from './locale.js'
 
 interface Profile {
@@ -48,7 +49,7 @@ export function registerCommandMenu(
     const endpoint = new URL(url)
     endpoint.searchParams.set('sessionId', sessionId)
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)])
-    entry.loading = fetch(endpoint, { ...options, signal }).then(async response => {
+    entry.loading = fetchBridge(endpoint, { ...options, signal }).then(async response => {
       const data: unknown = response.ok ? await response.json() : null
       if (!Array.isArray(data) || !data.every(isProfile)) throw new Error(t('unavailable'))
       lifetime.signal.throwIfAborted()
@@ -77,8 +78,10 @@ export function registerCommandMenu(
         }
         const uncertain = t('uncertain')
         try {
-          const response = await fetch(url, {
-            ...options, method: 'POST', headers: { 'Content-Type': 'application/json' },
+          const response = await fetchBridge(url, {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sessionId, id: profile.id, task, locale: ctx.locale.getLocale().active }),
           })
           if (response.status >= 400 && response.status < 500) {

@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
+import { createMockSseStream, toUrl } from './sse-mock.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
 const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
@@ -120,7 +121,12 @@ function mountClient(t, initialState, opts = {}) {
     return record
   }
 
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput, init) => {
+    const url = toUrl(rawInput)
+    if (url.pathname.endsWith('/events')) {
+      events = createMockSseStream(init)
+      return events.response
+    }
     if (url.pathname.endsWith('/state')) return Response.json(currentState)
     if (url.pathname.endsWith('/conversation')) {
       const id = url.searchParams.get('id')
@@ -180,11 +186,6 @@ function mountClient(t, initialState, opts = {}) {
     }
     throw new Error(`Unexpected fetch: ${url}`)
   })
-
-  globalThis.EventSource = class extends window.EventTarget {
-    constructor() { super(); events = this }
-    close() { this.closed = true }
-  }
 
   const contextMenusService = {
     register(contribution) {
@@ -253,7 +254,6 @@ function mountClient(t, initialState, opts = {}) {
     await act(async () => root.unmount())
     disposeEffects()
     localStorage.clear()
-    delete globalThis.EventSource
   })
 
   const useSessions = selector => selector({ byId: sessionById })
@@ -376,7 +376,16 @@ function mountClient(t, initialState, opts = {}) {
     }),
     disposeEffects,
     details,
-    events: () => events,
+    events: () => ({
+      dispatchEvent: async ev => {
+        if (ev?.type === 'open') {
+          await new Promise(resolve => setTimeout(resolve, 0))
+          return
+        }
+        events?.emit(ev.type, ev.data)
+        await new Promise(resolve => setTimeout(resolve, 0))
+      },
+    }),
     setState: next => { currentState = next },
     renderInputBar,
     renderInteractionComposer,
@@ -388,7 +397,8 @@ function mountClient(t, initialState, opts = {}) {
     runMenuAction,
     pushState: next => act(async () => {
       currentState = next
-      events.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(next) }))
+      events?.emit('state', next)
+      await new Promise(resolve => setTimeout(resolve, 0))
     }),
   }
 }

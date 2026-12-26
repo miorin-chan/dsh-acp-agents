@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
+import { createMockSseStream, toUrl } from './sse-mock.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
 const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
@@ -61,7 +62,13 @@ async function mountHome(t, {
   const useSessions = selector => selector({ byId: { [BLANK]: { id: BLANK, blank: true, cwd: '/work' } } })
   const useWorkspaces = selector => selector({ items: [{ workspaceId: 'ws-1', path: '/work', sessionIds: [BLANK] }] })
 
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput, init) => {
+    const url = toUrl(rawInput)
+    if (url.pathname.endsWith('/events')) {
+      const s = createMockSseStream(init)
+      queueMicrotask(() => s.emit('state', state))
+      return s.response
+    }
     if (url.pathname.endsWith('/state')) return Response.json(state)
     const body = JSON.parse(init.body)
     log.push(`host:${body.action}`)
@@ -70,10 +77,6 @@ async function mountHome(t, {
     state = { ...state, revision: state.revision + 1 }
     return Response.json({ ok: true, id: createdId })
   })
-  globalThis.EventSource = class extends window.EventTarget {
-    constructor() { super(); queueMicrotask(() => this.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) }))) }
-    close() {}
-  }
 
   const services = {
     sessions: {
@@ -150,15 +153,14 @@ async function mountHome(t, {
     )
   })
   await render()
-  // Allow EventSource microtask to deliver initial state and portal mount to settle.
-  await act(async () => { await Promise.resolve() })
+  // Allow SSE microtask to deliver initial state and portal mount to settle.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   await render()
 
   t.after(async () => {
     await act(async () => { root.unmount() })
     scope.disposeSync()
     localStorage.clear()
-    delete globalThis.EventSource
   })
   const field = () => document.querySelector('[data-composer-input][contenteditable="true"]')
   return {

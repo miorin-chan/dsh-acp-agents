@@ -5,6 +5,7 @@ import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
+import { jsonResponse, readJsonBody } from './http-bridge.js'
 
 const requestSchema = z.object({
   sessionId: z.string().trim().min(1),
@@ -22,7 +23,7 @@ export function mountCommandRoute(
 ) {
   const lifetime = new AbortController()
   const resolveProfiles = getProfiles ?? (() => profiles)
-  const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } })
+  const json = (value: unknown, status = 200) => jsonResponse(value, status)
   const unregister = ctx.connection.fetch.register({
     path: '/api/acp-agents/commands', methods: ['GET', 'POST'], requestBody: 'buffered',
     async fetch(request) {
@@ -39,10 +40,10 @@ export function mountCommandRoute(
         return json(agent && commands ? catalog.filter(({ id }) => !commands.find(agent, `acp-${id}`)) : catalog)
       }
       if (maxDepth === 0) return json(null, 403)
-      if (request.method !== 'POST' || !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) {
-        return json(null, 400)
-      }
-      const input = requestSchema.safeParse(await request.json().catch(() => null))
+      if (request.method !== 'POST') return json(null, 400)
+      const parsedBody = await readJsonBody(request, { formatError: () => json(null, 400) })
+      if (!parsedBody.ok) return parsedBody.response
+      const input = requestSchema.safeParse(parsedBody.value)
       if (!input.success || signal.aborted) return json(null, 400)
       const { id, locale, sessionId, task } = input.data
       const profile = currentProfiles.find(item => item.id === id)

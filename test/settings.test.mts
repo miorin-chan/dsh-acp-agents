@@ -578,7 +578,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const globals = globalThis as Record<string, unknown>
   const prevActEnv = globals.IS_REACT_ACT_ENVIRONMENT
   const prevFetch = globals.fetch
-  const prevEventSource = globals.EventSource
   const prevStorage = globals.localStorage
   const local = createBrowserMemoryStorage()
   globals.localStorage = local
@@ -624,7 +623,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const postedPatches: unknown[] = []
   let stateRequests = 0
 
-  globals.EventSource = undefined
   globals.fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     if (url.endsWith(SETTINGS_API_PATH)) {
@@ -709,7 +707,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   t.after(() => {
     globals.IS_REACT_ACT_ENVIRONMENT = prevActEnv
     globals.fetch = prevFetch
-    globals.EventSource = prevEventSource
     globals.localStorage = prevStorage
   })
 
@@ -1097,7 +1094,6 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   const globals = globalThis as Record<string, unknown>
   const prevActEnv = globals.IS_REACT_ACT_ENVIRONMENT
   const prevFetch = globals.fetch
-  const prevEventSource = globals.EventSource
   const prevStorage = globals.localStorage
   const local = createBrowserMemoryStorage()
   globals.localStorage = local
@@ -1129,7 +1125,6 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   t.after(() => {
     globals.IS_REACT_ACT_ENVIRONMENT = prevActEnv
     globals.fetch = prevFetch
-    globals.EventSource = prevEventSource
     globals.localStorage = prevStorage
   })
 

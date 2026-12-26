@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
+import { createMockSseStream, toUrl, type MockSseStream } from './sse-mock.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
 const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
@@ -126,7 +127,7 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     onActivate: (id: string, ctx: unknown) => void
     renderOverlay: (ctx: unknown) => unknown
   } | undefined
-  let events: EventTarget | undefined
+  let events: MockSseStream | undefined
   let registered = false
 
   let convs = [
@@ -145,7 +146,12 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     profiles: [{ id: 'antigravity', label: 'Antigravity' }],
   }
 
-  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput: string | URL | Request, init?: RequestInit) => {
+    const url = toUrl(rawInput)
+    if (url.pathname.endsWith('/events')) {
+      events = createMockSseStream(init)
+      return events.response
+    }
     if (url.pathname.endsWith('/state')) return Response.json(state)
     if (url.pathname.endsWith('/conversation')) {
       const id = url.searchParams.get('id')!
@@ -167,12 +173,6 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     actions.push(JSON.parse(String(init?.body)))
     return Response.json({ ok: true })
   })
-
-  globalThis.EventSource = class extends window.EventTarget {
-    closed = false
-    constructor() { super(); events = this }
-    close() { this.closed = true }
-  } as unknown as typeof EventSource
 
   const hub = {
     version: 1,
@@ -227,12 +227,15 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     await act(async () => root.unmount())
     scope.disposeSync()
     localStorage.clear()
-    delete (globalThis as { EventSource?: unknown }).EventSource
   })
 
   await act(async () => { plugin.apply(scope as never); render('a') })
-  await act(async () => { events!.dispatchEvent(new Event('open')); render('a') })
-  await act(async () => { events!.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) })); render('a') })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); render('a') })
+  await act(async () => {
+    events!.emit('state', state)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    render('a')
+  })
 
   return {
     source: () => source,
@@ -246,7 +249,8 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
       detailsById.clear()
       for (const [k, v] of nextDetails) detailsById.set(k, v)
       state = { ...state, revision: state.revision + 1, conversations: convs, processes: convs.map(makeChild) }
-      events!.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) }))
+      events!.emit('state', state)
+      await new Promise(resolve => setTimeout(resolve, 0))
       render('a')
     }),
   }

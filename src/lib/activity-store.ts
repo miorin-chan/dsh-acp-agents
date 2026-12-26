@@ -3,6 +3,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type { DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { jsonResponse, registerFetchRoute } from './http-bridge.js'
 import type { ActivityRow, PublishActivity } from './activity.js'
 
 const HISTORY_LIMIT = 32
@@ -184,22 +185,24 @@ export function openActivityStore(ctx: Context, toolName?: string): { publish: P
 
   ctx.inject(['connection'], scope => {
     try {
-      scope.effect(() => scope.connection.fetch.register({
-        path: '/api/acp-agents/activity', methods: ['GET'], requestBody: 'buffered',
-        async fetch(request) {
+      registerFetchRoute(scope, {
+        path: '/api/acp-agents/activity',
+        methods: ['GET'],
+        requestBody: 'buffered',
+        description: 'acp-agents: authenticated activity route',
+        async handle(request) {
           const ids = new URL(request.url).searchParams.getAll('sessionId')
           const [id] = ids
-          const headers = { 'Cache-Control': 'no-store' }
           if (ids.length !== 1 || !id || id !== id.trim() || id.includes('\0')) {
-            return Response.json({ error: 'invalid-session-id' }, { status: 400, headers })
+            return jsonResponse({ error: 'invalid-session-id' }, 400)
           }
           const key = sessionKey(id)
           // An idle client may only fetch once. Include restored history in its first response.
           if (!active.has(key)) await loading
           const running = [...(active.get(key)?.values() ?? [])].sort((a, b) => b.startedAt - a.startedAt)
-          return Response.json({ rows: [...running, ...history(key)] }, { headers })
+          return jsonResponse({ rows: [...running, ...history(key)] })
         },
-      }), 'acp-agents: authenticated activity route')
+      })
     } catch (error) {
       warn('route registration', error)
     }

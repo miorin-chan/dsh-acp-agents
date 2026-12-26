@@ -11,6 +11,7 @@
  * @module @miorin/dsh-acp-agents/client/session-store
  */
 
+import { subscribeSse, type SseSubscription } from '@miorin/dsh-http-bridge/client'
 import type {
   AcpActiveSessionService,
   AcpActiveSessionSnapshot,
@@ -217,11 +218,9 @@ export class AcpSessionStore {
   private readonly activeSessionListeners = new Set<() => void>()
   private totalRefs = 0
   private watchedIds = new Map<string, number>()
-  private eventSource: EventSource | undefined
+  private streamSubscription: SseSubscription | undefined
   private streamKey: string | undefined
   private streamConnected = false
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined
-  private reconnectDelay = MIN_RECONNECT_MS
   private stateRequest: AbortController | undefined
   private conversationRequest: AbortController | undefined
   private visibilityBound = false
@@ -379,8 +378,6 @@ export class AcpSessionStore {
   notifySettingsChanged(sessionsEnabled: boolean): void {
     if (this.disposed) return
     if (!sessionsEnabled) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = undefined
       this.closeStream()
       this.stateRequest?.abort()
       this.stateRequest = undefined
@@ -927,7 +924,7 @@ export class AcpSessionStore {
   }
 
   private get hasLiveStream(): boolean {
-    if (!this.streamConnected || this.eventSource === undefined) return false
+    if (!this.streamConnected || this.streamSubscription === undefined) return false
     const expectedKey = this.snapshot.activeId ?? '__state__'
     return this.streamKey === expectedKey
   }
@@ -969,8 +966,6 @@ export class AcpSessionStore {
     if (typeof document === 'undefined' || this.disposed) return
     if (document.hidden) {
       this.closeStream()
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = undefined
       return
     }
     if (this.totalRefs > 0 && !this.snapshot.unavailable) {
@@ -997,111 +992,108 @@ export class AcpSessionStore {
       || this.totalRefs === 0
       || !this.snapshot.loaded
       || this.snapshot.unavailable
-      || (typeof document !== 'undefined' && document.hidden)
+      || typeof document === 'undefined'
+      || document.hidden
     ) {
       this.closeStream()
       return
     }
-    if (typeof EventSource === 'undefined') return
     const watchId = this.snapshot.activeId
     const nextKey = watchId ?? '__state__'
-    if (this.eventSource !== undefined && this.streamKey === nextKey) return
+    if (this.streamSubscription !== undefined && this.streamKey === nextKey) return
     this.openStream(watchId, nextKey)
   }
 
   private openStream(watchId: string | undefined, key: string): void {
     this.closeStream()
-    clearTimeout(this.reconnectTimer)
-    this.reconnectTimer = undefined
     this.streamKey = key
 
-    const source = new EventSource(eventsUrl(watchId))
-    this.eventSource = source
     let receivedState = false
     let receivedDetail = false
-
-    source.addEventListener('open', () => {
-      if (this.eventSource !== source) return
-      this.streamConnected = true
-      this.reconnectDelay = MIN_RECONNECT_MS
-    })
-
-    source.addEventListener('state', (event: Event) => {
-      if (this.eventSource !== source) return
-      try {
-        const state = JSON.parse((event as MessageEvent<string>).data) as AcpStateView
-        if (receivedState && state.revision <= (this.snapshot.state?.revision ?? -1)) return
-        if (!receivedState) this.stateRequest?.abort()
-        this.applyState(state, !receivedState)
-        receivedState = true
-      } catch {
-        // Ignore malformed frame.
-      }
-    })
-
-    source.addEventListener('conversation', (event: Event) => {
-      if (this.eventSource !== source) return
-      try {
-        const detail = JSON.parse((event as MessageEvent<string>).data) as AcpConversationDetail
-        if (detail.conversation.id !== watchId || watchId !== this.snapshot.activeId) return
-        if (!receivedDetail) this.conversationRequest?.abort()
-        this.applyConversation(detail.conversation, !receivedDetail)
-        receivedDetail = true
-      } catch {
-        // Ignore malformed frame.
-      }
-    })
-
-    source.addEventListener('deleted', (event: Event) => {
-      if (this.eventSource !== source) return
-      try {
-        const payload = JSON.parse((event as MessageEvent<string>).data) as { readonly id?: string }
-        if (payload.id !== undefined) {
-          this.suppressedAutoFlush.delete(payload.id)
-          this.lastStatuses.delete(payload.id)
-          const nextQueues = omitRecordKey(this.snapshot.queues, payload.id)
-          const nextDrafts = omitRecordKey(this.snapshot.drafts, payload.id)
-          const hadQueue = nextQueues !== this.snapshot.queues
-          const hadDraft = nextDrafts !== this.snapshot.drafts
-          if (hadQueue || hadDraft || this.snapshot.active?.id === payload.id) {
-            this.update({
-              ...hadQueue ? { queues: nextQueues } : {},
-              ...hadDraft ? { drafts: nextDrafts } : {},
-              ...this.snapshot.active?.id === payload.id ? { active: undefined } : {},
-            })
+    const subscription = subscribeSse(eventsUrl(watchId), {
+      initialDelayMs: MIN_RECONNECT_MS,
+      maxDelayMs: MAX_RECONNECT_MS,
+      onOpen: () => {
+        if (this.streamSubscription !== subscription) return
+        this.streamConnected = true
+      },
+      onEvent: event => {
+        if (this.streamSubscription !== subscription) return
+        if (event.event === 'state') {
+          try {
+            const state = JSON.parse(event.data) as AcpStateView
+            if (receivedState && state.revision <= (this.snapshot.state?.revision ?? -1)) return
+            if (!receivedState) this.stateRequest?.abort()
+            this.applyState(state, !receivedState)
+            receivedState = true
+          } catch {
+            // Ignore malformed frame.
           }
-          this.syncNativeDraft?.(payload.id, '')
+          return
         }
-      } catch {
-        // Ignore malformed frame.
-      }
+        if (event.event === 'conversation') {
+          try {
+            const detail = JSON.parse(event.data) as AcpConversationDetail
+            if (detail.conversation.id !== watchId || watchId !== this.snapshot.activeId) return
+            if (!receivedDetail) this.conversationRequest?.abort()
+            this.applyConversation(detail.conversation, !receivedDetail)
+            receivedDetail = true
+          } catch {
+            // Ignore malformed frame.
+          }
+          return
+        }
+        if (event.event === 'deleted') {
+          try {
+            const payload = JSON.parse(event.data) as { readonly id?: string }
+            if (payload.id !== undefined) {
+              this.suppressedAutoFlush.delete(payload.id)
+              this.lastStatuses.delete(payload.id)
+              const nextQueues = omitRecordKey(this.snapshot.queues, payload.id)
+              const nextDrafts = omitRecordKey(this.snapshot.drafts, payload.id)
+              const hadQueue = nextQueues !== this.snapshot.queues
+              const hadDraft = nextDrafts !== this.snapshot.drafts
+              if (hadQueue || hadDraft || this.snapshot.active?.id === payload.id) {
+                this.update({
+                  ...hadQueue ? { queues: nextQueues } : {},
+                  ...hadDraft ? { drafts: nextDrafts } : {},
+                  ...this.snapshot.active?.id === payload.id ? { active: undefined } : {},
+                })
+              }
+              this.syncNativeDraft?.(payload.id, '')
+            }
+          } catch {
+            // Ignore malformed frame.
+          }
+        }
+      },
+      onError: () => {
+        if (this.streamSubscription !== subscription) return
+        this.streamConnected = false
+      },
+      shouldReconnect: error => {
+        if (this.disposed || this.snapshot.unavailable || this.totalRefs === 0) return false
+        if (error.kind === 'unavailable') return false
+        if (error.kind === 'http' && error.status !== undefined && [401, 403, 404, 415].includes(error.status)) {
+          return false
+        }
+        return true
+      },
     })
-
-    source.onerror = () => {
-      if (this.eventSource !== source) return
-      this.closeStream()
-      if (this.disposed || this.snapshot.unavailable || this.totalRefs === 0) return
-      const delay = this.reconnectDelay
-      this.reconnectDelay = Math.min(MAX_RECONNECT_MS, this.reconnectDelay * 2)
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = undefined
-        this.syncStream()
-      }, delay)
-    }
+    this.streamSubscription = subscription
   }
 
   private closeStream(): void {
-    if (this.eventSource !== undefined) {
-      this.eventSource.close()
-      this.eventSource = undefined
+    if (this.streamSubscription !== undefined) {
+      const subscription = this.streamSubscription
+      this.streamSubscription = undefined
+      subscription.close()
     }
     this.streamKey = undefined
     this.streamConnected = false
   }
 
   private stop(): void {
-    clearTimeout(this.reconnectTimer)
-    this.reconnectTimer = undefined
     this.closeStream()
     this.unbindVisibility()
     this.stateRequest?.abort()
@@ -1243,8 +1235,6 @@ export class AcpSessionStore {
     } catch (error) {
       if (this.disposed || controller.signal.aborted) return
       if (error instanceof AcpApiError && error.status === 404) {
-        clearTimeout(this.reconnectTimer)
-        this.reconnectTimer = undefined
         this.closeStream()
         this.conversationRequest?.abort()
         this.conversationRequest = undefined

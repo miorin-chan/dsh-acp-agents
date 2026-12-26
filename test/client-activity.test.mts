@@ -10,6 +10,7 @@ import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import type { ActivityRow } from '../src/lib/activity.ts'
+import { toUrl } from './sse-mock.mts'
 
 const appRequire = createRequire(import.meta.url)
 const ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
@@ -45,7 +46,8 @@ function page(testCase: TestContext, withSessionActivities = true) {
   const doc = Object.assign(new EventTarget(), { hidden: false, baseURI: 'https://host.invalid/harness/' })
   globals.document = doc
   const requests: { url: URL; signal: AbortSignal; resolve: (response: Response) => void }[] = []
-  testCase.mock.method(globalThis, 'fetch', (url: URL, options: RequestInit) => {
+  testCase.mock.method(globalThis, 'fetch', (rawInput: string | URL | Request, options: RequestInit) => {
+    const url = toUrl(rawInput)
     assert.equal(options.credentials, 'same-origin')
     assert.equal(options.cache, 'no-store')
     assert.equal(url.pathname, '/harness/api/acp-agents/activity')

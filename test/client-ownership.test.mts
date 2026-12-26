@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import type { AcpConversationView, AcpStateView } from '../src/lib/session-protocol.ts'
 import type * as SessionStore from '../src/client/session-store.ts'
+import { createMockSseStream, toUrl, type MockSseStream } from './sse-mock.mts'
 
 const compiled = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/session-store.ts', import.meta.url))],
@@ -38,24 +39,12 @@ function conversation(id: string, revision: number, status: AcpConversationView[
 async function fixture(t: TestContext, onAction?: () => Promise<Response>) {
   const globals = globalThis as Record<string, unknown>
   const oldDocument = globals.document
-  const oldEventSource = globals.EventSource
   globals.document = Object.assign(new EventTarget(), { hidden: false, baseURI: 'https://example.invalid/' })
-  const streams: Stream[] = []
-  class Stream extends EventTarget {
-    closed = false
-    constructor() {
-      super()
-      streams.push(this)
-    }
-    close() { this.closed = true }
-    emit(type: string, value: unknown) { this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(value) })) }
-  }
-  globals.EventSource = Stream
+  const streams: MockSseStream[] = []
   const store = new AcpSessionStore()
   t.after(() => {
     store.dispose()
     globals.document = oldDocument
-    globals.EventSource = oldEventSource
   })
   const original = conversation('a', 10, 'running')
   const other = conversation('b', 1)
@@ -64,7 +53,13 @@ async function fixture(t: TestContext, onAction?: () => Promise<Response>) {
   })
   const actions: unknown[] = []
   let latest = catalog(original, 11)
-  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput: string | URL | Request, init: RequestInit) => {
+    const url = toUrl(rawInput)
+    if (url.pathname.endsWith('/events')) {
+      const s = createMockSseStream(init)
+      streams.push(s)
+      return s.response
+    }
     if (url.pathname.endsWith('/state')) return Response.json(latest)
     if (url.pathname.endsWith('/conversation')) {
       const record = url.searchParams.get('id') === 'a' ? original : other
@@ -80,34 +75,39 @@ async function fixture(t: TestContext, onAction?: () => Promise<Response>) {
   await store.refresh()
   const stopWatch = store.watchConversation('a')
   t.after(() => { stopWatch(); stopMain() })
+  const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+  await tick()
   const stream = () => streams.at(-1)!
-  stream().dispatchEvent(new Event('open'))
-  const state = (record: AcpConversationView, revision: number) => {
+  const state = async (record: AcpConversationView, revision: number) => {
     latest = catalog(record, revision)
     stream().emit('state', latest)
+    await tick()
   }
-  const detail = (record: AcpConversationView) => stream().emit('conversation', { revision: record.revision, conversation: record })
-  state(original, 11)
-  detail(original)
-  return { store, stream, state, detail, actions, stopWatch }
+  const detail = async (record: AcpConversationView) => {
+    stream().emit('conversation', { revision: record.revision, conversation: record })
+    await tick()
+  }
+  await state(original, 11)
+  await detail(original)
+  return { store, stream, state, detail, actions, stopWatch, tick }
 }
 
 for (const background of [false, true]) {
   test(`another window stopping a turn keeps queued follow-ups paused in the ${background ? 'background' : 'foreground'}`, async t => {
-    const { store, state, detail, actions, stream, stopWatch } = await fixture(t)
+    const { store, state, detail, actions, stopWatch, tick } = await fixture(t)
     assert.ok(store.enqueue('Only on normal completion', 'a'))
     if (background) {
       stopWatch()
       const stopB = store.watchConversation('b')
       t.after(stopB)
-      stream().dispatchEvent(new Event('open'))
+      await tick()
     }
     const update = (conv: AcpConversationView) => background ? state(conv, conv.revision + 1) : detail(conv)
-    update({ ...conversation('a', 11), stopReason: 'cancelled' })
+    await update({ ...conversation('a', 11), stopReason: 'cancelled' })
     assert.deepEqual(actions, [])
     assert.equal(store.getSnapshot().queues.a?.length, 1)
-    update(conversation('a', 12, 'running'))
-    update(conversation('a', 13))
+    await update(conversation('a', 12, 'running'))
+    await update(conversation('a', 13))
     assert.deepEqual(actions, [{ action: 'prompt', id: 'a', text: 'Only on normal completion' }])
     assert.equal(store.getSnapshot().queues.a, undefined)
   })
@@ -118,15 +118,15 @@ test('non-normal ACP stop reasons pause queued follow-ups until a normal end_tur
   let rev = 20
   for (const stopReason of ['refusal', 'max_tokens', 'max_turn_requests']) {
     assert.ok(store.enqueue(`after ${stopReason}`, 'a'))
-    detail(conversation('a', rev++, 'running'))
-    detail({ ...conversation('a', rev++), stopReason })
+    await detail(conversation('a', rev++, 'running'))
+    await detail({ ...conversation('a', rev++), stopReason })
     assert.deepEqual(actions, [])
     assert.equal(store.getSnapshot().queues.a?.length, 1)
     store.removeQueued(store.getSnapshot().queues.a![0]!.id, 'a')
   }
   assert.ok(store.enqueue('after end_turn', 'a'))
-  detail(conversation('a', rev++, 'running'))
-  detail({ ...conversation('a', rev++), stopReason: 'end_turn' })
+  await detail(conversation('a', rev++, 'running'))
+  await detail({ ...conversation('a', rev++), stopReason: 'end_turn' })
   assert.deepEqual(actions, [{ action: 'prompt', id: 'a', text: 'after end_turn' }])
   assert.equal(store.getSnapshot().queues.a, undefined)
 })
@@ -137,8 +137,8 @@ test('releasing a session locks ACP mutations, clears companion focus, and drops
   store.setDraft('a', 'Typed draft')
   assert.equal(store.activeSessionService.getSnapshot().view, 'conversation')
 
-  state({ ...conversation('a', 12, 'released'), released: true }, 14)
-  detail(conversation('a', 11))
+  await state({ ...conversation('a', 12, 'released'), released: true }, 14)
+  await detail(conversation('a', 11))
   assert.deepEqual(store.activeSessionService.getSnapshot(), { panelActive: false, view: 'none' })
   assert.equal(await store.send('Stale send', 'a'), false)
   assert.equal(await store.steer('Stale steer', 'a'), false)
@@ -175,7 +175,8 @@ test('release with onError isolates failure from store error state while still r
     Response.json({ ok: false, error: { code: 'released', message: 'already released' } }, { status: 409 }),
   )
   const originalFetch = globalThis.fetch
-  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput: string | URL | Request, init?: RequestInit) => {
+    const url = toUrl(rawInput)
     if (url.pathname.endsWith('/state')) stateFetches += 1
     return originalFetch(url, init)
   })
@@ -187,4 +188,39 @@ test('release with onError isolates failure from store error state while still r
   assert.equal(store.getSnapshot().errorSeq, before.errorSeq)
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.ok(stateFetches > 0)
+})
+
+test('session API and SSE prefer globalThis.__DSH_TRANSPORT__.fetch over globalThis.fetch', async t => {
+  const globals = globalThis as Record<string, unknown>
+  const oldDocument = globals.document
+  const oldTransport = globals.__DSH_TRANSPORT__
+  globals.document = Object.assign(new EventTarget(), { hidden: false, baseURI: 'https://example.invalid/harness/' })
+  const seenUrls: string[] = []
+  let globalCalled = false
+  t.mock.method(globalThis, 'fetch', async () => {
+    globalCalled = true
+    throw new Error('globalThis.fetch should not be called when __DSH_TRANSPORT__.fetch is present')
+  })
+  globals.__DSH_TRANSPORT__ = {
+    fetch: async (input: string, init?: RequestInit) => {
+      const url = toUrl(input)
+      seenUrls.push(url.pathname)
+      if (url.pathname.endsWith('/events')) return createMockSseStream(init).response
+      return Response.json({ defaultCwd: '/work', profiles: [], processes: [], conversations: [], revision: 1 })
+    },
+  }
+  const store = new AcpSessionStore()
+  t.after(() => {
+    store.dispose()
+    globals.document = oldDocument
+    if (oldTransport === undefined) delete globals.__DSH_TRANSPORT__
+    else globals.__DSH_TRANSPORT__ = oldTransport
+  })
+  const stop = store.start(false)
+  await store.refresh()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  stop()
+  assert.equal(globalCalled, false)
+  assert.ok(seenUrls.includes('/harness/api/acp-agents/sessions/state'))
+  assert.ok(seenUrls.includes('/harness/api/acp-agents/sessions/events'))
 })

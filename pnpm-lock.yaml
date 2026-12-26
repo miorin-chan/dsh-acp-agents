@@ -99,6 +99,9 @@ importers:
       '@deepseek-ai/dsh-workspace':
         specifier: 0.4.0-alpha.1
         version: 0.4.0-alpha.1(3436c654aa29ebfaccd2e89f934a315b)
+      '@miorin/dsh-http-bridge':
+        specifier: 0.1.0
+        version: 0.1.0
       '@miorin/dsh-interaction-ui':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
@@ -946,6 +949,10 @@ packages:
   '@js-temporal/polyfill@0.5.1':
     resolution: {integrity: sha512-hloP58zRVCRSpgDxmqCWJNlizAlUgJFqG2ypq79DCvyv9tHjRYMDOcPFjzfl/A1/YxDvRCZz8wvZvmapQnKwFQ==}
     engines: {node: '>=12'}
+
+  '@miorin/dsh-http-bridge@0.1.0':
+    resolution: {integrity: sha512-02V5r4sP9oNd2WmQR5/uyxKd7ELdz9Uxl+L5OWKJ/TNdgC2UanCP/M84tb4YtSypHdslyPAENYVCMyljLRbv0g==}
+    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@miorin/dsh-interaction-ui@0.1.0':
     resolution: {integrity: sha512-VfOWqjoN6cchm5tILRrEsyoy95EHhpGZtPHKvMQm7K81VtuoKh8Pno6OIeizX6vD/Z8gG4eO2jhhzIDQNJF8Ag==}
@@ -2089,6 +2096,8 @@ snapshots:
   '@js-temporal/polyfill@0.5.1':
     dependencies:
       jsbi: 4.3.2
+
+  '@miorin/dsh-http-bridge@0.1.0': {}
 
   '@miorin/dsh-interaction-ui@0.1.0(react@19.3.1)':
     dependencies:

@@ -13,23 +13,26 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { AcpError } from './acp-core.js'
+import {
+  emptyResponse,
+  encodeSseComment,
+  encodeSseEvent,
+  jsonResponse,
+  readJsonBody,
+  registerFetchRoutes,
+  SSE_RESPONSE_HEADERS,
+} from './http-bridge.js'
 import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
 import { AcpOwnershipError, type AcpSessionManager, type SessionChange } from './session-manager.js'
 import { SETTINGS_API_PATH } from './session-protocol.js'
 import { actionSchema } from './session-schema.js'
 
 export const SESSION_API_PREFIX = '/api/acp-agents/sessions'
-const HEADERS = { 'Cache-Control': 'no-store' }
-const SSE_HEADERS = {
-  'Content-Type': 'text/event-stream; charset=utf-8',
-  'Cache-Control': 'no-store, no-transform',
-  'X-Accel-Buffering': 'no',
-}
 const STREAM_COALESCE_MS = 50
 const KEEPALIVE_MS = 25_000
 
 function json(value: unknown, status = 200): Response {
-  return Response.json(value, { status, headers: HEADERS })
+  return jsonResponse(value, status)
 }
 
 function failure(code: string, message: string, status: number): Response {
@@ -49,7 +52,7 @@ function streamEvents(
   signal: AbortSignal,
 ): Response {
   const encoder = new TextEncoder()
-  const keepalive = encoder.encode(': keepalive\n\n')
+  const keepalive = encoder.encode(encodeSseComment('keepalive'))
   let cleanup = (): void => {}
   let flushNow = (): void => {}
 
@@ -75,21 +78,21 @@ function streamEvents(
       const sendChanges = (): void => {
         if (manager.stateRevision !== lastStateRevision) {
           const state = manager.state()
-          const payload = encoder.encode(`event: state\ndata: ${JSON.stringify(state)}\n\n`)
+          const payload = encoder.encode(encodeSseEvent({ event: 'state', data: JSON.stringify(state) }))
           if (enqueue(payload)) lastStateRevision = state.revision
         }
         if (watchId !== undefined) {
           const conversation = manager.conversation(watchId)
           if (conversation === undefined) {
             if (lastConvRevision !== -1 && !deletedSent) {
-              const payload = encoder.encode(`event: deleted\ndata: ${JSON.stringify({ id: watchId })}\n\n`)
+              const payload = encoder.encode(encodeSseEvent({ event: 'deleted', data: JSON.stringify({ id: watchId }) }))
               if (enqueue(payload)) {
                 deletedSent = true
               }
             }
           } else if (conversation.revision !== lastConvRevision) {
             const payload = encoder.encode(
-              `event: conversation\ndata: ${JSON.stringify({ revision: conversation.revision, conversation })}\n\n`,
+              encodeSseEvent({ event: 'conversation', data: JSON.stringify({ revision: conversation.revision, conversation }) }),
             )
             if (enqueue(payload)) {
               lastConvRevision = conversation.revision
@@ -169,7 +172,7 @@ function streamEvents(
     },
   })
 
-  return new Response(body, { headers: SSE_HEADERS })
+  return new Response(body, { headers: SSE_RESPONSE_HEADERS })
 }
 
 /**
@@ -186,7 +189,6 @@ export function registerSessionRoutes(
 ): void {
   const lifetime = new AbortController()
   let sessionsAbort = new AbortController()
-  const disposers: (() => Promise<void>)[] = []
   const sessionsEnabled = (): boolean => runtimeSettings === undefined || runtimeSettings.sessionsEnabled()
   const unsubscribeSettings = runtimeSettings?.subscribe(() => {
     if (!runtimeSettings.sessionsEnabled()) {
@@ -195,151 +197,149 @@ export function registerSessionRoutes(
     }
   })
 
-  scope.effect(() => async () => {
+  scope.effect(() => () => {
     unsubscribeSettings?.()
     lifetime.abort()
     sessionsAbort.abort()
-    await Promise.allSettled(disposers.map(dispose => dispose()))
-  }, 'acp-agents: interactive session routes')
+  }, 'acp-agents: interactive session route lifecycle')
 
-  const wrap = (handler: (request: Request) => Promise<Response>) => async (request: Request): Promise<Response> => {
+  const wrap = (handler: (request: Request, signal: AbortSignal) => Promise<Response>) => async (
+    request: Request,
+    context: { signal: AbortSignal },
+  ): Promise<Response> => {
     try {
-      return await handler(request)
+      return await handler(request, context.signal)
     } catch (error) {
       scope.logger.warn(`acp-agents: interactive session route failed: ${error instanceof Error ? error.message : String(error)}`)
       return failure('internal', 'the ACP request failed', 500)
     }
   }
 
-  disposers.push(scope.connection.fetch.register({
-    path: `${SESSION_API_PREFIX}/events`,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: wrap(async request => {
-      await ready
-      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
-      const signal = AbortSignal.any([request.signal, lifetime.signal, sessionsAbort.signal])
-      const idParam = new URL(request.url).searchParams.get('id')
-      const watchId = idParam !== null && idParam.trim() !== '' ? idParam : undefined
-      return streamEvents(manager, watchId, signal)
-    }),
-  }))
-
-  disposers.push(scope.connection.fetch.register({
-    path: `${SESSION_API_PREFIX}/state`,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: wrap(async request => {
-      await ready
-      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
-      const since = parseRevision(new URL(request.url))
-      const state = manager.state()
-      if (since !== undefined && state.revision === since) {
-        return new Response(null, { status: 204, headers: HEADERS })
-      }
-      return json(state)
-    }),
-  }))
-
-  disposers.push(scope.connection.fetch.register({
-    path: `${SESSION_API_PREFIX}/conversation`,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: wrap(async request => {
-      await ready
-      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
-      const url = new URL(request.url)
-      const id = url.searchParams.get('id')
-      if (id === null || id.trim() === '') return failure('invalid-id', 'a conversation id is required', 400)
-      const conversation = manager.conversation(id)
-      if (conversation === undefined) return failure('not-found', 'conversation not found', 404)
-      const since = parseRevision(url)
-      if (since !== undefined && conversation.revision === since) {
-        return new Response(null, { status: 204, headers: HEADERS })
-      }
-      return json({ revision: conversation.revision, conversation })
-    }),
-  }))
-
-  disposers.push(scope.connection.fetch.register({
-    path: `${SESSION_API_PREFIX}/external`,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: wrap(async request => {
-      await ready
-      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
-      const url = new URL(request.url)
-      const profileId = url.searchParams.get('profileId')
-      if (profileId === null || profileId.trim() === '') {
-        return failure('invalid-profile', 'a profileId query parameter is required', 400)
-      }
-      const cwd = url.searchParams.get('cwd') ?? undefined
-      const cursor = url.searchParams.get('cursor') ?? undefined
-      try {
-        const result = await manager.listExternalSessions(profileId.trim(), {
-          ...cwd !== undefined && cwd.trim() !== '' ? { cwd } : {},
-          ...cursor !== undefined && cursor.trim() !== '' ? { cursor } : {},
+  const routes: Parameters<typeof registerFetchRoutes>[1][number][] = [
+    {
+      path: `${SESSION_API_PREFIX}/events`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      handle: wrap(async (request, routeSignal) => {
+        await ready
+        if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+        const signal = AbortSignal.any([routeSignal, sessionsAbort.signal])
+        const idParam = new URL(request.url).searchParams.get('id')
+        const watchId = idParam !== null && idParam.trim() !== '' ? idParam : undefined
+        return streamEvents(manager, watchId, signal)
+      }),
+    },
+    {
+      path: `${SESSION_API_PREFIX}/state`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      handle: wrap(async request => {
+        await ready
+        if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+        const since = parseRevision(new URL(request.url))
+        const state = manager.state()
+        if (since !== undefined && state.revision === since) {
+          return emptyResponse(204)
+        }
+        return json(state)
+      }),
+    },
+    {
+      path: `${SESSION_API_PREFIX}/conversation`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      handle: wrap(async request => {
+        await ready
+        if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+        const url = new URL(request.url)
+        const id = url.searchParams.get('id')
+        if (id === null || id.trim() === '') return failure('invalid-id', 'a conversation id is required', 400)
+        const conversation = manager.conversation(id)
+        if (conversation === undefined) return failure('not-found', 'conversation not found', 404)
+        const since = parseRevision(url)
+        if (since !== undefined && conversation.revision === since) {
+          return emptyResponse(204)
+        }
+        return json({ revision: conversation.revision, conversation })
+      }),
+    },
+    {
+      path: `${SESSION_API_PREFIX}/external`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      handle: wrap(async request => {
+        await ready
+        if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+        const url = new URL(request.url)
+        const profileId = url.searchParams.get('profileId')
+        if (profileId === null || profileId.trim() === '') {
+          return failure('invalid-profile', 'a profileId query parameter is required', 400)
+        }
+        const cwd = url.searchParams.get('cwd') ?? undefined
+        const cursor = url.searchParams.get('cursor') ?? undefined
+        try {
+          const result = await manager.listExternalSessions(profileId.trim(), {
+            ...cwd !== undefined && cwd.trim() !== '' ? { cwd } : {},
+            ...cursor !== undefined && cursor.trim() !== '' ? { cursor } : {},
+          })
+          return json({ ok: true, ...result })
+        } catch (error) {
+          if (error instanceof AcpError) {
+            const status = error.stage === 'session' ? 409 : 400
+            return failure(error.stage, error.message, status)
+          }
+          scope.logger.warn(`acp-agents: external session listing failed: ${error instanceof Error ? error.message : String(error)}`)
+          return failure('internal', 'the ACP request failed', 500)
+        }
+      }),
+    },
+    {
+      path: `${SESSION_API_PREFIX}/action`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      handle: wrap(async request => {
+        await ready
+        if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
+        const bodyResult = await readJsonBody(request, {
+          allowMissingContentType: true,
+          formatError: () => failure('invalid-body', 'the request body must be JSON', 400),
         })
-        return json({ ok: true, ...result })
-      } catch (error) {
-        if (error instanceof AcpError) {
-          const status = error.stage === 'session' ? 409 : 400
-          return failure(error.stage, error.message, status)
+        if (!bodyResult.ok) return bodyResult.response
+        const parsed = actionSchema.safeParse(bodyResult.value)
+        if (!parsed.success) return failure('invalid-action', 'the action is malformed', 400)
+        try {
+          const id = await manager.act(parsed.data)
+          return json({ ok: true, ...id === undefined ? {} : { id } })
+        } catch (error) {
+          if (error instanceof AcpOwnershipError) return failure('released', error.message, 409)
+          if (error instanceof AcpError) {
+            const status = error.stage === 'session' ? 409 : 400
+            return failure(error.stage, error.message, status)
+          }
+          scope.logger.warn(`acp-agents: interactive session action failed: ${error instanceof Error ? error.message : String(error)}`)
+          return failure('internal', 'the ACP action failed', 500)
         }
-        scope.logger.warn(`acp-agents: external session listing failed: ${error instanceof Error ? error.message : String(error)}`)
-        return failure('internal', 'the ACP request failed', 500)
-      }
-    }),
-  }))
-
-  disposers.push(scope.connection.fetch.register({
-    path: `${SESSION_API_PREFIX}/action`,
-    methods: ['POST'],
-    requestBody: 'buffered',
-    fetch: wrap(async request => {
-      await ready
-      if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
-      let body: unknown
-      try {
-        body = await request.json()
-      } catch {
-        return failure('invalid-body', 'the request body must be JSON', 400)
-      }
-      const parsed = actionSchema.safeParse(body)
-      if (!parsed.success) return failure('invalid-action', 'the action is malformed', 400)
-      try {
-        const id = await manager.act(parsed.data)
-        return json({ ok: true, ...id === undefined ? {} : { id } })
-      } catch (error) {
-        if (error instanceof AcpOwnershipError) return failure('released', error.message, 409)
-        if (error instanceof AcpError) {
-          const status = error.stage === 'session' ? 409 : 400
-          return failure(error.stage, error.message, status)
-        }
-        scope.logger.warn(`acp-agents: interactive session action failed: ${error instanceof Error ? error.message : String(error)}`)
-        return failure('internal', 'the ACP action failed', 500)
-      }
-    }),
-  }))
+      }),
+    },
+  ]
 
   if (runtimeSettings !== undefined) {
-    disposers.push(scope.connection.fetch.register({
+    routes.push({
       path: SETTINGS_API_PATH,
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
-      fetch: wrap(async request => {
+      handle: wrap(async request => {
         await ready
         if (request.method === 'GET') {
           return json({ ok: true, settings: runtimeSettings.view() })
         }
-        let body: unknown
+        const bodyResult = await readJsonBody(request, {
+          allowMissingContentType: true,
+          formatError: () => failure('invalid-body', 'the request body must be JSON', 400),
+        })
+        if (!bodyResult.ok) return bodyResult.response
         try {
-          body = await request.json()
-        } catch {
-          return failure('invalid-body', 'the request body must be JSON', 400)
-        }
-        try {
-          const settings = await runtimeSettings.applyPatch(body)
+          const settings = await runtimeSettings.applyPatch(bodyResult.value)
           return json({ ok: true, settings })
         } catch (error) {
           if (error instanceof AcpSettingsValidationError) {
@@ -349,6 +349,11 @@ export function registerSessionRoutes(
           return failure('internal', 'the settings update failed', 500)
         }
       }),
-    }))
+    })
   }
+
+  registerFetchRoutes(scope, routes, {
+    signal: lifetime.signal,
+    description: 'acp-agents: interactive session routes',
+  })
 }

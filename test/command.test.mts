@@ -11,6 +11,7 @@ import {
 } from '@miorin/dsh-plugin-test-kit'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { createCommandTest } from '../fixtures/command-test.mts'
+import { toUrl } from './sse-mock.mts'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import { AcpError } from '../lib/acp.js'
@@ -573,7 +574,8 @@ function webCommands(t: TestContext, config = {}, options: FakeContextOptions = 
   t.after(() => { delete globals.document })
   const posts: unknown[] = []
   const transport = { offline, loseReceipt: false }
-  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput: string | URL | Request, init: RequestInit) => {
+    const url = toUrl(rawInput)
     assert.equal(url.pathname, `/harness${route.path}`)
     assert.equal(init.credentials, 'same-origin')
     if (transport.offline) throw new Error('private network diagnostic')

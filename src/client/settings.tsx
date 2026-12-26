@@ -54,6 +54,7 @@ import {
   type AcpSettingsPatch,
   type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
+import { fetchBridge, type ClientRequestOptions } from '@miorin/dsh-http-bridge/client'
 import { AcpAgentEditorModal, parseMcpServersText } from './agent-editor.js'
 import type { SETTINGS_NS } from './settings-locales.js'
 
@@ -64,8 +65,8 @@ export interface AcpSettingsApi {
   readonly saveSettings: (patch: AcpSettingsPatch) => Promise<AcpSettingsResponse>
 }
 
-async function requestSettingsJson(init: RequestInit): Promise<AcpSettingsResponse> {
-  const response = await fetch(SETTINGS_API_PATH, init)
+async function requestSettingsJson(init: ClientRequestOptions): Promise<AcpSettingsResponse> {
+  const response = await fetchBridge(SETTINGS_API_PATH, init)
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
   const data = (await response.json()) as Partial<AcpSettingsResponse>
   if (data.ok !== true || data.settings === undefined) throw new Error('Invalid settings response')

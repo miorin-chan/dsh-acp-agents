@@ -2,30 +2,30 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { Context } from '@deepseek-ai/cordis'
-import { JSDOM } from 'jsdom'
+import {
+  createTestLocaleRuntime,
+  createTestSlotRegistry,
+  installDomEnvironment,
+  loadClientBundle as loadTestClientBundle,
+} from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import type { AcpProcessView, AcpStateView } from '../src/lib/session-protocol.ts'
 import { loadClientBundle } from './ui-primitives-stub.mts'
 
 const require = createRequire(import.meta.url)
 const { plugin: acp, primitives } = await loadClientBundle(new URL('../client.js', import.meta.url).href, require)
-const { window } = new JSDOM('<body/>', { url: 'https://test.invalid/', pretendToBeVisual: true })
-const { document, localStorage } = window
-Object.assign(globalThis, {
-  window, document, localStorage,
-  Element: window.Element, HTMLElement: window.HTMLElement,
-  IS_REACT_ACT_ENVIRONMENT: true,
-})
-window.ResizeObserver = class { observe() {} disconnect() {} }
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body/>', url: 'https://test.invalid/' })
+const { window, document, localStorage } = dom
 window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 window.HTMLDialogElement.prototype.close = function () { this.open = false }
 Object.defineProperties(document.documentElement, { clientWidth: { value: 360 }, clientHeight: { value: 580 } })
 const { createRoot } = await import('react-dom/client')
-let hub
-window.__ModuleLoader__ = { load({ factory }) {
-  hub = factory(id => id === '@deepseek-ai/dsh-client-ui-primitives' ? primitives : require(id))
-} }
-await import('../../dsh-activity-hub/client.js')
+const hub = loadTestClientBundle(new URL('../../dsh-activity-hub/client.js', import.meta.url), {
+  react: require('react'),
+  jsxRuntime: require('react/jsx-runtime'),
+  primitives,
+  modules: { 'react-dom': require('react-dom') },
+}).plugin
 const profile = { profileId: 'agent', profileLabel: 'Agent', cwd: '/test' }
 const session = { ...profile, updatedAt: 1, hasSession: true, canLoadSession: true, status: 'idle' as const,
   revision: 1, live: false, cancelling: false, pendingPermission: false }
@@ -69,7 +69,7 @@ globalThis.fetch = async url => {
   return new Response(null, { status: 404 })
 }
 const streams = new Set<EventTarget>()
-globalThis.EventSource = class extends EventTarget {
+globalThis.EventSource = class extends window.EventTarget {
   constructor() { super(); streams.add(this) }
   close() { streams.delete(this) }
 }
@@ -77,7 +77,7 @@ async function publish(pending = requests, processes = children) {
   catalog = snapshot(catalog.revision + 1, pending, processes)
   assert.equal(streams.size, 1)
   await act(async () => {
-    for (const stream of streams) stream.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(catalog) }))
+    for (const stream of streams) stream.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(catalog) }))
   })
 }
 const element = selector => document.querySelector(selector)
@@ -87,27 +87,18 @@ for (const first of [hub, acp]) {
   catalog = snapshot(1)
   assert.equal(catalog.conversations.length, 504)
   const ctx = new Context()
-  const slots = new Set(), labels = {}, panels = [], openedSessions = [], startedSessions = []
-  ctx.provide('locale', {
-    getLocale: () => ({ active: 'en' }),
-    register(ns, locales) { labels[ns] = locales.en; return () => { delete labels[ns] } },
-    bind(ns) { return (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => args[k]) },
-  })
-  ctx.provide('slots', {
-    inject: (_, install) => install(),
-    register(meta, component) {
-      const slot = { ...meta, component }
-      slots.add(slot)
-      return () => slots.delete(slot)
-    },
-  })
+  const slots = createTestSlotRegistry()
+  const locale = createTestLocaleRuntime({ active: 'en' })
+  const panels = [], openedSessions = [], startedSessions = []
+  ctx.provide('locale', locale)
+  ctx.provide('slots', slots)
   ctx.provide('layout', { selectPanel: id => panels.push(id) })
   ctx.provide('workspaces', { list: { getSnapshot: () => ({ items: [{ workspaceId: 'ws-test', path: '/test' }] }) } })
   ctx.provide('uiWorkspace', {
     openSession: id => openedSessions.push(id),
     startSession: wsId => startedSessions.push(wsId),
   })
-  const byName = name => [...slots].filter(slot => slot.name === name)
+  const byName = name => slots.entriesOfSlot(name)
   const fibers = new Map()
   for (const plugin of [first, first === hub ? acp : hub]) {
     const fiber = ctx.plugin(plugin)

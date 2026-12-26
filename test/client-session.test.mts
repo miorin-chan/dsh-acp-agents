@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { JSDOM } from 'jsdom'
+import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
-const { window } = new JSDOM('<body></body>', { url: 'https://test.invalid/', pretendToBeVisual: true })
-const { document, localStorage } = window
-Object.assign(globalThis, {
-  window, document, localStorage,
-  Element: window.Element, HTMLElement: window.HTMLElement,
-  getComputedStyle: window.getComputedStyle, IS_REACT_ACT_ENVIRONMENT: true,
-})
-window.ResizeObserver = class { observe() {} disconnect() {} }
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+const { window, document, localStorage } = dom
 window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 window.HTMLDialogElement.prototype.close = function () { this.open = false }
 const { createRoot } = await import('react-dom/client')
@@ -24,14 +18,8 @@ const CREATED_ID = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 function mountClient(t, initialState, opts = {}) {
   document.body.innerHTML = '<div id="root"></div>'
   const root = createRoot(document.querySelector('#root'))
-  const slots = new Map()
-  const iconSlots = new Map()
-  const composerRegs = new Map()
-  const placeholderRegs = new Map()
   const contextMenuRegs = new Map()
   const openedMenus = []
-  const labels = {}
-  const effects = []
   const actions = []
   const panels = []
   const openedSessions = []
@@ -48,7 +36,6 @@ function mountClient(t, initialState, opts = {}) {
   let workspaceItems = opts.workspaces ?? [{ workspaceId: 'ws-1', path: '/work', sessionIds: [HERO_BLANK_ID] }]
   let sessionListPhase = opts.listPhase
   let nativeRefreshCalls = 0
-  let seq = 0
   let events
   let currentState = initialState
   const details = {}
@@ -194,7 +181,7 @@ function mountClient(t, initialState, opts = {}) {
     throw new Error(`Unexpected fetch: ${url}`)
   })
 
-  globalThis.EventSource = class extends EventTarget {
+  globalThis.EventSource = class extends window.EventTarget {
     constructor() { super(); events = this }
     close() { this.closed = true }
   }
@@ -213,7 +200,6 @@ function mountClient(t, initialState, opts = {}) {
   }
 
   const localeId = opts.locale ?? 'zh'
-  const bind = ns => (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => String(args?.[k] ?? ''))
   const remoteService = opts.remote ?? {
     agentPresets: {
       list: async () => ({ ok: true, value: { presets: [{ id: 'standard', isDefault: true }, { id: 'chat' }] } }),
@@ -221,85 +207,51 @@ function mountClient(t, initialState, opts = {}) {
       select: async (_id, presetId) => ({ ok: true, value: presetId }),
     },
   }
-  const scope = {
-    locale: {
-      bind,
-      getLocale: () => ({ active: localeId, locales: [{ id: localeId }] }),
-      register(ns, locales) { labels[ns] = locales[localeId]; return () => {} },
-    },
-    slots: {
-      inject: (_, install) => install(),
-      register(meta, component) {
-        if (meta.name === 'conversation.composer') {
-          const token = ++seq
-          composerRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
-          return () => { composerRegs.delete(token) }
-        }
-        if (meta.name === 'conversation.input.placeholder') {
-          const token = ++seq
-          placeholderRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
-          return () => { placeholderRegs.delete(token) }
-        }
-        if (meta.name === 'contextMenu.icon') {
-          iconSlots.set(meta.key, component)
-          return () => { iconSlots.delete(meta.key) }
-        }
-        slots.set(meta.name, { meta, component })
-        return () => { slots.delete(meta.name) }
+  const scope = createTestContext({
+    activeLocale: localeId,
+    services: {
+      layout: { selectPanel: id => panels.push(id) },
+      contextMenus: contextMenusService,
+      workspaces: { list: { getSnapshot: () => ({ items: workspaceItems }) } },
+      uiWorkspace: {
+        openSession: id => openedSessions.push(id),
+        startSession: wsId => startedSessions.push(wsId),
       },
-    },
-    layout: { selectPanel: id => panels.push(id) },
-    get(name) {
-      if (name === 'contextMenus') return contextMenusService
-      if (name === 'workspaces') return { list: { getSnapshot: () => ({ items: workspaceItems }) } }
-      if (name === 'uiWorkspace') {
-        return {
-          openSession: id => openedSessions.push(id),
-          startSession: wsId => startedSessions.push(wsId),
-        }
-      }
-      if (name === 'sessions') return sessionsService
-      if (name === 'conversation') {
-        return {
-          input: {
-            for(actx) {
-              return sessionInputs.get(actx.sessionId)
-            },
+      sessions: sessionsService,
+      conversation: {
+        input: {
+          for(actx) {
+            return sessionInputs.get(actx.sessionId)
           },
-          blocks: {
-            storeFor: id => ({ getSnapshot: () => blockMap.get(id) }),
-            set: (id, value) => {
-              if (value === undefined) blockMap.delete(id)
-              else blockMap.set(id, value)
-            },
+        },
+        blocks: {
+          storeFor: id => ({ getSnapshot: () => blockMap.get(id) }),
+          set: (id, value) => {
+            if (value === undefined) blockMap.delete(id)
+            else blockMap.set(id, value)
           },
-        }
-      }
-      if (name === 'uiSession') {
-        return {
-          registerPendingInteraction() {
-            return interaction => {
-              assert.equal(publishedInteractions.has(interaction.key), false, `duplicate key ${interaction.key}`)
-              publishedInteractions.set(interaction.key, interaction)
-              return () => { publishedInteractions.delete(interaction.key) }
-            }
-          },
-        }
-      }
-      return undefined
+        },
+      },
+      uiSession: {
+        registerPendingInteraction() {
+          return interaction => {
+            assert.equal(publishedInteractions.has(interaction.key), false, `duplicate key ${interaction.key}`)
+            publishedInteractions.set(interaction.key, interaction)
+            return () => { publishedInteractions.delete(interaction.key) }
+          }
+        },
+      },
+      ...(opts.hub ? { sidebarActivityHub: opts.hub } : {}),
+      ...(remoteService !== null ? { remote: remoteService, 'remote:agentPresets': true } : {}),
     },
-    effect: install => effects.push(install()),
-    inject([name, second], callback) {
-      if (name === 'layout' || name === 'contextMenus' || (name === 'sidebarActivityHub' && opts.hub)) callback(scope)
-      if (name === 'remote' && second === 'remote:agentPresets' && remoteService !== null) {
-        callback({ ...scope, remote: remoteService })
-      }
-    },
-  }
+  })
+  const { slots } = scope
+  const bind = ns => scope.locale.bind(ns)
+  const disposeEffects = () => scope.disposeSync()
 
   t.after(async () => {
     await act(async () => root.unmount())
-    for (const stop of effects.reverse()) stop()
+    disposeEffects()
     localStorage.clear()
     delete globalThis.EventSource
   })
@@ -340,8 +292,8 @@ function mountClient(t, initialState, opts = {}) {
   }
 
   const renderInteractionComposer = sessionId => {
-    for (const reg of [...composerRegs.values()].sort((a, b) => a.priority - b.priority)) {
-      const matched = reg.select({ sessionId })
+    for (const reg of slots.entriesOfSlot('conversation.composer')) {
+      const matched = reg.options.select({ sessionId })
       if (matched !== null) {
         const fallback = (_name, _input, o) => o?.fallback ?? null
         return h(reg.component, { matched, renderFactorySlot: opts.renderFactorySlot ?? fallback })
@@ -358,7 +310,7 @@ function mountClient(t, initialState, opts = {}) {
   const renderWake = source => {
     const entry = slots.get('conversation.chat.user.before')
     if (!entry) return null
-    const matched = entry.meta.select({ source })
+    const matched = entry.options.select({ source })
     return matched !== null ? h(entry.component, { matched }) : null
   }
 
@@ -398,9 +350,8 @@ function mountClient(t, initialState, opts = {}) {
     root,
     scope,
     slots,
-    iconSlots,
-    composerRegs,
-    placeholderRegs,
+    iconKeys: () => slots.entriesOfSlot('contextMenu.icon').map(entry => entry.options.key),
+    composerCount: () => slots.entriesOfSlot('conversation.composer').length,
     contextMenuRegs,
     openedMenus,
     actions,
@@ -423,7 +374,7 @@ function mountClient(t, initialState, opts = {}) {
       sessionById = { ...next }
       emitSessionsList()
     }),
-    effects,
+    disposeEffects,
     details,
     events: () => events,
     setState: next => { currentState = next },
@@ -437,7 +388,7 @@ function mountClient(t, initialState, opts = {}) {
     runMenuAction,
     pushState: next => act(async () => {
       currentState = next
-      events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(next) }))
+      events.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(next) }))
     }),
   }
 }
@@ -535,7 +486,7 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   assert.ok(!headerBadge.querySelector('[data-primitive="StateDot"]'), 'header badge omits status dot')
   assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
   assert.ok(document.querySelector('[data-acp-composer="active"]'))
-  assert.equal(f.composerRegs.size, 0, 'no temporary conversation.composer registered when nothing is pending')
+  assert.equal(f.composerCount(), 0, 'no temporary conversation.composer registered when nothing is pending')
 
   const hasComposerRelease = () => document.querySelector('[data-acp-release="composer"]') !== null
   assert.equal(hasComposerRelease(), true)
@@ -574,7 +525,7 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   await act(async () => { rerender() })
 
   assert.equal(f.actions.at(-1).action, 'release')
-  assert.equal(f.composerRegs.size, 0)
+  assert.equal(f.composerCount(), 0)
   assert.ok(!document.querySelector('[data-acp-composer="active"]'))
   assert.ok(document.querySelector('[data-acp-provenance="codex"]'))
   assert.deepEqual(f.resolveMenu('sessionHeader', { sessionId: id }), [])
@@ -818,7 +769,7 @@ test('reconciles active ACP running status across sessions.list refreshes and cl
   await act(async () => { plugin.apply(f2.scope) })
   await act(async () => { f2.events().dispatchEvent(new Event('open')) })
   assert.equal(f2.getSessionRow(acpId).running, true)
-  for (const stop of f2.effects.splice(0).reverse()) stop()
+  f2.disposeEffects()
   assert.equal(f2.getSessionRow(acpId).running, false)
   assert.equal(f2.getSessionRow(otherId).running, true)
 })
@@ -850,7 +801,7 @@ test('publishes pending ACP approvals to uiSession and registers temporary compo
 
   await act(async () => { plugin.apply(f.scope) })
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
-  assert.equal(f.slots.get('conversation.chat.user.before').meta.priority, -10)
+  assert.equal(f.slots.get('conversation.chat.user.before').options.priority, -10)
 
   // Pending permission registers priority-1 temporary composer (matching native approval).
   const firstKey = `acp-permission:${id}:req-1`
@@ -873,7 +824,7 @@ test('publishes pending ACP approvals to uiSession and registers temporary compo
     conversations: [{ ...baseConv, cancelling: true, revision: 3 }], processes: [],
   })
   assert.equal(f.publishedInteractions.size, 0)
-  assert.equal(f.composerRegs.size, 0)
+  assert.equal(f.composerCount(), 0)
 
   await f.pushState({
     revision: 4, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
@@ -906,7 +857,7 @@ test('publishes pending ACP approvals to uiSession and registers temporary compo
     conversations: [{ ...baseConv, revision: 9 }], processes: [],
   })
   assert.equal(f.publishedInteractions.size, 1)
-  for (const stop of f.effects.splice(0).reverse()) stop()
+  f.disposeEffects()
   assert.equal(f.publishedInteractions.size, 0)
 })
 
@@ -1083,7 +1034,7 @@ test('unified Hero seat groups DSH presets and ACP profiles, persists mode/profi
 
   // Remounting restores persisted ACP mode + profile; empty profiles unregisters the seat cleanly.
   await act(async () => { f1.root.unmount() })
-  for (const stop of f1.effects.splice(0).reverse()) stop()
+  f1.disposeEffects()
   const f2 = mountClient(t, state, {
     byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work' } },
   })
@@ -1137,7 +1088,7 @@ test('native contextMenus registers icons, header/sidebar/process actions, and s
   assert.match(styleText, /@container\s*\(max-width:\s*540px\)\s*\{\s*\.acp-header-badge\s*\{\s*display:\s*none;?\s*\}\s*\}/u)
 
   assert.deepEqual(
-    [...f.iconSlots.keys()].sort(),
+    f.iconKeys().sort(),
     ['acp.delete', 'acp.disconnect', 'acp.open', 'acp.release', 'acp.rename', 'acp.wake'],
   )
 

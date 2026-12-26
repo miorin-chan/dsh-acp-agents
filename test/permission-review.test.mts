@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { JSDOM } from 'jsdom'
+import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
@@ -14,10 +14,8 @@ const decide = (count = 1) => act(async () => {
   trusted = true
   try { for (let i = 0; i < count; i++) button.click() } finally { trusted = false }
 })
-const { window } = new JSDOM('<body></body>', { url: 'https://test.invalid/', pretendToBeVisual: true })
-const { document, localStorage } = window
-Object.assign(globalThis, { window, document, localStorage, IS_REACT_ACT_ENVIRONMENT: true })
-window.ResizeObserver = class { observe() {} disconnect() {} }
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+const { window, document, localStorage } = dom
 window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 window.HTMLDialogElement.prototype.close = function () { this.open = false }
 Object.defineProperties(document.documentElement, { clientWidth: { value: 360 }, clientHeight: { value: 580 } })
@@ -56,10 +54,8 @@ function child({ id, profileId, profileLabel, cwd, status }) {
 async function mount(t, { renderFactorySlot } = {}) {
   document.body.innerHTML = '<button id="row">row</button><div id="root"></div>'
   const root = createRoot(element('#root'))
-  const composerRegs = new Map()
-  const dockSlots = new Map()
-  const labels = {}, effects = [], actions = [], details = [], panels = [], openedSessions = []
-  let source, events, disconnect, registered = false, seq = 0
+  const actions = [], details = [], panels = [], openedSessions = []
+  let source, events, registered = false
   const fixtures = {
     a: session('a', ['a1']),
     b: session('b', ['b1', 'b2']),
@@ -112,7 +108,7 @@ async function mount(t, { renderFactorySlot } = {}) {
     actions.push(JSON.parse(init.body))
     return response.action()
   })
-  globalThis.EventSource = class extends EventTarget {
+  globalThis.EventSource = class extends window.EventTarget {
     constructor() { super(); events = this }
     close() { this.closed = true }
   }
@@ -124,42 +120,22 @@ async function mount(t, { renderFactorySlot } = {}) {
       return () => { registered = false }
     },
   }
-  const effect = install => effects.push(install())
-  const bind = ns => (key, args) => (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => args[k])
-  const scope = {
-    locale: { bind, getLocale: () => ({ active: 'zh' }), register(ns, locales) { labels[ns] = locales.zh; return () => {} } },
-    slots: {
-      inject: (_, install) => install(),
-      register(meta, component) {
-        if (meta.name === 'conversation.composer') {
-          const token = ++seq
-          composerRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
-          return () => { composerRegs.delete(token) }
-        }
-        if (meta.name === 'conversation.composer.dock' || meta.name === 'conversation.input.dock') {
-          dockSlots.set(meta.name, component)
-          return () => { dockSlots.delete(meta.name) }
-        }
-        return () => {}
-      },
+  const scope = createTestContext({
+    activeLocale: 'zh',
+    services: {
+      layout: { selectPanel: id => panels.push(id) },
+      uiWorkspace: { openSession: id => openedSessions.push(id) },
+      sessions: { list: { getSnapshot: () => ({ byId: { a: {}, b: {}, c: {}, d: {} } }) }, async refresh() {} },
+      sidebarActivityHub: hub,
     },
-    layout: { selectPanel: id => panels.push(id) },
-    get(name) {
-      if (name === 'uiWorkspace') return { openSession: id => openedSessions.push(id) }
-      if (name === 'sessions') return { list: { getSnapshot: () => ({ byId: { a: {}, b: {}, c: {}, d: {} } }) }, async refresh() {} }
-      return undefined
-    },
-    effect,
-    inject([name], callback) {
-      if (name === 'layout') callback(scope)
-      if (name === 'sidebarActivityHub') callback({ get: () => hub, effect(install) { disconnect = install() } })
-    },
-  }
+  })
+  const bind = ns => scope.locale.bind(ns)
+  const composerRegs = () => scope.slots.entriesOfSlot('conversation.composer')
   const context = { rowElement: element('#row'), event: new window.MouseEvent('click'), closePopover() {}, focusHeading() {} }
   const factoryFallback = (_name, _input, opts) => opts?.fallback ?? null
   function renderComposer(sessionId) {
-    for (const reg of [...composerRegs.values()].sort((x, y) => x.priority - y.priority)) {
-      const matched = reg.select({ sessionId })
+    for (const reg of composerRegs()) {
+      const matched = reg.options.select({ sessionId })
       if (matched !== null) {
         return h(reg.component, { matched, renderFactorySlot: renderFactorySlot ?? factoryFallback })
       }
@@ -167,8 +143,8 @@ async function mount(t, { renderFactorySlot } = {}) {
     return null
   }
   function render() {
-    const ComposerDock = dockSlots.get('conversation.composer.dock')
-    const InputDock = dockSlots.get('conversation.input.dock')
+    const ComposerDock = scope.slots.get('conversation.composer.dock')?.component
+    const InputDock = scope.slots.get('conversation.input.dock')?.component
     root.render(h('div', {},
       ComposerDock ? h(ComposerDock, { sessionId: 'a' }) : null,
       InputDock ? h(InputDock, { sessionId: 'a' }) : null,
@@ -178,15 +154,14 @@ async function mount(t, { renderFactorySlot } = {}) {
   }
   t.after(async () => {
     await act(async () => root.unmount())
-    disconnect()
-    for (const stop of effects.reverse()) stop()
+    scope.disposeSync()
     assert.ok(events.closed)
     localStorage.clear()
     delete globalThis.EventSource
   })
   await act(async () => { plugin.apply(scope); render() })
   await act(async () => { events.dispatchEvent(new Event('open')); render() })
-  await act(async () => { events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(state) })); render() })
+  await act(async () => { events.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) })); render() })
   return {
     source,
     actions,
@@ -194,12 +169,12 @@ async function mount(t, { renderFactorySlot } = {}) {
     response,
     panels,
     openedSessions,
-    composerRegs,
-    labels: labels.acpSessions,
+    get composerRegs() { return composerRegs() },
+    labels: scope.locale.getNamespace('acpSessions').zh,
     open: id => act(async () => source.onActivate(id, context)),
-    disconnect: () => act(async () => { disconnect(); render() }),
+    disconnect: () => act(async () => { scope.removeService('sidebarActivityHub'); render() }),
     update: (conversations, processes = conversations.map(child)) => act(async () => {
-      events.dispatchEvent(new MessageEvent('state', {
+      events.dispatchEvent(new window.MessageEvent('state', {
         data: JSON.stringify({ ...state, revision: ++state.revision, conversations, processes }),
       }))
       render()
@@ -287,8 +262,8 @@ test('a delayed detail response cannot attach to a replacement, and removing the
   assert.equal(element('dialog').dataset.phase, 'expired')
   assert.equal(element('.diu-actions button').textContent, f.labels.closeReview)
   await f.disconnect()
-  assert.ok(f.composerRegs.size > 0, 'standalone temporary approval composer registers when hub leaves')
-  assert.equal([...f.composerRegs.values()][0].priority, 1)
+  assert.ok(f.composerRegs.length > 0, 'standalone temporary approval composer registers when hub leaves')
+  assert.equal(f.composerRegs[0].options.priority, 1)
   assert.equal(cardCalls.length, 1, 'standard 2-option approval delegates to conversation.approval.card')
   await f.open('child-b')
   assert.ok(element('.acp-approval-card'))

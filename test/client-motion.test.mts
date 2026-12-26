@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { JSDOM } from 'jsdom'
+import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
-const { window } = new JSDOM('<body></body>', { url: 'https://test.invalid/', pretendToBeVisual: true })
-const { document, localStorage } = window
-Object.assign(globalThis, {
-  window, document, localStorage,
-  Element: window.Element, HTMLElement: window.HTMLElement,
-  IS_REACT_ACT_ENVIRONMENT: true,
-})
-window.ResizeObserver = class { observe() {} disconnect() {} }
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+const { window, document, localStorage } = dom
 const { createRoot } = await import('react-dom/client')
 
 const SERVICE = 'firstMessageMotion'
@@ -35,13 +29,9 @@ async function mountHome(t, {
   localStorage.setItem('dsh-acp-agents.hero.mode', 'acp')
   localStorage.setItem('dsh-acp-agents.session.last-profile', 'codex')
   const root = createRoot(document.querySelector('#root'))
-  const slots = new Map()
-  const effects = []
   const log = []
   let draft = ''
   const draftListeners = new Set()
-  let service = motion
-  let motionScope
   let state = {
     revision: 1,
     defaultCwd: '/work',
@@ -80,8 +70,8 @@ async function mountHome(t, {
     state = { ...state, revision: state.revision + 1 }
     return Response.json({ ok: true, id: createdId })
   })
-  globalThis.EventSource = class extends EventTarget {
-    constructor() { super(); queueMicrotask(() => this.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(state) }))) }
+  globalThis.EventSource = class extends window.EventTarget {
+    constructor() { super(); queueMicrotask(() => this.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) }))) }
     close() {}
   }
 
@@ -107,47 +97,40 @@ async function mountHome(t, {
         }
       : {},
   }
-  const scope = {
-    locale: {
-      bind: () => key => key,
-      getLocale: () => ({ active: 'en', locales: [{ id: 'en' }] }),
-      register: () => () => {},
+  const scope = createTestContext({
+    activeLocale: 'en',
+    services: {
+      ...services,
+      layout: { selectPanel: id => log.push(`panel:${id}`) },
+      serial: async () => undefined,
     },
-    slots: {
-      inject: (_name, install) => install(),
-      register(meta, component) {
-        slots.set(meta.name, component)
-        return () => { slots.delete(meta.name) }
-      },
-    },
-    layout: { selectPanel: id => log.push(`panel:${id}`) },
-    serial: async () => undefined,
-    get: name => name === SERVICE ? service : services[name],
-    effect: install => { effects.push(install()) },
-    inject([name], callback) {
-      if (name === 'layout') callback(scope)
-      if (name === SERVICE) motionScope = callback
-    },
-  }
-  const motionEffects = []
+  })
+  let requestedMotion = false
+  const origInject = scope.inject
+  scope.inject = (deps, callback) => origInject(deps, child => {
+    const origChildInject = child.inject
+    child.inject = (childDeps, childCallback) => {
+      if (Array.isArray(childDeps) && childDeps.includes(SERVICE)) requestedMotion = true
+      return origChildInject(childDeps, childCallback)
+    }
+    return callback(child)
+  })
   const enableMotion = next => {
-    service = next
-    motionScope({ ...scope, effect: install => { motionEffects.push(install()) } })
+    scope.setService(SERVICE, next)
   }
   const disableMotion = () => {
-    service = undefined
-    for (const stop of motionEffects.splice(0)) stop()
+    scope.removeService(SERVICE)
   }
 
   await act(async () => { plugin.apply(scope) })
-  assert.equal(typeof motionScope, 'function', 'the service is requested as optional')
+  assert.equal(requestedMotion, true, 'the service is requested as optional')
   if (motion !== undefined) enableMotion(motion)
 
   const render = () => act(async () => {
-    const Frame = slots.get('conversation.hero.frame')
-    const Seat = slots.get('conversation.hero.agentPreset')
-    const Left = slots.get('conversation.input.left')
-    const Right = slots.get('conversation.input.right')
+    const Frame = scope.slots.get('conversation.hero.frame')?.component
+    const Seat = scope.slots.get('conversation.hero.agentPreset')?.component
+    const Left = scope.slots.get('conversation.input.left')?.component
+    const Right = scope.slots.get('conversation.input.right')?.component
     const sharedProps = { sessionId: BLANK, useSessions, useWorkspaces, useInput }
     root.render(
       h(Frame, {},
@@ -173,8 +156,7 @@ async function mountHome(t, {
 
   t.after(async () => {
     await act(async () => { root.unmount() })
-    disableMotion()
-    for (const stop of effects.reverse()) stop()
+    scope.disposeSync()
     localStorage.clear()
     delete globalThis.EventSource
   })

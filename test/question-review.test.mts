@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { JSDOM } from 'jsdom'
+import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
-const { window } = new JSDOM('<body></body>', { url: 'https://test.invalid/', pretendToBeVisual: true })
-const { document, localStorage } = window
-Object.assign(globalThis, { window, document, localStorage, IS_REACT_ACT_ENVIRONMENT: true })
-window.ResizeObserver = class { observe() {} disconnect() {} }
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+const { window, document, localStorage } = dom
 window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 window.HTMLDialogElement.prototype.close = function () { this.open = false }
 if (!window.PointerEvent) {
@@ -121,10 +119,6 @@ function makeChild(conv: { id: string; profileId: string; profileLabel: string; 
 async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
   document.body.innerHTML = '<button id="row">row</button><div id="root"></div>'
   const root = createRoot(el('#root')!)
-  const composerRegs = new Map<number, { priority: number; select: (arg: unknown) => unknown; component: (props: unknown) => unknown }>()
-  const dockSlots = new Map<string, (props: unknown) => unknown>()
-  const labels: Record<string, Record<string, string>> = {}
-  const effects: (() => void)[] = []
   const actions: unknown[] = []
   const pendingRegistrations: { sessionId: string; item: Record<string, unknown> }[] = []
   let source: {
@@ -133,9 +127,7 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     renderOverlay: (ctx: unknown) => unknown
   } | undefined
   let events: EventTarget | undefined
-  let disconnect: (() => void) | undefined
   let registered = false
-  let seq = 0
 
   let convs = [
     makeConv('a', [questionRequest('q1', 10, sampleQuestions), questionRequest('q2', 11, [sampleQuestions[2]!])]),
@@ -176,7 +168,7 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     return Response.json({ ok: true })
   })
 
-  globalThis.EventSource = class extends EventTarget {
+  globalThis.EventSource = class extends window.EventTarget {
     closed = false
     constructor() { super(); events = this }
     close() { this.closed = true }
@@ -201,58 +193,28 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
       }
     },
   }
-  const bind = (ns: string) => (key: string, args?: Record<string, unknown>) =>
-    (labels[ns]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, k: string) => String(args?.[k] ?? `{${k}}`))
-  const scope = {
-    locale: {
-      bind,
-      getLocale: () => ({ active: 'en' }),
-      register(ns: string, locales: Record<string, Record<string, string>>) {
-        labels[ns] = locales.en ?? {}
-        return () => {}
-      },
+  const scope = createTestContext({
+    activeLocale: 'en',
+    services: {
+      layout: { selectPanel: () => {} },
+      uiSession,
+      uiWorkspace: { openSession: () => {} },
+      sessions: { list: { getSnapshot: () => ({ byId: { a: {}, b: {} } }) }, async refresh() {} },
+      ...(options.withHub ? { sidebarActivityHub: hub } : {}),
     },
-    slots: {
-      inject: (_: unknown, install: () => void) => install(),
-      register(meta: { name: string; priority?: number; select: (arg: unknown) => unknown }, component: (props: unknown) => unknown) {
-        if (meta.name === 'conversation.composer') {
-          const token = ++seq
-          composerRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
-          return () => { composerRegs.delete(token) }
-        }
-        if (meta.name === 'conversation.composer.dock' || meta.name === 'conversation.input.dock') {
-          dockSlots.set(meta.name, component)
-          return () => { dockSlots.delete(meta.name) }
-        }
-        return () => {}
-      },
-    },
-    layout: { selectPanel: () => {} },
-    get(name: string) {
-      if (name === 'uiSession') return uiSession
-      if (name === 'uiWorkspace') return { openSession: () => {} }
-      if (name === 'sessions') return { list: { getSnapshot: () => ({ byId: { a: {}, b: {} } }) }, async refresh() {} }
-      return undefined
-    },
-    effect: (install: () => () => void) => effects.push(install()),
-    inject([name]: string[], callback: (ctx: unknown) => void) {
-      if (name === 'layout') callback(scope)
-      if (name === 'sidebarActivityHub' && options.withHub) {
-        callback({ get: () => hub, effect: (install: () => () => void) => { disconnect = install() } })
-      }
-    },
-  }
+  })
   const context = { rowElement: el('#row'), event: new window.MouseEvent('click'), closePopover() {}, focusHeading() {} }
   const renderComposer = (sessionId: string) => {
-    for (const reg of [...composerRegs.values()].sort((x, y) => x.priority - y.priority)) {
-      const matched = reg.select({ sessionId })
+    for (const reg of scope.slots.entriesOfSlot('conversation.composer')) {
+      const select = reg.options.select as ((arg: unknown) => unknown) | undefined
+      const matched = select ? select({ sessionId }) : null
       if (matched !== null) return h(reg.component as never, { matched } as never)
     }
     return null
   }
   const render = (sessionId = 'a') => {
-    const ComposerDock = dockSlots.get('conversation.composer.dock')
-    const InputDock = dockSlots.get('conversation.input.dock')
+    const ComposerDock = scope.slots.get('conversation.composer.dock')?.component
+    const InputDock = scope.slots.get('conversation.input.dock')?.component
     root.render(h('div', {},
       ComposerDock ? h(ComposerDock as never, { sessionId } as never) : null,
       InputDock ? h(InputDock as never, { sessionId } as never) : null,
@@ -263,21 +225,20 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
 
   t.after(async () => {
     await act(async () => root.unmount())
-    disconnect?.()
-    for (const stop of effects.reverse()) stop()
+    scope.disposeSync()
     localStorage.clear()
     delete (globalThis as { EventSource?: unknown }).EventSource
   })
 
   await act(async () => { plugin.apply(scope as never); render('a') })
   await act(async () => { events!.dispatchEvent(new Event('open')); render('a') })
-  await act(async () => { events!.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(state) })); render('a') })
+  await act(async () => { events!.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) })); render('a') })
 
   return {
     source: () => source,
     actions,
     pendingRegistrations,
-    labels: labels.acpSessions ?? {},
+    labels: scope.locale.getNamespace('acpSessions')?.en ?? {},
     render,
     open: (id: string) => act(async () => source!.onActivate(id, context)),
     update: (nextConvs: typeof convs, nextDetails: Map<string, readonly Record<string, unknown>[]>) => act(async () => {
@@ -285,7 +246,7 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
       detailsById.clear()
       for (const [k, v] of nextDetails) detailsById.set(k, v)
       state = { ...state, revision: state.revision + 1, conversations: convs, processes: convs.map(makeChild) }
-      events!.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(state) }))
+      events!.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(state) }))
       render('a')
     }),
   }

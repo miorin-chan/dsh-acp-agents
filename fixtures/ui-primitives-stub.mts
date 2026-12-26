@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { loadClientBundle as loadTestClientBundle } from '@miorin/dsh-plugin-test-kit'
 import { createElement, type ComponentType, type ReactNode } from 'react'
 
 interface AnyProps {
@@ -495,77 +495,12 @@ export async function loadClientBundle(
   }
   const queryIndex = clientModuleUrl.indexOf('?')
   const baseUrl = queryIndex >= 0 ? clientModuleUrl.slice(0, queryIndex) : clientModuleUrl
-  const query = queryIndex >= 0 ? clientModuleUrl.slice(queryIndex) : ''
-  const chunkFactories = new Map<string, (req: NodeRequire) => unknown>()
-  const chunkModules = new Map<string, unknown>()
-  const globals = globalThis as Record<string, unknown>
-  let plugin: { apply(ctx: unknown): void } | undefined
-
-  const loaderWindow = {
-    __ModuleLoader__: {
-      load({
-        id,
-        chunk,
-        factory,
-      }: {
-        id: string
-        chunk?: string
-        factory: (req: NodeRequire) => unknown
-      }) {
-        if (id !== '@miorin/dsh-acp-agents') {
-          throw new Error(`unexpected module id: ${id}`)
-        }
-        if (chunk !== undefined) {
-          chunkFactories.set(chunk, factory)
-          return
-        }
-        plugin = factory(stubRequire) as { apply(ctx: unknown): void }
-      },
-    },
-  }
-
-  const stubRequire = Object.assign(
-    (id: string) => {
-      if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
-      if (id === 'react-dom') return reactDomStub
-      return appRequire(id)
-    },
-    {
-      async: async (specifier: string) => {
-        const chunkName = specifier.startsWith('./') ? specifier.slice(2) : specifier
-        if (chunkModules.has(chunkName)) return chunkModules.get(chunkName)
-        if (!chunkFactories.has(chunkName)) {
-          const chunkUrl = new URL(specifier, baseUrl)
-          if (existsSync(chunkUrl)) {
-            const prevWindow = globals.window
-            globals.window = loaderWindow
-            try {
-              await import(`${chunkUrl.href}${query}`)
-            } finally {
-              if (prevWindow === undefined) delete globals.window
-              else globals.window = prevWindow
-            }
-          }
-        }
-        const factory = chunkFactories.get(chunkName)
-        if (factory === undefined) throw new Error(`missing client chunk: ${specifier}`)
-        const loaded = factory(stubRequire)
-        chunkModules.set(chunkName, loaded)
-        return loaded
-      },
-    },
-  ) as unknown as NodeRequire
-
-  globals.window = loaderWindow
-  try {
-    await import(clientModuleUrl)
-    const settingsUrl = new URL('./client.settings.js', baseUrl)
-    if (existsSync(settingsUrl)) {
-      await import(`${settingsUrl.href}${query}`)
-    }
-  } finally {
-    delete globals.window
-  }
-  if (plugin === undefined) throw new Error('plugin bundle was not initialized')
-  return { plugin, primitives }
+  const loaded = loadTestClientBundle<{ apply(ctx: unknown): void }>(baseUrl, {
+    expectedId: '@miorin/dsh-acp-agents',
+    react: appRequire('react'),
+    jsxRuntime: appRequire('react/jsx-runtime'),
+    primitives,
+    modules: { 'react-dom': reactDomStub },
+  })
+  return { plugin: loaded.plugin, primitives }
 }

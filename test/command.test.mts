@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test, { type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import {
+  DSH_LOCALES,
+  assertEightLocaleParity,
+  createTestContext,
+  createTestSlotRegistry,
+} from '@miorin/dsh-plugin-test-kit'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { createCommandTest } from '../fixtures/command-test.mts'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
@@ -538,7 +544,7 @@ test('keeps the command successful when the start notice cannot be injected', as
   assert.match(host.warnings.at(-1) ?? '', /start notice.*inbox closed/u)
 })
 
-const locales = ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']
+const locales = DSH_LOCALES
 const profiles = [
   { id: 'codex', label: 'Codex', command: 'codex' },
   { id: 'claude', label: 'Claude Code', command: 'claude' },
@@ -577,19 +583,25 @@ function webCommands(t: TestContext, config = {}, options: FakeContextOptions = 
     if (init.method === 'POST' && transport.loseReceipt) throw new Error('response lost')
     return result
   })
-  const cleanups: Array<() => void> = []
-  const unload = () => { for (const dispose of cleanups.splice(0).reverse()) dispose() }
+  let mountedCtx: ReturnType<typeof createTestContext> | undefined
+  const unload = () => {
+    mountedCtx?.disposeSync()
+    mountedCtx = undefined
+  }
   t.after(unload)
   let binding = { sessionId: agent.id, ctx: app.actx }
-  const mount = () => plugin.apply({
-    locale: app.locale, slots: { inject() { return () => {} } },
-    effect(install: () => () => void) { cleanups.push(install()) },
-    inject(deps: string[], register: (ctx: unknown) => void) {
-      if (deps.includes('inputTriggers')) register({
-        ...this, inputTriggers: app.inputTriggers, sessions: { binding: () => binding },
-      })
-    },
-  })
+  const mount = () => {
+    mountedCtx = createTestContext({
+      includeClientServices: false,
+      services: {
+        locale: app.locale,
+        slots: createTestSlotRegistry(),
+        inputTriggers: app.inputTriggers,
+        sessions: { binding: () => binding },
+      },
+    })
+    plugin.apply(mountedCtx)
+  }
   mount()
   const submit = async (args: string) => {
     await app.edit(`/acp-codex ${args}`)
@@ -773,17 +785,13 @@ test('Web route exposes only menu metadata and rejects unknown profiles, conflic
 })
 
 test('all eight dictionaries have the same keys and placeholders before any locale fallback', () => {
-  const english = commandMessages('en')
-  const slots = (value: string) => (value.match(/\{[^}]+\}/gu) ?? []).sort()
-  for (const locale of locales) {
+  const dicts = Object.fromEntries(locales.map(locale => {
     const path = new URL(`../locale/${locale}.json`, import.meta.url)
-    const messages = JSON.parse(readFileSync(path, 'utf8')).command as Record<string, string>
-    assert.deepEqual(Object.keys(messages).sort(), Object.keys(english).sort(), locale)
-    assert.deepEqual(commandMessages(locale), messages)
-    for (const [key, value] of Object.entries(messages)) {
-      assert.ok(value.trim(), `${locale}.${key}`)
-      assert.deepEqual(slots(value), slots(english[key]), `${locale}.${key}`)
-    }
+    return [locale, JSON.parse(readFileSync(path, 'utf8')).command as Record<string, string>]
+  }))
+  assertEightLocaleParity(dicts)
+  for (const locale of locales) {
+    assert.deepEqual(commandMessages(locale), dicts[locale])
   }
 })
 

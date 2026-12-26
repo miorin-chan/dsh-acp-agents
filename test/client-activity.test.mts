@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test, { type TestContext } from 'node:test'
+import {
+  assertEightLocaleParity,
+  createObservableSource,
+  createTestContext,
+} from '@miorin/dsh-plugin-test-kit'
 import { createElement, type ComponentType } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
@@ -47,7 +52,6 @@ function page(testCase: TestContext, withSessionActivities = true) {
     return new Promise<Response>(resolve => requests.push({ url, signal: options.signal!, resolve }))
   })
   const slots: { name: string; options: Record<string, unknown>; component: ComponentType<ContentSlotProps> }[] = []
-  const translationsByNs: Record<string, Record<string, Labels>> = {}
   const activitySources: {
     id: string
     title: () => string
@@ -57,67 +61,43 @@ function page(testCase: TestContext, withSessionActivities = true) {
       subscribe(listener: () => void): () => void
     }
   }[] = []
-  let activeLocale: 'zh' | 'en' = 'zh'
-  let localeRevision = 1
-  const localeListeners = new Set<() => void>()
   const runningBySession = new Map<string, boolean>()
-  const sessionListeners = new Set<() => void>()
+  const sessionsList = createObservableSource<{ byId: Record<string, { running: boolean }> }>({ byId: {} })
   const sessionsService = {
     list: {
-      getSnapshot: () => ({
-        byId: Object.fromEntries([...runningBySession.entries()].map(([id, running]) => [id, { running }])),
-      }),
-      subscribe: (listener: () => void) => {
-        sessionListeners.add(listener)
-        return () => { sessionListeners.delete(listener) }
-      },
+      getSnapshot: () => sessionsList.getSnapshot(),
+      subscribe: (listener: () => void) => sessionsList.subscribe(listener),
     },
   }
-  const applyCtx = (includeActivities: boolean) => {
-    plugin.apply({
-      effect: (install: () => unknown) => install(),
-      locale: {
-        register(ns: string, labels: Record<string, Labels>) { translationsByNs[ns] = labels },
-        bind(ns: string) {
-          return (key: string, args: Record<string, unknown> = {}) =>
-            (translationsByNs[ns]?.[activeLocale]?.[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(args[name]))
-        },
-        getSnapshot: () => ({ active: activeLocale, revision: localeRevision }),
-        subscribe: (listener: () => void) => {
-          localeListeners.add(listener)
-          return () => { localeListeners.delete(listener) }
-        },
-      },
-      slots: {
-        inject: (name: string, install: () => unknown) => {
-          assert.ok(name === ACTIVITY_CONTENT || name === ACTIVITY_ICON || name === CONFIG_SLOT, `unexpected slot ${name}`)
-          return install()
-        },
-        register: (options: Record<string, unknown>, component: ComponentType<ContentSlotProps>) => {
-          slots.push({ name: String(options.name), options, component })
-        },
-      },
-      ...(includeActivities
-        ? {
-            inject(deps: readonly string[], callback: (scope: Record<string, unknown>) => void) {
-              if (!deps.includes('sessionPanelActivities')) return
-              callback({
-                effect: (install: () => unknown) => install(),
-                get: (name: string) => (name === 'sessions' ? sessionsService : undefined),
-                sessionPanelActivities: {
-                  register(source: (typeof activitySources)[number]) {
-                    activitySources.push(source)
-                    return () => {}
-                  },
-                },
-              })
+  const ctx = createTestContext({
+    activeLocale: 'zh',
+    services: withSessionActivities
+      ? {
+          sessions: sessionsService,
+          sessionPanelActivities: {
+            register(source: (typeof activitySources)[number]) {
+              activitySources.push(source)
+              return () => {}
             },
-          }
-        : {}),
-    })
+          },
+        }
+      : {},
+  })
+  const origSlotInject = ctx.slots.inject
+  ctx.slots.inject = (name: string, install: () => unknown) => {
+    assert.ok(name === ACTIVITY_CONTENT || name === ACTIVITY_ICON || name === CONFIG_SLOT, `unexpected slot ${name}`)
+    return origSlotInject(name, install as () => void | (() => void))
+  }
+  const origSlotRegister = ctx.slots.register
+  ctx.slots.register = (options: Record<string, unknown>, component: ComponentType<ContentSlotProps>) => {
+    slots.push({ name: String(options.name), options, component })
+    return origSlotRegister(options as { name: string }, component)
+  }
+  const applyCtx = (_includeActivities: boolean) => {
+    plugin.apply(ctx)
   }
   applyCtx(withSessionActivities)
-  const translations = translationsByNs.acpAgents!
+  const translations = ctx.locale.getNamespace('acpAgents')!
   let tree: ReactTestRenderer | undefined
   const releases: (() => void)[] = []
   async function unmount() {
@@ -127,18 +107,19 @@ function page(testCase: TestContext, withSessionActivities = true) {
   testCase.after(async () => {
     for (const release of releases.splice(0)) release()
     await unmount()
+    ctx.disposeSync()
     delete globals.document
   })
   return {
-    requests, slots, translations, translationsByNs, activitySources, applyCtx, unmount,
+    requests, slots, translations, ctx, activitySources, applyCtx, unmount,
     setSessionRunning(sessionId: string, next: boolean) {
       runningBySession.set(sessionId, next)
-      for (const listener of sessionListeners) listener()
+      sessionsList.set({
+        byId: Object.fromEntries([...runningBySession.entries()].map(([id, running]) => [id, { running }])),
+      })
     },
     setLocale(next: 'zh' | 'en') {
-      activeLocale = next
-      localeRevision += 1
-      for (const listener of localeListeners) listener()
+      ctx.locale.setLocale(next)
     },
     observe(sessionId: string, onChange: () => void = () => {}) {
       const obs = activitySources[0]!.observe(sessionId)
@@ -155,7 +136,7 @@ function page(testCase: TestContext, withSessionActivities = true) {
     },
     get tree() { return tree! },
     async showDrawer(sessionId: string, itemId: string) {
-      const labels = translations[activeLocale]
+      const labels = translations[ctx.locale.getSnapshot().active]
       const props: ContentSlotProps = {
         sessionId,
         itemId,
@@ -195,17 +176,11 @@ test('registers native activity item content and icon slots without a custom pan
   assert.equal(content.options.locale, 'acpAgents')
   const icon = p.slots.find(slot => slot.name === ACTIVITY_ICON)!
   assert.equal(icon.options.key, 'acp-activity')
-  assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions'])
-  for (const bundle of Object.values(p.translationsByNs)) {
-    const { en, ...others } = bundle
-    assert.deepEqual(Object.keys(bundle).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
-    for (const labels of Object.values(others)) {
-      assert.deepEqual(Object.keys(labels).sort(), Object.keys(en).sort())
-      for (const key of Object.keys(en)) {
-        assert.deepEqual((labels[key].match(/\{\w+\}/g) ?? []).sort(), (en[key].match(/\{\w+\}/g) ?? []).sort())
-      }
-    }
-  }
+  assert.equal(p.ctx.locale.namespaceCount, 2)
+  assert.ok(p.ctx.locale.hasNamespace('acpAgents'))
+  assert.ok(p.ctx.locale.hasNamespace('acpSessions'))
+  assertEightLocaleParity(p.ctx.locale.getNamespace('acpAgents'))
+  assertEightLocaleParity(p.ctx.locale.getNamespace('acpSessions'))
 })
 
 test('sessionPanelActivities source projects expand actions, weights, disambiguation, exact statusText, and locale revisions', async t => {

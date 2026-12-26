@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { JSDOM } from 'jsdom'
+import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
@@ -10,15 +10,8 @@ const { plugin } = await loadClientBundle(
   createRequire(import.meta.url),
 )
 
-const { window } = new JSDOM('<body></body>', { url: 'https://test.invalid/', pretendToBeVisual: true })
-const { document, localStorage } = window
-Object.assign(globalThis, {
-  window, document, localStorage,
-  Element: window.Element, HTMLElement: window.HTMLElement, MutationObserver: window.MutationObserver,
-  getComputedStyle: window.getComputedStyle, IS_REACT_ACT_ENVIRONMENT: true,
-})
-window.ResizeObserver = class { observe() {} disconnect() {} }
-const { createRoot } = await import('react-dom/client')
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+const { window, document, localStorage } = dom
 
 function mountClient(t, {
   locale = 'zh', stateStatus = 200,
@@ -28,10 +21,6 @@ function mountClient(t, {
   document.documentElement.removeAttribute('data-platform')
   document.documentElement.removeAttribute('data-windows-titlebar')
   document.body.innerHTML = '<div id="root"></div>'
-  const root = createRoot(document.querySelector('#root'))
-  const slots = new Map()
-  const labels = {}
-  const effects = []
   const panels = []
   const actions = []
   const registered = []
@@ -57,7 +46,7 @@ function mountClient(t, {
     }
     throw new Error(`Unexpected fetch: ${url}`)
   })
-  globalThis.EventSource = class extends EventTarget {
+  globalThis.EventSource = class extends window.EventTarget {
     constructor() { super(); events = this }
     close() {}
   }
@@ -75,33 +64,16 @@ function mountClient(t, {
     },
   }
 
-  const bind = ns => key => labels[ns]?.[key] ?? key
-  const scope = {
-    locale: {
-      bind,
-      getLocale: () => ({ active: locale, locales: [{ id: locale }] }),
-      register: (ns, locales) => { labels[ns] = locales[locale]; return () => {} },
+  const scope = createTestContext({
+    activeLocale: locale,
+    services: {
+      layout: { selectPanel: id => panels.push(id) },
+      ...(shortcuts !== undefined ? { shortcuts } : {}),
     },
-    slots: {
-      inject: (_name, install) => install(),
-      register: (meta, component) => {
-        slots.set(`${meta.name}:${meta.id ?? meta.key ?? 'default'}`, { meta, component })
-        return () => { slots.delete(`${meta.name}:${meta.id ?? meta.key ?? 'default'}`) }
-      },
-    },
-    layout: { selectPanel: id => panels.push(id) },
-    shortcuts,
-    get: name => name === 'shortcuts' ? shortcuts : undefined,
-    effect: install => { const stop = install(); effects.push(stop); return stop },
-    inject(names, callback) {
-      if (names.includes('layout')) callback(scope)
-      if (names.includes('shortcuts') && shortcuts !== undefined) callback(scope)
-    },
-  }
+  })
 
-  const disposeAll = () => { for (const stop of effects.splice(0).reverse()) stop?.() }
+  const disposeAll = () => { scope.disposeSync() }
   t.after(async () => {
-    await act(async () => root.unmount())
     disposeAll()
     localStorage.clear()
     document.documentElement.removeAttribute('data-platform')
@@ -110,15 +82,15 @@ function mountClient(t, {
   })
 
   return {
-    root, scope, slots, panels, actions, registered, disposed, disposeAll,
+    scope, slots: scope.slots, panels, actions, registered, disposed, disposeAll,
     events: () => events,
     setStopSequenceMs: next => { currentStopMs = next },
     pushState: next => act(async () => {
       currentState = next
-      events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(next) }))
+      events.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(next) }))
     }),
-    hasSlotName: name => [...slots.values()].some(entry => entry.meta.name === name),
-    slotIdsFor: name => [...slots.values()].filter(entry => entry.meta.name === name).map(entry => entry.meta.id ?? entry.meta.key),
+    hasSlotName: name => scope.slots.has(name),
+    slotIdsFor: name => scope.slots.entriesOfSlot(name).map(entry => entry.options.id ?? entry.options.key),
   }
 }
 

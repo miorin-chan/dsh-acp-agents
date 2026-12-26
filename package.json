@@ -114,6 +114,7 @@
     "@deepseek-ai/dsh-workspace": "0.4.0-alpha.1",
     "@miorin/dsh-interaction-ui": "0.1.0",
     "@miorin/dsh-plugin-knobs-ui": "0.1.2",
+    "@miorin/dsh-plugin-test-kit": "0.1.1",
     "@miorin/dsh-sidebar-anchors": "0.1.0",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",

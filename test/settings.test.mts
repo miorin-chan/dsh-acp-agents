@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test, { type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import {
+  assertEightLocaleParity,
+  createMemoryStorage as createBrowserMemoryStorage,
+  createTestContext,
+} from '@miorin/dsh-plugin-test-kit'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { createElement, type ComponentType } from 'react'
@@ -565,17 +570,8 @@ test('live per-profile permission overrides apply immediately to delegation and 
 })
 
 test('settingsLabels maintains complete key parity across all 8 locales', () => {
-  const locales = ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'] as const
-  const enKeys = Object.keys(settingsLabels.en).sort()
-  assert.ok(enKeys.length >= 15)
-  for (const locale of locales) {
-    const table = settingsLabels[locale] as Record<string, string>
-    assert.deepEqual(Object.keys(table).sort(), enKeys, `locale ${locale} key mismatch`)
-    for (const key of enKeys) {
-      assert.equal(typeof table[key], 'string', `${locale}.${key} must be a string`)
-      assert.ok(table[key]!.trim().length > 0, `${locale}.${key} must be non-empty`)
-    }
-  }
+  assert.ok(Object.keys(settingsLabels.en).length >= 15)
+  assertEightLocaleParity(settingsLabels)
 })
 
 test('plugins.bundle.config renders detail-page knobs, validates input, saves patches, and notifies session store', async t => {
@@ -584,11 +580,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const prevFetch = globals.fetch
   const prevEventSource = globals.EventSource
   const prevStorage = globals.localStorage
-  const local = new Map<string, string>()
-  globals.localStorage = {
-    getItem: (key: string) => local.get(key) ?? null,
-    setItem: (key: string, value: string) => { local.set(key, value) },
-  }
+  const local = createBrowserMemoryStorage()
+  globals.localStorage = local
   globals.IS_REACT_ACT_ENVIRONMENT = true
 
   let currentSettings: AcpEffectiveSettingsView = {
@@ -721,58 +714,26 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   })
 
   const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
-  const registeredLocales = new Map<string, Record<string, Record<string, string>>>()
-  const registeredSlots = new Map<string, { meta: Record<string, unknown>; component: ComponentType<Record<string, unknown>> }>()
-  const disposers: (() => void)[] = []
-
-  const fakeCtx = {
-    effect(fn: () => (() => void) | void) {
-      const cleanup = fn()
-      if (typeof cleanup === 'function') disposers.push(cleanup)
+  const fakeCtx = createTestContext({
+    activeLocale: 'en',
+    services: {
+      layout: { selectPanel: () => {} },
     },
-    locale: {
-      register(ns: string, table: Record<string, Record<string, string>>) {
-        registeredLocales.set(ns, table)
-        return () => { registeredLocales.delete(ns) }
-      },
-      bind(ns: string) {
-        return (key: string) => registeredLocales.get(ns)?.en?.[key] ?? key
-      },
-    },
-    slots: {
-      inject(_name: string, fn: () => () => void) {
-        return fn()
-      },
-      register(meta: Record<string, unknown>, component: ComponentType<Record<string, unknown>>) {
-        const slotKey = `${String(meta.name)}:${String(meta.key ?? meta.id ?? '')}`
-        registeredSlots.set(slotKey, { meta, component })
-        return () => { registeredSlots.delete(slotKey) }
-      },
-    },
-    inject(services: readonly string[], fn: (scope: Record<string, unknown>) => void) {
-      if (services.includes('layout')) {
-        fn({
-          effect: fakeCtx.effect,
-          slots: fakeCtx.slots,
-          layout: { selectPanel: () => {} },
-          inject: () => {},
-        })
-      }
-    },
-  }
+  })
 
   plugin.apply(fakeCtx)
   t.after(() => {
-    for (const dispose of disposers) dispose()
+    fakeCtx.disposeSync()
   })
 
-  assert.equal(registeredLocales.has(SETTINGS_NS), false)
-  const configSlot = registeredSlots.get('plugins.bundle.config:@miorin/dsh-acp-agents')
+  assert.equal(fakeCtx.locale.hasNamespace(SETTINGS_NS), false)
+  const configSlot = fakeCtx.slots.get('plugins.bundle.config')
   assert.ok(configSlot !== undefined, 'plugins.bundle.config slot should be registered')
-  assert.equal(configSlot.meta.locale, SETTINGS_NS)
+  assert.equal(configSlot.options.key, '@miorin/dsh-acp-agents')
+  assert.equal(configSlot.options.locale, SETTINGS_NS)
 
   const tFn = (key: string) => (settingsLabels.en as Record<string, string>)[key] ?? key
-  const ConfigComponent = configSlot.component
+  const ConfigComponent = configSlot.component as ComponentType<Record<string, unknown>>
 
   // Summary view returns null without loading settings chunk or registering its locale.
   let summaryTree: ReactTestRenderer | undefined
@@ -780,7 +741,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     summaryTree = create(createElement(ConfigComponent, { view: 'summary', t: tFn }))
   })
   assert.equal(summaryTree!.toJSON(), null)
-  assert.equal(registeredLocales.has(SETTINGS_NS), false)
+  assert.equal(fakeCtx.locale.hasNamespace(SETTINGS_NS), false)
   await act(async () => { summaryTree!.unmount() })
 
   // Page view loads settings chunk lazily, registers its locale, and renders controls.
@@ -788,7 +749,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   await act(async () => {
     tree = create(createElement(ConfigComponent, { view: 'page', t: tFn }))
   })
-  assert.ok(registeredLocales.has(SETTINGS_NS))
+  assert.ok(fakeCtx.locale.hasNamespace(SETTINGS_NS))
   const root = tree!.root
 
   const findSwitches = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Switch')
@@ -925,7 +886,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.deepEqual(postedPatches.at(-1), { reset: true })
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
   assert.equal(findSwitches()[1]!.props['aria-checked'], true)
-  assert.equal(local.has('dsh.acp-agents.default-expanded.v1'), false)
+  assert.equal(local.getItem('dsh.acp-agents.default-expanded.v1'), null)
   assert.equal(findInputs()[0]!.props.value, '15')
 
   await act(async () => { tree!.unmount() })
@@ -1138,7 +1099,8 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   const prevFetch = globals.fetch
   const prevEventSource = globals.EventSource
   const prevStorage = globals.localStorage
-  globals.localStorage = { getItem: () => null, setItem: () => {} }
+  const local = createBrowserMemoryStorage()
+  globals.localStorage = local
   globals.IS_REACT_ACT_ENVIRONMENT = true
   globals.EventSource = undefined
 
@@ -1172,30 +1134,14 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   })
 
   const { plugin } = await loadClientBundle(`${new URL('../client.js', import.meta.url).href}?case=editor`, appRequire, primitives)
-  const registeredSlots = new Map<string, ComponentType<Record<string, unknown>>>()
-  const disposers: (() => void)[] = []
-  const fakeCtx = {
-    effect(fn: () => (() => void) | void) {
-      const cleanup = fn()
-      if (typeof cleanup === 'function') disposers.push(cleanup)
-    },
-    locale: {
-      register: () => () => {},
-      bind: () => (key: string) => (settingsLabels.en as Record<string, string>)[key] ?? key,
-    },
-    slots: {
-      inject: (_name: string, fn: () => () => void) => fn(),
-      register(meta: Record<string, unknown>, component: ComponentType<Record<string, unknown>>) {
-        registeredSlots.set(`${String(meta.name)}:${String(meta.key ?? meta.id ?? '')}`, component)
-        return () => {}
-      },
-    },
-    inject: () => {},
-  }
+  const fakeCtx = createTestContext({ activeLocale: 'en' })
   plugin.apply(fakeCtx)
-  t.after(() => { for (const d of disposers) d() })
+  t.after(() => { fakeCtx.disposeSync() })
 
-  const ConfigComponent = registeredSlots.get('plugins.bundle.config:@miorin/dsh-acp-agents')!
+  const configSlot = fakeCtx.slots.get('plugins.bundle.config')
+  assert.ok(configSlot !== undefined, 'plugins.bundle.config slot should be registered')
+  assert.equal(configSlot.options.key, '@miorin/dsh-acp-agents')
+  const ConfigComponent = configSlot.component as ComponentType<Record<string, unknown>>
   const tFn = (key: string) => (settingsLabels.en as Record<string, string>)[key] ?? key
 
   let tree: ReactTestRenderer | undefined

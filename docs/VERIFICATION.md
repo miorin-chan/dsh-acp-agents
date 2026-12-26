@@ -1,5 +1,83 @@
 # 实现与验证
 
+## 2026-12-25 第二阶段深度瘦身（按需设置分包、CSS/JS 压缩与去重）
+
+- **范围**：在不改变既有公开契约、`package.json` 版本号或外部行为的前提下，
+  将详情页设置面板与 8 语 `settings` 词条拆分为按需分包 `client.settings.js`，
+  开启内置 CSS 与 JS 压缩，清理已退场路线一遗留的 `ui-chat` 折叠策略镜像与死代码，
+  收敛宿主与客户端重复模板，并同步更新 [CHANGELOG.md](../CHANGELOG.md)、
+  [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) 与 [DESIGN.md](../DESIGN.md)。
+- **实现**：
+  - **按需设置分包与产物压缩**（[settings-chunk.ts](../src/client/settings-chunk.ts)、
+    [index.tsx](../src/client/index.tsx)、[locale.ts](../src/client/locale.ts)、
+    [build.mts](../scripts/build.mts)、[build.test.mts](../test/build.test.mts)、
+    [settings.test.mts](../test/settings.test.mts)）：
+    - 新增 `client.settings.js`（写入 `.gitignore` 与 `package.json` `files`），
+      经 `require.async('./client.settings.js')` 在 `view === 'page'` 时懒加载 `AcpSettingsPanel`
+      与 8 语 `settings` 词条，启动期 `client.js` 不再打包设置表单、编辑弹窗、预设目录、
+      `config.ts` 或 `@miorin/dsh-plugin-knobs-ui`。
+    - `clientLocaleTrimPlugin` 按 `'main'` / `'single'` / `'settings'` 三种模式裁剪词条，
+      并新增 `clientCssMinifyPlugin` 压缩 `session-styles.ts` 内联样式；
+      同步补充 `test/build.test.mts` 分包断言与 `test/settings.test.mts` 懒注册断言。
+    - 移除空的 `src/client/voice` 目录，并为 `src/client/locale.ts` 的 8 语 JSON 导入补齐 `with { type: 'json' }`、
+      删除未使用的 `ChatT` 类型。
+  - **客户端死代码清理与结构去重**（[presentation-policy.ts](../src/client/presentation-policy.ts)、
+    [settings.tsx](../src/client/settings.tsx)、[agent-editor.tsx](../src/client/agent-editor.tsx)、
+    [review-panel.tsx](../src/client/review-panel.tsx)、[permission-review.tsx](../src/client/permission-review.tsx)、
+    [question-review.tsx](../src/client/question-review.tsx)、[session-composer.tsx](../src/client/session-composer.tsx)、
+    [session-store.ts](../src/client/session-store.ts)）：
+    - 删除 `presentation-policy.ts` 中未再使用的 `@deepseek-ai/dsh-client-ui-chat` `TranscriptViewPolicy` 镜像及配套
+      类型/运行时函数，仅保留 `@deepseek-ai/dsh-client-ui-conversation` 的 `busyEnter` / `resolveSubmitMode` 规则；
+      同步更新 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
+    - 在 `settings.tsx`、`agent-editor.tsx`、`review-panel.tsx`、`permission-review.tsx`、`question-review.tsx`、
+      `session-composer.tsx` 与 `session-store.ts` 提取共享请求/状态/表单/选项/集合辅助函数，
+      消除重复样板并保持原有 DOM、无障碍属性与交互语义。
+  - **宿主去重与死代码清理**（[presets.ts](../src/lib/presets.ts)、[runtime-settings.ts](../src/lib/runtime-settings.ts)、
+    [session-manager.ts](../src/lib/session-manager.ts)、[native-session-bridge.ts](../src/lib/native-session-bridge.ts)、
+    [delegation.ts](../src/lib/delegation.ts)、[tool.ts](../src/lib/tool.ts)）：
+    - 删除无调用方的 `findAcpPreset`，在 `native-session-bridge.ts`、`delegation.ts`、
+      `tool.ts` 与 `runtime-settings.ts` 复用 `acp-core.ts` 导出的 `isRecord`（`elicitation.ts` 已复用，无需改动）。
+    - 在 `runtime-settings.ts` 收拢配置克隆、记录相等比较、远端 MCP schema 与补丁分支；
+      在 `session-manager.ts` 收拢进程构造参数、工作区目录校验、进程绑定、配置档查找、唤醒空闲检查、
+      取消回合结案、在线交互接收、扩展更新派发与标题同步逻辑。
+  - **文档与版权声明**（[CHANGELOG.md](../CHANGELOG.md)、[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)、
+    [DESIGN.md](../DESIGN.md)、[VERIFICATION.md](VERIFICATION.md)）：
+    - 在 `CHANGELOG.md` 的 `## Unreleased` 顶部补齐全部 P0-P2 协议、非阻塞删除、schema 校验、`acp_tool` 延迟发布、
+      `contentBlockText`、`isAcpOwned`、8 语收敛、`client.settings.js` 分包与 CSS/JS 压缩条目。
+    - `THIRD-PARTY-NOTICES.md` 将 `presentation-policy.ts` 的引用来源更新为 `@deepseek-ai/dsh-client-ui-conversation`
+      （`busyEnter` / `resolveSubmitMode`）。
+    - `DESIGN.md` 同步补充 `client.settings.js` 按需加载与内置 CSS/JS 压缩说明。
+- **验证与指标**：
+  - 单元测试（`npm test`）：**345/345** 项通过（`fail 0`、`cancelled 0`、`skipped 0`、
+    `todo 0`；已同步更新 [client-activity.test.mts](../test/client-activity.test.mts) 启动期词条断言与
+    [client-session.test.mts](../test/client-session.test.mts) 压缩 CSS 断言）。
+  - `src/` 代码行数（`find src -type f | sort | xargs wc -l`）：
+    **51** 个文件 / **27,317** 行（移除空目录 `src/client/voice`，新增 `src/client/settings-chunk.ts`；
+    较原始基线 `28,022` 行减少 `-705` 行 / `-2.52%`，较第一阶段 `27,824` 行减少 `-507` 行 / `-1.82%`）。
+  - 客户端产物体积（`wc -c`，UTF-8 字节）：
+    - 启动主包 `client.js`：
+      **335,725** 字节 / **327.86 KiB**（较原始基线 `797,805` 字节 / `779.11 KiB` 减少 `-462,080` 字节 / `-57.92%`，
+      较第一阶段 `746,837` 字节 / `729.33 KiB` 减少 `-411,112` 字节 / `-55.05%`）。
+    - 按需设置包 `client.settings.js`：**100,092** 字节 / **97.75 KiB**。
+    - 两者合计：**435,817** 字节 / **425.60 KiB**（较原始基线减少 `-361,988` 字节 / `-45.37%`，
+      较第一阶段减少 `-311,020` 字节 / `-41.64%`）。
+  - 全量静态检查、打包检查、同级插件兼容性检查与产物审计（退出码均为 `0`）：
+    - `DSH_INSTALL_DIR="/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh"` +
+      `DSH_NODE_EXECUTABLE="/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"` 运行
+      `npm run check`（匹配 `DSH 0.4.0-alpha.1 / cordis 4.2.2-alpha.3`，`345/345` 单测、
+      `tsc`、`build.mjs --check` 与 `sync-types.mjs --check` 通过）。
+    - `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`、
+      `node tools/dsh-notices/cli.mts --check plugins/dsh-acp-agents`、
+      `node tools/dsh-plugin-ts/sync-template.mts --check`、
+      `node tools/check-md-links.mts plugins/dsh-acp-agents` 与 `docs/scripts/reflow md --check` 全部通过。
+    - `npm pack --dry-run` 列出 **53** 个文件（压缩 `460.4 kB` / 解压 `1.4 MB`），
+      确认同时包含 `client.js` 与 `client.settings.js`，`package.json` 版本号保持 `0.2.4`。
+    - 同级插件兼容性测试 `node --test plugins/dsh-the-harness/test/acp-bridge.test.mts`
+      与产物审计通过（`src/client/voice` 已删除，
+      `client.js` 保留 `require("@deepseek-ai/dsh-client-ui-primitives")` 与 `require.async('./client.settings.js')`，
+      已排除设置词条与宿主专用键，`client.settings.js` 含 `chunk: 'client.settings.js'`）。
+  - 本轮变更未执行真实外部厂商 CLI 或无头浏览器端到端验证。
+
 ## 2026-12-25 P0-P2 ACP v1 协议补强、代码精简与设计文档清理
 
 - **范围**：补齐 ACP v1 布尔配置能力、超时取消、启动期入站处理、接管/删除非阻塞远端回收、

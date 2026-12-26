@@ -390,9 +390,10 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 
 宿主覆写项持久化于独立 storage domain `acp_settings`（`layout: 'single'`，键 `'overrides'`），
 经同源鉴权路由 `GET`/`POST /api/acp-agents/settings` 读写并即时在内存热生效，无需重启宿主或强杀运行中的 ACP 子进程。
-8 语设置与会话文案统一以 `locale/*.json` 为单一来源；
-浏览器产物 `client.js` 在构建时裁剪宿主专用的 `meta` 与非客户端 `command` 键，
-并启用语法与空白压缩（保留标识符以维持可读堆栈与外部依赖 `require`）。
+8 语设置与会话文案统一以 `locale/*.json` 为单一来源；详情页设置面板（`AcpSettingsPanel`、`AcpAgentEditorModal`）及
+8 语 `settings` 词条拆分至包内按需分包 `client.settings.js`（经 `require.async` 在 `view === 'page'` 时加载），
+启动主包 `client.js` 仅保留核心交互与非设置文案，并在构建时裁剪宿主专用 `meta` 与非客户端 `command` 键、
+压缩内置 CSS 与 JS（保留标识符以维持可读堆栈与外部依赖 `require`）。
 
 - **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
   即使 `cordis.patch.yml` 初始设为 `sessions: false` 也可在详情页重新开启；
@@ -511,7 +512,7 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 结构化提问 schema 校验 | 空 `properties` 仍按 `empty-confirm` 渲染；未知非空属性类型或缺少选择项约束的数组以 `unsupported-property` 拒答；畸形 schema 返回 `-32602`（`bad-schema`） |
 | 延迟 `acp_tool` 发布与内容块投影 | 初始参数为空的 `pending` `acp_tool` 推迟至 `tool_call_update`、`elicitation/create` 或回合收尾补齐参数与语义后发布（并识别 SDK 1.4.0 `ToolCall.name`）；`resource`、`resource_link` 与媒体 `ContentBlock` 由 `contentBlockText` 投影为可读文本而非静默丢弃 |
 | 接管与删除的远端会话回收 | 仅在 `canDeleteSession === true` 时回收远端会话（缺失该字段的历史记录不冷启动外部 CLI）；存活空闲会话复用既有管道在拆除前发送 `session/delete`；已休眠或强制停止的会话在后台异步回收而不阻塞界面，`dispose()` 统一等待在途回收完成 |
-| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp`、斜杠命令与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线；8 语词条均以 `locale/*.json` 为单一来源，浏览器包裁剪宿主专用 `meta` 与非客户端 `command` 键 |
+| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp`、斜杠命令与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线；8 语词条均以 `locale/*.json` 为单一来源，详情页设置面板与 `settings` 词条通过 `client.settings.js` 按需加载，启动主包 `client.js` 裁剪宿主专用 `meta` 与非客户端 `command` 键并压缩内置 CSS/JS |
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
 | 自主唤醒轮次（`source.acpWake`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入原生 V4 `user/message`（`source.acpWake`）锚定独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` `version: 2` 仅保留轻量绑定元数据 |
 | 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 提供可选 `isAcpOwned(id)`（与宿主 `agent/pre-step` 拦截一致）、拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 在 `acp-sessions` 面板挂载/卸载、会话切换与 Hero 上下文变更时零轮询同步快照，停用插件时随作用域清理 |

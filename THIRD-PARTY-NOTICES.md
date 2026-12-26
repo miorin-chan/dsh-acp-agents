@@ -2,8 +2,8 @@
 
 ## Adapted Sources
 
-- `src/client/presentation-policy.ts` mirrors `TranscriptViewPolicy` and `presentationPolicyFor` rules
-  from `@deepseek-ai/dsh-client-ui-chat` (`src/client/presentation-policy.ts`).
+- `src/client/presentation-policy.ts` mirrors `busyEnter` and `resolveSubmitMode` rules
+  from `@deepseek-ai/dsh-client-ui-conversation` (`src/client/presentation-policy.ts`).
 - `src/client/session-styles.ts` adapts approval panel layout tokens and styling
   from `@deepseek-ai/dsh-client-ui-approval` (`src/client/ApprovalPanel.module.css`).
 

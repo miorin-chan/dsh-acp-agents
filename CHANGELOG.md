@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Advertise `clientCapabilities.session.configOptions.boolean: {}` during `initialize`
+  and parse `agentCapabilities.promptCapabilities`; emit `$/cancel_request` and remove pending entries
+  when outbound RPCs time out or abort; always pass explicit `mcpServers` (`[]` when empty) on `session/resume`;
+  and decline or cancel inbound `elicitation/create` and `session/request_permission` requests arriving
+  before session startup completes instead of returning `-32601`.
+- Unblock **Let DSH take over** and session deletion from synchronous cold-spawn `session/delete` subprocess waits:
+  reuse the live idle connection when online, recycle hibernated or force-stopped remote sessions asynchronously
+  in the background (drained on shutdown), and require explicit `canDeleteSession === true`
+  before attempting remote deletion.
+- Decline `elicitation/create` forms with unknown property types
+  or unsupported non-choice arrays (`empty-confirm` applies only when `properties` is empty),
+  reject malformed property schemas with `-32602`, and persist interactive `""` reasoning-effort preferences
+  when advertised by the agent (such as `"Provider default"`).
+- Defer V4 `acp_tool` card advertisement on empty `pending` `tool_call` frames until `tool_call_update`,
+  `elicitation/create`, or turn settlement provides arguments (honoring SDK `1.4.0` `ToolCall.name`
+  and binding pending question calls directly to `ask_user_question` without duplicate cards), and project `resource`,
+  `resource_link`, `image`, and `audio` `ContentBlock`s into readable text across one-shot delegations,
+  tool outputs, and interactive sessions.
+- Add optional `acpSessions.isAcpOwned(id)` on `@miorin/dsh-acp-agents/companion`,
+  unify all eight settings locales into `locale/*.json`, split detail-page settings
+  and their translations into an on-demand `client.settings.js` chunk (`require.async`),
+  and minify bundled client CSS and JS to cut startup `client.js` size by more than half.
 - Close remaining ACP v1 protocol details: reuse cached `tool_call` context
   on minimal `session/request_permission` requests and fall back from `*_once` to `*_always`
   in interactive auto-policies; map all five ACP `StopReason` values (`end_turn`,

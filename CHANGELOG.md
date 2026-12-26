@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.5 — 2026-12-26
 
+- Support the DSH 0.4.0 release line.
 - Fuse interactive ACP sessions directly into DSH's native UI without modifying DSH core:
   shadow `conversation.hero.agentPreset` (`priority: -1`) with grouped **DSH presets** / **ACP agents**,
   expose preload and close-client controls via `conversation.hero.options`, and inherit the blank session's workspace

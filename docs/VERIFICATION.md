@@ -1,5 +1,72 @@
 # 实现与验证
 
+## 2026-12-25 P0-P2 ACP v1 协议补强、代码精简与设计文档清理
+
+- **范围**：补齐 ACP v1 布尔配置能力、超时取消、启动期入站处理、接管/删除非阻塞远端回收、
+  提问 schema 分类、交互式空字符串推理档位偏好、延迟 `acp_tool` 发布与内容块投影，同时收敛重复配置校验、
+  8 语词条、`AcpSessionManager` 运行时槽位、审批/提问面板及已退场路线一文档。
+- **实现**：
+  - **协议与配置**（[acp-core.ts](../src/lib/acp-core.ts)、[acp-session.ts](../src/lib/acp-session.ts)、
+    [acp.ts](../src/lib/acp.ts)、[elicitation.ts](../src/lib/elicitation.ts)、
+    [config.ts](../src/lib/config.ts)、[runtime-settings.ts](../src/lib/runtime-settings.ts)）：
+    - `initialize` 始终声明 `clientCapabilities.session.configOptions.boolean: {}` 并解析
+      `agentCapabilities.promptCapabilities`（`image`、`audio`、`embeddedContext`）。
+    - `AcpConnection.request` 支持 `AbortSignal`，超时或取消时发出 `$/cancel_request` 并清理 `pending` 条目；
+      `session/resume` 始终发送 `mcpServers`（含 `[]`）；
+      启动期入站 `elicitation/create` 与 `session/request_permission` 直接拒答/取消而不返回 `-32601`。
+    - `elicitation/create` 将未知非空属性类型及非选项数组以 `unsupported-property` 拒答，
+      `empty-confirm` 仅限空 `properties`，畸形 schema 返回 `-32602`（`bad-schema`）。
+    - 新增 `contentBlockText` 将 `resource`、`resource_link` 与媒体 `ContentBlock` 投影为可读文本，
+      并在 `extractToolFields` 提取 SDK 1.4.0 `ToolCall.name`。
+    - 移除死代码 `AcpSessionProcess.prototype.listSessions`，合并并行 `options`/`rawOptions` 数组，
+      导出 `PROFILE_KEYS` 供客户端与 `runtime-settings.ts` 复用。
+  - **会话宿主与伴侣服务**（[native-session-bridge.ts](../src/lib/native-session-bridge.ts)、
+    [session-manager.ts](../src/lib/session-manager.ts)、[session-schema.ts](../src/lib/session-schema.ts)、
+    [companion.ts](../src/lib/companion.ts)）：
+    - `release()` 与 `delete()` 严格按 `canDeleteSession === true` 判定远端回收（缺失字段的历史记录不冷启动 CLI）：
+      存活空闲会话复用既有管道同步发送 `session/delete`，已休眠或强制停止的会话改为后台异步回收且不阻塞界面，
+      由 `dispose()` 统一等待收尾。
+    - 交互式推理档位偏好支持保存 agent 广告的 `""`（静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白）。
+    - `NativeSessionBridge` 推迟空参数 `pending` `acp_tool` 发布，直至 `tool_call_update`、
+      `elicitation/create` 或回合收尾补齐参数与语义。
+    - `acpSessions` 伴侣服务新增可选 `isAcpOwned?(id: string): boolean`（与宿主 `agent/pre-step` 拦截一致）；
+      `AcpSessionManager` 收拢进程启动/重放逻辑并整合瞬态状态为 `SessionRuntimeSlot`。
+  - **客户端与 8 语词条**（`locale/*.json`、[settings-locales.ts](../src/client/settings-locales.ts)、
+    [build.mts](../scripts/build.mts)、[agent-editor.tsx](../src/client/agent-editor.tsx)、
+    [review-panel.tsx](../src/client/review-panel.tsx)、[permission-review.tsx](../src/client/permission-review.tsx)、
+    [question-review.tsx](../src/client/question-review.tsx)、[session-styles.ts](../src/client/session-styles.ts)）：
+    - 8 语设置词条统一迁入 `locale/*.json` 单一来源；浏览器包构建时裁剪宿主专用 `meta` 与非客户端 `command` 键，
+      并开启语法/空白压缩。
+    - `agent-editor.tsx` 复用 `src/lib/config.ts` 的校验器；
+      抽离共享 `review-panel.tsx` 并收敛问答表单子组件（`session-styles.ts` 经核对 168 个 `.acp-*` 类无孤立样式，
+      未作改动）。
+  - **文档**：[DESIGN.md](../DESIGN.md)、
+    [README.md](../README.md) 与 [README.zh.md](../README.zh.md) 清理全部路线一残留段落（含过渡表述、三选一交接表、
+    `/transfer`、会话标签栏及 `version: 1` `kind: 'wake'`），统一为路线二原生会话架构并同步上述协议与契约变化。
+- **验证与指标**：
+  - `npm test`（`build` + `node --test`）：**344/344** 项单元测试通过（`fail 0`、`cancelled 0`、`skipped 0`、
+    `todo 0`，耗时 `1653.6 ms`；较基线 `331` 净增 `+13`）。
+  - `src/` 代码行数（`50` 个文件，`find src -type f | sort | xargs wc -l`）：
+    **27,824** 行（较基线 `28,022` 行减少 `-198` 行 / `-0.71%`）。
+  - `client.js` 产物体积（`wc -c`）：**746,837** 字节 / **729.33 KiB**（较基线 `797,805`
+    字节 / `779.11 KiB` 减少 `-50,968` 字节 / `-49.77 KiB` / `-6.39%`）。
+    产物审计确认保留 `require("@deepseek-ai/dsh-client-ui-primitives")` 与 `command.hint`，已裁剪 `meta.title`、
+    `meta.detail` 与 `subcommands`。
+  - 全部静态与打包检查通过（退出码均为 `0`）：
+    - `DSH_INSTALL_DIR="/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh"` +
+      `DSH_NODE_EXECUTABLE="/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"` 运行
+      `npm run check`（`build:tools`、`build:types`、`test:unit` 344/344、`typecheck`、
+      `scripts/build.mjs --check`、`scripts/sync-types.mjs --check` 匹配 `DSH 0.4.0-alpha.1 / cordis 4.2.2-alpha.3`）。
+    - `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（`skeleton is complete`）。
+    - `node tools/dsh-notices/cli.mts --check plugins/dsh-acp-agents`（`1/1 repositories pass notice checks (0 issues, 0 env errors)`）。
+    - `node tools/check-md-links.mts plugins/dsh-acp-agents`（12 个 Markdown 文件，0 断链）。
+    - `docs/scripts/reflow md --check`（覆盖 `DESIGN.md`、`README.md`、`README.zh.md`、`docs/VERIFICATION.md`）。
+    - `npm pack --dry-run`（`52` 个文件，压缩 `503.3 kB` / 解压 `1.7 MB`；
+      沙箱内附 `--userconfig=/dev/null --cache=/tmp/npm-cache --ignore-scripts`）。
+  - 验证过程中发现 [question-review.tsx](../src/client/question-review.tsx) 存在重复 `snapshot` 声明（`TS2451`），
+    已修复后重跑通过上述全部检查。
+  - 本轮变更未执行真实外部厂商 CLI 或无头浏览器端到端验证。
+
 ## 2026-12-25 ACP v1 细节缺口补齐（权限上下文与回退、`StopReason`、`$/cancel_request`、`session_info_update`）
 
 - **范围**：补齐调研报告中剩余的 4 项协议细节缺口，不改变既有有意排除项与可选特性边界。

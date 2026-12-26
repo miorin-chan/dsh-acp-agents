@@ -155,11 +155,11 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | `permission` | Answers incoming `session/request_permission` requests in one-shot delegation (`ask_acp` / slash commands). `reject` (default) selects `reject_once`/`reject_always` (falling back to `cancelled`); `allow` selects `allow_once`/`allow_always`. Neither option is a sandbox or constrains autonomous modes. |
 | `sessionPermission` | Permission policy for interactive multi-turn ACP sessions: `ask` (default interactive approval cards), `allow`, or `reject`. Auto-policies prefer `*_once` and fall back to `*_always` (or `cancelled` if unmatched). Permission prompts with only `toolCallId` reuse cached `tool_call` context, and `$/cancel_request` cancels pending prompts and questions cleanly with `-32800`. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
-| `sessionOptions` | Other ACP config options applied by exact id, accepting non-empty strings or booleans (for example `{ mode: auto, fast: true }`; booleans send `type: 'boolean'`, and top-level `modes` are also supported via `session/set_mode`). An id the agent does not advertise fails startup with the available ids. |
+| `sessionOptions` | Other ACP config options applied by exact id, accepting non-empty strings or booleans (for example `{ mode: auto, fast: true }`; booleans send `type: 'boolean'`, and top-level `modes` are also supported via `session/set_mode`). Static `sessionOptions` rejects empty or whitespace-only strings. An id the agent does not advertise fails startup with the available ids. |
 | `mcpServers` | Optional per-profile MCP servers (`stdio`, `http`, or `sse`; `env` and `headers` accept records or `{ name, value }[]`). Merged with global `mcpServers` by `name`, overriding matches in place. Never exposed as an `ask_acp` tool argument. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |
 | `timeoutMs` | Optional per-profile cancellation budget in milliseconds; inherits plugin `timeoutMs` when omitted (unlimited by default), or `0` to disable an inherited plugin timeout. |
-| `idleTimeoutMs` | Optional per-profile idle hibernation timeout in milliseconds for resumable (`session/load`) interactive sessions (`0`–`2147483647`); `0` disables idle hibernation for that profile while omitting inherits `sessionIdleTimeoutMs`. |
+| `idleTimeoutMs` | Optional per-profile idle hibernation timeout in milliseconds for resumable (`session/resume` or `session/load`) interactive sessions (`0`–`2147483647`); `0` disables idle hibernation for that profile while omitting inherits `sessionIdleTimeoutMs`. |
 | `teardownMode` | Optional child teardown strategy: `kill` (default EOF-first ladder with `terminate()` escalation) or `detach` (for stdio bridge processes attached to an external daemon: closes `stdin` on idle hibernation, `disconnect`, or `dispose` without escalating to `terminate()`, while forced stop `cancel(id, true)` and delegation timeouts still terminate runaway bridges). |
 
 Plugin-wide fields:
@@ -297,15 +297,10 @@ and Linux) on Desktop to open the ACP new-session page and focus its prompt box.
 The command is registered as `acp.session.new` and starts unbound on Web (where browsers intercept `Cmd/Ctrl+Shift+N`);
 customize or clear it on any device in **Settings → Shortcuts** (`Cmd/Ctrl+/`).
 When the left sidebar is collapsed, the top-left **New ACP session** button tooltip displays the active binding.
-Select **+** on the tab bar to start a conversation or press `Esc` to return.
-Find existing ACP conversations alongside native sessions by workspace or title in the sidebar.
-Opening history leaves the agent asleep. Right-click a row or press `Shift+F10` for session actions.
-Older conversations without a unique workspace match appear in the ungrouped section.
-ACP rows support title search.
-Native history search, dragging, pinning, watching and archiving apply to DSH sessions.
-Each session opens in a single tab.
-Select **×** to close a tab while keeping its conversation, draft and background work.
-With a tab focused, use the arrow keys to switch, `Home` or `End` to jump to either end and `Delete` to close it.
+Interactive conversations are real DSH native sessions (`session-<uuid>`), so sidebar search, pinning, watching,
+and archiving work directly on them; right-click a row or press `Shift+F10` for ACP-specific lifecycle actions.
+Opening history leaves the agent asleep, and older records without a unique workspace match appear
+in the ungrouped section.
 
 Activity hub shows one row per live managed ACP process, including preloaded and idle clients.
 The row shows how many approvals need attention.
@@ -316,30 +311,38 @@ The row disappears on exit and the sidebar keeps the conversation.
   You can preload the client to configure it before sending.
   Hero remembers your last selected workspace and agent profile,
   and interactive sessions remember each profile's last selected model and reasoning effort
-  for subsequent new sessions (permission mode and one-shot delegation defaults stay governed by profile settings).
+  for subsequent new sessions (preserving `""` when the agent advertises it, such as `"Provider default"`,
+  while static `profile.sessionOptions` continues rejecting empty or whitespace strings;
+  permission mode and one-shot delegation defaults stay governed by profile settings).
   The first message records the workspace and starts the conversation using that client if ready.
   With the optional Sent message motion plugin on, the input box moves to that message’s place
   in the chat (later messages sent from ACP’s own composer appear as before).
-  Double-click the selected tab to rename the conversation.
-- **ACP approval & structured questions**. Interactive sessions advertise `clientCapabilities.elicitation.form`
-  so ACP agents can send `elicitation/create` form prompts (for example Antigravity `ask_question`).
-  One-shot delegation (`ask_acp` / `/acp-<profile>`) omits the capability and declines incoming elicitations
+- **ACP approval & structured questions**. Interactive sessions advertise `clientCapabilities.elicitation.form: {}`
+  and `clientCapabilities.session.configOptions.boolean: {}`,
+  and parse `agentCapabilities.promptCapabilities` (`image`, `audio`, `embeddedContext`).
+  One-shot delegation (`ask_acp` / `/acp-<profile>`) omits form elicitation and declines incoming elicitations
   to stay non-blocking, and `sessionPermission` never auto-answers questions.
+  Unknown non-empty elicitation property types (and non-choice arrays) decline
+  with `unsupported-property`, `empty-confirm` applies only when `properties` is empty,
+  and malformed schemas fail with JSON-RPC `-32602` (`bad-schema`).
+  Inbound `elicitation/create` and `session/request_permission` received during startup decline
+  or cancel instead of returning `-32601`.
   With Activity hub enabled, select a running session to open it, a pending approval
   to review its command, changes and options, or a pending question to answer choices,
   custom text, numbers or confirmations in place without disturbing the composer draft;
   the source link takes you to the conversation and Escape or an outside click closes without answering.
   Without Activity hub, use the standalone approval or question card above the composer.
   Settled questions are logged as native `ask_user_question` tool events so DSH renders its built-in transcript card.
-- **Native transcript primitives, icons & composer**: Renders user bubbles, streaming Markdown,
-  collapsible thought summaries, `ReadBlock`, `DiffBlock`, `TerminalBlock`, `CommandText`, `CodeBlock`,
-  `FileTypeIcon`, and `JsonTree` cards using DSH's shared `'conversation'`/`'chat'`/`'common'` labels,
-  along with a `TextShimmer` tail running indicator, native `Toast` error notifications,
-  plan and follow-up queue panels above the composer, per-session drafts preserved across failed sends,
-  semantic `PermissionIcon*` mode glyphs, a combined two-level `Model + Reasoning effort` selector
-  with model search, a docked context-occupancy ring (`AcpContextMeter`), and live synchronization
-  with DSH's General Settings session-detail preferences (`ui-chat` `transcriptView`, `collapseTiming`,
-  and `foldedReplies`), busy-Enter submission behavior (`ui-conversation` `busyEnter`), and conversation column width.
+- **Native transcript primitives, icons & composer**: Renders inside DSH's native conversation view,
+  synchronizing with `ui-chat` session-detail preferences (`transcriptView`, `collapseTiming`,
+  and `foldedReplies`), `ui-conversation` `busyEnter`, and conversation column width.
+  `NativeSessionBridge` defers empty `pending` `acp_tool` advertisements until `tool_call_update`,
+  `elicitation/create`, or turn settlement supplies arguments (classifying SDK 1.4.0 `ToolCall.name`),
+  and projects `resource`, `resource_link`, and media `ContentBlock`s into readable text via `contentBlockText`.
+  Per-session drafts are preserved across failed sends, with plan and follow-up queue panels above the composer,
+  native `Toast` error notifications, semantic `PermissionIcon*` mode glyphs,
+  a combined two-level `Model + Reasoning effort` selector with model search,
+  and a docked context-occupancy ring (`AcpContextMeter`).
 - **Voice input**. With DSH speech enabled, use the microphone in a new or existing session.
   If you edit the draft during transcription, choose **Insert** to place the result at the current cursor.
   **Dictation refinement** can polish each insertion automatically or on request with the model you choose.
@@ -361,72 +364,38 @@ The row disappears on exit and the sidebar keeps the conversation.
   Requests opt into `idleBehavior: 'promptRequired'` so an idle race falls back cleanly
   to a Host-owned `session/prompt`, while agents without steering capability or turns awaiting approval stay queue-only.
 - **Resume, close, delete, and external sessions**.
-  Reconnecting prefers `session/resume` when advertised (otherwise falling back to `session/load`
-  with duplicate replay suppressed), and graceful non-forced teardown sends a bounded `session/close` when advertised.
-  A rejected resume reports an error without falling back to `session/new`. `GET /api/acp-agents/sessions/external`
+  Reconnecting prefers `session/resume` when advertised (always sending `mcpServers`, including `[]`;
+  otherwise falling back to `session/load` with duplicate replay suppressed).
+  Outbound RPC timeouts emit `$/cancel_request` and remove pending entries.
+  Graceful non-forced teardown sends a bounded `session/close` when advertised,
+  and a rejected resume reports an error without falling back to `session/new`.
+  `GET /api/acp-agents/sessions/external`
   and the `acpSessions` companion service expose `listExternalSessions` (`session/list`)
   and `attachExternalSession` (`attach_external`, preferring `session/load` replay or creating an empty session
   on `session/resume`-only agents); there is no standalone plugin UI list because DSH's sidebar owns session lists.
   Authentication RPCs (`authenticate`, `logout`) are intentionally excluded because external CLIs own their login state.
-  **Start fresh** keeps the visible history and starts a new context.
-- **Turn history**. New turns retain their reported stop reason, tool activity and latest plan across reconnects.
-  Companion plugins can read these facts and local truncation flags via `acpSessions.getConversation(id)`.
-  A turn can end without a final answer.
-  Older entries may lack these fields.
-- **Handoff preview**. In an ACP conversation, open **… → Handoff preview** at the top right.
-  Choose **Outline** for requests, corrections, replies and open items (up to 2,000 characters),
-  **Summary** (default) for tool counts, exit codes and file references as well (6,000 characters),
-  or **Details** for progress messages and individual tool reports in recorded order (16,000 characters).
-  The preview groups requests, corrections, replies, background wakes and tool results by turn.
-  Totals count included turns, tool calls, and issues such as unfinished or failed calls, errors and pending approvals.
-  The review also identifies the last included turn and any open plan items in the selection.
-  Select **View clipboard text** to inspect the text used by **Copy handoff**.
-  Select **View by turn** to return. Check omissions, excerpts and paths before sharing.
-  The preview updates while the agent works.
-  Each level draws from the same original conversation.
-  Use **View ACP original** to check a turn in context.
-  If the agent updates the preview during confirmation, check it again and select **I’ve reviewed the update**.
-  The read-only preview uses local rules on the current context, skips reasoning and raw tool payloads,
-  and never calls a model, sends a message or creates a session.
-- **Let DSH take over**. Finish active work and resolve approvals, then select **Let DSH take over…**
-  from the session header menu; read-only recovery banners keep the button.
+- **Let DSH take over**. Finish active work and resolve approvals and pending questions,
+  then click **Let DSH take over** in the composer footer or **Let DSH take over…**
+  in the session header menu; read-only recovery banners keep the button.
   The confirmation dialog lists any remaining blockers and only offers **Force takeover**
-  when you explicitly choose to cancel the current turn and discard pending approvals and queued prompts.
-  The normal composer does not show a takeover button.
-  Check the original workspace, selected turns and omissions.
-  Both the original workspace ID and directory must match.
-  If either is missing or has changed, choose **Copy to DSH** to select a destination.
-  **Confirm DSH takeover** switches the sidebar entry to DSH permanently.
-  The ACP original stays read-only.
-  Use **View ACP original** in the native session header to compare the two.
-  Drafts and queued messages stay unsent.
-  With browser session storage available, reload the same tab to recover these texts for copying.
-  Save them elsewhere before closing the tab.
-  After an interruption, **Retry takeover** checks the same destination and finishes linking it.
-  You can cancel only if the host can verify that no history was saved.
-  A partial or conflicting log blocks a retry.
-- **Copy to DSH** creates a separate session in the workspace you choose and leaves ACP in charge of the original.
-  Use this option to change workspaces.
-  Takeover and copy require an end record for every turn in the current context.
-  **Branch from this turn** can select history up to any completed turn before the first open turn.
-  Select the destination and confirm.
-  If workspace linking fails after saving an independent session, open the saved session from the receipt.
-- **Imported history**. Each included turn becomes a native turn.
-  User and assistant messages keep their roles, and corrections stay in their turn.
-  Historical tool calls are paired with results, grouped in Summary.
-  Background wakes, approvals and open items are marked as historical context.
-  DSH reconstructs steps from selected activity and cannot recover omitted content.
-  It waits for your next message and uses its own model, tools and permissions.
-  It never replays past tool calls or carries over approvals.
-  The destination's context policy and budget determine how much history reaches the next model request.
-- **Autonomous wake turns & companion plugin seams**: Supports proactive turns anchored
-  by `kind: 'wake'` entries (rendered as a compact autonomous header rather than a user bubble) triggered either
-  by an idle long-lived ACP child or by an in-process companion plugin.
+  when you explicitly choose to cancel the current turn and discard pending approvals, questions, and queued prompts.
+  Takeover preflights the default DSH agent preset, records the composed preset,
+  flips binding ownership to `released: true` in place with zero copy, and restores the native DSH composer;
+  use DSH's native session fork afterward if you want a branch.
+  Remote `session/delete` runs only when `canDeleteSession === true`: live idle sessions reuse the open pipe
+  before teardown, while hibernated or force-stopped sessions recycle remotely in the background
+  without blocking the UI.
+- **Autonomous wake turns & companion plugin seams**: Proactive turns are anchored directly
+  by native V4 `user/message` events carrying `source.acpWake` (rendered as a compact autonomous header rather
+  than a user bubble), while `acp_session` v2 stores only thin binding metadata.
   Optional Cordis services exported
   under `@miorin/dsh-acp-agents/companion` expose Host `acpSessions` (read-only queries,
+  optional `isAcpOwned(id)` aligned with the host `agent/pre-step` interception hook,
   per-profile in-memory extension notification streams, and controlled wake/autonomous-turn bridges)
-  and Client `acpActiveSession` (reactive stage focus snapshot across panel mount/unmount, conversation switches,
-  and Hero profile/workspace picks).
+  and Client `acpActiveSession` (reactive stage focus snapshot across panel mount/unmount,
+  conversation switches, and Hero profile/workspace picks).
+  All 8 UI locales live in `locale/*.json` as a single source of truth; the browser bundle trims host-only keys
+  and enables syntax/whitespace minification.
 
 ## Limits
 

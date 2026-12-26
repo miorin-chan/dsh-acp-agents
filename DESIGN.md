@@ -25,15 +25,14 @@ ACP 插件专注于协议转换、厂商能力协商、权限审批、受管进�
 ACP 对话在运行期始终写入最完整的结构化原生事件，日常阅读时的详略收起直接沿用 DSH 原生的工作步骤展示偏好。
 当对话变长、用户希望舍弃冗长的工具输出并按骨架或摘要开启下一阶段工作时，
 交由独立的会话结构化提取插件完成从 DSH 会话到 DSH 会话的转换或上下文压缩。
-这种拆分让用户在开始对话时无需猜测后续取舍，也让同一套确定性的结构化提炼能力同时服务于 ACP 会话和所有普通 DSH 会话；
-待原生实时写入与独立提取插件落地后，插件自存第二份原件、延后创建原生会话并自维护专用聊天面板的过渡实现即可整体退场。
+这种拆分让用户在开始对话时无需猜测后续取舍，也让同一套确定性的结构化提炼能力同时服务于 ACP 会话和所有普通 DSH 会话。
 
 ## 要解决的问题
 
-交互式对话往往跨越多次进程启动，用户也可能到最后才决定交给 DSH 多少细节。
-如果早早只留下摘要，之后就无法核对被省去的工作依据。
-如果每次改变主意都另建会话，用户又得分辨该从哪一份继续。
-保留 ACP 原件，让用户随时查看转换结果，把最终选择留到交接时。
+交互式对话往往跨越多次进程启动。如果早早只留下摘要，之后就无法核对被省去的工作依据；
+如果每次改变主意或切换到 DSH 都要另建会话并搬运历史，用户又得分辨哪一份才是最新进度。
+因此，DSH 原生 `SessionStore` V4 事件从首条消息起就是这段对话的唯一事实来源，
+「由 DSH 接管」只原位切换执行归属而不复制历史；之后如需分叉或提炼上下文，直接复用 DSH 原生会话分叉和独立的会话提取插件。
 
 DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命令，使用该 agent 的默认模型，
 且标准委派工具不能把模型或 effort 传给 ACP provider。
@@ -93,33 +92,21 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 解除托管后同一位置原位恢复为 DSH 原生输入区，历史零拷贝交接；
 长会话的结构化提取与压缩拆分到独立的 DSH 会话转换插件中演进。
 
-**保留事实和来源。** 每个选中的 ACP 回合对应一个原生回合。
-用户和助手保留各自角色，插话留在原回合的原位置。
-接手者能按轮找到最新要求、答复、工作依据和未完成项。
-工具调用和结果保持关联，后续回合复用工具编号或更新计划不会覆盖早先的结果。
-后台唤醒标明来源和摘要，与用户发言区分。历史审批和待办仅作参考，工具不重跑，授权不继承。
-只带入已有的动作、结果和文件线索，不为交接额外收集完整工具载荷。
-仅有路径或回合结束信号不能证明文件已修改或任务成功。
-纯文本用于复制分享。
+**保留事实与来源。** 每个 ACP 回合实时对应一个原生 V4 回合，用户与助手保留各自角色，运行中插话留在原回合的原位置，
+工具调用与结果通过工具批次屏障维持严格配对，避免后续回合复用工具编号或并发子工具提前返回破坏 V4/消息协议不变量。
+后台唤醒以原生 V4 `user/message`（携带 `source.acpWake`）标明来源与摘要，与用户发言清楚区分。
+`resource`、`resource_link` 与媒体类 `ContentBlock` 由 `contentBlockText` 投影为可读文本而非静默丢弃；
+历史审批与待办仅作参考，工具不重跑，授权不继承。
 
-#### 接管、复制和分支
+#### 由 DSH 接管
 
-| 选择 | 原会话 | 新的原生历史 |
-| --- | --- | --- |
-| 由 DSH 接管 | 原位置继续工作，原 ACP 对话转为只读。接管是单向的 | 沿用工作区和逻辑身份，写入确认的历史 |
-| 复制到 DSH | 仍可由 ACP 继续 | 用新编号保存所选内容，可另选工作区或策略 |
-| 从这一轮分支 | 不改变原执行者或原线后续内容 | 独立编号，记录来源修订及切点，只从截至这轮的事实取材 |
+「由 DSH 接管」是同一条原生会话（`session-<uuid>`）上的单向执行权切换：工作区归属、
+逻辑身份和完整 V4 历史均原地保留，不创建副本也不搬运消息，原 ACP 绑定转为 `released: true`。
+接管后若用户需要从已有历史另开一条路线，直接使用 DSH 原生会话分叉功能。
 
-例如，用户可以从第 50 轮另开一条路线，在第 100 轮复制一份详细历史，最后在第 200 轮让 DSH 接手原线。
-接管和复制要求当前上下文的每轮都有结束记录；显式强制接管是唯一例外，它会中断未结束回合，
-并在确认时说明丢失的待审批请求与排队追问。
-分支只能截到首个未结束回合之前，较晚的插话、计划和结果不能改变较早的分支。
-接管后，用户在 DSH 里对已经落盘的历史执行原生分叉。
-独立副本和分支不随原件后续变化而重写。
-
-接管前先校验当前状态：仅在回合已结束、不在启动或取消中、没有待审批请求且没有排队追问时，
+接管前先校验当前状态：仅在回合已结束、不在启动或取消中、没有待审批请求、没有待回答提问且没有排队追问时，
 确认面板才允许直接接管；否则面板列出阻塞原因，只有用户显式选择「强制接管」才中止当前回合。
-运行中、启动中、取消中、待审批或仍有排队追问时，输入区底栏保持安静不显示接管按钮；
+运行中、启动中、取消中、待审批、待回答提问或仍有排队追问时，输入区底栏保持安静不显示接管按钮；
 待当前 ACP 会话告一段落（已建立会话且无上述阻塞项，亦未处于已有主按钮的只读/恢复失败横幅状态）时，
 输入区底栏在接收方与运行时状态旁显式展示「由 DSH 接管」按钮，点击打开同一确认面板。
 顶栏 `ACP · <配置档>` 沿用原生 `AgentPresetLabel` 的静默样式（22px 高度、
@@ -132,8 +119,11 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 接管前先通过 `agentPresets.resolve()` 预检默认预设是否可用；若预检失败，则保留运行中的 ACP 进程与待审批请求不予停止。
 激活原生 Agent 后，若 `resolveAgent` 返回错误则保留 `released` 为未接管并抛出错误；成功时若会话尚未记录预设，
 则将 `composedPreset(agent.ctx)` 通过 `agentPresets.select()` 写入 `agent-preset/selected`，
-使 DSH 原生回合前预设选择器即时显示当前预设；接管确认弹窗等待请求完成后才关闭，失败时保持打开并在弹窗内联展示错误，
-接管完成后顶栏来源徽标仍保留包含接管完成状态的 `Tooltip` 提示。
+使 DSH 原生回合前预设选择器即时显示当前预设；接管确认弹窗等待请求完成后才关闭，
+失败时保持打开并在弹窗内联展示错误，接管完成后顶栏来源徽标仍保留包含接管完成状态的 `Tooltip` 提示。
+远端会话回收仅在 `canDeleteSession === true` 且开启 `deleteRemoteOnReleaseOrArchive` 时执行（缺少该字段
+的历史记录视为不可删除，绝不冷启动 CLI 进程）：存活的空闲进程复用既有管道在拆除前发送 `session/delete`；
+已休眠或被强制停止的会话改为在后台异步回收远端会话，不阻塞接管确认界面。
 
 #### 在中控台管理进程
 
@@ -150,12 +140,17 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 #### 启动、交互与恢复
 
 当 `sessions` 不为 `false` 且宿主提供 `connection` 服务时，`AcpSessionManager` 在 `acp_session` 中保存记录，
-通过同源路由 `/api/acp-agents/sessions/{events,state,conversation,action,transfer}` 提供会话服务。
+通过同源路由 `/api/acp-agents/sessions/{events,state,conversation,external,action}` 提供会话服务。
 客户端通过 `layout` 注册 `acp-sessions` 主面板。
 
 - **共享协议与启动校验**：复用 `acp-core` 的 8 MiB 行上限 NDJSON 传输、分组 `configOptions` 解析、
   严格 `protocolVersion === 1` 校验、`-32000` 登录提示与 EOF 优先的进程收尾梯子。
-- **实时更新与恢复**。对话按修订接收增量，重复内容只显示一次，漏掉更新或宿主重启时按最新可恢复的原件重建。
+  `initialize` 始终声明 `clientCapabilities.session.configOptions.boolean: {}` 并解析
+  `agentCapabilities.promptCapabilities`（`image`、`audio`、`embeddedContext`）。
+  出站 RPC 超时通过 `AbortSignal` 取消，发出 `$/cancel_request` 并及时移除 `pending` 登记防止泄漏；
+  启动完成前的入站 `elicitation/create` 与 `session/request_permission` 直接按拒答/取消结案，不再返回 `-32601`。
+- **实时更新与恢复**。
+  对话按修订接收增量，重复内容只显示一次，漏掉更新或宿主重启时按最新已落盘的原生会话与绑定元数据重建。
   长回复中断时保留最近保存的内容并标明中断。
   其他窗口手动停止生成也会暂停本页排队的追问。
 - **全局入口**。主面板入口与收起态快捷新建按钮独立于中控台的加载状态。
@@ -181,22 +176,14 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   其他弹窗打开时透传不切走背后主面板，交互式会话关闭（`sessions: false`）时阻塞并返回原因；
   收起态「新建 ACP 对话」按钮的提示气泡与 `aria-keyshortcuts` 随快捷键目录实时同步当前生效按键，
   未绑定、冲突或无效时不展示。
-- **会话标签栏**只显示已打开的会话，按打开顺序单行排列。
-  横向滚动时当前项自动可见，「＋」留在滚动区外。
-  从侧栏、搜索结果或中控台打开同一会话时复用已有标签，侧栏同步选中对应行。
-  标签显示标题和状态，悬停可查看 agent 与工作目录。
-  双击当前标签或经「更多」菜单触发 `InlineEditor` 原地重命名。
-  顶栏保留 `--dsh-frame-leading-clearance` 与窗口拖拽区。
-  点「＋」打开临时新建页。重复点击只聚焦现有草稿，按 `Esc` 或点「×」可返回此前的会话，发送首条消息后生成正式会话标签。
-  关闭当前标签时优先选择右邻，其次左邻，全部关闭后显示准备页。
-  关闭标签保留会话、草稿和后台任务。聚焦标签后用左右方向键切换，`Home`、`End` 跳到首尾，`Delete` 关闭。
-  刷新后恢复已打开标签的顺序和所选会话。
 - **新建会话与预加载**沿用原生 Hero 的 `FishLogo`、标语、透明 40 px 顶栏拖拽区、
   垂直居中偏移与列宽轴（同步 `dsh.conversation.contentWidth`），工作区选择器复用 `workspace.picker` 与 `useWorkspaces`。
   记录选中工作区的身份，用其路径作为 ACP 工作目录。
   配置档选择器紧邻工作区选择器左侧排列（对齐原生 `AgentPresetSeat`），输入框底栏左侧提供「加载 ACP 客户端」芯片。
   Hero 持久化上次选择的工作区与配置档；用户在会话中或 Hero 预加载态切换模型或推理档位时，
-  Host 按配置档记住这两项偏好（不记忆权限模式 `mode` 或其他配置项，也不影响单次委派 `ask_acp` 与斜杠命令），
+  Host 按配置档记住这两项偏好（不记忆权限模式 `mode` 或其他配置项，也不影响单次委派 `ask_acp` 与斜杠命令；
+  若 agent 广告 `""` 作为有效选项，如 `@deepseek-ai/dsh-acp` 的「Provider default」，
+  交互式推理档位偏好会保留 `""`，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白），
   后续新建会话或预加载该配置档时自动沿用，遇旧值失效则记诊断跳过并回落默认值。
   默认在发出首条消息时建立对话记录并启动 ACP 子进程。
   主动预加载时，中控台显示已启动的进程，侧栏不产生空白会话。
@@ -229,6 +216,11 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   在 ACP `usage_update` 上报有效正整数 `size` 时去重追加 `request/context`（`contextWindow`），
   并在 `session/prompt` 返回符合 `dsh-token-meter` 会计约束的 `usage` 时挂载到闭合 `assistant/message.usage`（残缺
   或矛盾计数严格丢弃、绝不伪造），激活原生 `TurnUsagePanel` 与 `contextPressure` 投影。
+  对于初始参数为空的 `pending` `acp_tool` 调用，
+  `NativeSessionBridge` 推迟发布 `tool/call`，直到后续 `tool_call_update`、
+  `elicitation/create` 或回合收尾补齐参数与语义（并识别 SDK 1.4.0 的 `ToolCall.name` 分类），
+  避免过早落盘为无信息的泛型工具卡片；`contentBlockText` 将 `resource`、
+  `resource_link` 与媒体 `ContentBlock` 投影为可读文本，不在流式回复或工具输出中静默丢弃。
   运行中的 ACP 会话在对话与输入区域内拦截 `Esc Esc`（跟随 `shortcuts.stopSequenceMs`，
   避免触发 DSH 原生 `session/cancel` 报错），首组双按优雅取消、运行中已取消态再次双按升级强杀，非 ACP、空闲、
   待审批与弹窗打开时原样透传；Session Panel 内联运行详情（`AcpActivityItemContent`）使用原生 `StateDot` 展示状态点。
@@ -260,16 +252,20 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
       同时不在插件 UI 中重复实现外部 `session/list` 列表面板（由 DSH 原生侧栏与 `dsh-session-list` 统一承担会话列表）。
     - **会话恢复与退出（`session/resume` / `session/load` / `session/close`）**：
       交互式续聊在 `'suppress'` 模式下优先调用 `session/resume`（即使同时广告 `loadSession`），
+      且 `session/resume` 始终随请求发送 `mcpServers`（含空数组 `[]`，与 `session/new` / `session/load` 保持一致）；
       仅广告 `sessionCapabilities.resume` 的 agent 也可正常续聊与空闲休眠；
       接入外部既有会话时在 `'replay'` 模式优先使用 `session/load` 将历史重放写入原生 V4
       事件（连续 `user_message_chunk` 合并为同一用户回合），仅支持 `resume` 时创建 0 回合空原生会话。
       非强制断开/休眠且未删远端时，若广告 `sessionCapabilities.close`，
       在 EOF 梯子前发送限时 `session/close`（`forceKill: true` 或已调用 `deleteSession` 时跳过）。
     - **远端会话删除与外部枚举**：新增默认开启的 `deleteRemoteOnReleaseOrArchive` 开关（支持 `acp_settings` 热切换）。
-      当开启时，仅在 `bridge.releaseToDsh` **成功之后**（并置 `canDeleteSession = false` 防
-      重复删除）与收到 `workspace/session-archived` 时 best-effort 调用 `session/delete`
-      （归档后同时清空 `acpSessionId` 与 `canLoadSession` / `canDeleteSession`）；
-      `workspace/session-stop` 仅断开本地进程而不删除远端会话；显式 ACP `delete` 动作始终尝试远端删除。
+      远端 `session/delete` 严格要求 `canDeleteSession === true`（缺少该字段的历史记录不冷启动外部 CLI）。
+      当开关开启时，仅在 `bridge.releaseToDsh` **成功之后**（存活空闲进程复用既有管道同步
+      删除并置 `canDeleteSession = false` 防重复删除；已休眠或强制停止的会话改为后台异步回收且不阻塞接管界面，
+      `dispose()` 统一等待在途回收收尾）与收到 `workspace/session-archived` 时 best-effort 调用
+      `session/delete`（归档后同时清空 `acpSessionId` 与 `canLoadSession` / `canDeleteSession`）；
+      `workspace/session-stop` 仅断开本地进程而不删除远端会话；
+      显式 ACP `delete` 动作同样在存活时复用管道、离线时后台异步删除。
       协议与伴侣层通过 `GET /api/acp-agents/sessions/external`、`acpSessions.listExternalSessions`、
       `acpSessions.attachExternalSession` 与 `attach_external` 动作开放枚举和挂载，
       并拒绝重复挂载同一外部 `acpSessionId`。
@@ -286,7 +282,9 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
       未声明 `mcpCapabilities.http` 或 `mcpCapabilities.sse` 时明确失败。
       分享 JSON 复制同时脱敏 `profile.env` 与所有 MCP `env`/`headers`；
       变更全局 `mcpServers` 会使空闲预加载 Hero 客户端失效重建。
-    - **布尔配置项与顶层 `modes`**：`sessionOptions` 支持 `string | boolean`；
+    - **布尔配置项与顶层 `modes`**：`initialize` 显式声明 `clientCapabilities.session.configOptions.boolean: {}`
+      并解析 `agentCapabilities.promptCapabilities`；
+      `sessionOptions` 支持非空字符串或布尔值（静态 `profile.sessionOptions` 继续拒绝空字符串与纯空白）；
       向 `session/set_config_option` 下发布尔值时严格携带 `type: 'boolean'`。
       当 agent 仅返回顶层 `modes`（`SessionModeState`）而未在 `configOptions` 公布 `mode` 时，
       自动合成 `mode` 配置项，经 `session/set_mode` 完成协商、恢复与切换（豁免 `strictConfigReceipt`），
@@ -311,9 +309,9 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
     关闭 `stdin` 并在 `disposeEofGraceMs` 内等待桥接进程自行退出，
     不升级调用 `child.terminate()` 也不因外部守护进程组仍存活抛出 `AcpCleanupError`；
     而用户在界面二次点击「强制停止进程」（`cancel(id, true)`）及单次委派超时强退仍强制终止失控的桥接子进程。
-  - **自主唤醒轮次（`kind: 'wake'`）**：支持外部常驻进程或同进程伴侣插件触发的自主回合，
-    以向后兼容的 `kind: 'wake'` 条目（含 `source`、`summary`、可选 `trigger`、
-    `endedAt` 与 `turnUsage`，保持 `acp_session` `version: 1` 无需迁移）锚定为独立轮次，
+  - **自主唤醒轮次（`source.acpWake`）**：支持外部常驻进程或同进程伴侣插件触发的自主回合，
+    `acp_session` `version: 2` 仅保留轻量会话绑定元数据，自主轮次直接以原生 V4 `user/message`（携带 `source.acpWake`，
+    记录 `source`、`summary` 与可选 `trigger`）锚定为独立轮次，
     既可由伴侣服务调用 `triggerWakePrompt` / `beginAutonomousTurn` 驱动，也可在已连接子进程处于 `idle` 时收
     到主动推送的流式内容/工具/权限或显式起止通知时自动建立（`source: 'acp:autonomous'`，
     经显式结束通知或静默收敛回 `idle`），避免将后台主动输出错挂到上一轮已结束的用户回合末尾。
@@ -322,13 +320,14 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
     自主轮次以紧凑的回合头标明唤醒来源，与用户发言清楚区分。
     步骤、工具和用量沿用同一套原生展示。
   - **非标准扩展通知透传与轻量伴侣服务契约（`@miorin/dsh-acp-agents/companion`）**：
-    Host 在内存里按 `profileId` 向订阅观察者只读透传非 `session/update` 的 JSON-RPC 通知以及未被标准分支消费
-    或附带 `_meta` 的 `session/update` 载荷（绝不写入 `acp_session` 持久记录，且隔离观察者同步/异步异常）；
-    在具备 `connection` 的作用域内经 Cordis `scope.provide('acpSessions', ...)` 暴露可选 `acpSessions` 服
-    务（会话只读查询与订阅、扩展帧订阅、`triggerWakePrompt` 及外部流式自治回合受控桥接，
-    并在 `running`/`starting` 或 `turnId` 失配时严格拒绝并发写入），在 Client `layout` 作用域内经
-    `scope.provide('acpActiveSession', ...)` 暴露引用稳定的 `acpActiveSession` 快照服务（在 `mainRefs` `0 ↔ 1`、
-    会话切换及 Hero profile/工作区变更时同步通知，插件停用时随 Cordis 作用域自动卸载）。
+    Host 在内存里按 `profileId` 向订阅观察者只读透传非 `session/update` 的 JSON-RPC 通知以及未被标
+    准分支消费或附带 `_meta` 的 `session/update` 载荷（绝不写入 `acp_session` 持久记录，
+    且隔离观察者同步/异步异常）；在具备 `connection` 的作用域内经 Cordis `scope.provide('acpSessions', ...)`
+    暴露可选 `acpSessions` 服务（会话只读查询与订阅、可选跨插件执行归属查询 `isAcpOwned(id)`、扩展帧订阅、
+    `triggerWakePrompt` 及外部流式自治回合受控桥接，并在 `running`/`starting` 或 `turnId` 失配时严格拒绝并发写入），
+    同时由宿主 `agent/pre-step` 钩子在 `isAcpOwned(id)` 为真时拦截原生 LLM 步进，确保执行权边界单一清晰；
+    在 Client `layout` 作用域内经 `scope.provide('acpActiveSession', ...)` 暴露引用稳定的 `acpActiveSession` 快照
+    服务（在 `mainRefs` `0 ↔ 1`、会话切换及 Hero profile/工作区变更时同步通知，插件停用时随 Cordis 作用域自动卸载）。
   - **创建即进页、两段式停止与跨会话隔离**：`create` 要求非空首条消息，
     校验后立即建立记录（写入首条用户消息与自动标题）并返回 `id`，后台拉起进程，前端立刻切入对话页且启动期间可随时取消；
     运行中首次点击停止发 `session/cancel`（不往聊天流写永久 `cancelling` notice），
@@ -361,9 +360,12 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   收到 `elicitation/create` 时直接返回 `{ action: 'decline' }` 以保持非阻塞）。
   交互式提问绝不随 `sessionPermission: 'allow' | 'reject'` 自动结案；取消、断开或异常退出时统一以
 `{ action: 'cancel' }` 结案，存在未决提问期间阻止运行中插话（HTTP `409`）并将 `pending-questions` 计入安全接管阻塞项。
-纯编解码模块 [elicitation.ts](src/lib/elicitation.ts) 严格分离 ACP wire 值（`const` / 原始 `enum`）与界面展示文案
-（剥离中英文 `(Recommended)` / `（推荐）` 标记），支持单选、多选、布尔、文本、数值/整数、空对象确认、开放联合分支、
-伴随自定义输入字段配对（`_meta.customAnswerFor`、后缀命名与独立 `other`/`customAnswer`）及正则安全校验；
+纯编解码模块 [elicitation.ts](src/lib/elicitation.ts) 严格分离 ACP wire 值（`const` / 原始 `enum`）与界
+面展示文案（剥离中英文 `(Recommended)` / `（推荐）` 标记），支持单选、多选、布尔、文本、
+数值/整数、空对象确认、开放联合分支、伴随自定义输入字段配对（`_meta.customAnswerFor`、
+后缀命名与独立 `other`/`customAnswer`）及正则安全校验；其中 `empty-confirm` 仅在 `properties` 为空时启用，
+未知非空属性类型或缺少枚举/选项约束的数组以 `unsupported-property` 拒答，
+格式错误的 schema 以 JSON-RPC `-32602`（`bad-schema`）拒绝。
 回写 DSH 原生转录时规范化为 ` (Recommended)` 以与 `ask_user_question` 选项及答案标签一致。
 `NativeSessionBridge` 将识别到的提问工具调用与 `elicitation/create`（含顺序多请求累加/重键与独立提问合成）桥接
 为标准 V4 `ask_user_question` 的 `tool/call` 与 `tool/result`（`{ answers }` / `ASK_CANCELLED` / `ASK_ABORTED`），
@@ -388,6 +390,9 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 
 宿主覆写项持久化于独立 storage domain `acp_settings`（`layout: 'single'`，键 `'overrides'`），
 经同源鉴权路由 `GET`/`POST /api/acp-agents/settings` 读写并即时在内存热生效，无需重启宿主或强杀运行中的 ACP 子进程。
+8 语设置与会话文案统一以 `locale/*.json` 为单一来源；
+浏览器产物 `client.js` 在构建时裁剪宿主专用的 `meta` 与非客户端 `command` 键，
+并启用语法与空白压缩（保留标识符以维持可读堆栈与外部依赖 `require`）。
 
 - **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
   即使 `cordis.patch.yml` 初始设为 `sessions: false` 也可在详情页重新开启；
@@ -488,10 +493,10 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 重启后续聊或 ACP 不可用 | 可恢复时只有原 ACP 会话收到追问。插件停用、配置缺失或无法恢复时，DSH 默认模型收不到消息，也不会自动生成一份交接会话。 |
 | 收起态快捷新建按钮 | 左侧栏收起且交互式 ACP 会话启用时，在 Desktop 的 macOS 窗口与窄屏抽屉（`html[data-platform]`，`[data-shell-leading]`，位于 `dsh-collapsed-sidebar-status` 之前并更新 `--dsh-frame-leading-clearance`）、Windows 标题栏（更新 `--dsh-windows-menu-start`）与 Web 56px 窄栏（等待淡出后置于原生新建按钮下方）全局展示带右下角 Agent 角标的新建对话图标按钮，并在提示气泡与 `aria-keyshortcuts` 同步当前有效的 `acp.session.new` 按键；纯 Web 与移动端抽屉不显示该顶栏按钮；在任意主面板点击均清回 ACP Hero 准备页、聚焦输入框并切换至 `acp-sessions` 面板而不启动子进程；展开侧栏、抽屉打开（`inert`）、`sessions: false`（HTTP 404）或停用插件后卸载按钮并恢复宿主 CSS 变量 |
 | 新建 ACP 会话快捷键（`acp.session.new`） | 桌面端默认绑定 `Mod+Shift+N`（`⇧⌘N` / `Ctrl+Shift+N`），Web 端默认留空，可在「设置 → 快捷键」修改、清空或重置；默认按键与其他插件冲突时自动回退为空绑定注册，不报错也不丢失命令；无弹窗或窄屏侧栏抽屉打开时触发即切至 `acp-sessions` Hero 准备页并聚焦输入框（不启动子进程，已在输入框内则保留光标位置）；其他弹窗打开时透传不切换，`sessions: false` 时阻塞并提示原因；停用插件或无 `shortcuts` 服务时干净卸载或静默降级 |
-| 创建首轮对话、两段式停止与跨会话隔离 | 所有「新建对话」操作仅切回 Hero 而不启动 ACP 进程，标签栏保留「＋」。缺失或空白 `initialPrompt` 的 `create` 请求被拒绝且不留记录。Hero 发送首条消息后立即进入对话页，显示首条消息、标题与可取消的启动状态。运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程。A 会话发送或启动不阻塞 B 会话。Hero 所选工作区与 Agent 切走再返回不重置。追问队列在切换会话或面板后仍随 `state` 结束事件自动发出。空闲会话保持中性状态点。 |
+| 创建首轮对话、两段式停止与跨会话隔离 | 所有「新建对话」操作仅切回 Hero 而不启动 ACP 进程。缺失或空白 `initialPrompt` 的 `create` 请求被拒绝且不留记录。Hero 发送首条消息后立即进入对话页，显示首条消息、标题与可取消的启动状态。运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程。A 会话发送或启动不阻塞 B 会话。Hero 所选工作区与 Agent 切走再返回不重置。追问队列在切换会话或面板后仍随 `state` 结束事件自动发出。空闲会话保持中性状态点。 |
 | 在 Hero 显式预加载 ACP 客户端并配置模型与权限 | 工作区选择器与配置档选择器紧邻左侧排列，并与原生 Hero 保持同宽、同高与同重心（同步 `dsh.conversation.contentWidth`）；点击输入框底栏左侧「加载 ACP 客户端」芯片后拉起暂存进程（不产生空白对话记录），Hero 输入栏切换为该 agent 广告的权限/模式、合并模型+推理档位及附加配置选择器并可通过 `stage_config` 实时切换，右上角显示刷新图标（「关闭当前客户端」）；点击刷新图标、切换 profile 或切换工作区自动关闭暂存客户端并恢复预加载芯片；在已加载态发送首条消息通过 `stagedId` 直接复用该进程且保留所选配置，不再重复启动子进程；过期的 `stagedId` 被严格拒绝不静默回退默认配置 |
 | 发送首条消息时的转场（可选 `firstMessageMotion`） | 服务存在时，消息被接受后输入框从原位飞向对话中的首条消息，消息落定后保持可见。服务缺失、版本不符、调用抛错或系统减少动态效果时直接打开会话。创建失败时保留草稿且没有动画。会话未能打开时撤销动画。启停插件对下一条消息生效，无需刷新。 |
-| 在 Hero 选择工作区与配置档，并在会话或预加载态切换模型与推理档位后刷新新建会话 | Hero 按记住的 ID 恢复上次工作区与配置档（列表未就绪时不启动，已移除项回落默认），不改变原生会话的选择；新会话或预加载客户端自动沿用该配置档上次选择的模型与推理档位（不记忆权限模式 `mode` 或其他配置项，也不影响 `ask_acp`/斜杠委派）；若记住的模型或档位不再被 agent 广告或被拒绝，则记诊断跳过并清理失效记忆、回落配置或 agent 默认值而不阻断启动；在插件设置显式修改该配置档的默认模型或档位时清理对应记忆 |
+| 在 Hero 选择工作区与配置档，并在会话或预加载态切换模型与推理档位后刷新新建会话 | Hero 按记住的 ID 恢复上次工作区与配置档（列表未就绪时不启动，已移除项回落默认），不改变原生会话的选择；新会话或预加载客户端自动沿用该配置档上次选择的模型与推理档位（若 `""` 为 agent 广告选项则保留交互式 `""` 偏好，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白；不记忆权限模式 `mode` 或其他配置项，也不影响 `ask_acp`/斜杠委派）；若记住的模型或档位不再被 agent 广告或被拒绝，则记诊断跳过并清理失效记忆、回落配置或 agent 默认值而不阻断启动；在插件设置显式修改该配置档的默认模型或档位时清理对应记忆 |
 | 交互式权限请求（`ask`/`allow`/`reject`） | `ask` 下两处入口按来源会话和请求标识提交，重复点击只发送一次，撤回后失效，失败可重试。独立使用时保留原审批卡和非编辑焦点下的 `Enter` 放行与 `Escape` 拒绝。已结算请求在对话流显示可展开回执。`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`，取消或关闭时挂起请求结算为 `cancelled`。 |
 | 调整原生会话细节与列宽 | 普通会话与 ACP 实时遵循同一套 `ui-chat` 偏好和列宽。切换展示模式时，分组、实时详情与推理预览同步变化，已手动展开的内容保留。选择下次输入时收起，最新完成轮次保持展开至下一次发送。完全展开模式始终平铺。工具行可见差异统计与非零退出码，轮末可复制回复、查看时间与用量。 |
 | 运行中继续输入追问、插话发送与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（支持原地编辑、移除与空闲后立即发送）；正常 `running -> idle` 自动发出队首，点击停止或取消时保留队列且不自动发出，发送失败回滚队首并弹 `Toast`。当 agent 在 `initialize` 顶层声明 `_meta.steering.supported: true` 时（不误读 `agentCapabilities._meta`），运行中按 `ui-conversation.busyEnter` 与 `Cmd/Ctrl+Enter` 互补切换排队/插话，空草稿 `Cmd/Ctrl+Enter` 与队列项插话按钮可经 `_session/steering`（带 `idleBehavior: 'promptRequired'`）直接注入当前轮；成功注入封口前序流式回复、内联渲染插话气泡且该轮不可折叠，竞态收敛回 `idle` 自动回退标准 `session/prompt`，阻塞拒绝返回 `409` 并保留草稿/队列项与 `Toast` |
@@ -502,20 +507,14 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 输入框本地术语校对 | 未启用语音输入时也可在工具栏打开建议，查看来源、逐项处理及批量应用。校对只作用于当前工作区和草稿。输入法组字期间、已切换会话或文字发生变化时，旧建议不能覆盖当前输入。 |
 | 停用插件 | `ask_acp`、斜杠命令、所有 provider、主面板/侧栏注册与注入样式一并移除；DSH 原有工具不受影响 |
 | 独立启用 ACP 或与常驻、归档插件组合使用 | 任意加载顺序下只有一份侧栏会话列表。停用中控台后，用户仍可查找、打开和管理全部 ACP 会话，左上角入口仍可用。中控台启用时只将存活的 ACP 进程计入各来源总数，标题栏无 ACP 专属控件。 |
-| 会话标签 | 同一会话只打开一个标签。切换保留草稿和阅读位置，关闭当前项选右邻再选左邻，关闭最后一项不删除记录，后台响应不强制切换当前标签。 |
-| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp`、斜杠命令与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线 |
+| 协议握手、超时取消与启动期入站请求 | `initialize` 声明 `clientCapabilities.session.configOptions.boolean: {}` 并解析 `agentCapabilities.promptCapabilities`；出站 RPC 超时发出 `$/cancel_request` 并清理 `pending`；`session/resume` 始终发送 `mcpServers`（含 `[]`）；启动期入站 `elicitation/create` 与 `session/request_permission` 直接拒答/取消而非返回 `-32601` |
+| 结构化提问 schema 校验 | 空 `properties` 仍按 `empty-confirm` 渲染；未知非空属性类型或缺少选择项约束的数组以 `unsupported-property` 拒答；畸形 schema 返回 `-32602`（`bad-schema`） |
+| 延迟 `acp_tool` 发布与内容块投影 | 初始参数为空的 `pending` `acp_tool` 推迟至 `tool_call_update`、`elicitation/create` 或回合收尾补齐参数与语义后发布（并识别 SDK 1.4.0 `ToolCall.name`）；`resource`、`resource_link` 与媒体 `ContentBlock` 由 `contentBlockText` 投影为可读文本而非静默丢弃 |
+| 接管与删除的远端会话回收 | 仅在 `canDeleteSession === true` 时回收远端会话（缺失该字段的历史记录不冷启动外部 CLI）；存活空闲会话复用既有管道在拆除前发送 `session/delete`；已休眠或强制停止的会话在后台异步回收而不阻塞界面，`dispose()` 统一等待在途回收完成 |
+| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、收起态快捷按钮、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp`、斜杠命令与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线；8 语词条均以 `locale/*.json` 为单一来源，浏览器包裁剪宿主专用 `meta` 与非客户端 `command` 键 |
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
-| 自主唤醒轮次（`kind: 'wake'`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入 `kind: 'wake'` 独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` 维持 `version: 1` 向后兼容 |
-| 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 在 `acp-sessions` 面板挂载/卸载、会话切换与 Hero 上下文变更时零轮询同步快照，停用插件时随作用域清理 |
-| 多轮工作交接 | 重新打开历史后，用户修正仍在原轮次，能区分自主唤醒、取消、错误和中断。缺少答复或文本被截断时，接手者能辨认信息缺口，仍可从最近计划和失败记录找到下一步。 |
-| 选择交接细节 | 用户能比较同一时点的不同详细程度，复制内容与所选预览一致。关闭预览不发送消息、不创建会话、不回答待审批请求。 |
-| 工具运行中切换档位并重连 | 同一工具仍显示进行中，结果到达后只结算一次。切回详细能找回原件已保留的细节。原生对话日志中没有提前写入的历史。 |
-| 在长对话中回看早期证据 | 新答复改变交接预览的取舍时，仍能读到正在查看的旧轮次。改变阅读方式不改变将交接的内容。 |
-| 用同一份已结束的记录和同一策略重新生成历史 | 实时预览、从原件重算的结果与原生历史中选中的轮次、角色、插话位置、工具配对、结束原因和省略范围一致。 |
-| 确认时来源已更新，或保存后连接中断 | 前者要求重新核对。后者能找回已保存的结果，重复确认不产生第二份会话。未发追问不会被任何一方自动领取。 |
-| 选择三轮历史，确认接管后重启 DSH | 原入口打开同一工作区，侧栏只有一行。三轮原始问答可按角色回读，第四轮只发送给 DSH。工具不重跑，新的权限独立判断。仍能查阅 ACP 原件。 |
-| 从第二轮分支，再复制全部三轮 | 两份新会话各有独立编号和来源。分支不含第三轮的答复、工具或计划。原来的 ACP 仍可继续，之后接管不覆盖任何副本。 |
-| 一端确认接管，另一端保有草稿和排队消息 | 两端看到相同归属，旧端发送、唤醒和审批都不能改变已冻结的原件。恢复已写完的导入不丢失原生续聊，也不自动提交旧草稿。 |
+| 自主唤醒轮次（`source.acpWake`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入原生 V4 `user/message`（`source.acpWake`）锚定独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` `version: 2` 仅保留轻量绑定元数据 |
+| 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 提供可选 `isAcpOwned(id)`（与宿主 `agent/pre-step` 拦截一致）、拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 在 `acp-sessions` 面板挂载/卸载、会话切换与 Hero 上下文变更时零轮询同步快照，停用插件时随作用域清理 |
 
 ## 不在范围内
 

@@ -19,6 +19,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
 import {
   AcpError,
+  buildAcpPromptBlocks,
   contentBlockText,
   findOption,
   findPermissionOption,
@@ -73,6 +74,7 @@ import {
   type AcpPendingQuestionSummary,
   type AcpPlanItem,
   type AcpProcessView,
+  type AcpPromptAttachment,
   type AcpQuestionAnswerItem,
   type AcpStagedSessionView,
   type AcpStateView,
@@ -154,6 +156,27 @@ function newSessionId(): string {
 function firstLine(text: string): string {
   const line = text.trim().split(/\r?\n/, 1)[0]?.trim() ?? ''
   return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line
+}
+
+function normalizePromptInput(
+  text: string,
+  attachments: readonly AcpPromptAttachment[] | undefined,
+): { readonly trimmed: string; readonly attachments?: readonly AcpPromptAttachment[] } {
+  const trimmed = text.trim()
+  const list = attachments !== undefined && attachments.length > 0 ? attachments : undefined
+  if (trimmed === '' && list === undefined) throw new AcpError('prompt', 'the prompt is empty')
+  return {
+    trimmed,
+    ...list === undefined ? {} : { attachments: list },
+  }
+}
+
+function promptTitleFallback(text: string, attachments?: readonly AcpPromptAttachment[]): string {
+  if (text !== '') return firstLine(text)
+  const first = attachments?.[0]
+  if (first === undefined) return 'ACP session'
+  const raw = first.name?.trim() || (first.type === 'image' ? 'Image' : 'File')
+  return firstLine(raw)
 }
 
 function toolStatus(value: unknown): AcpToolStatus | undefined {
@@ -647,7 +670,6 @@ export class AcpSessionManager {
     return {
       revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
-      collapsedNewButton: this.runtimeSettings ? this.runtimeSettings.collapsedNewButtonEnabled() : true,
       profiles: this.activeProfiles().map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
       processes: [...this.children.values()].map(child => this.processView(child)),
@@ -714,6 +736,8 @@ export class AcpSessionManager {
           request.initialPrompt,
           request.stagedId,
           request.workspaceId,
+          request.sessionId,
+          request.attachments,
         )
       case 'attach_external':
         return this.attachExternalSession(request)
@@ -721,8 +745,8 @@ export class AcpSessionManager {
       case 'stop_process': await this.stopChild(request.id); return undefined
       case 'unstage': await this.unstage(request.id); return undefined
       case 'stage_config': await this.setStagedConfig(request.id, request.optionId, request.value); return undefined
-      case 'prompt': await this.prompt(request.id, request.text); return undefined
-      case 'steer': await this.steer(request.id, request.text); return undefined
+      case 'prompt': await this.prompt(request.id, request.text, request.attachments); return undefined
+      case 'steer': await this.steer(request.id, request.text, request.attachments); return undefined
       case 'cancel': await this.cancel(request.id, request.force === true); return undefined
       case 'config': {
         const slot = this.slot(request.id)
@@ -1961,12 +1985,22 @@ export class AcpSessionManager {
     initialPrompt: string,
     stagedId?: string,
     workspaceId?: string,
+    requestedSessionId?: string,
+    attachments?: readonly AcpPromptAttachment[],
   ): Promise<string> {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
-    this.assertWorkspaceMatchesCwd(workspaceId, cwd)
-    const firstPrompt = initialPrompt.trim()
-    if (firstPrompt === '') throw new AcpError('prompt', 'the prompt is empty')
+    const { trimmed: firstPrompt, attachments: normalizedAttachments } = normalizePromptInput(initialPrompt, attachments)
+
+    const blankCandidate = requestedSessionId !== undefined && !this.records.has(requestedSessionId)
+      ? this.bridge.peekBlankSession(requestedSessionId)
+      : undefined
+    const adopting = blankCandidate?.adoptable === true && requestedSessionId !== undefined
+    const effectiveCwd = blankCandidate?.cwd ?? cwd
+    const effectiveWorkspaceId = blankCandidate?.workspaceId ?? workspaceId
+    if (blankCandidate === undefined) {
+      this.assertWorkspaceMatchesCwd(workspaceId, cwd)
+    }
 
     let claimedStaged: StagedRuntime | undefined
     if (stagedId !== undefined) {
@@ -1975,7 +2009,7 @@ export class AcpSessionManager {
         candidate === undefined
         || candidate.id !== stagedId
         || candidate.profileId !== profile.id
-        || candidate.cwd !== cwd
+        || candidate.cwd !== effectiveCwd
         || candidate.cancelled
         || (candidate.status === 'ready' && (candidate.process === undefined || candidate.process.isClosed))
       ) {
@@ -1987,17 +2021,21 @@ export class AcpSessionManager {
       claimedStaged = candidate
     }
 
+    if (claimedStaged?.status === 'ready' && claimedStaged.process !== undefined) {
+      buildAcpPromptBlocks(firstPrompt, normalizedAttachments, claimedStaged.process.promptCapabilities)
+    }
+
     const now = Date.now()
     const trimmedTitle = title?.trim().slice(0, TITLE_LIMIT) ?? ''
-    const initialTitle = trimmedTitle !== '' ? trimmedTitle : firstLine(firstPrompt)
-    const id = newSessionId()
+    const initialTitle = trimmedTitle !== '' ? trimmedTitle : promptTitleFallback(firstPrompt, normalizedAttachments)
+    const id = adopting ? requestedSessionId : newSessionId()
     const record: ConversationRecord = {
       id,
       profileId: profile.id,
       profileLabel: profile.label,
       title: initialTitle,
-      cwd,
-      ...workspaceId === undefined ? {} : { workspaceId },
+      cwd: effectiveCwd,
+      ...effectiveWorkspaceId === undefined ? {} : { workspaceId: effectiveWorkspaceId },
       createdAt: now,
       updatedAt: now,
       revision: 1,
@@ -2006,8 +2044,8 @@ export class AcpSessionManager {
       ...trimmedTitle === '' ? {} : { titlePinned: true },
     }
 
-    // Create the native DSH Session BEFORE returning so the browser can navigate
-    // into `main.conversation` immediately with zero race against `api-session/added`.
+    // Create (or adopt an agentless blank session in place) BEFORE returning so the browser
+    // can navigate into or stay inside `main.conversation` with zero race against `api-session/added`.
     const initialModel = claimedStaged?.status === 'ready' && claimedStaged.process !== undefined
       ? this.activeModelOf(
           { ...record, configOptions: cloneConfigOptions(claimedStaged.process.configOptions) },
@@ -2016,10 +2054,11 @@ export class AcpSessionManager {
       : this.activeModelOf(record)
     await this.bridge.createSession({
       sessionId: id,
-      cwd,
-      ...workspaceId === undefined ? {} : { workspaceId },
+      cwd: effectiveCwd,
+      ...effectiveWorkspaceId === undefined ? {} : { workspaceId: effectiveWorkspaceId },
       title: initialTitle,
       prompt: firstPrompt,
+      ...normalizedAttachments === undefined ? {} : { attachments: normalizedAttachments },
       profileId: profile.id,
       model: initialModel,
     })
@@ -2040,13 +2079,13 @@ export class AcpSessionManager {
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
         void this.persist(record.id)
-        void this.launchPromotedReady(record, process, firstPrompt)
+        void this.launchPromotedReady(record, process, firstPrompt, normalizedAttachments)
       } else {
         this.slot(record.id).start = { controller: claimedStaged.controller, ready: claimedStaged.ready }
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
         void this.persist(record.id)
-        void this.launchPromotedStarting(record, claimedStaged.ready, firstPrompt)
+        void this.launchPromotedStarting(record, claimedStaged.ready, firstPrompt, normalizedAttachments)
       }
       return record.id
     }
@@ -2055,7 +2094,7 @@ export class AcpSessionManager {
     this.catalogRevision += 1
     this.emit({ kind: 'state', immediate: true })
     void this.persist(record.id)
-    void this.launchInitialRuntime(record, profile, firstPrompt)
+    void this.launchInitialRuntime(record, profile, firstPrompt, normalizedAttachments)
     return record.id
   }
 
@@ -2063,13 +2102,14 @@ export class AcpSessionManager {
     record: ConversationRecord,
     process: AcpSessionProcess,
     firstPrompt: string,
+    attachments?: readonly AcpPromptAttachment[],
   ): Promise<void> {
     const id = record.id
     try {
       if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         return
       }
-      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false })
+      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false, attachments })
     } catch (error) {
       await this.recoverFailedStart(record, error, { settleTurn: true, touchTime: true })
     }
@@ -2079,6 +2119,7 @@ export class AcpSessionManager {
     record: ConversationRecord,
     ready: Promise<AcpSessionProcess>,
     firstPrompt: string,
+    attachments?: readonly AcpPromptAttachment[],
   ): Promise<void> {
     const id = record.id
     const slot = this.slot(id)
@@ -2091,7 +2132,7 @@ export class AcpSessionManager {
       }
       slot.runtime = process
       this.bindProcessToRecord(record, process)
-      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false })
+      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false, attachments })
     } catch (error) {
       await this.recoverFailedStart(record, error, { settleTurn: true, touchTime: true })
     } finally {
@@ -2107,6 +2148,7 @@ export class AcpSessionManager {
     record: ConversationRecord,
     profile: ProfileConfig,
     firstPrompt: string,
+    attachments?: readonly AcpPromptAttachment[],
   ): Promise<void> {
     const id = record.id
     const slot = this.slot(id)
@@ -2116,7 +2158,7 @@ export class AcpSessionManager {
       if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         return
       }
-      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false })
+      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false, attachments })
     } catch (error) {
       await this.recoverFailedStart(record, error, { settleTurn: true, touchTime: true })
     } finally {
@@ -2488,14 +2530,13 @@ export class AcpSessionManager {
     await this.persist(id)
   }
 
-  private async prompt(id: string, text: string): Promise<void> {
+  private async prompt(id: string, text: string, attachments?: readonly AcpPromptAttachment[]): Promise<void> {
     const record = this.recordOf(id)
     this.profileOf(record.profileId)
     if (this.isTurnActive(record)) {
       throw new AcpError('prompt', 'this conversation is already running')
     }
-    const trimmed = text.trim()
-    if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
+    const { trimmed, attachments: normalizedAttachments } = normalizePromptInput(text, attachments)
 
     const process = await this.ensureLiveRuntime(record)
     this.assertAcpOwner(id)
@@ -2505,7 +2546,10 @@ export class AcpSessionManager {
     if (this.isTurnActive(record, process)) {
       throw new AcpError('prompt', 'this conversation is already running')
     }
-    await this.beginPromptTurn(record, process, trimmed, { openNativeTurn: true })
+    await this.beginPromptTurn(record, process, trimmed, {
+      openNativeTurn: true,
+      ...normalizedAttachments === undefined ? {} : { attachments: normalizedAttachments },
+    })
   }
 
   private serializeSteer<T>(id: string, work: () => Promise<T>): Promise<T> {
@@ -2524,12 +2568,11 @@ export class AcpSessionManager {
     return run
   }
 
-  private steer(id: string, text: string): Promise<void> {
+  private steer(id: string, text: string, attachments?: readonly AcpPromptAttachment[]): Promise<void> {
     return this.serializeSteer(id, async () => {
       this.assertOpen()
       const record = this.recordOf(id)
-      const trimmed = text.trim()
-      if (trimmed === '') throw new AcpError('prompt', 'the prompt is empty')
+      const { trimmed, attachments: normalizedAttachments } = normalizePromptInput(text, attachments)
 
       const slot = this.getSlot(id)
       if (record.status === 'starting' || slot?.start !== undefined || slot?.waking === true) {
@@ -2556,7 +2599,7 @@ export class AcpSessionManager {
 
       if (!this.isTurnActive(record, process)) {
         if (record.status === 'idle') {
-          await this.prompt(id, trimmed)
+          await this.prompt(id, trimmed, normalizedAttachments)
           return
         }
         throw new AcpError('session', 'no active turn to steer')
@@ -2578,19 +2621,23 @@ export class AcpSessionManager {
         const settlement = this.getSlot(id)?.promptSettlement
         if (settlement !== undefined) await settlement
         if (canFallbackToPrompt()) {
-          await this.prompt(id, trimmed)
+          await this.prompt(id, trimmed, normalizedAttachments)
           return
         }
         throw new AcpError('session', 'no active ACP prompt to steer')
       }
 
-      const result = await process.steer(trimmed)
+      const steerBlocks = buildAcpPromptBlocks(trimmed, normalizedAttachments, process.promptCapabilities)
+      const admitted = normalizedAttachments !== undefined
+        ? await this.bridge.admitUserContent(trimmed, normalizedAttachments)
+        : undefined
+      const result = await process.steer(steerBlocks)
       if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         throw new AcpError('session', 'the ACP session disconnected while steering')
       }
 
       if (result.outcome === 'injected') {
-        this.bridge.appendSteer(id, trimmed)
+        this.bridge.appendSteer(id, trimmed, admitted)
         this.bump(record, { touchTime: true, immediate: true })
         await this.persist(id)
         return
@@ -2603,7 +2650,7 @@ export class AcpSessionManager {
           if (settlement !== undefined) await settlement
         }
         if (canFallbackToPrompt(process)) {
-          await this.prompt(id, trimmed)
+          await this.prompt(id, trimmed, normalizedAttachments)
           return
         }
         const detail = result.reason !== undefined ? ` (${result.reason})` : ''
@@ -2612,7 +2659,7 @@ export class AcpSessionManager {
 
       if (result.outcome === 'startedNewTurn') {
         if (process.isRunning) {
-          this.bridge.appendSteer(id, trimmed)
+          this.bridge.appendSteer(id, trimmed, admitted)
           this.bump(record, { touchTime: true, immediate: true })
           await this.persist(id)
           return
@@ -2636,6 +2683,7 @@ export class AcpSessionManager {
           profileId: record.profileId,
           model: this.activeModelOf(record, process),
           prompt: trimmed,
+          ...normalizedAttachments === undefined ? {} : { attachments: normalizedAttachments },
         })
         this.bump(record, { touchTime: true, immediate: true })
         this.scheduleAutonomousQuietSettle(record)
@@ -2651,18 +2699,19 @@ export class AcpSessionManager {
     record: ConversationRecord,
     process: AcpSessionProcess,
     trimmed: string,
-    options: { readonly openNativeTurn: boolean; readonly wake?: AcpWakeMeta },
+    options: {
+      readonly openNativeTurn: boolean
+      readonly wake?: AcpWakeMeta
+      readonly attachments?: readonly AcpPromptAttachment[]
+    },
   ): Promise<void> {
     const id = record.id
     const profile = this.knownProfile(record.profileId)
     const timeoutMs = resolveTimeoutMs(this.config.sessionTimeoutMs, profile?.timeoutMs)
-    this.clearIdleTimer(id)
-    this.clearOpenTools(id)
-    record.status = 'running'
-    record.lastError = undefined
-    record.stopReason = undefined
-    const slot = this.slot(id)
-    slot.cancelling = false
+    const promptBlocks = buildAcpPromptBlocks(trimmed, options.attachments, process.promptCapabilities)
+    const previousStatus = record.status
+    const previousLastError = record.lastError
+    const previousStopReason = record.stopReason
     if (options.openNativeTurn) {
       await this.bridge.openTurn({
         sessionId: id,
@@ -2670,16 +2719,26 @@ export class AcpSessionManager {
         profileId: record.profileId,
         model: this.activeModelOf(record, process),
         prompt: trimmed,
+        ...options.attachments === undefined ? {} : { attachments: options.attachments },
         ...options.wake === undefined ? {} : { wake: options.wake },
       })
     } else {
       this.syncBridgeModelAndContext(record, process)
     }
+    this.clearIdleTimer(id)
+    this.clearOpenTools(id)
+    record.status = 'running'
+    record.lastError = undefined
+    record.stopReason = undefined
+    const slot = this.slot(id)
+    slot.cancelling = false
     this.bump(record, { touchTime: true, immediate: true })
     await this.persist(id)
     if (this.disposal !== undefined || this.getSlot(id)?.runtime !== process) {
       if (this.records.get(id) === record && record.status === 'running' && this.getSlot(id)?.runtime === undefined) {
-        record.status = 'idle'
+        record.status = options.openNativeTurn ? previousStatus : 'idle'
+        record.lastError = previousLastError
+        record.stopReason = previousStopReason
         await this.bridge.settleTurn(id, { kind: 'interrupted' })
         this.bump(record, { touchTime: false, immediate: true })
         await this.persist(id)
@@ -2687,7 +2746,7 @@ export class AcpSessionManager {
       throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
     }
 
-    const settlement = process.promptRaw(trimmed, timeoutMs).then(async result => {
+    const settlement = process.promptRaw(promptBlocks, timeoutMs).then(async result => {
       const current = this.getSlot(id)
       if (current?.runtime !== process) return
       const stopReason = isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
@@ -2856,10 +2915,14 @@ export class AcpSessionManager {
       process.resolvePermission(request.requestId, optionId)
       return
     }
+    const dshCallId = request.toolCallId !== undefined
+      ? this.bridge.dshCallIdForTool(record.id, request.toolCallId)
+      : undefined
     const item: AcpPendingPermission = {
       requestId: request.requestId,
       title: request.title,
       at: Date.now(),
+      ...dshCallId === undefined ? {} : { dshCallId },
       ...request.toolKind === undefined ? {} : { toolKind: request.toolKind },
       ...request.command === undefined ? {} : { command: request.command },
       ...request.diffs === undefined ? {} : { diffs: [...request.diffs] },

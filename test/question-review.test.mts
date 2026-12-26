@@ -121,7 +121,8 @@ function makeChild(conv: { id: string; profileId: string; profileLabel: string; 
 async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
   document.body.innerHTML = '<button id="row">row</button><div id="root"></div>'
   const root = createRoot(el('#root')!)
-  const composerRegs = new Map<number, { select: (arg: unknown) => unknown; component: (props: unknown) => unknown }>()
+  const composerRegs = new Map<number, { priority: number; select: (arg: unknown) => unknown; component: (props: unknown) => unknown }>()
+  const dockSlots = new Map<string, (props: unknown) => unknown>()
   const labels: Record<string, Record<string, string>> = {}
   const effects: (() => void)[] = []
   const actions: unknown[] = []
@@ -213,11 +214,15 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     },
     slots: {
       inject: (_: unknown, install: () => void) => install(),
-      register(meta: { name: string; select: (arg: unknown) => unknown }, component: (props: unknown) => unknown) {
+      register(meta: { name: string; priority?: number; select: (arg: unknown) => unknown }, component: (props: unknown) => unknown) {
         if (meta.name === 'conversation.composer') {
           const token = ++seq
-          composerRegs.set(token, { select: meta.select, component })
+          composerRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
           return () => { composerRegs.delete(token) }
+        }
+        if (meta.name === 'conversation.composer.dock' || meta.name === 'conversation.input.dock') {
+          dockSlots.set(meta.name, component)
+          return () => { dockSlots.delete(meta.name) }
         }
         return () => {}
       },
@@ -239,14 +244,21 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
   }
   const context = { rowElement: el('#row'), event: new window.MouseEvent('click'), closePopover() {}, focusHeading() {} }
   const renderComposer = (sessionId: string) => {
-    for (const reg of composerRegs.values()) {
+    for (const reg of [...composerRegs.values()].sort((x, y) => x.priority - y.priority)) {
       const matched = reg.select({ sessionId })
       if (matched !== null) return h(reg.component as never, { matched } as never)
     }
     return null
   }
   const render = (sessionId = 'a') => {
-    root.render(h('div', {}, renderComposer(sessionId), registered && source ? h(source.renderOverlay as never, context as never) : null))
+    const ComposerDock = dockSlots.get('conversation.composer.dock')
+    const InputDock = dockSlots.get('conversation.input.dock')
+    root.render(h('div', {},
+      ComposerDock ? h(ComposerDock as never, { sessionId } as never) : null,
+      InputDock ? h(InputDock as never, { sessionId } as never) : null,
+      renderComposer(sessionId),
+      registered && source ? h(source.renderOverlay as never, context as never) : null,
+    ))
   }
 
   t.after(async () => {
@@ -266,6 +278,7 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
     actions,
     pendingRegistrations,
     labels: labels.acpSessions ?? {},
+    render,
     open: (id: string) => act(async () => source!.onActivate(id, context)),
     update: (nextConvs: typeof convs, nextDetails: Map<string, readonly Record<string, unknown>[]>) => act(async () => {
       convs = nextConvs
@@ -278,10 +291,10 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
   }
 }
 
-test('standalone AcpQuestionDock auto-advances single-select, shows live integer errors, supports Enter and minimize title, and submits answers', async t => {
+test('standalone AcpQuestionDock auto-advances single-select, minimizes to input-dock reopen strip, validates integers, and submits answers', async t => {
   const f = await mount(t, { withHub: false })
-  const dock = el('[data-acp-question-dock="q1"]')
-  assert.ok(dock)
+  const dock = () => el('[data-acp-question-dock="q1"]')
+  assert.ok(dock())
   assert.ok(!el('.diu-notice'))
 
   // Pending interaction publishes plain question token for 'a' and approval wins over question for 'b'.
@@ -292,31 +305,37 @@ test('standalone AcpQuestionDock auto-advances single-select, shows live integer
   assert.equal(tokenB?.item.kind, 'approval')
 
   // Step 1: clicking a single-select option auto-advances to the integer question.
-  const firstOpt = dock.querySelectorAll('button.acp-question-option')[0]!
+  const firstOpt = dock()!.querySelectorAll('button.acp-question-option')[0]!
   await click(firstOpt)
-  assert.match(dock.querySelector('.acp-question-prompt')?.textContent ?? '', /Enter server port/)
+  assert.match(dock()!.querySelector('.acp-question-prompt')?.textContent ?? '', /Enter server port/)
 
-  // Minimizing keeps the current question text visible in the header.
-  const minBtn = dock.querySelector('.acp-question-header-actions button') as HTMLButtonElement
+  // Minimizing unmounts the temporary composer overlay and shows the reopen strip in conversation.input.dock.
+  const minBtn = dock()!.querySelector('.acp-question-header-actions button') as HTMLButtonElement
   await click(minBtn)
-  assert.match(dock.querySelector('.acp-question-title')?.textContent ?? '', /Enter server port/)
-  const maxBtn = dock.querySelector('.acp-question-header-actions button') as HTMLButtonElement
-  await click(maxBtn)
+  await act(async () => { f.render('a') })
+  assert.ok(!dock())
+  const reopen = el('[data-acp-question-reopen="q1"]')
+  assert.ok(reopen)
+  const reopenBtn = reopen.querySelector('button') as HTMLButtonElement
+  assert.equal(reopenBtn.getAttribute('aria-label'), f.labels.questionReopen)
+  await click(reopenBtn)
+  await act(async () => { f.render('a') })
+  assert.ok(dock())
 
   // Step 2: invalid integer renders localized error immediately and disables next; valid integer advances on Enter.
-  const intInput = dock.querySelector('textarea.acp-question-field-input') as HTMLTextAreaElement
-  const primary = () => dock.querySelector('.acp-question-footer-actions button:last-child') as HTMLButtonElement
+  const intInput = dock()!.querySelector('textarea.acp-question-field-input') as HTMLTextAreaElement
+  const primary = () => dock()!.querySelector('.acp-question-footer-actions button:last-child') as HTMLButtonElement
   await setValue(intInput, '3.5')
   assert.equal(primary().disabled, true)
-  assert.equal(dock.querySelector('.acp-question-feedback')?.textContent, f.labels.questionInvalidInteger)
+  assert.equal(dock()!.querySelector('.acp-question-feedback')?.textContent, f.labels.questionInvalidInteger)
   await setValue(intInput, '8080')
   assert.equal(primary().disabled, false)
-  assert.equal(dock.querySelector('.acp-question-feedback')?.textContent, '')
+  assert.equal(dock()!.querySelector('.acp-question-feedback')?.textContent, '')
   await pressEnter(intInput)
-  assert.match(dock.querySelector('.acp-question-prompt')?.textContent ?? '', /Enable cache\?/)
+  assert.match(dock()!.querySelector('.acp-question-prompt')?.textContent ?? '', /Enable cache\?/)
 
   // Step 3: optional boolean field can be skipped/ended and submits the full batch.
-  const skipBtn = dock.querySelector('.acp-question-footer-actions button:first-child')!
+  const skipBtn = dock()!.querySelector('.acp-question-footer-actions button:first-child')!
   await click(skipBtn)
 
   assert.equal(f.actions.length, 1)

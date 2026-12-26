@@ -526,7 +526,7 @@ interface Selection {
   readonly entry?: AcpPendingQuestion
 }
 
-/** Brand-toned composer disclosure strip rendered below `AcpComposer` when `dsh-activity-hub` is active. */
+/** Brand-toned composer disclosure strip rendered inside `conversation.composer.dock` when `dsh-activity-hub` is active. */
 export function QuestionNotice({
   pending,
   ...props
@@ -977,14 +977,19 @@ function QuestionReviewBody({
 }
 
 /**
- * Standalone native-styled question composer docked above `AcpComposer` when
- * `dsh-activity-hub` is absent. Mirrors DSH's `QuestionComposer` layout,
- * `--dsw-*` theme tokens, and primitives.
+ * Standalone native-styled question composer used in temporary
+ * `conversation.composer` takeovers when `dsh-activity-hub` is absent.
+ * Mirrors DSH's `QuestionComposer` layout, `--dsw-*` theme tokens, and primitives.
+ *
+ * When `onMinimize` is supplied, minimizing delegates to the host slot so the
+ * native `InputBar` becomes accessible again alongside a reopen strip in
+ * `conversation.input.dock` (preserving drafts in the store-keyed registry).
  */
 export function AcpQuestionDock({
   store,
   conversationId,
   pending,
+  onMinimize,
   t,
   tConv,
   tQuestion,
@@ -992,6 +997,7 @@ export function AcpQuestionDock({
   readonly store: AcpSessionStore
   readonly conversationId: string
   readonly pending: readonly AcpPendingQuestion[]
+  readonly onMinimize?: (() => void) | undefined
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly tQuestion: QuestionT
@@ -1007,6 +1013,7 @@ export function AcpQuestionDock({
       entry={entry}
       queueCount={pending.length}
       externalBusy={snapshot.answeringQuestions.includes(entry.requestId)}
+      onMinimize={onMinimize}
       t={t}
       tConv={tConv}
       tQuestion={tQuestion}
@@ -1020,6 +1027,7 @@ function AcpQuestionDockCard({
   entry,
   queueCount,
   externalBusy,
+  onMinimize,
   t,
   tConv,
   tQuestion,
@@ -1029,6 +1037,7 @@ function AcpQuestionDockCard({
   readonly entry: AcpPendingQuestion
   readonly queueCount: number
   readonly externalBusy: boolean
+  readonly onMinimize?: (() => void) | undefined
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly tQuestion: QuestionT
@@ -1107,7 +1116,10 @@ function AcpQuestionDockCard({
             ) : null}
             <DockIconButton
               label={minimized ? tQuestion('nav.maximize') : tQuestion('nav.minimize')}
-              onClick={() => setMinimized(value => !value)}
+              onClick={() => {
+                if (onMinimize !== undefined) onMinimize()
+                else setMinimized(value => !value)
+              }}
             >
               {minimized ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
             </DockIconButton>

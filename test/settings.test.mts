@@ -155,7 +155,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(initialBody.ok, true)
   assert.equal(initialBody.settings.sessions, true)
   assert.equal(initialBody.settings.defaultSessions, true)
-  assert.equal(initialBody.settings.collapsedNewButton, true)
+  assert.equal('collapsedNewButton' in initialBody.settings, false)
   assert.equal(initialBody.settings.sessionIdleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
   assert.equal(initialBody.settings.hasOverrides, false)
   assert.equal(initialBody.settings.profiles.length, 2)
@@ -172,7 +172,6 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      collapsedNewButton: false,
       deleteRemoteOnReleaseOrArchive: false,
       sessionIdleTimeoutMs: 180_000,
       mcpServers: [
@@ -186,7 +185,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   })
   assert.equal(patchRes.status, 200)
   const patched = (await patchRes.json()) as AcpSettingsResponse
-  assert.equal(patched.settings.collapsedNewButton, false)
+  assert.equal('collapsedNewButton' in patched.settings, false)
   assert.equal(patched.settings.deleteRemoteOnReleaseOrArchive, false)
   assert.equal(patched.settings.mcpServers?.length, 2)
   assert.equal(patched.settings.sessionIdleTimeoutMs, 180_000)
@@ -198,7 +197,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(first.settingsStore.idleTimeoutMsOf(first.config.profiles[1]!), 180_000)
   assert.equal(first.settingsStore.deleteRemoteOnReleaseOrArchiveEnabled(), false)
   assert.equal(first.settingsStore.globalMcpServers().length, 2)
-  assert.equal(first.manager.state().collapsedNewButton, false)
+  assert.equal('collapsedNewButton' in first.manager.state(), false)
 
   // Paired rejection cases: every malformed or out-of-range payload returns HTTP 400 and leaves state unchanged.
   const invalidBodies: readonly string[] = [
@@ -209,7 +208,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     JSON.stringify({ unknownField: true }),
     JSON.stringify({ reset: 'yes' }),
     JSON.stringify({ sessions: 'true' }),
-    JSON.stringify({ collapsedNewButton: 1 }),
+    JSON.stringify({ collapsedNewButton: false }),
     JSON.stringify({ deleteRemoteOnReleaseOrArchive: 'false' }),
     JSON.stringify({ mcpServers: [{ name: 'dup', command: 'a' }, { name: 'dup', command: 'b' }] }),
     JSON.stringify({ mcpServers: [{ type: 'acp', name: 'unstable', endpoint: 'http://localhost' }] }),
@@ -243,18 +242,19 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
 
   // Verify nothing mutated from the rejected patches.
   assert.equal(first.settingsStore.sessionsEnabled(), true)
-  assert.equal(first.settingsStore.collapsedNewButtonEnabled(), false)
   assert.equal(first.settingsStore.deleteRemoteOnReleaseOrArchiveEnabled(), false)
   assert.equal(first.settingsStore.globalMcpServers().length, 2)
   assert.equal(first.settingsStore.sessionIdleTimeoutMs(), 180_000)
   assert.equal(first.settingsStore.view().profiles[0]?.permission, 'allow')
 
-  // Reopen a fresh store against the persisted acp_settings domain and verify durability.
+  // Reopen a fresh store against a legacy acp_settings record containing collapsedNewButton; it must load cleanly and drop the key on next write.
   const persistedDomains = structuredClone(first.store.domains)
+  const rawSettingsRecord = (persistedDomains.get('acp_settings')?.tables.settings?.overrides) as Record<string, unknown>
+  rawSettingsRecord.collapsedNewButton = false
   const reopened = makeHarness(t, { existingStorage: persistedDomains })
   await reopened.ready
   const reloaded = reopened.settingsStore.view()
-  assert.equal(reloaded.collapsedNewButton, false)
+  assert.equal('collapsedNewButton' in reloaded, false)
   assert.equal(reloaded.deleteRemoteOnReleaseOrArchive, false)
   assert.equal(reloaded.mcpServers?.length, 2)
   assert.equal(reloaded.sessionIdleTimeoutMs, 180_000)
@@ -282,6 +282,10 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(clearedIdle.settings.profiles[0]?.permission, 'reject')
   assert.equal(clearedIdle.settings.profiles[0]?.idleTimeoutMs, null)
   assert.equal(clearedIdle.settings.hasOverrides, true)
+  assert.equal(
+    'collapsedNewButton' in ((reopened.store.domains.get('acp_settings')?.tables.settings?.overrides ?? {}) as Record<string, unknown>),
+    false,
+  )
 
   // Reset restores all fields and clears hasOverrides.
   const resetRes = await reopened.callRoute(SETTINGS_API_PATH, {
@@ -291,7 +295,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   })
   assert.equal(resetRes.status, 200)
   const afterReset = (await resetRes.json()) as AcpSettingsResponse
-  assert.equal(afterReset.settings.collapsedNewButton, true)
+  assert.equal('collapsedNewButton' in afterReset.settings, false)
   assert.equal(afterReset.settings.deleteRemoteOnReleaseOrArchive, true)
   assert.deepEqual(afterReset.settings.mcpServers, [])
   assert.equal(afterReset.settings.sessionIdleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
@@ -590,8 +594,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   let currentSettings: AcpEffectiveSettingsView = {
     sessions: true,
     defaultSessions: true,
-    collapsedNewButton: true,
-    defaultCollapsedNewButton: true,
     deleteRemoteOnReleaseOrArchive: true,
     defaultDeleteRemoteOnReleaseOrArchive: true,
     mcpServers: [],
@@ -642,7 +644,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
         currentSettings = {
           ...currentSettings,
           sessions: true,
-          collapsedNewButton: true,
           deleteRemoteOnReleaseOrArchive: true,
           mcpServers: [],
           sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
@@ -676,9 +677,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
         currentSettings = {
           ...currentSettings,
           sessions: typeof patch.sessions === 'boolean' ? patch.sessions : currentSettings.sessions,
-          collapsedNewButton: typeof patch.collapsedNewButton === 'boolean'
-            ? patch.collapsedNewButton
-            : currentSettings.collapsedNewButton,
           deleteRemoteOnReleaseOrArchive: patch.deleteRemoteOnReleaseOrArchive === null
             ? currentSettings.defaultDeleteRemoteOnReleaseOrArchive
             : typeof patch.deleteRemoteOnReleaseOrArchive === 'boolean'
@@ -708,7 +706,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
       return Response.json({
         revision: stateRequests,
         defaultCwd: '/tmp',
-        collapsedNewButton: currentSettings.collapsedNewButton,
         profiles: [{ id: 'codex', label: 'Codex' }],
         conversations: [],
       })
@@ -798,11 +795,10 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const findInputs = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Input')
   const findSegments = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'SegmentedControl')
 
-  assert.equal(findSwitches().length, 4)
+  assert.equal(findSwitches().length, 3)
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
   assert.equal(findSwitches()[1]!.props['aria-checked'], true)
   assert.equal(findSwitches()[2]!.props['aria-checked'], true)
-  assert.equal(findSwitches()[3]!.props['aria-checked'], true)
   assert.equal(root.findAllByProps({ 'data-dsh-default-view': '' }).length, 0)
   assert.equal(postedPatches.length, 0)
   assert.equal(findInputs().length, 2)
@@ -812,7 +808,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
 
   // Toggle deleteRemoteOnReleaseOrArchive switch off.
   await act(async () => {
-    ;(findSwitches()[2]!.props.onClick as () => void)()
+    ;(findSwitches()[1]!.props.onClick as () => void)()
   })
   assert.deepEqual(postedPatches.at(-1), { deleteRemoteOnReleaseOrArchive: false })
 
@@ -874,12 +870,6 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   })
   assert.deepEqual(postedPatches.at(-1), { sessionIdleTimeoutMs: 30 * 60_000 })
 
-  // Toggle collapsedNewButton switch off.
-  await act(async () => {
-    ;(findSwitches()[1]!.props.onClick as () => void)()
-  })
-  assert.deepEqual(postedPatches.at(-1), { collapsedNewButton: false })
-
   // Change per-profile delegation permission to 'allow'.
   const delegationAllowBtn = findSegments()[0]!.find(n => n.props['data-segment'] === 'allow')
   await act(async () => {
@@ -918,12 +908,11 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { idleTimeoutMs: null } } })
   assert.equal(findInputs()[1]!.props.value, '')
 
-  // Toggle interactive sessions switch off -> disables collapsedNewButton switch.
+  // Toggle interactive sessions switch off.
   await act(async () => {
     ;(findSwitches()[0]!.props.onClick as () => void)()
   })
   assert.deepEqual(postedPatches.at(-1), { sessions: false })
-  assert.equal(findSwitches()[1]!.props.disabled, true)
 
   // Click Reset overrides -> sends { reset: true }.
   const resetAllBtn = root.find(n =>

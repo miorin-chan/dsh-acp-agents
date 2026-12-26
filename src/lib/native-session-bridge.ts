@@ -27,7 +27,7 @@ import {
   type DshLoggedAnswer,
   type DshLoggedQuestion,
 } from './elicitation.js'
-import type { AcpPlanItem, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from './session-protocol.js'
+import type { AcpPlanItem, AcpPromptAttachment, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from './session-protocol.js'
 
 const LANG_BY_EXT: Readonly<Record<string, string>> = {
   '.ts': 'ts',
@@ -109,7 +109,16 @@ interface NativeSessionStoreService {
 interface NativeWorkspaceLike {
   readonly id?: string
   readonly defaultEnvironmentId?: string
+  readonly sessionIds?: readonly string[]
   attachSession(sessionId: string): Promise<void>
+}
+
+type NativePromptAdmissionPart =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly mediaType: string; readonly data: string; readonly name?: string }
+
+interface NativeAttachmentService {
+  admitPromptContent?(content: readonly NativePromptAdmissionPart[]): Promise<readonly Record<string, unknown>[]>
 }
 
 interface NativeWorkspaceRegistryService {
@@ -138,7 +147,12 @@ interface NativeAgentPresetsService {
 }
 
 interface NativeAgentsService {
+  get?(sessionId: string): NativeAgentLike | undefined
   turnBoundaryOf?(session: NativeSessionLike): { readonly lastTurn?: number | null } | undefined
+}
+
+interface NativeWorkingDirectoryService {
+  get?(target: unknown): string | undefined
 }
 
 interface NativeHandle {
@@ -222,7 +236,7 @@ interface TurnState {
   stepHasAssistantMessage: boolean
   openToolIds: Set<string>
   pendingResults: ToolState[]
-  pendingSteers: string[]
+  pendingSteers: { readonly text: string; readonly content?: readonly Record<string, unknown>[] }[]
   pendingDeferredElicitations: string[]
   readonly elicitationBindings: Map<string, ElicitationBinding>
   readonly tools: Map<string, ToolState>
@@ -242,6 +256,7 @@ export interface CreateNativeSessionInput {
   readonly workspaceId?: string
   readonly title: string
   readonly prompt: string
+  readonly attachments?: readonly AcpPromptAttachment[]
   readonly profileId: string
   readonly model?: string
 }
@@ -252,6 +267,7 @@ export interface OpenNativeTurnInput {
   readonly profileId: string
   readonly model?: string
   readonly prompt?: string
+  readonly attachments?: readonly AcpPromptAttachment[]
   readonly wake?: AcpWakeMeta
   readonly title?: string
 }
@@ -307,6 +323,18 @@ function hasSystemHead(session: NativeSessionLike): boolean {
   const events = session.events
   if (!Array.isArray(events)) return false
   return events.some(event => event.type === 'system/message')
+}
+
+function formatAttachmentFallback(attachment: AcpPromptAttachment): string {
+  if (attachment.type === 'image') {
+    return attachment.name !== undefined && attachment.name !== ''
+      ? `[Image: ${attachment.name} (${attachment.mediaType})]`
+      : `[Image: ${attachment.mediaType}]`
+  }
+  const location = attachment.path?.trim() || attachment.uri?.trim()
+  return location
+    ? `[File: ${attachment.name}] (${location})`
+    : `[File: ${attachment.name}]`
 }
 
 function normalizeTodoStatus(raw: string): 'pending' | 'in_progress' | 'completed' {
@@ -422,6 +450,109 @@ export class NativeSessionBridge {
     return turn !== undefined && !turn.closed
   }
 
+  private lastTurnOf(session: NativeSessionLike): number {
+    const agents = getService<NativeAgentsService>(this.ctx, 'agents')
+    const rawLast = agents?.turnBoundaryOf?.(session)?.lastTurn
+    return typeof rawLast === 'number' && Number.isFinite(rawLast)
+      ? Math.max(rawLast, foldLastTurn(session))
+      : foldLastTurn(session)
+  }
+
+  /**
+   * Inspect whether `sessionId` is a currently live blank native `Session`.
+   * Only agentless blank sessions (`agents.get(sessionId) === undefined`) are
+   * marked `adoptable: true` because a live `ReactLoopAgent` caches `phase.lastTurn = 0`.
+   */
+  peekBlankSession(sessionId: string): {
+    readonly adoptable: boolean
+    readonly cwd?: string
+    readonly workspaceId?: string
+  } | undefined {
+    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+    const live = sessions?.get(sessionId)
+    if (live === undefined) return undefined
+    if (this.hasOpenTurn(sessionId) || this.lastTurnOf(live) !== 0) return undefined
+
+    const agents = getService<NativeAgentsService>(this.ctx, 'agents')
+    const liveAgent = agents?.get?.(sessionId)
+    const adoptable = liveAgent === undefined && !this.handles.has(sessionId)
+
+    const workingDirectory = getService<NativeWorkingDirectoryService>(this.ctx, 'workingDirectory')
+    let cwd: string | undefined
+    if (typeof workingDirectory?.get === 'function') {
+      for (const target of [liveAgent, liveAgent?.ctx, live]) {
+        if (target === undefined) continue
+        try {
+          const candidate = workingDirectory.get(target)
+          if (typeof candidate === 'string' && isAbsolute(candidate)) {
+            cwd = candidate
+            break
+          }
+        } catch { /* try next target */ }
+      }
+    }
+    cwd ??= live.cwd ?? live.header?.cwd
+
+    const registry = getService<NativeWorkspaceRegistryService>(this.ctx, 'workspaceRegistry')
+    let workspaceId: string | undefined
+    if (typeof registry?.list === 'function') {
+      const owner = registry.list().find(entry => Array.isArray(entry.sessionIds) && entry.sessionIds.includes(sessionId))
+      if (typeof owner?.id === 'string' && owner.id !== '') {
+        workspaceId = owner.id
+      }
+    }
+
+    return {
+      adoptable,
+      ...cwd === undefined ? {} : { cwd },
+      ...workspaceId === undefined ? {} : { workspaceId },
+    }
+  }
+
+  /** Look up the native DSH `callId` bound to an ACP tool call in the active turn, if advertised. */
+  dshCallIdForTool(sessionId: string, acpToolCallId: string): string | undefined {
+    const turn = this.turns.get(sessionId)
+    if (turn === undefined || turn.closed) return undefined
+    return turn.tools.get(acpToolCallId)?.dshCallId
+  }
+
+  /**
+   * Admit user text and optional attachments into V4 `user/message.content` blocks.
+   * Calls `ctx.attachments.admitPromptContent` with canonical base64 image payloads
+   * when mounted; falls back to text summaries when absent (e.g. minimal mocks).
+   */
+  async admitUserContent(
+    text: string,
+    attachments?: readonly AcpPromptAttachment[],
+  ): Promise<readonly Record<string, unknown>[]> {
+    if (attachments === undefined || attachments.length === 0) {
+      return [{ type: 'text', text }]
+    }
+    const service = getService<NativeAttachmentService>(this.ctx, 'attachments')
+    const hasImages = attachments.some(attachment => attachment.type === 'image')
+    if (hasImages && typeof service?.admitPromptContent === 'function') {
+      const parts: NativePromptAdmissionPart[] = attachments.map(attachment => {
+        if (attachment.type === 'image') {
+          return {
+            type: 'image',
+            mediaType: attachment.mediaType,
+            data: attachment.data,
+            ...attachment.name === undefined ? {} : { name: attachment.name },
+          }
+        }
+        return { type: 'text', text: formatAttachmentFallback(attachment) }
+      })
+      if (text !== '') parts.push({ type: 'text', text })
+      return [...await service.admitPromptContent(parts)]
+    }
+    const blocks: Record<string, unknown>[] = attachments.map(attachment => ({
+      type: 'text',
+      text: formatAttachmentFallback(attachment),
+    }))
+    if (text !== '') blocks.push({ type: 'text', text })
+    return blocks
+  }
+
   private async mountOwnedHandle(
     sessionData: NativeSessionDataService,
     sessions: NativeSessionStoreService,
@@ -479,14 +610,14 @@ export class NativeSessionBridge {
 
   private userMessageEntry(
     profileId: string,
-    text: string,
+    content: string | readonly Record<string, unknown>[],
     extraSource?: Record<string, unknown>,
   ): unknown[] {
     return ['user/message', {
       id: randomUUID(),
       role: 'user',
       source: { kind: 'user', acpProfile: profileId, ...extraSource },
-      content: [{ type: 'text', text }],
+      content: typeof content === 'string' ? [{ type: 'text', text: content }] : [...content],
     }, { surfaceOp: 'append' }]
   }
 
@@ -495,29 +626,58 @@ export class NativeSessionBridge {
     if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
   }
 
-  /** Create a brand-new native `Session`, attach it to the workspace, and open Turn 1. */
+  /**
+   * Create a brand-new native `Session` (or adopt an existing live blank `Session`
+   * in place as a borrowed handle), attach it to the workspace, and open Turn 1.
+   */
   async createSession(input: CreateNativeSessionInput): Promise<boolean> {
     const sessionData = getService<NativeSessionDataService>(this.ctx, 'sessionData')
     const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
     if (sessionData === undefined || sessions === undefined) return false
 
-    const handle = await this.mountOwnedHandle(sessionData, sessions, input.sessionId, 'create', input.cwd)
-    this.turns.set(input.sessionId, this.createTurnState(1, input.profileId, input.model, input.cwd))
+    const userContent = await this.admitUserContent(input.prompt, input.attachments)
+    const agents = getService<NativeAgentsService>(this.ctx, 'agents')
+    const live = !this.handles.has(input.sessionId) ? sessions.get(input.sessionId) : undefined
+    let handle: NativeHandle
+    let adopted = false
+    if (
+      live !== undefined
+      && agents?.get?.(input.sessionId) === undefined
+      && !this.hasOpenTurn(input.sessionId)
+      && this.lastTurnOf(live) === 0
+    ) {
+      adopted = true
+      handle = {
+        sessionId: input.sessionId,
+        session: live,
+        borrowed: true,
+        cwd: live.cwd ?? live.header?.cwd ?? input.cwd,
+      }
+      this.handles.set(input.sessionId, handle)
+    } else {
+      handle = await this.mountOwnedHandle(sessionData, sessions, input.sessionId, 'create', input.cwd)
+    }
+    this.turns.set(input.sessionId, this.createTurnState(1, input.profileId, input.model, handle.cwd))
 
-    handle.session.append([
+    const batch: unknown[] = [
       ['turn/start', { turn: 1 }],
       ['step/start', { turn: 1, step: 1 }],
-      ['system/message', {
+    ]
+    if (!adopted || !hasSystemHead(handle.session)) {
+      batch.push(['system/message', {
         turn: 1,
         step: 1,
         message: { id: randomUUID(), role: 'system', source: { kind: 'system-prompt' }, content: [] },
-      }, { surfaceOp: 'append' }],
-      this.userMessageEntry(input.profileId, input.prompt),
+      }, { surfaceOp: 'append' }])
+    }
+    batch.push(
+      this.userMessageEntry(input.profileId, userContent),
       ['session/title', { title: input.title, messageSeqs: [], source: { kind: 'user' } }],
-    ])
+    )
+    handle.session.append(batch)
 
     await sessions.flush(handle.session)
-    await this.attachWorkspace(input.sessionId, input.cwd, input.workspaceId)
+    await this.attachWorkspace(input.sessionId, handle.cwd, input.workspaceId)
     emitEvent(this.ctx, 'api-session/status', input.sessionId, true)
     return true
   }
@@ -610,16 +770,25 @@ export class NativeSessionBridge {
         return false
       }
 
+      const hasAttachments = input.attachments !== undefined && input.attachments.length > 0
+      const hasPromptContent = input.wake !== undefined
+        || (input.prompt !== undefined && input.prompt !== '')
+        || hasAttachments
+      const admittedContent = hasPromptContent
+        ? await this.admitUserContent(
+            input.wake !== undefined
+              ? (input.prompt !== undefined && input.prompt.trim() !== '' ? input.prompt : input.wake.summary)
+              : (input.prompt ?? ''),
+            input.attachments,
+          )
+        : undefined
+
       const prior = this.turns.get(input.sessionId)
       if (prior !== undefined && !prior.closed) {
         await this.settleTurn(input.sessionId, { kind: 'interrupted' }, true)
       }
 
-      const agents = getService<NativeAgentsService>(this.ctx, 'agents')
-      const rawLast = agents?.turnBoundaryOf?.(handle.session)?.lastTurn
-      const lastTurn = typeof rawLast === 'number' && Number.isFinite(rawLast)
-        ? Math.max(rawLast, foldLastTurn(handle.session))
-        : foldLastTurn(handle.session)
+      const lastTurn = this.lastTurnOf(handle.session)
       const turn = lastTurn + 1
       this.turns.set(input.sessionId, this.createTurnState(turn, input.profileId, input.model, handle.cwd))
 
@@ -634,19 +803,16 @@ export class NativeSessionBridge {
           message: { id: randomUUID(), role: 'system', source: { kind: 'system-prompt' }, content: [] },
         }, { surfaceOp: 'append' }])
       }
-      if (input.wake !== undefined) {
-        const wakeText = input.prompt !== undefined && input.prompt.trim() !== ''
-          ? input.prompt
-          : input.wake.summary
-        batch.push(this.userMessageEntry(input.profileId, wakeText, {
+      if (input.wake !== undefined && admittedContent !== undefined) {
+        batch.push(this.userMessageEntry(input.profileId, admittedContent, {
           acpWake: {
             source: input.wake.source,
             ...input.wake.trigger === undefined ? {} : { trigger: input.wake.trigger },
             summary: input.wake.summary,
           },
         }))
-      } else if (input.prompt !== undefined && input.prompt !== '') {
-        batch.push(this.userMessageEntry(input.profileId, input.prompt))
+      } else if (admittedContent !== undefined) {
+        batch.push(this.userMessageEntry(input.profileId, admittedContent))
       }
       if (input.title !== undefined && input.title.trim() !== '') {
         batch.push(['session/title', { title: input.title.trim(), messageSeqs: [], source: { kind: 'user' } }])
@@ -739,21 +905,25 @@ export class NativeSessionBridge {
   }
 
   /** Insert a mid-turn steering user message cleanly into the native log. */
-  appendSteer(sessionId: string, text: string): void {
-    if (this.deferIfOpening(sessionId, () => { this.appendSteer(sessionId, text) })) return
+  appendSteer(
+    sessionId: string,
+    text: string,
+    content?: readonly Record<string, unknown>[],
+  ): void {
+    if (this.deferIfOpening(sessionId, () => { this.appendSteer(sessionId, text, content) })) return
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (handle === undefined || turn === undefined || turn.closed) return
 
     if (turn.openToolIds.size > 0) {
-      turn.pendingSteers.push(text)
+      turn.pendingSteers.push({ text, ...content === undefined ? {} : { content } })
       return
     }
     this.commitAssistantStream(handle.session, turn)
     if (turn.stepSettledTools || turn.stepHasAssistantMessage) {
       this.advanceStep(handle.session, turn)
     }
-    this.emitSteerMessage(handle.session, turn, text)
+    this.emitSteerMessage(handle.session, turn, text, content)
   }
 
   /**
@@ -997,8 +1167,8 @@ export class NativeSessionBridge {
       }
       if (turn.pendingSteers.length > 0) {
         this.advanceStep(handle.session, turn)
-        for (const steerText of turn.pendingSteers.splice(0)) {
-          this.emitSteerMessage(handle.session, turn, steerText)
+        for (const steer of turn.pendingSteers.splice(0)) {
+          this.emitSteerMessage(handle.session, turn, steer.text, steer.content)
         }
       }
       const turnEndReason = this.toTurnEndReason(reason)
@@ -1171,6 +1341,12 @@ export class NativeSessionBridge {
   private async attachWorkspace(sessionId: string, cwd: string, workspaceId?: string): Promise<void> {
     const registry = getService<NativeWorkspaceRegistryService>(this.ctx, 'workspaceRegistry')
     if (registry === undefined) return
+    if (
+      typeof registry.list === 'function'
+      && registry.list().some(entry => Array.isArray(entry.sessionIds) && entry.sessionIds.includes(sessionId))
+    ) {
+      return
+    }
     let workspace = workspaceId !== undefined ? registry.get?.(workspaceId) : undefined
     if (workspace === undefined && typeof registry.list === 'function') {
       const list = registry.list()
@@ -1331,8 +1507,13 @@ export class NativeSessionBridge {
     }
   }
 
-  private emitSteerMessage(session: NativeSessionLike, turn: TurnState, text: string): void {
-    session.append([this.userMessageEntry(turn.profileId, text, { acpSteer: true })])
+  private emitSteerMessage(
+    session: NativeSessionLike,
+    turn: TurnState,
+    text: string,
+    content?: readonly Record<string, unknown>[],
+  ): void {
+    session.append([this.userMessageEntry(turn.profileId, content ?? text, { acpSteer: true })])
   }
 
   private deferElicitationIfToolsOpen(
@@ -1494,8 +1675,8 @@ export class NativeSessionBridge {
     }
     if (turn.pendingSteers.length > 0 && turn.openToolIds.size === 0) {
       this.advanceStep(session, turn)
-      for (const steerText of turn.pendingSteers.splice(0)) {
-        this.emitSteerMessage(session, turn, steerText)
+      for (const steer of turn.pendingSteers.splice(0)) {
+        this.emitSteerMessage(session, turn, steer.text, steer.content)
       }
     }
   }

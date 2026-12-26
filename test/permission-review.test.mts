@@ -53,10 +53,11 @@ function child({ id, profileId, profileLabel, cwd, status }) {
   return { id: `child-${id}`, conversationId: id, profileId, profileLabel, cwd, status, startedAt: 8 }
 }
 
-async function mount(t) {
+async function mount(t, { renderFactorySlot } = {}) {
   document.body.innerHTML = '<button id="row">row</button><div id="root"></div>'
   const root = createRoot(element('#root'))
   const composerRegs = new Map()
+  const dockSlots = new Map()
   const labels = {}, effects = [], actions = [], details = [], panels = [], openedSessions = []
   let source, events, disconnect, registered = false, seq = 0
   const fixtures = {
@@ -132,8 +133,12 @@ async function mount(t) {
       register(meta, component) {
         if (meta.name === 'conversation.composer') {
           const token = ++seq
-          composerRegs.set(token, { select: meta.select, component })
+          composerRegs.set(token, { priority: meta.priority ?? 0, select: meta.select, component })
           return () => { composerRegs.delete(token) }
+        }
+        if (meta.name === 'conversation.composer.dock' || meta.name === 'conversation.input.dock') {
+          dockSlots.set(meta.name, component)
+          return () => { dockSlots.delete(meta.name) }
         }
         return () => {}
       },
@@ -151,15 +156,25 @@ async function mount(t) {
     },
   }
   const context = { rowElement: element('#row'), event: new window.MouseEvent('click'), closePopover() {}, focusHeading() {} }
+  const factoryFallback = (_name, _input, opts) => opts?.fallback ?? null
   function renderComposer(sessionId) {
-    for (const reg of composerRegs.values()) {
+    for (const reg of [...composerRegs.values()].sort((x, y) => x.priority - y.priority)) {
       const matched = reg.select({ sessionId })
-      if (matched !== null) return h(reg.component, { matched })
+      if (matched !== null) {
+        return h(reg.component, { matched, renderFactorySlot: renderFactorySlot ?? factoryFallback })
+      }
     }
     return null
   }
   function render() {
-    root.render(h('div', {}, renderComposer('a'), registered && h(source.renderOverlay, context)))
+    const ComposerDock = dockSlots.get('conversation.composer.dock')
+    const InputDock = dockSlots.get('conversation.input.dock')
+    root.render(h('div', {},
+      ComposerDock ? h(ComposerDock, { sessionId: 'a' }) : null,
+      InputDock ? h(InputDock, { sessionId: 'a' }) : null,
+      renderComposer('a'),
+      registered && h(source.renderOverlay, context),
+    ))
   }
   t.after(async () => {
     await act(async () => root.unmount())
@@ -179,6 +194,7 @@ async function mount(t) {
     response,
     panels,
     openedSessions,
+    composerRegs,
     labels: labels.acpSessions,
     open: id => act(async () => source.onActivate(id, context)),
     disconnect: () => act(async () => { disconnect(); render() }),
@@ -202,7 +218,7 @@ test('both surfaces use a warning dialog, preserve active session and close with
   assert.equal(pending.title, 'Title b')
   assert.equal(pending.ariaHasPopup, 'dialog')
   assert.deepEqual(f.details, ['a'])
-  assert.equal(element('.acp-approval-card'), null)
+  assert.ok(!element('.acp-approval-card'))
   assert.equal(element('.diu-notice button').style.color, 'var(--dsw-alias-state-warn-primary)')
   await click('.diu-notice button')
   assert.equal(element('dialog h2').textContent, f.labels.permissionTag)
@@ -211,7 +227,7 @@ test('both surfaces use a warning dialog, preserve active session and close with
   await click('.diu-actions button')
   assert.deepEqual(f.actions, [])
   await escape()
-  assert.equal(element('dialog'), null)
+  assert.ok(!element('dialog'))
   await f.open('child-b')
   assert.equal(f.source.items.getSnapshot()[1].active, true)
   assert.equal(element('dialog code').textContent, 'echo b1')
@@ -246,12 +262,21 @@ test('failed submissions can retry, concurrent clicks and reopens cannot submit 
   assert.equal(element('.diu-actions button').textContent, f.labels.closeReview)
   await escape()
   await f.open('b1')
-  assert.equal(element('dialog'), null)
+  assert.ok(!element('dialog'))
   assert.equal(f.actions.length, 2)
 })
 
 test('a delayed detail response cannot attach to a replacement, and removing the hub restores the standalone dock', async t => {
-  const f = await mount(t)
+  const cardCalls = []
+  const f = await mount(t, {
+    renderFactorySlot: (name, input, opts) => {
+      if (name === 'conversation.approval.card') {
+        cardCalls.push(input)
+        return opts?.fallback ?? null
+      }
+      return null
+    },
+  })
   const gate = Promise.withResolvers()
   const detail = f.response.detail('b')
   f.response.detail = () => gate.promise
@@ -262,9 +287,12 @@ test('a delayed detail response cannot attach to a replacement, and removing the
   assert.equal(element('dialog').dataset.phase, 'expired')
   assert.equal(element('.diu-actions button').textContent, f.labels.closeReview)
   await f.disconnect()
+  assert.ok(f.composerRegs.size > 0, 'standalone temporary approval composer registers when hub leaves')
+  assert.equal([...f.composerRegs.values()][0].priority, 1)
+  assert.equal(cardCalls.length, 1, 'standard 2-option approval delegates to conversation.approval.card')
   await f.open('child-b')
   assert.ok(element('.acp-approval-card'))
-  assert.equal(element('.diu-notice'), null)
+  assert.ok(!element('.diu-notice'))
   assert.deepEqual(f.source.items.getSnapshot(), [])
   assert.deepEqual(f.actions, [])
 })
@@ -279,7 +307,7 @@ test('a delayed catalog read cannot revive a withdrawn permission after a newer 
   await act(async () => gate.resolve(stale))
   assert.ok(f.source.items.getSnapshot().every(row => row.urgency === 'active'))
   await f.open('b1')
-  assert.equal(element('dialog'), null)
+  assert.ok(!element('dialog'))
   assert.deepEqual(f.actions, [])
 })
 
@@ -299,13 +327,13 @@ test('one process can review either pending request in place and empty options c
   assert.equal(document.querySelectorAll('.diu-actions button').length, 1)
   await decide()
   assert.deepEqual(f.actions, [{ action: 'permission', id: 'b', requestId: 'b2' }])
-  assert.equal(element('dialog'), null)
+  assert.ok(!element('dialog'))
   await f.update([session('a', ['a1']), session('b', ['b1']), session('c', []), session('d', [])])
   assert.equal(f.source.items.getSnapshot().length, 4)
   assert.equal(f.source.items.getSnapshot()[1].meta, f.labels.processPending.replace('{count}', '1'))
   await f.open('child-b')
   assert.equal(element('dialog code').textContent, 'echo b1')
-  assert.equal(element('dialog footer'), null)
+  assert.ok(!element('dialog footer'))
   await decide()
   assert.deepEqual(f.actions[1], { action: 'permission', id: 'b', requestId: 'b1', optionId: 'id-reject_once' })
   await f.update([session('a', ['a1']), session('b', []), session('c', []), session('d', [])])
@@ -328,7 +356,7 @@ test('stopping and exited children cannot keep an approval active or inherit the
     ['child-d', 'info'], ['child-a', 'warning'], ['child-b', 'attention'],
   ])
   await f.open('b1')
-  assert.equal(element('dialog'), null)
+  assert.ok(!element('dialog'))
   await f.open('child-b')
   assert.equal(element('dialog code').textContent, 'echo b1')
   const replacement = { ...child(b), id: 'next-b' }

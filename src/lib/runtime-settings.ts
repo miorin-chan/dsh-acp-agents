@@ -40,7 +40,6 @@ const OVERRIDES_KEY = 'overrides'
 const ALLOWED_TOP_KEYS = new Set([
   'reset',
   'sessions',
-  'collapsedNewButton',
   'deleteRemoteOnReleaseOrArchive',
   'sessionIdleTimeoutMs',
   'mcpServers',
@@ -102,7 +101,6 @@ const storedProfileDefinitionSchema = z.object({
 
 const storedOverridesSchema = z.object({
   sessions: z.boolean().optional(),
-  collapsedNewButton: z.boolean().optional(),
   deleteRemoteOnReleaseOrArchive: z.boolean().optional(),
   sessionIdleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
   mcpServers: z.array(storedMcpServerSchema).optional(),
@@ -282,7 +280,6 @@ function cloneOverrides(source: StoredSettingsOverrides): StoredSettingsOverride
   const removedProfiles = source.removedProfiles !== undefined ? [...source.removedProfiles] : undefined
   return {
     ...source.sessions === undefined ? {} : { sessions: source.sessions },
-    ...source.collapsedNewButton === undefined ? {} : { collapsedNewButton: source.collapsedNewButton },
     ...source.deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive: source.deleteRemoteOnReleaseOrArchive },
     ...source.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: source.sessionIdleTimeoutMs },
     ...source.mcpServers === undefined ? {} : { mcpServers: source.mcpServers.map(cloneMcpServer) },
@@ -433,7 +430,6 @@ function withCustomProfileRuntime(
 
 function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
   if (overrides.sessions !== undefined) return true
-  if (overrides.collapsedNewButton !== undefined) return true
   if (overrides.deleteRemoteOnReleaseOrArchive !== undefined) return true
   if (overrides.sessionIdleTimeoutMs !== undefined) return true
   if (overrides.mcpServers !== undefined) return true
@@ -484,10 +480,6 @@ export class AcpRuntimeSettingsStore {
     return this.config.sessions !== false
   }
 
-  private get defaultCollapsedNewButton(): boolean {
-    return true
-  }
-
   private get defaultDeleteRemoteOnReleaseOrArchive(): boolean {
     return this.config.deleteRemoteOnReleaseOrArchive !== false
   }
@@ -503,11 +495,6 @@ export class AcpRuntimeSettingsStore {
   /** Whether interactive multi-turn sessions are currently enabled. */
   sessionsEnabled(): boolean {
     return this.overrides.sessions ?? this.defaultSessions
-  }
-
-  /** Whether the collapsed-sidebar top-left "New ACP session" button is enabled. */
-  collapsedNewButtonEnabled(): boolean {
-    return this.overrides.collapsedNewButton ?? this.defaultCollapsedNewButton
   }
 
   /** Whether remote ACP sessions should be deleted via `session/delete` after DSH takeover or archive. */
@@ -608,8 +595,6 @@ export class AcpRuntimeSettingsStore {
     return {
       sessions: this.sessionsEnabled(),
       defaultSessions: this.defaultSessions,
-      collapsedNewButton: this.collapsedNewButtonEnabled(),
-      defaultCollapsedNewButton: this.defaultCollapsedNewButton,
       deleteRemoteOnReleaseOrArchive: this.deleteRemoteOnReleaseOrArchiveEnabled(),
       defaultDeleteRemoteOnReleaseOrArchive: this.defaultDeleteRemoteOnReleaseOrArchive,
       sessionIdleTimeoutMs: this.sessionIdleTimeoutMs(),
@@ -687,12 +672,6 @@ export class AcpRuntimeSettingsStore {
 
     const base = raw.reset === true ? {} : cloneOverrides(this.overrides)
     const nextSessions = readBooleanOverride(raw, 'sessions', base.sessions, this.defaultSessions)
-    const nextCollapsedNew = readBooleanOverride(
-      raw,
-      'collapsedNewButton',
-      base.collapsedNewButton,
-      this.defaultCollapsedNewButton,
-    )
     const nextDeleteRemote = readBooleanOverride(
       raw,
       'deleteRemoteOnReleaseOrArchive',
@@ -836,7 +815,6 @@ export class AcpRuntimeSettingsStore {
 
     const next = this.pruneOverrides({
       ...nextSessions === undefined ? {} : { sessions: nextSessions },
-      ...nextCollapsedNew === undefined ? {} : { collapsedNewButton: nextCollapsedNew },
       ...nextDeleteRemote === undefined ? {} : { deleteRemoteOnReleaseOrArchive: nextDeleteRemote },
       ...nextIdleMs === undefined ? {} : { sessionIdleTimeoutMs: nextIdleMs },
       ...nextMcpServers === undefined ? {} : { mcpServers: nextMcpServers },
@@ -959,9 +937,6 @@ export class AcpRuntimeSettingsStore {
 
   private pruneOverrides(candidate: StoredSettingsOverrides): StoredSettingsOverrides {
     const sessions = candidate.sessions === this.defaultSessions ? undefined : candidate.sessions
-    const collapsedNewButton = candidate.collapsedNewButton === this.defaultCollapsedNewButton
-      ? undefined
-      : candidate.collapsedNewButton
     const deleteRemoteOnReleaseOrArchive = candidate.deleteRemoteOnReleaseOrArchive === this.defaultDeleteRemoteOnReleaseOrArchive
       ? undefined
       : candidate.deleteRemoteOnReleaseOrArchive
@@ -1018,7 +993,6 @@ export class AcpRuntimeSettingsStore {
     const removedProfiles = [...removed].sort()
     return {
       ...sessions === undefined ? {} : { sessions },
-      ...collapsedNewButton === undefined ? {} : { collapsedNewButton },
       ...deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive },
       ...sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs },
       ...mcpServers === undefined ? {} : { mcpServers },

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Fuse interactive ACP sessions directly into DSH's native UI without modifying DSH core:
+  shadow `conversation.hero.agentPreset` (`priority: -1`) with grouped **DSH presets** / **ACP agents**,
+  expose preload and close-client controls via `conversation.hero.options`, and inherit the blank session's workspace
+  and effective `cwd` (including worktree checkouts) on Turn 1—adopting agentless blank sessions
+  in place, and creating a fresh ACP-owned native V4 `Session` with seamless navigation
+  when a live native `Agent` already owns the blank session so the `0`-turn blank stays clean
+  and **Let DSH take over** starts a fresh native `Agent` at `lastTurn === N` with no duplicate `turn: 1`.
+- Embed ACP controls straight into DSH's native `InputBar` and Lexical `DraftEditor`
+  via `conversation.input.*` and a portaled rightmost `[data-acp-primary]` Send/Queue/Steer/Stop button,
+  add IME/trigger/claimed-slash-safe `Enter` and `Cmd/Ctrl+Enter` capture on `conversation.hero.frame`,
+  wrap `ctx.conversation.{sendSession,send,cancel}` cleanly on active ACP sessions,
+  sync read-only locks with `conversation.blocks`, and support multimodal image and file attachments gated
+  by `promptCapabilities` (with native V4 image admission).
+- Reuse native `TodoPanel` (removing `AcpPlanDock`), prefer native `ContextMeter` (keeping `AcpContextMeter`
+  as a fallback when `contextPressure.pressureTokens` is absent), dock queue/reopen/read-only banners
+  in `conversation.input.dock`, dock `Toast` and Activity Hub notices in `conversation.composer.dock`,
+  and limit `conversation.composer` takeover to non-hub pending approvals (using native `conversation.approval.card`
+  for standard 2/4-option requests with `dshCallId`, falling back to `AcpApprovalDock`)
+  and unminimized `AcpQuestionDock` prompts.
+- Retire the standalone `acp-sessions` panel, `sidebar.panellist` launcher, collapsed-sidebar quick button,
+  `collapsedNewButton` setting (tolerating legacy saved records on load), `acp.session.new` (`Mod+Shift+N`) shortcut,
+  `hero-page.tsx`, `collapsed-new-session.tsx`, `composer-draft.ts`, and `docs/hero-native-reuse-constraint.md`.
+- Add `dshPresetsGroup`, `acpAgentsGroup`, `imageUnsupported`, and `questionReopen` across all eight locales
+  and remove retired `session.navNewSession` and `settings.collapsedNew*` keys.
 - Advertise `clientCapabilities.session.configOptions.boolean: {}` during `initialize`
   and parse `agentCapabilities.promptCapabilities`; emit `$/cancel_request` and remove pending entries
   when outbound RPCs time out or abort; always pass explicit `mcpServers` (`[]` when empty) on `session/resume`;

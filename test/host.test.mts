@@ -246,7 +246,11 @@ test('built host and lib artifacts contain no runtime @deepseek-ai/* imports and
   assert.equal(acpSettingsDomain.layout, 'single')
   const settingsSchema = acpSettingsDomain.tables.settings.valueSchema
   assert.equal(typeof settingsSchema.safeParse, 'function')
-  assert.equal(settingsSchema.safeParse({ sessions: false, collapsedNewButton: false, sessionIdleTimeoutMs: 60_000 }).success, true)
+  const legacyParsed = settingsSchema.safeParse({ sessions: false, collapsedNewButton: false, sessionIdleTimeoutMs: 60_000 })
+  assert.equal(legacyParsed.success, true)
+  assert.equal('collapsedNewButton' in legacyParsed.data, false)
+  assert.equal(legacyParsed.data.sessions, false)
+  assert.equal(legacyParsed.data.sessionIdleTimeoutMs, 60_000)
   assert.equal(settingsSchema.safeParse({ sessionIdleTimeoutMs: -1 }).success, false)
 })
 

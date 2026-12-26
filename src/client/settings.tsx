@@ -15,7 +15,6 @@ import {
   IconAgentPresetOutlineRegular,
   IconAlarmClockOutlineMedium,
   IconEditOutlineRegular,
-  IconNewChatOutlineRegular,
   IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   IconWindowOutlineMedium,
@@ -89,8 +88,6 @@ const DEFAULT_API: AcpSettingsApi = {
 const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
   sessions: true,
   defaultSessions: true,
-  collapsedNewButton: true,
-  defaultCollapsedNewButton: true,
   deleteRemoteOnReleaseOrArchive: true,
   defaultDeleteRemoteOnReleaseOrArchive: true,
   sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
@@ -502,7 +499,6 @@ function AcpSettingsPanelBody({
   const [deleteSaving, setDeleteSaving] = useState(false)
 
   const sessionsId = useId()
-  const collapsedNewId = useId()
   const deleteRemoteId = useId()
   const idleId = useId()
   const globalMcpId = useId()
@@ -550,14 +546,12 @@ function AcpSettingsPanelBody({
   }
 
   const saveSessions = useKnobSave<boolean>(next => persistPatch({ sessions: next }))
-  const saveCollapsedNew = useKnobSave<boolean>(next => persistPatch({ collapsedNewButton: next }))
   const saveDeleteRemote = useKnobSave<boolean>(next => persistPatch({ deleteRemoteOnReleaseOrArchive: next }))
   const saveIdleTimeout = useKnobSave<number | null>(next => persistPatch({ sessionIdleTimeoutMs: next }))
   const saveGlobalMcp = useKnobSave<readonly AcpMcpServerConfig[] | null>(next => persistPatch({ mcpServers: next }))
   const saveResetAll = useKnobSave<boolean>(() => persistPatch({ reset: true }))
 
   const activeSessions = saveSessions.pending ?? settings.sessions
-  const activeCollapsedNew = saveCollapsedNew.pending ?? settings.collapsedNewButton
   const activeDeleteRemote = saveDeleteRemote.pending ?? settings.deleteRemoteOnReleaseOrArchive
   const canEdit = status === 'ready'
   const sourceStatus = status === 'error' ? 'unavailable' : status
@@ -584,7 +578,6 @@ function AcpSettingsPanelBody({
         : { id, text: t(key), tone: knobsFeedbackTone(key) }
 
   const sessionsFeedback = feedbackOf(saveSessions.pending !== undefined, saveSessions.failed)
-  const collapsedFeedback = feedbackOf(saveCollapsedNew.pending !== undefined, saveCollapsedNew.failed)
   const deleteRemoteFeedback = feedbackOf(saveDeleteRemote.pending !== undefined, saveDeleteRemote.failed)
   const idleFeedback = feedbackOf(saveIdleTimeout.pending !== undefined, saveIdleTimeout.failed)
   const globalMcpFeedback = feedbackOf(saveGlobalMcp.pending !== undefined, saveGlobalMcp.failed)
@@ -728,22 +721,6 @@ function AcpSettingsPanelBody({
           onChange={next => {
             if (!canEdit || next === settings.sessions) return
             void saveSessions.commit(next)
-          }}
-        />
-
-        <SwitchKnobRow
-          id={collapsedNewId}
-          icon={<IconNewChatOutlineRegular size={16} />}
-          title={t('collapsedNewTitle')}
-          description={t('collapsedNewDesc')}
-          checked={activeCollapsedNew}
-          ariaBusy={saveCollapsedNew.pending !== undefined || status === 'loading'}
-          showIndicator={saveCollapsedNew.pending !== undefined}
-          disabled={!canEdit || !activeSessions || saveCollapsedNew.pending !== undefined}
-          feedback={feedbackView(`${collapsedNewId}-status`, collapsedFeedback)}
-          onChange={next => {
-            if (!canEdit || !activeSessions || next === settings.collapsedNewButton) return
-            void saveCollapsedNew.commit(next)
           }}
         />
 

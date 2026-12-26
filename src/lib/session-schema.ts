@@ -10,8 +10,29 @@
 
 import { z } from 'zod'
 import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domain'
+import { NATIVE_TARGET_ID } from './session-protocol.js'
 
 const configValue = z.union([z.string(), z.boolean()])
+
+const promptAttachmentSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('image'),
+    mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+    data: z.string().min(1).max(30_000_000).refine(
+      value => Buffer.from(value, 'base64').toString('base64') === value,
+      { message: 'Image data must be canonical base64.' },
+    ),
+    name: z.string().min(1).max(500).optional(),
+  }),
+  z.object({
+    type: z.literal('file'),
+    name: z.string().min(1).max(500),
+    path: z.string().min(1).max(4_096).optional(),
+    uri: z.string().min(1).max(4_096).optional(),
+    mimeType: z.string().min(1).max(200).optional(),
+    text: z.string().max(200_000).optional(),
+  }),
+])
 
 const choiceSchema = z.object({
   value: z.string(),
@@ -111,8 +132,10 @@ export const actionSchema = z.discriminatedUnion('action', [
     profileId: z.string().min(1),
     cwd: z.string().min(1),
     workspaceId: z.string().min(1).optional(),
+    sessionId: z.string().regex(NATIVE_TARGET_ID).optional(),
     title: z.string().max(200).optional(),
-    initialPrompt: z.string().min(1).max(200_000),
+    initialPrompt: z.string().max(200_000),
+    attachments: z.array(promptAttachmentSchema).max(32).optional(),
     stagedId: z.string().min(1).optional(),
   }),
   z.object({
@@ -127,8 +150,18 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('stop_process'), id: z.uuid() }),
   z.object({ action: z.literal('unstage'), id: z.string().min(1).optional() }),
   z.object({ action: z.literal('stage_config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
-  z.object({ action: z.literal('prompt'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
-  z.object({ action: z.literal('steer'), id: z.string().min(1), text: z.string().min(1).max(200_000) }),
+  z.object({
+    action: z.literal('prompt'),
+    id: z.string().min(1),
+    text: z.string().max(200_000),
+    attachments: z.array(promptAttachmentSchema).max(32).optional(),
+  }),
+  z.object({
+    action: z.literal('steer'),
+    id: z.string().min(1),
+    text: z.string().max(200_000),
+    attachments: z.array(promptAttachmentSchema).max(32).optional(),
+  }),
   z.object({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),
   z.object({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
   z.object({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
@@ -148,7 +181,25 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),
   z.object({ action: z.literal('release'), id: z.string().min(1), force: z.boolean().optional() }),
   z.object({ action: z.literal('delete'), id: z.string().min(1) }),
-])
+]).superRefine((req, ctx) => {
+  if (req.action === 'create') {
+    if (req.initialPrompt.trim().length === 0 && (req.attachments?.length ?? 0) === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['initialPrompt'],
+        message: 'initialPrompt or attachments is required',
+      })
+    }
+  } else if (req.action === 'prompt' || req.action === 'steer') {
+    if (req.text.trim().length === 0 && (req.attachments?.length ?? 0) === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: 'text or attachments is required',
+      })
+    }
+  }
+})
 
 /** A validated action request. */
 export type ActionRequest = z.infer<typeof actionSchema>

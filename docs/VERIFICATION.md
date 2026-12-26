@@ -1,5 +1,80 @@
 # 实现与验证
 
+## 2026-12-25 纯插件全流程 ACP 原生界面融合
+
+- **范围**：在不修改 DSH 本体（`DSH 0.4.0-alpha.1` / `cordis 4.2.2-alpha.3`）的前提下，
+  移除独立 `acp-sessions` 主面板、`sidebar.panellist`「新 ACP 会话」入口、收起态快捷新建按钮、
+  `collapsedNewButton` 设置、`acp.session.new`（`Mod+Shift+N`）快捷键、`AcpPlanDock` 及旧
+  版 `hero-page.tsx` / `collapsed-new-session.tsx` / `composer-draft.ts` / `docs/hero-native-reuse-constraint.md`，
+  并将交互式 ACP 会话全流程融入 DSH 原生「新会话」Hero、Lexical `InputBar` / `DraftEditor`、`TodoPanel`、
+  `ContextMeter`、`conversation.blocks` 只读锁与 `conversation.approval.card`。
+  同步确认方案 A：首条消息继承空白会话的工作区与有效工作目录（含 Worktree 检出路径），
+  无存活 `Agent` 的空白会话原位接管，
+  已被存活原生 `Agent` 持有的空白会话则新建 ACP 归属的原生 V4 `Session` 并平滑切换 `main.conversation`，
+  避免旧 `Agent` 缓存 `phase.lastTurn === 0` 导致「由 DSH 接管」后写入重复 `turn: 1`。
+  同步移除 `devDependencies` 中已不再使用的 `@miorin/dsh-voice-dictation` 并更新 `pnpm-lock.yaml`
+  （`package.json` 保持 `0.2.4`）。
+- **最终产物体积**（`scripts/build.mjs`）：
+  - `index.js`：**6.8 KiB**
+  - `client.js`：**238.1 KiB**
+  - `client.settings.js`：**88.8 KiB**
+- **静态检查与单元测试**（均退出码 `0`）：
+  - `npm run check`（`DSH 0.4.0-alpha.1` / `cordis 4.2.2-alpha.3`）：**337/337** 项通过（`fail 0`、`cancelled 0`、
+    `skipped 0`）；`typecheck`、`scripts/build.mjs --check`、`scripts/sync-types.mjs --check` 全部通过。
+  - `node tools/dsh-notices/cli.mts --check plugins/dsh-acp-agents`：通过（0 问题）。
+  - `node tools/dsh-plugin-ts/check-inject.mts plugins/dsh-acp-agents`：通过（0 问题）。
+  - `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`：`skeleton is complete`。
+  - `node tools/check-md-links.mts plugins/dsh-acp-agents`：11 个 Markdown 文件，0 处断链或锚点错误。
+  - `npm --prefix plugins/dsh-the-harness run test:unit`：**13/13** 项通过（`fail 0`、`skipped 0`）。
+- **浏览器夹具与一次性 Profile 实机 Chromium 验收**（均退出码 `0`，零 `consoleError` / 页面异常 / 日志错误）：
+  - [check-activity-hub.mts](../fixtures/check-activity-hub.mts)：
+    `Hub first` 与 `ACP first` 两种加载顺序均通过（504 条会话、2 条审批、`3→3→3→2→0` 计数、重连与销毁）。
+  - [check-composer.mts](../fixtures/check-composer.mts)：浅色 `1366×860` 与深色 `390×844` 均通过。
+  - [check-message-motion.mts](../fixtures/check-message-motion.mts)：`absent` 与 `installed`（含 `followup`、
+    `long`、`reduced`、`disabled`、`enabledAgain`）均通过。
+  - [check-takeover-preset.mts](../fixtures/check-takeover-preset.mts)：
+    `scenario-a`（浅色三插件连续性）与 `scenario-b`（深色独立回退）均通过（`1 轮 1 步 → 2 轮 2 步`）。
+  - 一次性 DSH Web Profile + 无头 Chromium 实机覆盖浅色/深色主题与 `1280×800` / `390×844` 视口：
+    - 统一原生 Hero（`data-acp-hero-seat`）、分组「DSH 预设」与「ACP 智能体」下拉菜单、
+      像素鲸背景与 `FishLogo` 完好、预加载/刷新芯片（`conversation.hero.options`）、
+      无「新 ACP 会话」入口与 `acp.session.new`。
+    - 嵌入 Lexical `DraftEditor`：`@` 与 `/` 触发正常、
+      `Enter` 与 portal 到 `.trailing` 最右侧的 `[data-acp-primary]` 紧贴右缘（`heroPrimaryGap: 0`、
+      `activePrimaryGap: 0`）、`1280×800` 与 `390×844` 均无水平溢出（`scrollWidth <= clientWidth`）、
+      支持 `promptCapabilities.image` 时内联发送图片并回显，不支持时阻断发送并保留草稿。
+    - 活跃会话：原生 `TodoPanel` 渲染计划、单一 `ContextMeter`（`19%`）、
+      ACP 托管期间隐藏重复顶栏预设标签、`AcpQueueDock` 与 `Esc Esc`、两段式强杀按钮悬停呈红色、
+      标准 2/4 选项走原生 `conversation.approval.card`（命令去重仅显示一次）、非标准 3 选项回退 `AcpApprovalDock`、
+      `AcpQuestionDock` 收起/恢复条（标题去重）与提交、中控台内联胶囊与弹出审批面板，
+      以及「由 DSH 接管」原位恢复原生 `InputBar` 与预设连续性。
+- **验证期间捕获并已修复验证通过的 7 项缺陷**：
+  1. `hero-seat.tsx` 未注入 `remote:agentPresets` 触发 `cannot get property "remote:agentPresets" without inject`：
+     改为可选 `scope.inject(['remote', 'remote:agentPresets'], ...)` 并在 `package.json` `dsh.client.inject` 补齐
+     `@deepseek-ai/dsh-api-remotes`。
+  2. `session-styles.ts` 缺失 `.acp-hero-menu-item*` 样式导致预设名与描述挤在同一行且勾选图标不可见：
+     补齐与原生 `PresetPicker` 对齐的 flex 纵向堆叠与右侧勾选布局。
+  3. `session-styles.ts` 强制停止按钮悬停时仍为蓝色（`:hover:not(:disabled)` 优先级高于 `[data-force-stop]`）：
+     排除 `[data-force-stop]` 并补齐红色悬停样式（浅色 `#ec1313`、深色 `#f25a5a`）。
+  4. `native-takeover.tsx` 原生 `conversation.approval.card` 重复显示 `echo verify-perm`：
+     `ApprovalPanel` 同时渲染 `description` 与按 `callId` 取得的 `command`，
+     故在存在 `dshCallId` 时 `formatPermissionDescription` 省略 `entry.command`。
+  5. `native-takeover.tsx` 最小化提问恢复条重复显示标题（`Target mode`）：当首题文案与标题相同时抑制预览文案。
+  6. `input-integration.tsx` 的 `uploadsPendingText` 误因宿主后台图片上传失败阻塞本地 base64 图片发送：
+     仅对 `attachment.kind === 'file'` 校验上传状态，图片附件直接读取本地文件编码。
+  7. 浏览器夹具选择器与优先级修正：
+     `fixtures/check-composer.mts`（隐藏标记 span 改用 `document.querySelector`、括号修正优先级、
+     窄屏隐藏顶栏徽标改用存在性判断）与 `fixtures/check-message-motion.mts`（适配 `aria-label="新建会话"`）。
+- **验证范围说明**：
+  - `ctx.conversation.sendSession` 薄包装已通过代码审查与单元测试
+    （[client-session.test.mts](../test/client-session.test.mts)）核验，
+    未直接从 CDP 触发调用；轮次连续性通过实机页脚计数（`1 轮 1 步 → 2 轮 2 步`、
+    `6 轮 10 步 → 7 轮 11 步`）与 [native-session-bridge.test.mts](../test/native-session-bridge.test.mts) 验证。
+- **非阻塞后续事项**：
+  - `390×844` 窄屏下折叠后的「由 DSH 接管」按钮仅显示 `↑`（`IconSendOutlineRegular`），紧邻盾牌与发送按钮，
+    后续可考虑更换更清晰的图标。
+  - `plugins/dsh-acp-agents/node_modules/@miorin/dsh-voice-dictation` 残留未使用的软链接（已从 `package.json`
+    与 `pnpm-lock.yaml` 移除）。
+
 ## 2026-12-25 第二阶段深度瘦身（按需设置分包、CSS/JS 压缩与去重）
 
 - **范围**：在不改变既有公开契约、`package.json` 版本号或外部行为的前提下，
@@ -304,9 +379,8 @@
    行时提示），[session-hub.tsx](../src/client/session-hub.tsx) 经原生 `contextMenus.open` 打开进程菜单，
    删除 `src/client/session-menu.tsx`（196 行）及两处重复的重命名/删除/接管 `<Modal>`，
    统一收拢到 `shell.overlay` 的 `AcpSessionDialogs`。
-2. **Web/Linux 56px 收起窄栏迁入 `sidebar.session.action` HOC 槽位**：
-   [collapsed-new-session.tsx](../src/client/collapsed-new-session.tsx) 新增
-   `AcpRailNewButton` 接入官方 `sidebar.session.action` 槽位，
+2. **Web/Linux 56px 收起窄栏迁入 `sidebar.session.action` HOC 槽位**：`src/client/collapsed-new-session.tsx`
+   （已于原生 UI 融合改造中退场）新增 `AcpRailNewButton` 接入官方 `sidebar.session.action` 槽位，
    `AcpCollapsedNewButton`（`shell.overlay`）仅在 Desktop `header-seat` / `windows-caption` 激活，
    纯 Web 路径零 `MutationObserver` 与 DOM portal。
 3. **桥接真实模型 ID、`request/context` 与 `assistant/message.usage`**：[acp-core.ts](../src/lib/acp-core.ts) 新增
@@ -338,8 +412,8 @@
 [shortcut.ts](../src/client/shortcut.ts) 在宿主提供可选 `shortcuts` 服务时注册 `acp.session.new` 命令，
 桌面端（`desktop:macos` / `desktop:windows` / `desktop:linux`）默认绑定 `Mod+Shift+N`，
 Web 端默认留空；默认键冲突时自动回退为 `defaults: {}` 保持可在「设置 → 快捷键」重新绑定。
-[index.tsx](../src/client/index.tsx)、[hero-page.tsx](../src/client/hero-page.tsx) 与
-[collapsed-new-session.tsx](../src/client/collapsed-new-session.tsx) 联动切至 `acp-sessions` 准备页、
+[index.tsx](../src/client/index.tsx)、
+`src/client/hero-page.tsx` 与 `src/client/collapsed-new-session.tsx` 联动切至 `acp-sessions` 准备页、
 聚焦输入框（已在框内时保留光标，弹窗背后不抢焦点），
 并实时向收起态「新建 ACP 对话」按钮的 `Tooltip` 与 `aria-keyshortcuts` 同步有效按键（未绑定、冲突或无效时省略）。
 
@@ -387,7 +461,7 @@ Client 的底栏输入区不再显示接管按钮，顶栏菜单、中控台菜�
 
 ## 2026-12-21 新建页与会话输入框共用听写和术语校对
 
-两处受控文本框共用 [composer-draft.ts](../src/client/composer-draft.ts)。
+两处受控文本框共用 `src/client/composer-draft.ts`（已于原生 UI 融合改造中退场）。
 共享听写包负责音频、转写、润色计划和版本切换，ACP 提供当前工作区、会话、草稿和选区，提交时清除本次润色。
 转写遇到冲突时先让用户选择插入或放弃，避免发送后丢失待插入文字。
 可选的 `dsh-draft-glossary.review` 工厂在工具栏展示本地校对建议；录音时隐藏入口，保留本次忽略项。
@@ -414,7 +488,7 @@ Client 的底栏输入区不再显示接管按钮，顶栏菜单、中控台菜�
   `html:not([data-platform]) [data-dsh-acp-collapsed-new-mount]` `display: none` 规则，
   与原生 `HeaderLeadingControls` 的 Desktop-only 条件对齐；Web 56px 窄栏（rail）与 Windows 标题栏使用其他挂载标记，
   不受影响。
-- 验证：[hero-style-parity.test.mts](../test/hero-style-parity.test.mts) 固定该规则；
+- 验证：`test/hero-style-parity.test.mts`（已随原生 UI 融合改造退场）曾固定该规则；
   `npm test` 252/252 通过，`npm run check` 通过（单测、类型、构建产物一致性与 DSH 类型钉住）。
   另在一次性 DSH `0.3.0-rc.4` Web profile 的无头 Chrome 中确认：390×844 触屏抽屉内挂载为 `display: none`、
   侧栏展开按钮正常显示且 `--dsh-frame-leading-clearance` 保持原生 `48px`；1366×860 桌面 Web 收起窄栏仍显示该按钮。
@@ -422,7 +496,7 @@ Client 的底栏输入区不再显示接管按钮，顶栏菜单、中控台菜�
 ## 2026-12-20 ACP 新会话页原生 Hero 样式对齐与双层回归防线
 
 - **对齐改动**：
-  - 在 [hero-page.tsx](../src/client/hero-page.tsx)、[session-composer.tsx](../src/client/session-composer.tsx)
+  - 在 `src/client/hero-page.tsx`（已退场）、[session-composer.tsx](../src/client/session-composer.tsx)
     与 [session-styles.ts](../src/client/session-styles.ts) 对齐 DSH `0.3.0-rc.4` 原生空白页：
     补齐 40 px 透明 `data-window-drag` 顶栏（窄屏抽屉通过负 `margin-top` 跨平台抵消 `AppFrame` 顶距）、
     扁平化 Hero 栈与标题间距、`padding-bottom: 32px` 上浮重心、
@@ -430,15 +504,15 @@ Client 的底栏输入区不再显示接管按钮，顶栏菜单、中控台菜�
     工作区与 ACP 配置档紧邻左排，
     并将「加载 ACP 客户端」移入输入栏左下工具区（加载后切为真实模式/模型选择器并在右上角显示刷新卸载图标）。
 - **双层回归测试**：
-  1. **静态上游契约测试**（[hero-style-parity.test.mts](../test/hero-style-parity.test.mts)，
-     随 `npm test` / `npm run check` 自动运行）：
+  1. **静态上游契约测试**（`test/hero-style-parity.test.mts`，
+     已随原生 UI 融合改造退场，原随 `npm test` / `npm run check` 自动运行）：
      直接核对已钉住的 `@deepseek-ai/dsh-client-ui-conversation`（`ConversationRoot.module.css`、
      `HeroShell.module.css`、`InputBar.module.css`、
      `ConversationWidthControls.tsx`）与 `@deepseek-ai/dsh-client-ui-layout`（`AppFrame.module.css`）中的关键几何、
      字体、主题 token 与宽度公式，并校验 `SESSION_STYLES` 派生规则无漂移及模拟漂移可被拒绝；
      合法/非法宽度输入由 [client-session.test.mts](../test/client-session.test.mts) 覆盖。
-  2. **实机无头 Chrome A/B 几何对照夹具**（[check-hero-parity.mts](../fixtures/check-hero-parity.mts)）：
-     一次性 DSH `0.3.0-rc.4` Web + 无头 Chrome 在深浅双主题、
+  2. **实机无头 Chrome A/B 几何对照夹具**（`fixtures/check-hero-parity.mts`，
+     已随原生 UI 融合改造退场）：一次性 DSH `0.3.0-rc.4` Web + 无头 Chrome 在深浅双主题、
      桌面 1366×860（未预加载 / 已预加载 / 自定义列宽 `dsh.conversation.contentWidth = 760` → 792 px 卡片）与
      窄屏 390×844 下逐项比对原生「新会话」与「新 ACP 会话」的计算盒模型与样式（顶栏高度、标题 Y/字号/行高、
      工作区与智能体芯片位置/间距、输入卡 X/Y/宽/高/圆角/背景/阴影、发送按钮尺寸/背景及窄屏标签收起），
@@ -543,7 +617,7 @@ Client 的底栏输入区不再显示接管按钮，顶栏菜单、中控台菜�
 验证环境为 DSH `0.3.0-rc.4`、Electron `44.11.5`、Node.js `24.15.0` 和一次性工作区。
 以下检查使用合成记录、可控的本地 ACP 子进程和确定性模型，没有使用日常 profile、厂商账号或外部模型。
 旧版交接和中控台记录留作历史对照。
-当前入口与操作见[中文指南](../README.zh.md#交互式-acp-会话原生界面面板)。
+当前入口与操作见[中文指南](../README.zh.md#交互式-acp-会话原生新会话-hero-与输入栏)。
 
 ### 复现
 

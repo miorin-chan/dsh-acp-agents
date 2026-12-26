@@ -55,6 +55,7 @@
       "platform": "web",
       "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-shortcuts",
         "@deepseek-ai/dsh-client-ui-chat",
@@ -114,7 +115,6 @@
     "@miorin/dsh-interaction-ui": "0.1.0",
     "@miorin/dsh-plugin-knobs-ui": "0.1.2",
     "@miorin/dsh-sidebar-anchors": "0.1.0",
-    "@miorin/dsh-voice-dictation": "link:../../packages/dsh-voice-dictation",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "esbuild": "0.28.2",

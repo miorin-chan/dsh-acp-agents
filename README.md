@@ -6,7 +6,8 @@ Unifies external [ACP](https://agentclientprotocol.com) agents under two complem
 
 1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
 2. **Interactive multi-turn ACP sessions** running live inside DSH native sessions (`session-<uuid>`).
-   Start from **New ACP Session** and continue inside DSH's native conversation view.
+   Pick an agent under **ACP agents** right inside DSH's native **New Session** Hero
+   and continue inside the native conversation view.
 
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
@@ -14,10 +15,15 @@ Pass `wait: true` when you want the final text in the same call.
 You can also delegate directly from the Web composer with a [slash command](#slash-commands) such
 as `/acp-codex <task>`.
 
-Interactive conversations write lossless V4-valid structured events straight into the native DSH session log
-on the first message, reusing DSH's native layout, tool cards, file previews, search, pinning, and archiving.
+Interactive conversations launch directly from DSH's native **New Session** Hero,
+inheriting the blank session's workspace and effective working directory (including Git Worktree checkouts).
+Agentless blank sessions are adopted in place; when a live native `Agent` already owns the blank session,
+the plugin creates a new ACP-owned native V4 `Session` and switches seamlessly so the `0`-turn blank session stays clean
+and **Let DSH take over** starts a fresh native `Agent` at `lastTurn === N` without duplicate turns.
+They write lossless V4-valid structured events and reuse DSH's native **New Session** Hero, Lexical `InputBar`,
+`TodoPanel`, `ContextMeter`, tool cards, file previews, search, pinning, and archiving.
 The plugin stores only thin binding metadata (`acp_session` v2), manages permissions
-and subprocesses in the Activity Hub, and overlays the bottom composer per session
+and subprocesses in the Activity Hub, and embeds controls inside the native composer
 until you click **Let DSH take over** to release ownership in place with zero copy.
 If the plugin is disabled, the native history and provenance remain readable in DSH.
 
@@ -93,7 +99,6 @@ without restarting DSH or editing `cordis.patch.yml`.
 Changes take effect live without interrupting active turns:
 
 - Toggle interactive multi-turn sessions (`sessions`) on or off live.
-- Show or hide the **New ACP session** shortcut when the sidebar is collapsed (`collapsedNewButton`).
 - Toggle automatic remote `session/delete` after a successful DSH takeover or archive (`deleteRemoteOnReleaseOrArchive`,
   defaults to `true`; explicit ACP deletion always attempts remote deletion).
 - Configure global `mcpServers` (`stdio`, `http`, or `sse` JSON array) forwarded to every external ACP agent;
@@ -290,13 +295,12 @@ Unrecognized text may be sent as a chat message.
   Setting `maxDepth: 0` or configuring no profiles skips command registration,
   and nested sessions check `maxDepth` at invocation time.
 
-### Interactive ACP sessions (native shell panel)
+### Interactive ACP sessions (native New Session Hero & composer)
 
-Open **New ACP Session** in the upper left, or press `Cmd+Shift+N` (macOS) / `Ctrl+Shift+N` (Windows
-and Linux) on Desktop to open the ACP new-session page and focus its prompt box.
-The command is registered as `acp.session.new` and starts unbound on Web (where browsers intercept `Cmd/Ctrl+Shift+N`);
-customize or clear it on any device in **Settings → Shortcuts** (`Cmd/Ctrl+/`).
-When the left sidebar is collapsed, the top-left **New ACP session** button tooltip displays the active binding.
+Open DSH's native **New Session** page and choose an agent under **ACP agents**
+in the preset picker (grouped into **DSH presets** and **ACP agents**).
+There is no separate ACP panel, sidebar launcher, collapsed-sidebar quick button, or `acp.session.new` shortcut;
+when interactive sessions are disabled or no ACP profile is enabled, the native preset picker takes over cleanly.
 Interactive conversations are real DSH native sessions (`session-<uuid>`), so sidebar search, pinning, watching,
 and archiving work directly on them; right-click a row or press `Shift+F10` for ACP-specific lifecycle actions.
 Opening history leaves the agent asleep, and older records without a unique workspace match appear
@@ -305,18 +309,23 @@ in the ungrouped section.
 Activity hub shows one row per live managed ACP process, including preloaded and idle clients.
 The row shows how many approvals need attention.
 Review them individually, return to the conversation, or stop the process from its menu.
+Clicking a preloaded row lands on DSH's native **New Session** Hero in ACP mode.
 The row disappears on exit and the sidebar keeps the conversation.
 
-- **Launch on first message**. Choose a workspace and agent profile.
-  You can preload the client to configure it before sending.
-  Hero remembers your last selected workspace and agent profile,
+- **Launch on first message from the native Hero**.
+  Pick a workspace (or Git Worktree) and ACP agent in the native Hero.
+  You can preload the client from the Hero options row to configure it before sending.
+  Your last executor mode (`native` or `acp` profile) persists locally,
   and interactive sessions remember each profile's last selected model and reasoning effort
   for subsequent new sessions (preserving `""` when the agent advertises it, such as `"Provider default"`,
   while static `profile.sessionOptions` continues rejecting empty or whitespace strings;
   permission mode and one-shot delegation defaults stay governed by profile settings).
-  The first message records the workspace and starts the conversation using that client if ready.
-  With the optional Sent message motion plugin on, the input box moves to that message’s place
-  in the chat (later messages sent from ACP’s own composer appear as before).
+  The first message inherits the blank session's workspace and effective `cwd`
+  (including worktree checkouts): agentless blank sessions are adopted in place,
+  while live `Agent`-owned blank sessions trigger a fresh ACP-owned native V4 `Session`
+  and switch `main.conversation` seamlessly (leaving the `0`-turn blank session clean for reuse
+  and ensuring **Let DSH take over** starts a fresh native `Agent` at `lastTurn === N`).
+  With the optional Sent message motion plugin on, the native input box moves to that message's place in the chat.
 - **ACP approval & structured questions**. Interactive sessions advertise `clientCapabilities.elicitation.form: {}`
   and `clientCapabilities.session.configOptions.boolean: {}`,
   and parse `agentCapabilities.promptCapabilities` (`image`, `audio`, `embeddedContext`).
@@ -327,22 +336,38 @@ The row disappears on exit and the sidebar keeps the conversation.
   and malformed schemas fail with JSON-RPC `-32602` (`bad-schema`).
   Inbound `elicitation/create` and `session/request_permission` received during startup decline
   or cancel instead of returning `-32601`.
-  With Activity hub enabled, select a running session to open it, a pending approval
-  to review its command, changes and options, or a pending question to answer choices,
-  custom text, numbers or confirmations in place without disturbing the composer draft;
-  the source link takes you to the conversation and Escape or an outside click closes without answering.
-  Without Activity hub, use the standalone approval or question card above the composer.
+  With Activity hub enabled, select a running session to open it, a pending approval to review its command,
+  changes and options, or a pending question to answer choices, custom text, numbers or confirmations in place
+  without disturbing the composer draft; notices dock cleanly under the composer via `conversation.composer.dock`,
+  the source link takes you to the conversation, and Escape or an outside click closes without answering.
+  Without Activity hub, the composer is replaced temporarily only while a permission request
+  or unminimized question is active: standard 2-option (`allow_once`, `reject_once`)
+  and 4-option remember approvals use DSH's native `conversation.approval.card`
+  (with `callId` when linked), non-standard option sets fall back to `AcpApprovalDock`,
+  and minimizing `AcpQuestionDock` restores the native `InputBar` with a reopen strip in `conversation.input.dock`.
   Settled questions are logged as native `ask_user_question` tool events so DSH renders its built-in transcript card.
-- **Native transcript primitives, icons & composer**: Renders inside DSH's native conversation view,
-  synchronizing with `ui-chat` session-detail preferences (`transcriptView`, `collapseTiming`,
-  and `foldedReplies`), `ui-conversation` `busyEnter`, and conversation column width.
+- **Embedded native composer, attachments, TodoPanel & ContextMeter**: ACP sessions keep DSH's native `InputBar`
+  and Lexical `DraftEditor` active, injecting mode/config/preload/takeover chips
+  and the combined two-level `Model + Reasoning effort` selector through `conversation.input.*`
+  with the Send/Queue/Steer/Stop button portaled to the rightmost edge so Voice Input never shifts it.
+  `Enter` and `Cmd/Ctrl+Enter` capture guards CJK IME composition (including a 10 ms `compositionend` window),
+  trigger popups, and claimed leading `/` commands.
+  Image attachments (`png`, `jpeg`, `webp`, `gif`) are encoded and stored as native V4 image blocks
+  when the agent advertises `promptCapabilities.image`, and rejected with a localized error while preserving the draft
+  when unsupported; file attachments send `resource_link` when `embeddedContext` is advertised, or a text summary.
+  `conversation.blocks` enforces read-only locks for missing profiles,
+  non-resumable exited sessions, and failed resumes,
+  and a thin `ctx.conversation.{sendSession,send,cancel}` wrapper routes programmatic callers cleanly
+  and restores on unload.
+  Native `TodoPanel` renders `todo/write` plan updates directly (no separate `AcpPlanDock`),
+  and native `ContextMeter` takes priority whenever `contextPressure.pressureTokens` is present,
+  falling back to `AcpContextMeter` in `conversation.composer.dock` only when missing.
   `NativeSessionBridge` defers empty `pending` `acp_tool` advertisements until `tool_call_update`,
   `elicitation/create`, or turn settlement supplies arguments (classifying SDK 1.4.0 `ToolCall.name`),
   and projects `resource`, `resource_link`, and media `ContentBlock`s into readable text via `contentBlockText`.
-  Per-session drafts are preserved across failed sends, with plan and follow-up queue panels above the composer,
-  native `Toast` error notifications, semantic `PermissionIcon*` mode glyphs,
-  a combined two-level `Model + Reasoning effort` selector with model search,
-  and a docked context-occupancy ring (`AcpContextMeter`).
+  Follow-up queues and read-only takeover banners dock in `conversation.input.dock`,
+  synchronizing with `ui-chat` session-detail preferences (`transcriptView`, `collapseTiming`, and `foldedReplies`),
+  `ui-conversation` `busyEnter`, and conversation column width.
 - **Voice input**. With DSH speech enabled, use the microphone in a new or existing session.
   If you edit the draft during transcription, choose **Insert** to place the result at the current cursor.
   **Dictation refinement** can polish each insertion automatically or on request with the model you choose.
@@ -392,17 +417,18 @@ The row disappears on exit and the sidebar keeps the conversation.
   under `@miorin/dsh-acp-agents/companion` expose Host `acpSessions` (read-only queries,
   optional `isAcpOwned(id)` aligned with the host `agent/pre-step` interception hook,
   per-profile in-memory extension notification streams, and controlled wake/autonomous-turn bridges)
-  and Client `acpActiveSession` (reactive stage focus snapshot across panel mount/unmount,
-  conversation switches, and Hero profile/workspace picks).
-  All 8 UI locales live in `locale/*.json` as a single source of truth; the browser bundle trims host-only keys
-  and enables syntax/whitespace minification.
+  and Client `acpActiveSession` (reactive main-view focus snapshot reporting `panelActive: false`,
+  `view: 'hero' | 'conversation' | 'none'`, conversation switches, and Hero profile/workspace picks).
+All 8 UI locales live in `locale/*.json` as a single source of truth; the browser bundle trims host-only keys
+and enables syntax/whitespace minification.
 
 ## Limits
 
 - **Delegation vs. interactive sessions.** `ask_acp` and `/acp-<profile>` remain one-shot delegations
   whose final assistant text returns to the parent model and that decline `elicitation/create` prompts without blocking;
   multi-turn follow-ups, rich tool diffs/terminals, human permission approval (`sessionPermission: ask`),
-  and interactive structured questions live in the interactive **ACP** panel.
+  and interactive structured questions run inside interactive ACP sessions launched
+  from the native **New Session** Hero.
 - **No human approval.** `permission: reject` only answers incoming `session/request_permission` requests
   and can block tasks that ask the client for approval; `permission: allow` grants every incoming request.
   Neither is a sandbox, and `permission: reject` does not constrain autonomous session modes (such as `mode: auto`

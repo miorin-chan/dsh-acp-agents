@@ -7,12 +7,16 @@
  *    `conversation.session.panel.activity.item.content`) for the Session island
  *    and native expandable run-details drawer.
  * 2. Interactive ACP sessions running live inside DSH's native `main.conversation`:
- *    - dynamic per-session `conversation.composer` overlay with approval, plan,
- *      queue, notices, voice dictation, and zero-copy `"由 DSH 接管"` release
+ *    - unified Hero executor selector (`conversation.hero.agentPreset` and
+ *      `conversation.hero.options`) shadowing native presets when ACP is enabled
+ *    - embedded native `InputBar` / Lexical `DraftEditor` controls via
+ *      `conversation.input.{placeholder,left,right}` and `conversation.hero.frame`
+ *    - dynamic `conversation.input.dock`, `conversation.composer.dock`, and
+ *      temporary `conversation.composer` overlays for approvals, questions,
+ *      queues, notices, and zero-copy `"由 DSH 接管"` release
  *    - `conversation.session.header.actions` menu/provenance badge
  *    - `conversation.chat.user.before` autonomous wake banner
- *    - pure ACP Hero launcher (`main`) opening straight into native conversations
- *    - live child processes in the activity hub and collapsed-sidebar shortcut
+ *    - live child processes in the activity hub and native context menus
  *
  * @module @miorin/dsh-acp-agents/client
  */
@@ -21,28 +25,26 @@ import { useEffect, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import type { Shortcuts } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { PropsLocale, PropsRenderFactories, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ActivityRow } from '../lib/activity.js'
 import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
 import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed.js'
 import { AcpActivityItemContent } from './activity-view.js'
-import { AcpCollapsedNewButton, AcpRailNewButton } from './collapsed-new-session.js'
 import { registerCommandMenu } from './command-menu.js'
-import { AcpHeroPage } from './hero-page.js'
+import { attachUnifiedHeroSeat } from './hero-seat.js'
+import { attachNativeInputIntegration } from './input-integration.js'
 import { bindQuestionLocale, labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
-import { MESSAGE_MOTION_SERVICE, readMessageMotion, type FlyFirstMessage } from './message-motion.js'
+import { MESSAGE_MOTION_SERVICE, readFirstMessageMotion, type FirstMessageMotionLike } from './message-motion.js'
 import { attachNativeTakeover, syncNativeDraft } from './native-takeover.js'
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
@@ -60,9 +62,8 @@ import { attachActivityHub } from './session-hub.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import type { AcpSettingsPanelProps } from './settings.js'
-import type { SETTINGS_NS as SettingsNsType, SettingsLabelKey } from './settings-locales.js'
-import { attachAcpStopShortcut, createNewSessionShortcut } from './shortcut.js'
-import { connectVoice } from '@miorin/dsh-voice-dictation'
+import type { SETTINGS_NS as SettingsNsType } from './settings-locales.js'
+import { attachAcpStopShortcut } from './shortcut.js'
 
 type SettingsChunk = typeof import('./settings-chunk.js')
 declare const __DSH_LOAD_SETTINGS__: () => Promise<SettingsChunk>
@@ -73,8 +74,6 @@ const SETTINGS_NS: typeof SettingsNsType = 'acpSettings'
 const SESSION_ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
 const SESSION_ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const ACP_ACTIVITY_ID = 'acp-activity'
-export const ACP_PANEL_ID = 'acp-sessions'
-const ACP_MAIN_KEY = ACP_PANEL_ID as MainPanelId
 
 interface SessionsListLike {
   readonly list: ObservableSnapshot<{ readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>> }>
@@ -352,7 +351,6 @@ export function apply(ctx: Context): void {
       provide.call(scope, ACP_ACTIVE_SESSION_SERVICE, store.activeSessionService)
     }
     const submissionRuntime = createSubmissionRuntime()
-    const voiceRuntime = connectVoice(scope)
     let lastProfilesKey = ''
     const offProfileSync = store.subscribe(() => {
       const profiles = store.getSnapshot().state?.profiles
@@ -399,14 +397,14 @@ export function apply(ctx: Context): void {
       }), 'acp-agents: native context menus')
     })
 
-    let flyFirstMessage: FlyFirstMessage | undefined
+    let activeFirstMessageMotion: FirstMessageMotionLike | undefined
     injectOptional([MESSAGE_MOTION_SERVICE], motionScope => {
       const typed = motionScope as unknown as OptionalServiceScope
-      const fly = readMessageMotion(typed.get?.(MESSAGE_MOTION_SERVICE))
-      if (fly === undefined) return
-      flyFirstMessage = fly
+      const motion = readFirstMessageMotion(typed.get?.(MESSAGE_MOTION_SERVICE))
+      if (motion === undefined) return
+      activeFirstMessageMotion = motion
       typed.effect(() => () => {
-        if (flyFirstMessage === fly) flyFirstMessage = undefined
+        if (activeFirstMessageMotion === motion) activeFirstMessageMotion = undefined
       }, 'acp-agents: optional first-message motion')
     })
 
@@ -433,18 +431,23 @@ export function apply(ctx: Context): void {
       return true
     }
 
-    const openMainPanel = (): void => {
-      try {
-        scope.layout.selectPanel(ACP_MAIN_KEY)
-      } catch {
-        // Panel registration may be tearing down concurrently.
+    const openHeroForStaged = (_profileId: string, cwd: string): void => {
+      const optScope = scope as unknown as OptionalServiceScope
+      const workspaces = optScope.get?.('workspaces') as
+        | { readonly list?: { getSnapshot?(): { readonly items?: readonly { readonly workspaceId?: string; readonly path?: string }[] } } }
+        | undefined
+      const items = workspaces?.list?.getSnapshot?.()?.items
+      const targetCwd = cwd.trim()
+      const matchedWorkspaceId = items?.find(item => item.path?.trim() === targetCwd)?.workspaceId
+      const uiWorkspace = optScope.get?.('uiWorkspace') as
+        | { startSession?(workspaceId?: never): unknown }
+        | undefined
+      if (matchedWorkspaceId !== undefined && matchedWorkspaceId !== '') {
+        uiWorkspace?.startSession?.(matchedWorkspaceId as never)
+      } else {
+        uiWorkspace?.startSession?.()
       }
-    }
-
-    const shortcut = createNewSessionShortcut()
-    const openNewSession = (): void => {
-      shortcut.focus.request()
-      openMainPanel()
+      selectNativeMain()
     }
 
     scope.effect(() => attachAcpStopShortcut(
@@ -452,79 +455,29 @@ export function apply(ctx: Context): void {
       () => (scope.get?.('shortcuts') as { readonly stopSequenceMs?: number } | undefined)?.stopSequenceMs,
     ), 'acp-agents: stop shortcut')
 
-    injectOptional(['shortcuts'], shortcutScope => {
-      const shortcuts = shortcutScope.shortcuts ?? (shortcutScope.get?.('shortcuts') as Shortcuts | undefined)
-      if (typeof shortcuts?.register !== 'function') return
-      shortcutScope.effect(() => shortcut.attach(shortcuts, {
-        label: () => tSession ? tSession('navNewSession') : 'New ACP Session',
-        disabledReason: () => tSession ? tSession('sessionsDisabled') : 'Interactive ACP sessions are disabled in the plugin settings.',
-        isUnavailable: () => store.getSnapshot().unavailable,
-        openNewSession,
-      }), 'acp-agents: new session shortcut')
-    })
-
     if (tSession) {
+      scope.effect(() => attachUnifiedHeroSeat(scope, store, { t: tSession }), 'acp-agents: unified hero seat')
+      scope.effect(() => attachNativeInputIntegration(scope, store, {
+        t: tSession,
+        tConv,
+        openDialog: request => { sessionDialogs.open(request) },
+        submissionRuntime,
+        getFirstMessageMotion: () => activeFirstMessageMotion,
+        openNativeSession: id => openNativeSession(id as SessionId, new AbortController().signal),
+      }), 'acp-agents: native input integration')
       scope.effect(() => attachNativeTakeover(scope, store, {
         t: tSession,
         tConv,
         tQuestion,
         openDialog: request => { sessionDialogs.open(request) },
-        submissionRuntime,
-        voiceRuntime,
       }), 'acp-agents: native conversation takeover')
     }
 
-    scope.effect(() => scope.slots.inject('main', () => scope.slots.register({
-      name: 'main',
-      key: ACP_MAIN_KEY,
-      locale: SESSION_NS,
-    }, (props: PropsRuntime<'main'> & PropsLocale<typeof SESSION_NS> & PropsRenderFactories) => (
-      <AcpHeroPage
-        locale={ctx.locale.getLocale().active}
-        store={store}
-        heroFocus={shortcut.focus}
-        openNativeSession={openNativeSession}
-        flyFirstMessage={(card, sessionId) => flyFirstMessage?.(card, sessionId)}
-        voiceRuntime={voiceRuntime}
-        t={props.t}
-        tConv={tConv}
-        useWorkspaces={props.useWorkspaces}
-        renderFactorySlot={props.renderFactorySlot}
-      />
-    ))), 'acp-agents: main launcher panel')
-
-    scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({
-      name: 'sidebar.panellist', id: ACP_PANEL_ID, order: 25, locale: SESSION_NS,
-      label: () => tSession ? tSession('navNewSession') : 'New ACP Session',
-    }, ({ size }) => <IconAgentPresetOutlineRegular size={size} />)), 'acp-agents: global session panel')
-
-    scope.effect(() => scope.slots.inject('sidebar.session.action', () => scope.slots.register({
-      name: 'sidebar.session.action', id: `${ACP_PANEL_ID}-rail-new`, order: 10, locale: SESSION_NS,
-    }, ({ wide, children, t }) => (
-      <AcpRailNewButton
-        wide={wide}
-        store={store}
-        shortcutHint={shortcut.hint}
-        t={t}
-        onOpenPanel={openNewSession}
-      >
-        {children}
-      </AcpRailNewButton>
-    ))), 'acp-agents: collapsed rail new session')
-
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
-      name: 'shell.overlay', id: `${ACP_PANEL_ID}-collapsed-new`, locale: SESSION_NS,
+      name: 'shell.overlay', id: 'acp-session-dialogs', locale: SESSION_NS,
     }, ({ t }) => (
-      <>
-        <AcpCollapsedNewButton
-          store={store}
-          shortcutHint={shortcut.hint}
-          t={t}
-          onOpenPanel={openNewSession}
-        />
-        <AcpSessionDialogs store={store} dialogs={sessionDialogs} t={t} tConv={tConv} />
-      </>
-    ))), 'acp-agents: collapsed sidebar new session and session dialogs')
+      <AcpSessionDialogs store={store} dialogs={sessionDialogs} t={t} tConv={tConv} />
+    ))), 'acp-agents: session dialogs')
 
     injectOptional(['sidebarActivityHub'], hubScope => {
       const typed = hubScope as unknown as OptionalServiceScope
@@ -534,7 +487,7 @@ export function apply(ctx: Context): void {
         store,
         tSession,
         tConv,
-        openMainPanel,
+        openHeroForStaged,
         id => { void openNativeSession(id as SessionId, new AbortController().signal) },
         listener => ctx.locale.subscribe?.(listener),
         (processId, point) => {

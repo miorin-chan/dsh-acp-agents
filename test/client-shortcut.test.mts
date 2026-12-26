@@ -2,12 +2,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
-import { act, createElement as h } from 'react'
-import {
-  effectiveShortcuts,
-  parseShortcutDefinitions,
-  presentBinding,
-} from '@deepseek-ai/dsh-client-shortcuts/protocol'
+import { act } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
 const { plugin } = await loadClientBundle(
@@ -25,20 +20,10 @@ Object.assign(globalThis, {
 window.ResizeObserver = class { observe() {} disconnect() {} }
 const { createRoot } = await import('react-dom/client')
 
-function catalogRow(overrides = {}) {
-  return {
-    id: 'acp.session.new', label: '新 ACP 会话', aliases: [],
-    keys: ['⇧', '⌘', 'N'], aria: 'Shift+Meta+N',
-    binding: { code: 'KeyN', modifiers: ['shift', 'meta'] },
-    modified: false, conflicts: [], issue: null,
-    ...overrides,
-  }
-}
-
 function mountClient(t, {
-  locale = 'zh', stateStatus = 200, initialCatalog = [],
-  withoutShortcuts = false, failDefaultRegister = false, failAllRegister = false,
-  conversations = [], collapsedNewButton, stopSequenceMs = 500,
+  locale = 'zh', stateStatus = 200,
+  withoutShortcuts = false,
+  conversations = [], stopSequenceMs = 500,
 } = {}) {
   document.documentElement.removeAttribute('data-platform')
   document.documentElement.removeAttribute('data-windows-titlebar')
@@ -51,22 +36,13 @@ function mountClient(t, {
   const actions = []
   const registered = []
   const disposed = []
-  let rows = initialCatalog
   let events
   let currentState = {
     revision: 1,
     defaultCwd: '/work',
-    ...collapsedNewButton === undefined ? {} : { collapsedNewButton },
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations,
     processes: [],
-  }
-  const listeners = new Set()
-  const catalog = {
-    getSnapshot: () => rows,
-    subscribe: fn => { listeners.add(fn); return () => { listeners.delete(fn) } },
-    set: next => { rows = next; for (const fn of [...listeners]) fn() },
-    listenerCount: () => listeners.size,
   }
 
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -86,15 +62,14 @@ function mountClient(t, {
     close() {}
   }
 
-  let registerCalls = 0
   let currentStopMs = stopSequenceMs
   const shortcuts = withoutShortcuts ? undefined : {
-    catalog,
+    catalog: {
+      getSnapshot: () => [],
+      subscribe: () => () => {},
+    },
     get stopSequenceMs() { return currentStopMs },
     register(command) {
-      registerCalls += 1
-      if (failAllRegister) throw new Error('Duplicate shortcut command: acp.session.new')
-      if (failDefaultRegister && registerCalls === 1) throw new Error('Conflicting shortcut defaults')
       registered.push(command)
       return () => { disposed.push(command.id) }
     },
@@ -109,7 +84,10 @@ function mountClient(t, {
     },
     slots: {
       inject: (_name, install) => install(),
-      register: (meta, component) => { slots.set(meta.name, component); return () => { slots.delete(meta.name) } },
+      register: (meta, component) => {
+        slots.set(`${meta.name}:${meta.id ?? meta.key ?? 'default'}`, { meta, component })
+        return () => { slots.delete(`${meta.name}:${meta.id ?? meta.key ?? 'default'}`) }
+      },
     },
     layout: { selectPanel: id => panels.push(id) },
     shortcuts,
@@ -132,242 +110,44 @@ function mountClient(t, {
   })
 
   return {
-    root, scope, slots, panels, actions, registered, disposed, catalog, disposeAll,
+    root, scope, slots, panels, actions, registered, disposed, disposeAll,
     events: () => events,
     setStopSequenceMs: next => { currentStopMs = next },
     pushState: next => act(async () => {
       currentState = next
       events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(next) }))
     }),
-    render: (name, extraProps = {}) => h(slots.get(name), { t: bind('acpSessions'), ...extraProps }),
+    hasSlotName: name => [...slots.values()].some(entry => entry.meta.name === name),
+    slotIdsFor: name => [...slots.values()].filter(entry => entry.meta.name === name).map(entry => entry.meta.id ?? entry.meta.key),
   }
 }
 
-test('registers acp.session.new with Desktop Mod+Shift+N defaults, unbound Web defaults, and valid DSH protocol contract', async t => {
+test('does not register retired acp.session.new shortcut, acp-sessions panel, or collapsed new-session buttons', async t => {
   const f = mountClient(t, { locale: 'zh' })
   await act(async () => { plugin.apply(f.scope) })
 
-  assert.equal(f.registered.length, 1)
-  const command = f.registered[0]
-  assert.equal(command.id, 'acp.session.new')
-  assert.equal(command.label(), '新 ACP 会话')
-  assert.deepEqual(command.aliases, ['acp', 'new acp session', 'new acp chat', 'acp session'])
-  assert.deepEqual(command.regions, ['page', 'editable'])
-  assert.deepEqual(command.modals, ['sidebar'])
+  assert.deepEqual(f.registered, [], 'acp.session.new must not be registered')
+  assert.equal(f.hasSlotName('main'), false, 'dedicated main launcher panel is retired')
+  assert.equal(f.hasSlotName('sidebar.panellist'), false, 'sidebar.panellist entry is retired')
+  assert.equal(f.hasSlotName('sidebar.session.action'), false, 'rail new button is retired')
+  assert.deepEqual(f.slotIdsFor('shell.overlay'), ['acp-session-dialogs'])
+  assert.ok(f.hasSlotName('conversation.input.left'))
+  assert.ok(f.hasSlotName('conversation.input.right'))
+  assert.ok(f.hasSlotName('conversation.hero.frame'))
+  assert.ok(f.hasSlotName('conversation.input.dock'))
+  assert.ok(f.hasSlotName('conversation.composer.dock'))
+  assert.equal(f.hasSlotName('conversation.composer'), false, 'no permanent conversation.composer replacement')
 
-  const definitions = parseShortcutDefinitions([
-    {
-      id: 'session.new',
-      defaults: {
-        'desktop:macos': { code: 'KeyN', modifiers: ['primary'] },
-        'desktop:windows': { code: 'KeyN', modifiers: ['primary'] },
-        'desktop:linux': { code: 'KeyN', modifiers: ['primary'] },
-        'web:macos': { code: 'KeyN', modifiers: ['primary', 'alt'] },
-        'web:windows': { code: 'KeyN', modifiers: ['primary', 'alt'] },
-      },
-    },
-    { id: command.id, defaults: command.defaults },
-  ])
-
-  const emptyDoc = { schemaVersion: 2, profiles: {} }
-  for (const [platform, keys] of [
-    ['macos', ['⇧', '⌘', 'N']],
-    ['windows', ['Ctrl', '+', 'Shift', '+', 'N']],
-    ['linux', ['Ctrl', 'Shift', 'N']],
-  ]) {
-    const row = effectiveShortcuts(definitions, emptyDoc, 'desktop', platform).find(item => item.id === 'acp.session.new')
-    assert.equal(row?.issue, null)
-    assert.deepEqual(row?.conflicts, [])
-    assert.deepEqual(presentBinding(row.binding, platform).keys, keys)
-  }
-
-  for (const platform of ['macos', 'windows', 'linux']) {
-    const row = effectiveShortcuts(definitions, emptyDoc, 'web', platform).find(item => item.id === 'acp.session.new')
-    assert.equal(row?.binding, null)
-    assert.equal(row?.issue, null)
-    assert.deepEqual(row?.conflicts, [])
-  }
-
-  const webOverride = {
-    schemaVersion: 2,
-    profiles: {
-      'web:macos': { 'acp.session.new': { code: 'KeyN', modifiers: ['primary', 'alt', 'shift'] } },
-      'web:windows': { 'acp.session.new': { code: 'KeyN', modifiers: ['primary', 'alt', 'shift'] } },
-    },
-  }
-  for (const platform of ['macos', 'windows']) {
-    const row = effectiveShortcuts(definitions, webOverride, 'web', platform).find(item => item.id === 'acp.session.new')
-    assert.ok(row?.binding)
-    assert.equal(row.issue, null)
-    assert.deepEqual(row.conflicts, [])
-  }
-
-  assert.equal(f.catalog.listenerCount(), 1)
   f.disposeAll()
-  assert.deepEqual(f.disposed, ['acp.session.new'])
-  assert.equal(f.catalog.listenerCount(), 0)
+  assert.deepEqual(f.disposed, [])
 })
 
-test('opens ACP Hero and focuses the composer on valid contexts, while passing on dialogs and preserving caret', async t => {
-  const f = mountClient(t, { locale: 'en' })
-  await act(async () => { plugin.apply(f.scope) })
-
-  const command = f.registered[0]
-  assert.equal(command.label(), 'New ACP Session')
-
-  for (const modal of ['settings', 'shortcuts', 'other', 'dsh-global-overlay']) {
-    assert.deepEqual(command.resolve({ region: 'page', modal, target: null }), { status: 'pass' })
-  }
-  assert.deepEqual(f.panels, [])
-
-  const fromSidebar = command.resolve({ region: 'page', modal: 'sidebar', target: null })
-  assert.equal(fromSidebar.status, 'handled')
-  await act(async () => { fromSidebar.run() })
-  assert.deepEqual(f.panels, ['acp-sessions'])
-  assert.deepEqual(f.actions, [])
-
-  await act(async () => { f.root.render(f.render('main')) })
-  const area = document.querySelector('textarea')
-  assert.ok(area)
-  assert.equal(document.activeElement, area)
-
-  const other = document.createElement('button')
-  document.body.appendChild(other)
-  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(area, 'hello')
-  await act(async () => { area.dispatchEvent(new window.Event('input', { bubbles: true })) })
-  other.focus()
-
-  const retrigger = command.resolve({ region: 'editable', modal: null, target: other })
-  assert.equal(retrigger.status, 'handled')
-  await act(async () => { retrigger.run() })
-  assert.equal(document.activeElement, area)
-  assert.equal(area.selectionStart, 5)
-  assert.equal(area.selectionEnd, 5)
-
-  area.setSelectionRange(2, 2)
-  const sameFocus = command.resolve({ region: 'editable', modal: null, target: area })
-  assert.equal(sameFocus.status, 'handled')
-  await act(async () => { sameFocus.run() })
-  assert.equal(area.selectionStart, 2)
-  assert.equal(area.selectionEnd, 2)
-})
-
-test('blocks shortcut when interactive ACP sessions are disabled (HTTP 404)', async t => {
-  const f = mountClient(t, { locale: 'zh', stateStatus: 404 })
-  await act(async () => {
-    plugin.apply(f.scope)
-    f.root.render(f.render('shell.overlay'))
-  })
-
-  const res = f.registered[0].resolve({ region: 'page', modal: null, target: null })
-  assert.deepEqual(res, { status: 'blocked', reason: '交互式 ACP 会话已在插件设置中关闭。' })
-  assert.deepEqual(f.panels, [])
-})
-
-test('falls back to unbound registration on default conflict and degrades cleanly without shortcuts service', async t => {
-  const warnings = []
-  t.mock.method(console, 'warn', (...args) => { warnings.push(args.join(' ')) })
-
-  const conflicted = mountClient(t, { failDefaultRegister: true })
-  await act(async () => { plugin.apply(conflicted.scope) })
-  assert.equal(conflicted.registered.length, 1)
-  assert.deepEqual(conflicted.registered[0].defaults, {})
-  assert.equal(warnings.length, 1)
-
-  const totalFailure = mountClient(t, { failAllRegister: true })
-  await act(async () => { plugin.apply(totalFailure.scope) })
-  assert.equal(totalFailure.registered.length, 0)
-  assert.equal(warnings.length, 3)
-
+test('degrades cleanly without shortcuts service while preserving stop shortcut cleanup and dialog overlay', async t => {
   const noShortcuts = mountClient(t, { withoutShortcuts: true })
   await act(async () => { plugin.apply(noShortcuts.scope) })
   assert.equal(noShortcuts.registered.length, 0)
-  assert.ok(noShortcuts.slots.has('main') && noShortcuts.slots.has('shell.overlay'))
-})
-
-test('collapsed-sidebar New ACP button syncs Tooltip shortcutKeys and aria-keyshortcuts from shortcuts catalog', async t => {
-  const f = mountClient(t, { locale: 'zh', initialCatalog: [catalogRow()] })
-  document.documentElement.setAttribute('data-platform', 'darwin')
-  document.body.innerHTML = '<div data-sidebar-collapsed="true"><div data-shell-leading=""></div><div data-shell-overlay=""><div id="overlay-root"></div></div></div>'
-  const overlayRoot = createRoot(document.querySelector('#overlay-root'))
-  t.after(async () => { await act(async () => overlayRoot.unmount()) })
-
-  await act(async () => {
-    plugin.apply(f.scope)
-    overlayRoot.render(f.render('shell.overlay'))
-  })
-
-  const button = () => document.querySelector('[data-acp-collapsed-new]')
-  const tooltip = () => button()?.closest('[data-primitive="Tooltip"]')
-  assert.equal(tooltip()?.getAttribute('data-tooltip-shortcut'), '⇧ ⌘ N')
-  assert.equal(button()?.getAttribute('aria-keyshortcuts'), 'Shift+Meta+N')
-
-  await act(async () => { button().click() })
-  assert.deepEqual(f.panels, ['acp-sessions'])
-
-  await act(async () => { f.catalog.set([catalogRow({ keys: ['⌥', '⌘', 'A'], aria: 'Alt+Meta+A', modified: true })]) })
-  assert.equal(tooltip()?.getAttribute('data-tooltip-shortcut'), '⌥ ⌘ A')
-  assert.equal(button()?.getAttribute('aria-keyshortcuts'), 'Alt+Meta+A')
-
-  for (const hidden of [
-    catalogRow({ aria: undefined, conflicts: ['other.command'], modified: true }),
-    catalogRow({ keys: [], aria: undefined, binding: null, modified: true }),
-  ]) {
-    await act(async () => { f.catalog.set([hidden]) })
-    assert.equal(tooltip()?.getAttribute('data-tooltip-shortcut'), null)
-    assert.equal(button()?.getAttribute('aria-keyshortcuts'), null)
-  }
-})
-
-test('Web 56px collapsed rail renders via native sidebar.session.action HOC slot without shell.overlay rail portaling', async t => {
-  const f = mountClient(t, { locale: 'zh', initialCatalog: [catalogRow()] })
-  await act(async () => {
-    plugin.apply(f.scope)
-    f.root.render(h('div', {},
-      f.render('sidebar.session.action', { wide: false, children: h('button', { 'data-native-new': '' }, 'Native') }),
-      f.render('shell.overlay'),
-    ))
-  })
-
-  assert.ok(document.querySelector('[data-native-new]'))
-  const railButtons = document.querySelectorAll('[data-acp-collapsed-new]')
-  assert.equal(railButtons.length, 1, 'renders once inside sidebar.session.action without duplicate overlay portal')
-  assert.equal(railButtons[0].getAttribute('data-layout'), 'rail')
-  assert.equal(railButtons[0].getAttribute('aria-keyshortcuts'), 'Shift+Meta+N')
-  assert.equal(document.querySelector('[data-dsh-acp-collapsed-new-rail]'), null)
-
-  await act(async () => { railButtons[0].click() })
-  assert.deepEqual(f.panels, ['acp-sessions'])
-
-  // Wide sidebar returns children unchanged.
-  await act(async () => {
-    f.root.render(f.render('sidebar.session.action', { wide: true, children: h('button', { 'data-native-new': '' }, 'Native') }))
-  })
-  assert.ok(document.querySelector('[data-native-new]'))
-  assert.equal(document.querySelector('[data-acp-collapsed-new]'), null)
-
-  // macOS Desktop and Windows custom titlebar stay out of sidebar.session.action.
-  for (const attr of [['data-platform', 'darwin'], ['data-windows-titlebar', '']]) {
-    document.documentElement.removeAttribute('data-platform')
-    document.documentElement.removeAttribute('data-windows-titlebar')
-    document.documentElement.setAttribute(attr[0], attr[1])
-    await act(async () => {
-      f.root.render(f.render('sidebar.session.action', { wide: false, children: h('button', { 'data-native-new': '' }, 'Native') }))
-    })
-    assert.equal(document.querySelector('[data-acp-collapsed-new]'), null)
-  }
-
-  // Disabled setting hides the rail button too.
-  document.documentElement.removeAttribute('data-platform')
-  document.documentElement.removeAttribute('data-windows-titlebar')
-  await f.pushState({
-    revision: 2, defaultCwd: '/work', collapsedNewButton: false,
-    profiles: [{ id: 'codex', label: 'Codex' }], conversations: [], processes: [],
-  })
-  await act(async () => {
-    f.root.render(f.render('sidebar.session.action', { wide: false, children: h('button', { 'data-native-new': '' }, 'Native') }))
-  })
-  assert.equal(document.querySelector('[data-acp-collapsed-new]'), null)
+  assert.deepEqual(noShortcuts.slotIdsFor('shell.overlay'), ['acp-session-dialogs'])
+  assert.ok(noShortcuts.hasSlotName('conversation.input.left'))
 })
 
 test('Esc Esc intercepts running ACP sessions before window shortcuts, supports force stop, and passes native/idle/modal cases through', async t => {
@@ -393,12 +173,12 @@ test('Esc Esc intercepts running ACP sessions before window shortcuts, supports 
     <div data-conversation-session="${acpId}" data-conversation-region="chat">
       <div id="acp-chat" tabindex="0"></div>
       <div data-conversation-region="composer">
-        <textarea id="acp-input"></textarea>
+        <div id="acp-input" data-composer-input="" contenteditable="true"></div>
         <div class="xterm"><div id="acp-term" tabindex="0"></div></div>
       </div>
     </div>
     <div data-conversation-session="${nativeId}" data-conversation-region="chat">
-      <div data-conversation-region="composer"><textarea id="native-input"></textarea></div>
+      <div data-conversation-region="composer"><div id="native-input" data-composer-input="" contenteditable="true"></div></div>
     </div>
   `
   const pressEsc = (el, init = {}) => {

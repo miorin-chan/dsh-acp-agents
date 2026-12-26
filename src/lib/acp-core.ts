@@ -9,9 +9,15 @@
 import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve as resolvePath } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
+import { pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
-import type { AcpExternalSessionInfo, AcpExternalSessionListResult, AcpMcpServerConfig } from './session-protocol.js'
+import type {
+  AcpExternalSessionInfo,
+  AcpExternalSessionListResult,
+  AcpMcpServerConfig,
+  AcpPromptAttachment,
+} from './session-protocol.js'
 
 /** Where an ACP run or session failed; safe to expose in a diagnostic. */
 export type AcpFailureStage = 'spawn' | 'initialize' | 'session' | 'configuration' | 'prompt' | 'process'
@@ -600,6 +606,62 @@ export interface AcpPromptCapabilities {
   readonly image: boolean
   readonly audio: boolean
   readonly embeddedContext: boolean
+}
+
+export const IMAGE_PROMPT_UNSUPPORTED_MESSAGE = 'The selected ACP agent does not advertise image prompt support.'
+
+/** Build ACP v1 `session/prompt` / `_session/steering` content blocks from text and attachments. */
+export function buildAcpPromptBlocks(
+  text: string,
+  attachments: readonly AcpPromptAttachment[] | undefined,
+  promptCapabilities: AcpPromptCapabilities,
+): Record<string, unknown>[] {
+  const blocks: Record<string, unknown>[] = []
+  if (attachments !== undefined) {
+    for (const attachment of attachments) {
+      if (attachment.type === 'image') {
+        if (!promptCapabilities.image) {
+          throw new AcpError('configuration', IMAGE_PROMPT_UNSUPPORTED_MESSAGE)
+        }
+        blocks.push({
+          type: 'image',
+          data: attachment.data,
+          mimeType: attachment.mediaType,
+        })
+        continue
+      }
+      const explicitUri = attachment.uri?.trim()
+      const rawPath = attachment.path?.trim()
+      const uri = explicitUri !== undefined && explicitUri !== ''
+        ? explicitUri
+        : rawPath !== undefined && rawPath !== ''
+          ? (rawPath.startsWith('file://') ? rawPath : (isAbsolute(rawPath) ? pathToFileURL(rawPath).href : undefined))
+          : undefined
+      if (promptCapabilities.embeddedContext && uri !== undefined) {
+        blocks.push({
+          type: 'resource_link',
+          uri,
+          name: attachment.name,
+          ...attachment.mimeType === undefined ? {} : { mimeType: attachment.mimeType },
+        })
+      } else if (attachment.text !== undefined && attachment.text !== '') {
+        blocks.push({
+          type: 'text',
+          text: `[File: ${attachment.name}]\n${attachment.text}`,
+        })
+      } else {
+        const location = rawPath || explicitUri
+        blocks.push({
+          type: 'text',
+          text: location ? `[File: ${attachment.name}] (${location})` : `[File: ${attachment.name}]`,
+        })
+      }
+    }
+  }
+  if (text !== '') {
+    blocks.push({ type: 'text', text })
+  }
+  return blocks
 }
 
 /** ACP v1 MCP transport capabilities advertised by the agent during `initialize`. */

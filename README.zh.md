@@ -5,15 +5,18 @@
 基于同一套 ACP v1 协议内核同时提供两种外部 [ACP](https://agentclientprotocol.com) agent 使用方式：
 
 1. **单次委派（`ask_acp` 工具与 `/acp-<profile> <任务>` 斜杠命令）**，支持按 profile 与运行时配置模型及推理等级。
-2. **交互式多轮 ACP 会话**，直接运行于 DSH 原生会话（`session-<uuid>`）并复用整套原生聊天界面。
+2. **交互式多轮 ACP 会话**，直接在 DSH 原生「新会话」Hero 与原生会话（`session-<uuid>`）内运行。
 
 委派模式下，调用默认在子 agent 启动后立即返回，答案稍后以完成通知到达；需要同一次调用拿到最终文本时传 `wait: true`。
 也可以直接在 Web 输入框用[斜杠命令](#斜杠命令)发起后台委派，例如 `/acp-codex <任务>`。
 
-交互式对话在首条消息时即创建 DSH 原生会话，实时流式写入无损、符合 V4 约束的结构化事件，
-直接继承 DSH 原生排版、工具卡片、右栏本地文件预览、全文搜索、置顶与归档。
+交互式对话直接从 DSH 原生「新会话」Hero 发起，继承空白会话的工作区与有效工作目录（含 Git Worktree 检出路径）：
+无存活 `Agent` 的空白会话原位接管，已被存活原生 `Agent` 持有的空白会话则新建 ACP 归属的原生 V4 `Session` 并平滑切换，
+使原 `0` 回合空白会话保持干净，且「由 DSH 接管」会以 `lastTurn === N` 激活全新的原生 `Agent`。
+对话实时流式写入无损、符合 V4 约束的结构化事件，直接复用 DSH 原生「新会话」Hero、Lexical `InputBar`、
+`TodoPanel`、`ContextMeter`、工具卡片、右栏本地文件预览、全文搜索、置顶与归档。
 插件仅保存轻量的绑定元数据（`acp_session` v2），在中控台管理活跃进程与审批，
-并在 ACP 托管期间按会话接管底部输入区；点击「由 DSH 接管」即可原位零拷贝交回 DSH。
+并在 ACP 托管期间向原生输入栏嵌入所需控制项；点击「由 DSH 接管」即可原位零拷贝交回 DSH。
 停用插件后，已落盘的原生会话历史依然可以直接查阅。
 
 DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`。
@@ -82,7 +85,6 @@ profiles:
 修改立即生效且不中断运行中的 ACP 轮次：
 
 - 实时开关交互式多轮会话（`sessions`）。
-- 控制收起侧栏后左上角「新建 ACP 对话」快捷按钮的显隐（`collapsedNewButton`）。
 - 控制在「由 DSH 接管」成功或归档会话后是否自动调用远端 `session/delete`（`deleteRemoteOnReleaseOrArchive`，
   默认开启；显式执行 ACP 删除始终尝试清理远端）。
 - 配置全局 `mcpServers`（`stdio`、`http`、`sse` JSON 数组）并转发给所有外部 ACP 智能体；单智能体条目按 `name` 原位覆盖。
@@ -255,28 +257,31 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 - **无头宿主与深度限制。** 没有 `commands` 服务的无头宿主仍会正常挂载所有 provider 与 `ask_acp`。
   未配置 profile 或 `maxDepth: 0` 时不注册命令；嵌套会话在执行命令时会再次校验 `maxDepth`。
 
-### 交互式 ACP 会话（原生界面面板）
+### 交互式 ACP 会话（原生新会话 Hero 与输入栏）
 
-点击左上角的 **新 ACP 会话** 打开全局面板，
-或在桌面端按默认快捷键 `Cmd+Shift+N`（macOS）/ `Ctrl+Shift+N`（Windows/Linux）直接打开新建准备页并聚焦输入框。
-该快捷键注册为 `acp.session.new`，Web 端因浏览器拦截 `Cmd/Ctrl+Shift+N` 默认留空，
-各端均可在 DSH 的 **设置 → 快捷键**（`Cmd/Ctrl+/`）中自定义或清空；收起左侧栏时，
-左上角「新建 ACP 对话」按钮的悬停提示会同步显示当前有效按键。
+打开 DSH 原生「新会话」页，在预设选择器中切换至 **ACP 智能体** 分组（上方为 **DSH 预设**，下方为 **ACP 智能体**）。
+不再提供独立的 ACP 主面板、侧栏「新 ACP 会话」入口、收起态快捷新建按钮或 `acp.session.new` 快捷键；
+关闭交互式会话或没有启用中的 ACP 智能体时，原生预设选择器自动接管。
 交互式对话本身就是 DSH 原生会话（`session-<uuid>`），侧栏搜索、置顶、常驻与归档均直接适用；
 在侧栏右键点击会话或按 `Shift+F10` 可打开 ACP 专属生命周期菜单。
 旧记录无法唯一匹配工作区时归入未分组，打开历史不会唤醒进程。
 
 中控台按实际存活的受管 ACP 进程计数，预加载、空闲保活和正在停止的进程各占一行。
 同一行显示待审批数量。可逐条审阅请求、返回对话或从菜单停止进程。
+点击预加载行会直接回到 DSH 原生「新会话」Hero 的 ACP 模式。
 进程退出后该行消失，会话仍在侧栏。
 
-- **新建与配置记忆**。
-  在准备页选择工作区和配置档，也可以先预加载客户端调整设置。准备页会记住上次选择的工作区与配置档，
+- **首条消息启动与配置记忆**。
+  在原生 Hero 选择工作区（或 Git Worktree）与 ACP 智能体，也可从选项行预加载客户端先调整设置。
+  插件会记住上次选择的执行模式（原生 DSH 预设或指定 ACP 智能体），
   交互式会话也会按配置档记住上次选择的模型与推理等级供后续新会话自动沿用（若 agent 广告 `""` 作为有效选项，
   如「Provider default」，交互式偏好会保留 `""`，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白；
   权限模式与其他选项仍遵循配置档设置，单次委派不受影响）。
-  发送首条消息时记录所选工作区，复用已加载的客户端或启动新进程。启用可选的「输入消息转场」插件后，
-  输入框会移动到首条消息在对话里的位置（在 ACP 对话里用自有输入框发送的后续消息照常显示）。
+  发送首条消息时继承空白会话的工作区与有效工作目录（含 Worktree 检出路径）：
+  无存活 `Agent` 的空白会话原位接管，已被存活原生 `Agent` 持有的空白会话则新建 ACP 归属的
+  原生 V4 `Session` 并平滑切换至 `main.conversation`（保留原 `0` 回合空白会话供复用，
+  确保「由 DSH 接管」时新 `Agent` 从 `lastTurn === N` 续聊且无重复 `turn: 1`），复用已加载的客户端或启动新进程。
+  启用可选的「输入消息转场」插件后，原生输入框会直接移动到首条消息在对话里的位置。
 - **ACP 审批与结构化提问**。交互式会话在握手中声明 `clientCapabilities.elicitation.form: {}` 与
   `clientCapabilities.session.configOptions.boolean: {}`，并解析 `agentCapabilities.promptCapabilities`（`image`、
   `audio`、`embeddedContext`）。
@@ -285,18 +290,29 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   未知非空属性类型（及缺少选项约束的数组）以 `unsupported-property` 拒答，
   `empty-confirm` 仅在 `properties` 为空时启用，畸形 schema 返回 JSON-RPC `-32602`（`bad-schema`）；
   启动期收到的入站 `elicitation/create` 与 `session/request_permission` 直接拒答/取消而不返回 `-32601`。
-  启用侧栏中控台后，点击运行项可进入会话，点击「ACP 审批」可原地查看命令、变更和所有权限选项，
-  点击「待回答」可原地填写单选、多选、自定义文本、数值或确认框而不干扰主输入框草稿；
-  点击面板里的会话名可跳转到来源会话，按 Esc 或点击面板外部只收起面板。
-  停用中控台后，输入框上方恢复原审批卡（支持 Enter 放行、Esc 拒绝）与原生风格提问卡片。
+  启用侧栏中控台后，通知停靠在 `conversation.composer.dock`，点击运行项可进入会话，
+  点击「ACP 审批」可原地查看命令、变更和所有权限选项，点击「待回答」可原地填写单选、多选、自定义文本、
+  数值或确认框而不干扰主输入框草稿；点击面板里的会话名可跳转到来源会话，按 Esc 或点击面板外部只收起面板。
+  停用中控台后，仅在待审批或未收起待回答提问期间临时接管 `conversation.composer`：标准 2 选项（`allow_once`、
+  `reject_once`）与 4 选项记住审批优先渲染原生 `conversation.approval.card`（关联 `dshCallId`），
+  其余非标准选项组合回退 `AcpApprovalDock`；收起 `AcpQuestionDock` 后恢复原生 `InputBar`，
+  并在 `conversation.input.dock` 展示恢复条。
   已回答的提问会以标准 `ask_user_question` 事件写入原生会话日志，直接复用 DSH 内置问答卡片展示。
-- **原生对话视图与内容投影**：直接运行在 DSH 原生会话视图内，实时同步 `ui-chat` 会话细节偏好（`transcriptView`、
-  `collapseTiming`、`foldedReplies`）、`ui-conversation` `busyEnter` 与对话列宽。
+- **嵌入原生输入栏、附件、TodoPanel 与 ContextMeter**：ACP 会话全程保留 DSH 原生 `InputBar` 与 Lexical `DraftEditor`，
+  经 `conversation.input.*` 注入模式、配置、预加载、接管与带搜索的两级 `Model + 推理等级` 选择器，
+  并将发送/排队/插话/停止按钮 portal 到 `.trailing` 最右侧，展开语音输入也不会位移。
+  `Enter` 与 `Cmd/Ctrl+Enter` 完整避让中文输入法组字（含 10ms `compositionend` 保护）、触发菜单与已认领的斜杠命令。
+  图片附件（PNG/JPEG/WebP/GIF）在智能体声明 `promptCapabilities.image` 时编码写入原生 V4 图片块，
+  未声明支持时明确报错并保留草稿；文件附件在支持 `embeddedContext` 时发送 `resource_link`，否则回退文本摘要。
+  配置档缺失、无恢复能力已退出或恢复失败时写入原生 `conversation.blocks` 只读锁，
+  并经薄包装路由 `ctx.conversation.{sendSession,send,cancel}`（卸载时还原）。
+  计划进度直接由原生 `TodoPanel` 渲染 `todo/write`（移除 `AcpPlanDock`）；上下文占用优先使用原生 `ContextMeter`，
+  仅在 `contextPressure.pressureTokens` 缺失时于 `conversation.composer.dock` 补充 `AcpContextMeter` 兜底。
   `NativeSessionBridge` 会推迟参数为空的 `pending` `acp_tool` 发布，直至 `tool_call_update`、
   `elicitation/create` 或回合收尾补齐参数（并识别 SDK 1.4.0 `ToolCall.name`），
   并通过 `contentBlockText` 将 `resource`、`resource_link` 与媒体 `ContentBlock` 投影为可读文本。
-  输入区保留计划进度条、追问队列、原生 `Toast` 错误提示、带 `PermissionIcon*` 语义图标的模式选择器、
-  合并带搜索的两级 `Model + 推理等级` 选择器、上下文占用环（`AcpContextMeter`）及失败不丢失的按会话草稿。
+  追问队列与只读接管横幅停靠在 `conversation.input.dock`，并实时同步 `ui-chat` 会话细节偏好（`transcriptView`、
+  `collapseTiming`、`foldedReplies`）、`ui-conversation` `busyEnter` 与对话列宽。
 - **语音输入**。启用 DSH 语音输入后，新建页和已有会话都能点麦克风听写。
   转写期间改过草稿时，点「插入」将结果放到当前光标处。
   「口述润色」可用选定的模型自动或按需整理本次听写。
@@ -332,15 +348,15 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   渲染为紧凑的自主唤醒回合头而非用户气泡；`acp_session` v2 仅保存轻量绑定元数据。
   通过 `@miorin/dsh-acp-agents/companion` 导出的可选 Cordis 服务契约向伴侣插件提供 Host 侧 `acpSessions`（只读会话查询、
   与宿主 `agent/pre-step` 拦截一致的可选 `isAcpOwned(id)`、按 `profileId` 内存透传非标准扩展通知，
-  以及受控唤醒/自治回合桥接）与 Client 侧 `acpActiveSession`（实时响应主面板进出、
-  会话切换与 Hero profile/工作区变更的焦点快照）。
-  8 语界面词条统一以 `locale/*.json` 为单一来源，浏览器包裁剪宿主专用键并启用语法/空白压缩。
+  以及受控唤醒/自治回合桥接）与 Client 侧 `acpActiveSession`（实时报告 `panelActive: false`、
+  主视图 `view: 'hero' | 'conversation' | 'none'`、会话切换与 Hero profile/工作区变更快照）。
+8 语界面词条统一以 `locale/*.json` 为单一来源，浏览器包裁剪宿主专用键并启用语法/空白压缩。
 
 ## 限制
 
 - **单次委派与多轮会话分工。** `ask_acp` 与 `/acp-<profile>` 仍然是一次性子代理委派，
   父会话只收最终助手文本，并直接拒绝 `elicitation/create` 以保持非阻塞；多轮追问、完整工具 diff/终端流、
-  逐条人工权限审批（`sessionPermission: ask`）与交互式结构化提问均在交互式 **ACP** 面板中使用。
+  逐条人工权限审批（`sessionPermission: ask`）与交互式结构化提问均在原生「新会话」Hero 发起的交互式 ACP 会话中使用。
 - **没有人工审批。** `permission: reject` 只回答子 agent 发来的 `session/request_permission` 请求，
   可能让需要向客户端申请权限的任务失败；`permission: allow` 会批准所有收到的请求。
   两者都不是沙箱，`permission: reject` 也不会约束 `mode: auto` 或 Codex `mode: agent` 等在自身策略内放行的自治模式。

@@ -1,5 +1,6 @@
 /**
- * Live check of the ACP home with and without the optional `dsh-first-message-motion` plugin.
+ * Live check of the unified native Hero + embedded `InputBar` with and without
+ * the optional `dsh-first-message-motion` plugin.
  *
  * Each profile is disposable, the agent is a local script, and every painted frame is recorded.
  * Run from the workspace root after building both plugins:
@@ -36,8 +37,10 @@ const LONG = [
   '2. 找出没有测试覆盖的模块，并按风险排序',
   '3. 给出一个分三步走的改进计划，每一步都说明要改哪些文件、怎样验证，以及失败时怎样回退',
 ].join('\n')
-const HOME = '.acp-composer-hero textarea'
-const DOCKED = '.acp-native-composer-seat textarea'
+const HERO_CARD = '[data-composer-card]:has([data-acp-composer="hero"])'
+const HOME = `${HERO_CARD} [data-composer-input][contenteditable="true"]`
+const DOCKED = '[data-composer-card]:has([data-acp-composer="active"]) [data-composer-input][contenteditable="true"]'
+const SEND_BTN = '[data-acp-primary]:not(:disabled)'
 const framesAt = process.argv.indexOf('--frames')
 const framesDir = framesAt < 0 ? undefined : resolve(process.argv[framesAt + 1]!)
 
@@ -73,11 +76,11 @@ const RECORD = `(() => {
   const channel = new MessageChannel()
   channel.port1.onmessage = () => {
     if (window.__motionFrames !== frames) return
-    const card = shown('.acp-composer-hero')
+    const card = shown(${JSON.stringify(HERO_CARD)})
     const box = shown('.dsh-fmm-box')
     frames.push({
       at: performance.now(),
-      home: card && { rect: rect(card), text: card.querySelector('textarea').value },
+      home: card && { rect: rect(card), text: (card.querySelector('[data-composer-input][contenteditable="true"]')?.innerText ?? '').trim() },
       box: box && rect(box),
       messages: [...document.querySelectorAll('[data-chat-flow-kind="user"] [data-message-bubble]')]
         .filter(element => element.getClientRects().length)
@@ -93,17 +96,27 @@ const RECORD = `(() => {
 })()`
 
 async function openHome(page: Page): Promise<void> {
-  await click(page, bySel('button[aria-label="新 ACP 会话"]'), 'open the ACP home')
-  await page.waitFor(`Boolean(document.querySelector(${JSON.stringify(HOME)})) && !document.querySelector(${JSON.stringify(HOME)}).disabled`, 10_000)
+  // Click native "New Session" if not already on a blank Hero.
+  const onHero = await page.eval(`Boolean(document.querySelector('[data-acp-hero-seat]'))`)
+  if (!onHero) {
+    await click(page, bySel('button[aria-label="新建会话"], button[aria-label="New Session"], button[aria-label="New session"]'), 'open a blank Hero session')
+    await page.waitFor(`Boolean(document.querySelector('[data-acp-hero-seat]'))`, 10_000)
+  }
+  const mode = await page.eval(`document.querySelector('[data-acp-hero-seat]')?.getAttribute('data-acp-hero-seat')`)
+  if (mode !== 'acp') {
+    await click(page, bySel('[data-acp-hero-seat]'), 'open unified Hero executor menu')
+    await click(page, byText('Fake ACP', '[role="menuitem"], .acp-hero-menu button'), 'select Fake ACP')
+  }
+  await page.waitFor(`Boolean(document.querySelector(${JSON.stringify(HOME)}))`, 10_000)
   await pause(250)
 }
 
 /** Type into `field`, submit via `button`, wait for the user bubble, and return recorded frames. */
 async function submit(page: Page, field: string, button: string, text: string, waitReply = false): Promise<Frame[]> {
-  await page.waitFor(`Boolean(${q(field)}) && !${q(field)}.disabled`, 10_000)
+  await page.waitFor(`Boolean(${q(field)})`, 10_000)
   await click(page, bySel(field), field)
   await page.session.send('Input.insertText', { text })
-  await page.waitFor(`${q(field)}.value === ${JSON.stringify(text)}`)
+  await page.waitFor(`(${q(field)}?.innerText ?? '').trim() === ${JSON.stringify(text)}`)
   await pause(100)
   await page.eval(RECORD)
   await click(page, bySel(button), 'send')
@@ -114,28 +127,28 @@ async function submit(page: Page, field: string, button: string, text: string, w
   return await page.eval(`(() => { const value = window.__motionFrames; window.__motionFrames = undefined; return value })()`) as Frame[]
 }
 
-/** Send one message from the ACP home; the session must open with it whether or not anything moved. */
+/** Send one message from the unified Hero; the session must open with it whether or not anything moved. */
 async function send(page: Page, text: string, { checkCleared = true } = {}): Promise<Frame[]> {
   await openHome(page)
-  const frames = await submit(page, HOME, '.acp-send:not(:disabled)', text, true)
+  const frames = await submit(page, HOME, SEND_BTN, text, true)
   const last = frames.at(-1)!
-  assert.equal(last.home, null, 'the ACP home is closed')
+  assert.equal(last.home, null, 'the ACP Hero is closed')
   assert.equal(last.box, null)
   assert.deepEqual(last.messages.map(message => [message.text.trim(), message.opacity]), [[text, 1]])
   if (checkCleared) {
     await openHome(page)
-    assert.equal(await page.eval(`${q(HOME)}.value`), '', 'the accepted draft is cleared')
+    assert.equal(await page.eval(`(${q(HOME)}?.innerText ?? '').trim()`), '', 'the accepted draft is cleared')
   }
   return frames
 }
 
-/** Send a follow-up message from the docked ACP composer inside an active ACP-owned conversation. */
+/** Send a follow-up message from the embedded InputBar inside an active ACP-owned conversation. */
 async function sendFollowup(page: Page, text: string): Promise<Frame[]> {
-  const frames = await submit(page, DOCKED, '.acp-native-composer-seat .acp-send:not(:disabled)', text)
-  assert.ok(frames.every(frame => frame.box === null), 'ACP follow-up does not animate via native composer probe')
+  const frames = await submit(page, DOCKED, SEND_BTN, text)
+  assert.ok(frames.every(frame => frame.box === null), 'ACP follow-up does not animate via first-message motion')
   assert.ok(frames.every(frame => frame.messages.every(message => message.opacity === 1)), 'ACP messages stay visible')
   assert.equal(frames.at(-1)!.messages.at(-1)!.text.trim(), text)
-  assert.equal(await page.eval(`${q(DOCKED)}.value`), '', 'the follow-up draft is cleared')
+  assert.equal(await page.eval(`(${q(DOCKED)}?.innerText ?? '').trim()`), '', 'the follow-up draft is cleared')
   return frames
 }
 
@@ -171,7 +184,6 @@ async function setMotion(page: Page, enabled: boolean): Promise<void> {
   await openPackage(page, MOTION, 'zh')
   const control = `${q(packageDetail(MOTION))}?.querySelectorAll('button[role="switch"]')[1]`
   await page.waitFor(`${control} && !${control}.disabled`)
-  // The description loads after the switch and pushes it down, so scroll only once its place is settled.
   await pause(900)
   await page.eval(`${control}.scrollIntoView({ block: 'center', behavior: 'instant' })`)
   await clickControl(page, control, 'switch the motion component')
@@ -206,7 +218,7 @@ const profiles = {
       report.followup = { frames: frames.length, animated: frames.some(frame => frame.box !== null) }
     })
     await openHome(page)
-    assert.equal(await page.eval(`document.querySelector(${JSON.stringify(HOME)}).value`), '', 'the accepted draft is cleared')
+    assert.equal(await page.eval(`(${q(HOME)}?.innerText ?? '').trim()`), '', 'the accepted draft is cleared')
     await record(page, 'long', async () => { report.long = assertFlight(await send(page, LONG)) })
     await page.session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
     report.reduced = assertStill(await send(page, SHORT))
@@ -253,7 +265,7 @@ async function check(name: keyof typeof profiles, scheme: 'light' | 'dark'): Pro
     }, scheme, 'zh', async url => {
       const page = await open(url, { viewport: DESKTOP, scheme })
       try {
-        await page.waitFor(`Boolean(document.querySelector('[data-composer-card]')) && Boolean(document.querySelector('button[aria-label="新 ACP 会话"]'))`, 30_000)
+        await page.waitFor(`Boolean(document.querySelector('[data-composer-card]')) && Boolean(document.querySelector('[data-acp-hero-seat]'))`, 30_000)
         await pause(900)
         const proceed = byText('继续')
         if (await page.eval(`Boolean(${proceed})`)) {

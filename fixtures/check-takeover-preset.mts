@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import {
-  addLocalPlugin, byLabel, bySel, byText, click, demoPresetFor, open, prepare, q,
+  addLocalPlugin, bySel, byText, click, demoPresetFor, open, prepare, q,
   seedDemoPreset, sendMessage, withEnvironment, type Page,
 } from '../../../packages/dsh-plugin-shots/dist/index.js'
 
@@ -30,9 +30,11 @@ const ACP_PROMPT = '先用 Codex 查看目录'
 const ACP_REPLY = 'ACP 阶段检查完毕'
 const NATIVE_PROMPT = '现在由 DSH 继续'
 const NATIVE_REPLY = '先确认界面和截图，再整理发布说明。'
-const HERO_INPUT = '.acp-composer-hero textarea'
+const HERO_SEAT = '[data-acp-hero-seat]'
+const HERO_INPUT = '[data-composer-card]:has([data-acp-composer="hero"]) [data-composer-input][contenteditable="true"]'
+const SEND_BTN = '[data-acp-primary]:not(:disabled)'
 const PRESET_SEAT = 'button[title="选择继续本任务使用的 Agent 预设"]'
-const RELEASE_BTN = '[data-acp-release]'
+const RELEASE_BTN = '[data-acp-release="composer"]'
 const RELEASE_CONFIRM = '[data-acp-release-confirm]'
 const PROVENANCE_BADGE = '[data-acp-provenance="codex"]'
 const SWITCH_TRIGGER = '.dshps-trigger'
@@ -115,7 +117,7 @@ async function appendAcpProfile(home: string, agentScript: string): Promise<void
 
 async function dismissWelcome(page: Page): Promise<void> {
   await page.waitFor(
-    `Boolean(document.querySelector('[data-composer-card]')) && Boolean(document.querySelector('button[aria-label="新 ACP 会话"]'))`,
+    `Boolean(document.querySelector('[data-composer-card]')) && Boolean(document.querySelector(${JSON.stringify(HERO_SEAT)}))`,
     30_000,
   )
   await pause(300)
@@ -127,14 +129,15 @@ async function dismissWelcome(page: Page): Promise<void> {
 }
 
 async function startAcpConversationAndOpenRelease(page: Page, label: string): Promise<void> {
-  await click(page, byLabel('新 ACP 会话', 'button'), `${label}: open ACP hero`)
-  await page.waitFor(`Boolean(${q(HERO_INPUT)}) && !${q(HERO_INPUT)}.disabled`, 10_000)
+  await click(page, bySel(HERO_SEAT), `${label}: open unified Hero executor menu`)
+  await click(page, byText('Codex', '[role="menuitem"], .acp-hero-menu button'), `${label}: select Codex`)
+  await page.waitFor(`Boolean(${q(HERO_INPUT)})`, 10_000)
   await pause(150)
 
-  await click(page, bySel(HERO_INPUT), `${label}: focus ACP composer`)
+  await click(page, bySel(HERO_INPUT), `${label}: focus embedded Hero input`)
   await page.session.send('Input.insertText', { text: ACP_PROMPT })
-  await page.waitFor(`${q(HERO_INPUT)}.value === ${JSON.stringify(ACP_PROMPT)}`, 5_000)
-  await click(page, bySel('.acp-send:not(:disabled)'), `${label}: send ACP prompt`)
+  await page.waitFor(`(${q(HERO_INPUT)}?.innerText ?? '').trim() === ${JSON.stringify(ACP_PROMPT)}`, 5_000)
+  await click(page, bySel(SEND_BTN), `${label}: send ACP prompt`)
 
   await page.waitFor(
     `document.body.innerText.includes(${JSON.stringify(ACP_REPLY)}) && Boolean(${q(`${RELEASE_BTN}:not(:disabled)`)})`,
@@ -142,7 +145,7 @@ async function startAcpConversationAndOpenRelease(page: Page, label: string): Pr
   )
   await pause(150)
 
-  assert.equal(await isVisible(page, '.acp-native-composer-seat'), true, `${label}: ACP composer seat visible before takeover`)
+  assert.equal(await page.eval(`Boolean(document.querySelector('[data-acp-composer="active"]'))`), true, `${label}: ACP composer marker present before takeover`)
   assert.equal(await isVisible(page, PRESET_SEAT), false, `${label}: native preset seat hidden before takeover`)
 
   await click(page, bySel(RELEASE_BTN), `${label}: open release dialog`)
@@ -153,9 +156,8 @@ async function startAcpConversationAndOpenRelease(page: Page, label: string): Pr
 
 async function confirmTakeover(page: Page, expectedPreset: string, label: string): Promise<void> {
   await click(page, bySel(RELEASE_CONFIRM), `${label}: confirm takeover`)
-  // Assert immediately after takeover without reloading the page.
   await page.waitFor(
-    `Boolean(${q(PROVENANCE_BADGE)}) && !${q('.acp-native-composer-seat')} && (${q(PRESET_SEAT)})?.getClientRects().length > 0`,
+    `Boolean(${q(PROVENANCE_BADGE)}) && !document.querySelector('[data-acp-composer="active"]') && (${q(PRESET_SEAT)})?.getClientRects().length > 0`,
     15_000,
   )
   const seatState = await page.eval(`(() => {
@@ -214,7 +216,6 @@ async function runScenarioA(agentScript: string): Promise<void> {
           await pause(150)
           if (shotsDir) await page.shot(join(shotsDir, 'scenario-a-post-takeover.png'))
 
-          // Change pre-turn preset in native composer from 发布审阅 -> 聊天模式.
           await click(page, bySel(PRESET_SEAT), 'scenario-a: open pre-turn preset menu')
           await click(page, byText(CHAT_PRESET_NAME, '[role="menuitem"]'), `scenario-a: select ${CHAT_PRESET_NAME}`)
           await page.waitFor(
@@ -222,7 +223,6 @@ async function runScenarioA(agentScript: string): Promise<void> {
             10_000,
           )
 
-          // First native turn locks composer seat and enables header switcher with 聊天模式.
           await sendNativeTurn(page, 'scenario-a')
           await page.waitFor(
             `Boolean(${q(PROVENANCE_BADGE)}) && (${q(SWITCH_TRIGGER)})?.getClientRects().length > 0 && ${q(SWITCH_TRIGGER)}.innerText.includes(${JSON.stringify(CHAT_PRESET_NAME)})`,
@@ -231,7 +231,6 @@ async function runScenarioA(agentScript: string): Promise<void> {
           await pause(150)
           if (shotsDir) await page.shot(join(shotsDir, 'scenario-a-post-native-turn.png'))
 
-          // Post-turn handoff via dsh-agent-preset-switch back to 发布审阅.
           await click(page, bySel(SWITCH_TRIGGER), 'scenario-a: open header preset switcher')
           await click(page, byText(RELEASE_PRESET.name, '.dshps-menu [role="menuitem"]'), `scenario-a: choose ${RELEASE_PRESET.name}`)
           await click(page, byText('切换', '[role="dialog"]:has(.dshps-section) button'), 'scenario-a: confirm preset switch')

@@ -118,12 +118,31 @@ export interface AcpPendingPermissionSummary {
 
 /** Full pending permission request rendered inside the active composer dock. */
 export interface AcpPendingPermission extends AcpPendingPermissionSummary {
+  /** Native DSH `tool/call` id paired with this approval request, when advertised. */
+  readonly dshCallId?: string
   readonly toolKind?: string
   readonly command?: string
   readonly diffs?: readonly AcpToolDiff[]
   readonly detail?: string
   readonly options: readonly AcpPermissionOption[]
 }
+
+/** One image or file attachment sent with an interactive ACP prompt or steer. */
+export type AcpPromptAttachment =
+  | {
+      readonly type: 'image'
+      readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+      readonly data: string
+      readonly name?: string
+    }
+  | {
+      readonly type: 'file'
+      readonly name: string
+      readonly path?: string
+      readonly uri?: string
+      readonly mimeType?: string
+      readonly text?: string
+    }
 
 /** One selectable choice inside a structured ACP form-elicitation question. */
 export interface AcpQuestionOption {
@@ -315,7 +334,6 @@ export interface AcpProcessView {
 export interface AcpStateView {
   readonly revision: number
   readonly defaultCwd: string
-  readonly collapsedNewButton?: boolean
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
   readonly processes: readonly AcpProcessView[]
@@ -335,8 +353,10 @@ export type AcpActionRequest =
       readonly profileId: string
       readonly cwd: string
       readonly workspaceId?: string
+      readonly sessionId?: string
       readonly title?: string
       readonly initialPrompt: string
+      readonly attachments?: readonly AcpPromptAttachment[]
       readonly stagedId?: string
     }
   | {
@@ -352,8 +372,8 @@ export type AcpActionRequest =
   | { readonly action: 'unstage'; readonly id?: string }
   | { readonly action: 'stage_config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
   | ({ readonly id: string } & (
-    | { readonly action: 'prompt'; readonly text: string }
-    | { readonly action: 'steer'; readonly text: string }
+    | { readonly action: 'prompt'; readonly text: string; readonly attachments?: readonly AcpPromptAttachment[] }
+    | { readonly action: 'steer'; readonly text: string; readonly attachments?: readonly AcpPromptAttachment[] }
     | { readonly action: 'cancel'; readonly force?: boolean }
     | { readonly action: 'config'; readonly optionId: string; readonly value: AcpConfigValue }
     | { readonly action: 'permission'; readonly requestId: string; readonly optionId?: string }
@@ -446,8 +466,6 @@ export interface AcpProfileSettingsView {
 export interface AcpEffectiveSettingsView {
   readonly sessions: boolean
   readonly defaultSessions: boolean
-  readonly collapsedNewButton: boolean
-  readonly defaultCollapsedNewButton: boolean
   readonly deleteRemoteOnReleaseOrArchive: boolean
   readonly defaultDeleteRemoteOnReleaseOrArchive: boolean
   readonly sessionIdleTimeoutMs: number
@@ -499,7 +517,6 @@ export interface AcpProfileDefinitionInput {
 export interface AcpSettingsPatch {
   readonly reset?: boolean
   readonly sessions?: boolean | null
-  readonly collapsedNewButton?: boolean | null
   readonly deleteRemoteOnReleaseOrArchive?: boolean | null
   readonly sessionIdleTimeoutMs?: number | null
   readonly mcpServers?: readonly AcpMcpServerConfig[] | null

@@ -7,12 +7,13 @@
 
 export const MESSAGE_MOTION_SERVICE = 'firstMessageMotion'
 
-/** Carry `card` to the first message of `sessionId`; the result cancels it when that Session will not open. */
-export type FlyFirstMessage = (card: HTMLElement, sessionId: string) => (() => void) | undefined
-
-interface FirstMessageMotion {
+export interface FirstMessageMotionLike {
   readonly version: 1
-  fly(request: { readonly card: HTMLElement; readonly field: HTMLElement; readonly sessionId: string }): () => void
+  fly(request: {
+    readonly card: HTMLElement
+    readonly field: HTMLElement
+    readonly sessionId: string
+  }): (() => void) | undefined
 }
 
 function contain<T>(run: () => T): T | undefined {
@@ -24,14 +25,15 @@ function contain<T>(run: () => T): T | undefined {
   }
 }
 
-/** Read the service, or undefined when it is absent or speaks another version. */
-export function readMessageMotion(candidate: unknown): FlyFirstMessage | undefined {
-  const motion = candidate as Partial<FirstMessageMotion> | null | undefined
+/** Read the optional motion service, or undefined when it is absent or speaks another version. */
+export function readFirstMessageMotion(candidate: unknown): FirstMessageMotionLike | undefined {
+  const motion = candidate as Partial<FirstMessageMotionLike> | null | undefined
   if (motion?.version !== 1 || typeof motion.fly !== 'function') return undefined
-  return (card, sessionId) => {
-    const field = card.querySelector('textarea')
-    if (field === null) return undefined
-    const cancel = contain(() => motion.fly!({ card, field, sessionId }))
-    return typeof cancel === 'function' ? () => { contain(cancel) } : undefined
+  return {
+    version: 1,
+    fly(request) {
+      const cancel = contain(() => motion.fly!(request))
+      return typeof cancel === 'function' ? () => { contain(cancel) } : undefined
+    },
   }
 }

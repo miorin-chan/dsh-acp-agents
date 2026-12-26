@@ -25,6 +25,7 @@ import {
   contentBlockText,
   findOption,
   formatStartupRpcError,
+  IMAGE_PROMPT_UNSUPPORTED_MESSAGE,
   initializeAcpConnection,
   isRecord,
   negotiateSessionOptions,
@@ -1382,19 +1383,29 @@ export class AcpSessionProcess {
   }
 
   /**
-   * Send one text prompt and return the raw JSON-RPC result.
+   * Send one text prompt or structured ACP content block array and return the raw JSON-RPC result.
    * When a positive `timeoutMs` is supplied, timing out sends `session/cancel`
    * and waits briefly for turn settlement; if the agent still does not settle,
    * disposes the hung process so a later prompt cannot collide with an orphaned turn.
    */
-  async promptRaw(text: string, timeoutMs?: number): Promise<unknown> {
+  async promptRaw(input: string | readonly Record<string, unknown>[], timeoutMs?: number): Promise<unknown> {
     if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
     if (this.running) throw new AcpError('prompt', 'a prompt is already running')
+    const prompt = typeof input === 'string'
+      ? [{ type: 'text', text: input }]
+      : [...input]
+    if (
+      typeof input !== 'string'
+      && prompt.some(block => block.type === 'image')
+      && !this.promptCapabilities.image
+    ) {
+      throw new AcpError('configuration', IMAGE_PROMPT_UNSUPPORTED_MESSAGE)
+    }
     this.running = true
     this.cancelSent = false
     const pending = this.connection.request('session/prompt', {
       sessionId: this.sessionId,
-      prompt: [{ type: 'text', text }],
+      prompt,
     })
     this.currentPrompt = pending
     void pending.catch(() => {})
@@ -1438,9 +1449,9 @@ export class AcpSessionProcess {
     }
   }
 
-  /** Send one text prompt and return its string `stopReason` when present. */
-  async prompt(text: string, timeoutMs?: number): Promise<string | undefined> {
-    const result = await this.promptRaw(text, timeoutMs)
+  /** Send one text prompt or structured ACP content block array and return its string `stopReason` when present. */
+  async prompt(input: string | readonly Record<string, unknown>[], timeoutMs?: number): Promise<string | undefined> {
+    const result = await this.promptRaw(input, timeoutMs)
     return isRecord(result) && typeof result.stopReason === 'string' ? result.stopReason : undefined
   }
 
@@ -1449,15 +1460,25 @@ export class AcpSessionProcess {
    * Always opts into `idleBehavior: 'promptRequired'` so an idle race stays
    * Host-owned instead of launching an untracked detached turn.
    */
-  async steer(text: string): Promise<AcpSteerResult> {
+  async steer(input: string | readonly Record<string, unknown>[]): Promise<AcpSteerResult> {
     if (this.disposal !== undefined || this.failed) throw new AcpError('process', 'the ACP session is closed')
     if (!this.canSteer) throw new AcpError('prompt', 'this ACP agent does not support mid-turn steering')
+    const prompt = typeof input === 'string'
+      ? [{ type: 'text', text: input }]
+      : [...input]
+    if (
+      typeof input !== 'string'
+      && prompt.some(block => block.type === 'image')
+      && !this.promptCapabilities.image
+    ) {
+      throw new AcpError('configuration', IMAGE_PROMPT_UNSUPPORTED_MESSAGE)
+    }
     if (!this.running) return { outcome: 'promptRequired', reason: 'noRunningTurn' }
 
     try {
       const raw = await this.awaitRpc('prompt', signal => this.connection.request(ACP_STEERING_METHOD, {
         sessionId: this.sessionId,
-        prompt: [{ type: 'text', text }],
+        prompt,
         _meta: { steering: { idleBehavior: 'promptRequired' } },
       }, undefined, signal))
       if (!isRecord(raw) || typeof raw.outcome !== 'string') {

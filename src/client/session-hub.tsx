@@ -67,7 +67,7 @@ export function attachActivityHub(
   store: AcpSessionStore,
   t: SessionT,
   tConv: ConversationT,
-  openPanel: () => void,
+  openHeroForStaged: (profileId: string, cwd: string) => void,
   openConversation: (id: string) => void,
   onLocale: (listener: () => void) => (() => void) | undefined,
   openProcessMenu: (processId: string, point: { readonly x: number; readonly y: number }) => void,
@@ -199,7 +199,7 @@ export function attachActivityHub(
           if (process.conversationId !== undefined || process.status === 'stopping' || (catalog?.staged && catalog.staged.id !== id)) return
           context.closePopover()
           store.focusStagedHero(process.profileId, process.cwd)
-          openPanel()
+          openHeroForStaged(process.profileId, process.cwd)
           return
         }
         if (frontmost === 'permission') {

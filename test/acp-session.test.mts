@@ -1699,3 +1699,358 @@ test('interactive sessions render resource and resource_link content blocks and 
   assert.match(texts[0]!, /\[Resource: file:\/\/\/tmp\/notes\.md\]\nhello notes/)
   assert.match(texts[0]!, /\[Resource: Spec\]\(https:\/\/example\.com\/spec\)/)
 })
+
+const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test('blank-session handling adopts agentless blank sessions, mints fresh ids for live Agent-owned blanks preserving lastTurn on release, and falls back when non-blank', async t => {
+  const worktreeCwd = `${process.cwd()}/.worktrees/native-wt`
+  const blankId = 'session-91919191-1111-4111-8111-111111111111'
+  const agentBlankId = 'session-93939393-3333-4333-8333-333333333333'
+  const usedId = 'session-92929292-2222-4222-8222-222222222222'
+  const h = makeHarness(t, {
+    loadSession: true,
+    onPrompt: async (_params, api) => {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'adopted ok' } })
+      return 'end_turn'
+    },
+  })
+
+  const makeLive = (id: string, cwd: string, events: { seq: number; type: string; data: Record<string, unknown>; surfaceOp?: unknown }[]) => {
+    const obj = {
+      id,
+      cwd,
+      events,
+      flushedCount: 0,
+      closedCount: 0,
+      detachedCount: 0,
+      append(batch: readonly unknown[]) {
+        const added = []
+        for (const item of batch) {
+          const tuple = item as [string, Record<string, unknown>, { surfaceOp?: unknown }?]
+          const ev = {
+            seq: events.length,
+            type: tuple[0],
+            data: structuredClone(tuple[1]),
+            ...tuple[2]?.surfaceOp === undefined ? {} : { surfaceOp: tuple[2].surfaceOp },
+          }
+          events.push(ev)
+          added.push(ev)
+        }
+        return added
+      },
+    }
+    h.native.stored.set(id, obj)
+    h.native.live.set(id, obj)
+    return obj
+  }
+
+  const blankSession = makeLive(blankId, worktreeCwd, [
+    { seq: 0, type: 'system/message', surfaceOp: 'append', data: { message: { id: 'sys', role: 'system', source: { kind: 'system-prompt' }, content: [] } } },
+  ])
+  const agentBlankSession = makeLive(agentBlankId, process.cwd(), [])
+  const liveAgentCtx = new Context()
+  const liveAgent = { id: agentBlankId, ctx: liveAgentCtx, session: agentBlankSession }
+  const turnBoundaryOf = (session: { events: { type: string; data: Record<string, unknown> }[] }) => {
+    let lastTurn = 0
+    for (const ev of session.events) {
+      if ((ev.type === 'turn/start' || ev.type === 'turn/end') && typeof ev.data.turn === 'number') {
+        if (ev.data.turn > lastTurn) lastTurn = ev.data.turn
+      }
+    }
+    return { lastTurn }
+  }
+  Object.assign(h.ctx.get('agents') as Record<string, unknown>, {
+    get: (id: string) => (id === agentBlankId ? liveAgent : undefined),
+    turnBoundaryOf,
+  })
+  Object.assign(h.ctx.get('workingDirectory') as Record<string, unknown>, {
+    get: (target: unknown) => (target === liveAgent ? worktreeCwd : undefined),
+  })
+  Object.assign(h.native.workspace, { sessionIds: [agentBlankId] })
+  makeLive(usedId, process.cwd(), [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ])
+
+  // 1. Agentless blank session adopts in place.
+  const adoptedId = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: worktreeCwd,
+    workspaceId: 'ws-default',
+    sessionId: blankId,
+    initialPrompt: 'First turn inside agentless blank session',
+  })
+  assert.equal(adoptedId, blankId)
+  assert.equal(h.manager.conversation(blankId)?.cwd, worktreeCwd)
+  await waitUntil(() => h.manager.conversation(blankId)?.status === 'idle')
+  const sessionNewParams = h.acps[0]!.recorded.find(rec => rec.method === 'session/new')?.params as { cwd?: string }
+  assert.equal(sessionNewParams.cwd, worktreeCwd)
+  assert.equal(blankSession.events.filter(ev => ev.type === 'system/message').length, 1)
+  assertV4ToolInvariants(blankSession.events)
+
+  // 2. Live Agent-owned blank session mints a fresh sessionId, inherits workingDirectory cwd + workspaceId,
+  // leaves the blank session at 0 turns, and preserves lastTurn === 2 across releaseToDsh.
+  const mintedFromAgent = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    sessionId: agentBlankId,
+    initialPrompt: 'Turn 1 from Hero',
+  })
+  assert.ok(mintedFromAgent !== undefined && mintedFromAgent !== agentBlankId && NATIVE_TARGET_ID.test(mintedFromAgent))
+  assert.equal(h.manager.conversation(mintedFromAgent)?.cwd, worktreeCwd)
+  assert.equal(h.manager.conversation(mintedFromAgent)?.workspaceId, 'ws-default')
+  assert.equal(agentBlankSession.events.length, 0)
+  await waitUntil(() => h.manager.conversation(mintedFromAgent)?.status === 'idle')
+  const mintedSessionNew = h.acps[1]!.recorded.find(rec => rec.method === 'session/new')?.params as { cwd?: string }
+  assert.equal(mintedSessionNew.cwd, worktreeCwd)
+  await h.manager.act({ action: 'prompt', id: mintedFromAgent, text: 'Turn 2' })
+  await waitUntil(() => h.manager.conversation(mintedFromAgent)?.status === 'idle' && userTexts(h.native.stored.get(mintedFromAgent)!.events).length === 2)
+  await h.manager.act({ action: 'release', id: mintedFromAgent })
+  assert.equal(turnBoundaryOf(h.native.stored.get(mintedFromAgent)!).lastTurn, 2)
+  assert.equal(agentBlankSession.events.length, 0)
+
+  // 3. Non-blank sessionId falls back to minting a fresh session-<uuid>.
+  const fallbackFromUsed = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    sessionId: usedId,
+    initialPrompt: 'Should mint fresh id',
+  })
+  assert.ok(fallbackFromUsed !== undefined && fallbackFromUsed !== usedId && NATIVE_TARGET_ID.test(fallbackFromUsed))
+
+  // 4. Already-adopted sessionId also falls back to minting a fresh session-<uuid>.
+  const fallbackFromDuplicate = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    sessionId: blankId,
+    initialPrompt: 'Duplicate should mint fresh id',
+  })
+  assert.ok(fallbackFromDuplicate !== undefined && fallbackFromDuplicate !== blankId && NATIVE_TARGET_ID.test(fallbackFromDuplicate))
+
+  // Releasing adopted agentless blank session keeps borrowed handle untouched.
+  await h.manager.act({ action: 'release', id: blankId })
+  assert.equal(blankSession.closedCount, 0)
+  assert.equal(blankSession.detachedCount, 0)
+})
+
+test('actionSchema and session manager handle multimodal image/file attachments, enforce promptCapabilities.image, and expose dshCallId', async t => {
+  // Valid and rejected schema cases.
+  assert.equal(actionSchema.safeParse({
+    action: 'create',
+    profileId: 'codex',
+    cwd: '/tmp',
+    initialPrompt: '',
+    attachments: [{ type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64, name: 'tiny.png' }],
+  }).success, true)
+  assert.equal(actionSchema.safeParse({
+    action: 'prompt',
+    id: 'session-1',
+    text: '',
+    attachments: [{ type: 'file', name: 'README.md', path: '/tmp/README.md' }],
+  }).success, true)
+  assert.equal(actionSchema.safeParse({
+    action: 'steer',
+    id: 'session-1',
+    text: '',
+    attachments: [{ type: 'image', mediaType: 'image/jpeg', data: TINY_PNG_BASE64 }],
+  }).success, true)
+  for (const invalid of [
+    { action: 'create', profileId: 'codex', cwd: '/tmp', initialPrompt: '' },
+    { action: 'create', profileId: 'codex', cwd: '/tmp', initialPrompt: '   ', attachments: [] },
+    { action: 'prompt', id: 'session-1', text: '' },
+    { action: 'steer', id: 'session-1', text: '   ' },
+    { action: 'create', profileId: 'codex', cwd: '/tmp', initialPrompt: 'x', sessionId: 'not-a-session-uuid' },
+    {
+      action: 'prompt',
+      id: 'session-1',
+      text: 'x',
+      attachments: [{ type: 'image', mediaType: 'image/png', data: 'not-canonical-base64!!!' }],
+    },
+    {
+      action: 'prompt',
+      id: 'session-1',
+      text: 'x',
+      attachments: [{ type: 'image', mediaType: 'image/bmp', data: TINY_PNG_BASE64 }],
+    },
+  ]) {
+    assert.equal(actionSchema.safeParse(invalid).success, false, `expected schema rejection for ${JSON.stringify(invalid)}`)
+  }
+
+  // 1. Agent advertising image + embeddedContext receives image + resource_link blocks and exposes dshCallId.
+  const capturedPrompts: unknown[] = []
+  const capturedSteers: unknown[] = []
+  let releaseSteerWait!: () => void
+  const steerArrived = new Promise<void>(resolve => { releaseSteerWait = resolve })
+  const h = makeHarness(t, {
+    loadSession: true,
+    steering: true,
+    promptCapabilities: { image: true, embeddedContext: true },
+    onSteer: async params => {
+      capturedSteers.push(params.prompt)
+      releaseSteerWait()
+      return { outcome: 'injected' }
+    },
+    onPrompt: async (params, api) => {
+      capturedPrompts.push(params.prompt)
+      if (capturedPrompts.length === 1) {
+        api.update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-perm-1',
+          title: 'Run shell',
+          kind: 'execute',
+          status: 'in_progress',
+          rawInput: { command: 'ls' },
+        })
+        await api.requestPermission({
+          sessionId: 'sess-test',
+          toolCall: { toolCallId: 'tc-perm-1', title: 'Run shell', kind: 'execute' },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+        })
+        await api.requestPermission({
+          sessionId: 'sess-test',
+          toolCall: { title: 'Unlinked approval' },
+          options: [{ optionId: 'allow2', name: 'Allow', kind: 'allow_once' }],
+        })
+        api.update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-perm-1',
+          status: 'completed',
+          content: [{ type: 'terminal', output: 'done', exitCode: 0 }],
+        })
+      } else if (capturedPrompts.length === 2) {
+        await steerArrived
+      }
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      return 'end_turn'
+    },
+  })
+
+  const id = await h.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: '',
+    attachments: [
+      { type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64, name: 'shot.png' },
+      { type: 'file', name: 'spec.md', path: '/tmp/spec.md', mimeType: 'text/markdown' },
+    ],
+  })
+  assert.ok(id !== undefined)
+  await waitUntil(() => h.manager.conversation(id)?.pendingPermission === true)
+  const firstPerm = h.manager.conversation(id)!.pendingPermissionRequests[0]!
+  const loggedToolCall = h.native.stored.get(id)!.events.find(ev => ev.type === 'tool/call')!
+  assert.equal(firstPerm.dshCallId, loggedToolCall.data.callId)
+
+  await h.manager.act({ action: 'permission', id, requestId: firstPerm.requestId, optionId: 'allow' })
+  await waitUntil(() => h.manager.conversation(id)?.pendingPermissionRequests.length === 1)
+  const unlinkedPerm = h.manager.conversation(id)!.pendingPermissionRequests[0]!
+  assert.equal(unlinkedPerm.dshCallId, undefined)
+  await h.manager.act({ action: 'permission', id, requestId: unlinkedPerm.requestId, optionId: 'allow2' })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+
+  assert.deepEqual(capturedPrompts[0], [
+    { type: 'image', data: TINY_PNG_BASE64, mimeType: 'image/png' },
+    { type: 'resource_link', uri: 'file:///tmp/spec.md', name: 'spec.md', mimeType: 'text/markdown' },
+  ])
+  assert.equal(h.manager.conversation(id)?.title, 'shot.png')
+
+  // Multimodal steer delivers image + text blocks to _session/steering.
+  await h.manager.act({ action: 'prompt', id, text: 'Start second turn' })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'running')
+  await h.manager.act({
+    action: 'steer',
+    id,
+    text: 'Focus on top',
+    attachments: [{ type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64 }],
+  })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.deepEqual(capturedSteers, [[
+    { type: 'image', data: TINY_PNG_BASE64, mimeType: 'image/png' },
+    { type: 'text', text: 'Focus on top' },
+  ]])
+
+  // File attachment without embeddedContext falls back to text block.
+  const textFallbackHarness = makeHarness(t, {
+    loadSession: true,
+    steering: true,
+    promptCapabilities: { image: false, embeddedContext: false },
+    onPrompt: async (params, api) => {
+      capturedPrompts.push(params.prompt)
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'saw file' } })
+      return 'end_turn'
+    },
+  })
+  const fallbackId = await textFallbackHarness.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Read attached',
+    attachments: [{ type: 'file', name: 'snippet.ts', text: 'export const x = 1' }],
+  })
+  assert.ok(fallbackId !== undefined)
+  await waitUntil(() => textFallbackHarness.manager.conversation(fallbackId)?.status === 'idle')
+  assert.deepEqual(capturedPrompts.at(-1), [
+    { type: 'text', text: '[File: snippet.ts]\nexport const x = 1' },
+    { type: 'text', text: 'Read attached' },
+  ])
+
+  // 2. Agent without image capability rejects fresh create cleanly after initialize (never sends session/prompt).
+  const noImagePrompts: unknown[] = []
+  const noImageHarness = makeHarness(t, {
+    loadSession: true,
+    promptCapabilities: { image: false },
+    onPrompt: async params => {
+      noImagePrompts.push(params.prompt)
+      return 'end_turn'
+    },
+  })
+  const failedId = await noImageHarness.manager.act({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'Describe image',
+    attachments: [{ type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64 }],
+  })
+  assert.ok(failedId !== undefined)
+  await waitUntil(() => noImageHarness.manager.conversation(failedId)?.status === 'error')
+  assert.equal(noImageHarness.manager.conversation(failedId)?.lastError, 'The selected ACP agent does not advertise image prompt support.')
+  assert.equal(noImagePrompts.length, 0)
+  const failedTurnEnd = noImageHarness.native.stored.get(failedId)!.events.find(ev => ev.type === 'turn/end')!
+  assert.equal((failedTurnEnd.data.reason as { kind?: string }).kind, 'error')
+
+  // Subsequent prompt on an existing non-image session rejects before opening a turn.
+  const eventsBefore = noImageHarness.native.stored.get(failedId)!.events.length
+  await assert.rejects(
+    noImageHarness.manager.act({
+      action: 'prompt',
+      id: failedId,
+      text: 'Retry image',
+      attachments: [{ type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64 }],
+    }),
+    /does not advertise image prompt support/,
+  )
+  assert.equal(noImageHarness.native.stored.get(failedId)!.events.length, eventsBefore)
+
+  // Ready staged preload rejects unsupported image synchronously before creating a session.
+  const stagedId = await noImageHarness.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  assert.ok(stagedId !== undefined)
+  await assert.rejects(
+    noImageHarness.manager.act({
+      action: 'create',
+      profileId: 'codex',
+      cwd: process.cwd(),
+      stagedId,
+      initialPrompt: 'Preload image',
+      attachments: [{ type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64 }],
+    }),
+    /does not advertise image prompt support/,
+  )
+  assert.equal(noImageHarness.manager.state().staged?.id, stagedId)
+})

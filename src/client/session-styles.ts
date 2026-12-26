@@ -1,142 +1,286 @@
 /**
- * Token-only native-surface stylesheets for the Scheme B ACP Sessions main
- * panel and activity hub controls.
+ * Token-only native-surface stylesheets for embedded interactive ACP UI inside
+ * DSH's native `main.conversation` view and Activity Hub review panels.
  *
  * All colors, radii, elevations, and layout variables follow DeepSeek Harness
  * theme tokens (`--dsw-alias-*`, `--dsw-specific-*`, `--dsh-*`) so light/dark
- * themes, font-size preferences, and macOS titlebar clearance work seamlessly.
+ * themes and font-size preferences work seamlessly.
  *
  * @module @miorin/dsh-acp-agents/client/session-styles
  */
 
 export const SESSION_STYLES = `
-/* --- Main Panel Shell (mirrors ConversationRoot + ChatView + InputBar) --- */
-.acp-main {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  isolation: isolate;
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-primary);
-  font-family: var(--dsw-font-family, inherit);
+/* --- Embedded Native InputBar Scoping --- */
+/* Hide native permission, plan, model, and preset controls while ACP owns the composer card. */
+[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.permission"],
+[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.plan"],
+[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.model"],
+[data-composer-card]:has([data-acp-composer]) div[class*="modes"],
+[data-composer-card]:has([data-acp-composer]) [data-slot="conversation.input.left"] > [data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"],
+[data-composer-card]:has([data-acp-composer]) div[class*="trailing"] button[class*="primary"]:not([data-acp-primary]) {
+  display: none !important;
 }
 
-/* Blank-session transparent drag band matching ConversationHeader (10px top pad + 30px titleRow). */
-.acp-hero-header {
-  flex: none;
-  height: 40px;
+/* Hide duplicate native header preset label while the live ACP badge is shown (released sessions show both). */
+[data-slot="conversation.session.header.actions"]:has([data-acp-header-badge]) [data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"],
+[data-slot="conversation.session.header.actions"]:has([data-acp-header-badge]) [data-session-preset-label] {
+  display: none !important;
 }
 
-/* AppFrame pads [data-global-panel] in drawer mode; reclaim it so the Hero keeps the exact
-   40px top band of native ConversationHeader on Web, Windows, and macOS alike. */
-[data-sidebar-drawer] [data-global-panel] .acp-main {
-  margin-top: calc(-1 * max(0px, calc(48px - var(--dsh-frame-top-clearance, 0px))));
-  height: auto;
-  flex: 1;
-}
-
-/* --- Body & Scrollport (mirrors ConversationRoot .body / .scrollBody) --- */
-.acp-body {
-  position: relative;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  container-type: inline-size;
-}
-
-.acp-scroll-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  min-height: 0;
-  margin-right: 2px;
-  overflow-y: auto;
-  overflow-x: clip;
-  overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
-
-  /* Queries .acp-body's inline-size directly (zero ResizeObserver needed). */
-  --dsh-chat-content-width: var(--dsh-chat-user-width, clamp(680px, 64cqw, 880px));
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
-  --dsh-composer-side-clearance: 16px;
-  --dsh-composer-dock-inset: 8px;
-  --dsh-composer-text-max-height: 336px;
-}
-
-.acp-scroll-body::-webkit-scrollbar-track {
-  margin: 2px;
-}
-
-.acp-stat-details {
+/* --- Portaled Primary Action Button (mirrors InputBar.module.css .primary) --- */
+[data-composer-card] button[data-acp-primary],
+.acp-send {
   display: grid;
-  grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
-  gap: 6px 16px;
-  margin: 0;
-  color: var(--dsw-alias-label-tertiary);
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-button-info-fill);
+  color: var(--dsw-alias-label-on-color);
+  cursor: pointer;
+  transition: background-color 100ms ease;
 }
 
-.acp-stat-details dt,
-.acp-stat-details dd {
+@media (hover: hover) {
+  [data-composer-card] button[data-acp-primary]:not([data-force-stop]):not([data-submit-mode="queue"]):not(.acp-queue-send):hover:not(:disabled),
+  .acp-send:not([data-force-stop]):not(.acp-queue-send):hover:not(:disabled) {
+    background: var(--dsw-alias-button-info-hover, var(--dsw-alias-button-info-fill));
+  }
+}
+
+[data-composer-card] button[data-acp-primary]:disabled,
+.acp-send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+[data-composer-card] button[data-acp-primary][data-sending]:disabled,
+.acp-send[data-sending]:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+[data-composer-card] button[data-acp-primary].acp-queue-send,
+[data-composer-card] button[data-acp-primary][data-submit-mode="queue"],
+.acp-send.acp-queue-send {
+  background: var(--dsw-specific-selector, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) {
+  [data-composer-card] button[data-acp-primary].acp-queue-send:hover:not(:disabled),
+  [data-composer-card] button[data-acp-primary][data-submit-mode="queue"]:hover:not(:disabled),
+  .acp-send.acp-queue-send:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover-solid, var(--dsw-alias-interactive-bg-hover));
+  }
+}
+
+[data-composer-card] button[data-acp-primary].acp-stop[data-force-stop],
+[data-composer-card] button[data-acp-primary][data-force-stop],
+.acp-send.acp-stop[data-force-stop] {
+  background: var(--dsw-alias-state-error-primary, #d92d20);
+  color: var(--dsw-alias-label-on-color, #fff);
+}
+
+@media (hover: hover) {
+  [data-composer-card] button[data-acp-primary].acp-stop[data-force-stop]:hover:not(:disabled),
+  [data-composer-card] button[data-acp-primary][data-force-stop]:hover:not(:disabled),
+  .acp-send.acp-stop[data-force-stop]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d92d20) 88%, #000);
+    color: var(--dsw-alias-label-on-color, #fff);
+  }
+}
+
+.acp-spin-icon {
+  animation: acp-icon-spin 800ms linear infinite;
+}
+
+@keyframes acp-icon-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acp-spin-icon {
+    animation-duration: 2400ms;
+  }
+}
+
+/* --- Unified Hero Agent Picker (mirrors AgentPresetSeat.module.css & PresetPicker.module.css) --- */
+.acp-hero-seat-anchor {
+  display: inline-flex;
+  min-width: 54px;
+  max-width: 100%;
+}
+
+button[data-acp-hero-seat],
+.acp-hero-seat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-  margin: 0;
+  max-width: min(100%, 240px);
+  min-height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.acp-stat-details dd {
-  color: var(--dsw-alias-label-secondary);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+button[data-acp-hero-seat][aria-expanded='true'],
+.acp-hero-seat[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.acp-stat-route {
+@media (hover: hover) {
+  button[data-acp-hero-seat]:not(:disabled):hover,
+  .acp-hero-seat:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+button[data-acp-hero-seat]:disabled,
+.acp-hero-seat:disabled {
+  cursor: default;
+  color: var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary));
+}
+
+.acp-hero-seat-icon {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+}
+
+.acp-hero-seat-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-hero-seat-chevron {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+}
+
+/* Doubled class outranks DSH Menu card defaults on body-portaled menus. */
+.acp-hero-menu.acp-hero-menu {
+  min-width: min(260px, calc(100vw - 24px));
+  max-width: min(320px, calc(100vw - 24px));
+}
+
+[data-acp-hero-menu] {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.acp-hero-menu-group,
+[data-acp-menu-group] {
+  padding: 6px 8px 2px;
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  user-select: none;
+}
+
+[data-acp-menu-group] ~ [data-acp-menu-group] {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.acp-hero-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+
+.acp-hero-menu-item-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 280px;
+}
+
+.acp-hero-menu-item-name {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-hero-menu-item-desc {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-caption);
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
-/* --- Sticky Composer Seat & Stack (mirrors ConversationRoot .composerSeat / .composerStack) --- */
-.acp-composer-seat {
-  position: sticky;
-  bottom: 0;
-  margin-top: auto;
-  display: flex;
+.acp-hero-menu-check {
   flex: none;
-  flex-direction: column;
-  z-index: 9;
-  will-change: transform;
-  overflow-anchor: none;
-  padding-top: 12px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 0px,
-    var(--dsw-alias-bg-base) 36px
-  );
+  margin-left: auto;
+  color: var(--dsw-alias-label-primary);
 }
 
-.acp-composer-stack {
-  --dsh-composer-stack-gap: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--dsh-composer-stack-gap);
+.acp-hero-stage-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
+@media (hover: hover) {
+  .acp-hero-stage-btn:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.acp-hero-stage-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
 
 /* --- Docked Approval Card (mirrors ApprovalPanel.module.css) --- */
 .acp-approval-dock {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 4px calc(var(--dsh-composer-side-clearance) + 16px) 4px;
+  padding: 4px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 4px;
 }
 
 .acp-approval-card {
   overflow: hidden;
   width: 100%;
-  max-width: var(--dsh-chat-content-width);
+  max-width: var(--dsh-chat-content-width, 760px);
   border: 1px solid var(--dsw-alias-state-warn-secondary);
   border-radius: var(--dsw-radius-xl, 16px);
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
@@ -176,7 +320,7 @@ export const SESSION_STYLES = `
   flex-direction: column;
   gap: 6px;
   box-sizing: border-box;
-  max-height: var(--dsh-composer-text-max-height);
+  max-height: var(--dsh-composer-text-max-height, 336px);
   overflow-y: auto;
   padding: 12px 16px 0;
 }
@@ -205,7 +349,7 @@ export const SESSION_STYLES = `
 }
 
 @media (hover: hover) {
-  /* The doubled class outranks the host button's own hover fill. */
+  /* Doubled class outranks the host button's own hover fill. */
   .acp-approval-reject.acp-approval-reject:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover-danger);
     color: var(--dsw-alias-state-error-primary);
@@ -213,133 +357,14 @@ export const SESSION_STYLES = `
   }
 }
 
-/* --- Docked Plan Strip (mirrors TodoPanel.module.css) --- */
-.acp-todo-dock {
-  box-sizing: border-box;
-  flex: none;
-  overflow: hidden;
-  margin: 0 auto;
-  width: calc(
-    100% -
-    2 * var(--dsh-composer-side-clearance) -
-    4 * var(--dsh-composer-dock-inset)
-  );
-  max-width: calc(
-    var(--dsh-composer-card-max-width) -
-    4 * var(--dsh-composer-dock-inset)
-  );
-  border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-lg, 12px);
-  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1));
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
-  box-shadow: var(--dsw-elevation-panel, var(--dsw-elevation-soft));
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-}
-
-.acp-todo-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 6px 12px;
-}
-
-.acp-todo-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-}
-
-.acp-todo-lead {
-  display: grid;
-  flex: none;
-  place-items: center;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.acp-todo-title {
-  flex: none;
-  font-size: 13px;
-  line-height: 24px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-}
-
-.acp-todo-progress {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 400;
-  color: var(--dsw-alias-label-tertiary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.acp-todo-chevron {
-  display: grid;
-  flex: none;
-  place-items: center;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.acp-todo-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.acp-todo-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.acp-todo-item[data-status='completed'] {
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.acp-todo-glyph {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-}
-
-.acp-todo-content {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* --- Docked Queue Card (mirrors QueueDock.module.css) --- */
 .acp-queue-dock {
   box-sizing: border-box;
   flex: none;
-  width: calc(100% - 2 * var(--dsh-composer-side-clearance) - 2 * var(--dsh-composer-dock-inset));
-  max-width: calc(var(--dsh-composer-card-max-width) - 2 * var(--dsh-composer-dock-inset));
-  margin: 0 auto calc(0px - var(--dsh-composer-stack-gap) - 3px);
-  padding: 0 var(--dsh-composer-dock-inset);
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance, 16px) - 2 * var(--dsh-composer-dock-inset, 8px));
+  max-width: calc(var(--dsh-composer-card-max-width, 792px) - 2 * var(--dsh-composer-dock-inset, 8px));
+  margin: 0 auto calc(0px - var(--dsh-composer-stack-gap, 6px) - 3px);
+  padding: 0 var(--dsh-composer-dock-inset, 8px);
 }
 
 .acp-queue-panel {
@@ -488,130 +513,94 @@ export const SESSION_STYLES = `
   opacity: 0.45;
 }
 
-/* --- Native Floating Composer Card (mirrors InputBar.module.css) --- */
-.acp-composer-wrap {
-  position: relative;
-  z-index: 1;
+/* --- Minimized-Question Reopen Strip inside conversation.input.dock --- */
+.acp-question-reopen-dock {
+  box-sizing: border-box;
   flex: none;
+  overflow: hidden;
+  margin: 0 auto;
+  width: calc(
+    100% -
+    2 * var(--dsh-composer-side-clearance, 16px) -
+    4 * var(--dsh-composer-dock-inset, 8px)
+  );
+  max-width: calc(
+    var(--dsh-composer-card-max-width, 792px) -
+    4 * var(--dsh-composer-dock-inset, 8px)
+  );
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg, 12px);
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1));
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-panel, var(--dsw-elevation-soft));
+}
+
+.acp-question-reopen-btn {
+  box-sizing: border-box;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  padding: 0 var(--dsh-composer-side-clearance) 4px;
-}
-
-.acp-composer-card {
-  box-sizing: border-box;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  max-width: var(--dsh-composer-card-max-width);
-  padding-top: 8px;
-  border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-panel, 16px);
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
-  box-shadow: var(--dsw-elevation-soft);
-  font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-}
-
-@media (pointer: coarse) {
-  .acp-composer-card {
-    font-size: max(16px, var(--dsh-content-font-size, 14px));
-  }
-}
-
-.acp-composer-scroll {
-  max-height: var(--dsh-composer-text-max-height);
-  overflow-y: auto;
-  margin-right: 4px;
-}
-
-.acp-composer-scroll::-webkit-scrollbar-track {
-  margin-top: 8px;
-}
-
-.acp-composer-card textarea {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  min-height: 36px;
-  max-height: var(--dsh-composer-text-max-height);
-  padding: 4px 8px 0 14px;
-  resize: none;
-  border: 0;
-  outline: none;
+  padding: 6px 12px;
+  border: none;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  caret-color: var(--dsw-alias-state-business-primary);
-  font-family: var(--dsw-font-family, inherit);
-  font-size: inherit;
-  line-height: inherit;
-  overflow-y: auto;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.acp-composer-hero textarea {
-  min-height: 52px;
+@media (hover: hover) {
+  .acp-question-reopen-btn:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
-.acp-composer-card textarea::placeholder {
-  color: var(--dsw-alias-label-caption);
+.acp-question-reopen-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
-.acp-composer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 4px 8px 8px;
-  min-width: 0;
-  container-type: inline-size;
-}
-
-.acp-composer-row-voice {
-  box-sizing: border-box;
-  flex-wrap: nowrap;
-  gap: 10px;
-}
-
-.acp-composer-tools,
-.acp-composer-trailing {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 12px;
-}
-
-.acp-composer-tools:empty {
-  display: none;
-}
-
-.acp-composer-trailing {
+.acp-question-reopen-lead {
+  display: grid;
   flex: none;
-  max-width: 100%;
+  place-items: center;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.acp-question-reopen-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.acp-question-reopen-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-question-reopen-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
   margin-left: auto;
+  color: var(--dsw-alias-label-tertiary);
 }
 
-.acp-composer-row[data-model-compact] .acp-model-trigger :is(.acp-chip-label, .acp-model-trigger-effort, .acp-chip-chevron) {
-  display: none;
-}
-
-@container (max-width: 560px) {
-  .acp-composer-tools,
-  .acp-composer-trailing {
-    gap: 8px;
-  }
-  .acp-composer-tools .acp-chip-label,
-  .acp-composer-trailing .acp-chip-btn:not(.acp-model-trigger) .acp-chip-label {
-    display: none;
-  }
-}
-
+/* --- Embedded Chip & Model Selectors --- */
 .acp-chip-btn {
   display: inline-flex;
   align-items: center;
@@ -636,7 +625,6 @@ export const SESSION_STYLES = `
   cursor: default;
 }
 
-/* Dim the whole trigger together; caption-colored parts would otherwise outshine the dimmed label. */
 .acp-chip-btn:disabled :is(.acp-model-trigger-effort, .acp-chip-chevron) {
   color: inherit;
 }
@@ -665,6 +653,13 @@ export const SESSION_STYLES = `
   transform: rotate(180deg);
 }
 
+@media (hover: hover) {
+  .acp-chip-btn:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
 .acp-model-trigger {
   max-width: 340px;
   font-weight: 400;
@@ -679,7 +674,7 @@ export const SESSION_STYLES = `
   color: var(--dsw-alias-label-caption);
 }
 
-/* The host's menu card sets its own width with one class, so the doubled class is what lets these bounds apply. */
+/* Doubled class outranks the host menu card width on body-portaled menus. */
 .acp-model-menu.acp-model-menu {
   min-width: min(240px, calc(100vw - 24px));
   max-width: min(400px, calc(100vw - 24px));
@@ -776,9 +771,7 @@ export const SESSION_STYLES = `
   margin: 2px 0 3px;
 }
 
-/* The host input frame adds padding and a border, which must stay inside the full width or the menu scrolls sideways.
-   The end padding keeps typed text clear of the button laid over it; always reserving it keeps the menu width steady.
-   The row in the selector is what outranks the host's own padding. */
+/* Keeps padding and border inside 100% width and outranks host Input padding. */
 .acp-model-search-row .acp-model-search {
   box-sizing: border-box;
   width: 100%;
@@ -877,142 +870,87 @@ export const SESSION_STYLES = `
   line-height: 18px;
 }
 
-@media (hover: hover) {
-  .acp-chip-btn:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--dsw-alias-label-primary);
+/* Collapse chip labels inside narrow composer toolbars. */
+@container (max-width: 560px) {
+  [data-composer-card] [data-slot="conversation.input.left"] .acp-chip-label {
+    display: none;
   }
 }
 
-.acp-send {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--dsw-alias-button-info-fill);
-  color: var(--dsw-alias-label-on-color);
-  cursor: pointer;
-  transition: background-color 100ms ease;
+[data-composer-card] [data-model-compact] .acp-model-trigger :is(.acp-chip-label, .acp-model-trigger-effort, .acp-chip-chevron) {
+  display: none;
 }
 
-@media (hover: hover) {
-  .acp-send:hover:not(:disabled) {
-    background: var(--dsw-alias-button-info-hover, var(--dsw-alias-button-info-fill));
-  }
-}
-
-.acp-send:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.acp-send[data-sending]:disabled {
-  opacity: 1;
-  cursor: progress;
-}
-
-.acp-send.acp-queue-send {
-  background: var(--dsw-specific-selector, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-label-primary);
-}
-
-@media (hover: hover) {
-  .acp-send.acp-queue-send:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover-solid, var(--dsw-alias-interactive-bg-hover));
-  }
-}
-
-.acp-send.acp-stop[data-force-stop] {
-  background: var(--dsw-alias-state-error-primary);
-  color: var(--dsw-alias-label-on-color);
-}
-
-/* --- Composer Bottom Dock & ContextMeter (mirrors InputBar .dock + ContextMeter.module.css) --- */
-.acp-composer-dock {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+/* --- Activity Hub Notices inside conversation.composer.dock --- */
+[data-composer-dock]:has(.acp-dock-notice) {
   flex-wrap: wrap;
-  gap: 8px 12px;
+  row-gap: 6px;
+}
+
+.acp-dock-notice {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
   max-width: 100%;
-  min-height: calc(22px + var(--dsh-content-font-delta-secondary, 0px));
-  padding-top: 4px;
 }
 
-.acp-runtime-status {
-  display: inline-flex;
-  align-items: center;
+/* Higher specificity overrides body-inserted ComposerNotice drawer-tab styling. */
+[data-composer-dock] .acp-dock-notice .diu-notice {
+  flex-direction: row;
+  padding-top: 0;
+  overflow: visible;
+}
+
+[data-composer-dock] .acp-dock-notice .diu-notice > button {
+  width: auto;
+  max-width: min(360px, 100vw - 32px);
+  min-height: 26px;
+  margin: 0;
+  padding: 2px 10px;
   gap: 6px;
-  padding: 1px 6px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  line-height: 20px;
-  user-select: none;
-}
-
-.acp-recipient {
-  overflow-wrap: anywhere;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.acp-dock-release {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: var(--dsw-alias-fill-tsp-secondary, transparent);
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  font-size: 12px;
-  line-height: 20px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-@media (hover: hover) {
-  .acp-dock-release:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-    border-color: var(--dsw-alias-border-l3);
-    color: var(--dsw-alias-label-primary);
-  }
-}
-
-.acp-dock-release:focus-visible {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
-}
-
-.acp-runtime-dot {
-  width: 6px;
-  height: 6px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 26%, transparent);
   border-radius: 999px;
   corner-shape: round;
-  flex: none;
-  background: var(--dsw-alias-label-quaternary, var(--dsw-alias-border-l2));
+  font-size: 12px;
+  line-height: 20px;
+  box-shadow: none;
 }
 
-.acp-runtime-status[data-acp-runtime="live"] .acp-runtime-dot {
-  background: var(--dsw-alias-state-success-primary, #30a46c);
+[data-composer-dock] .acp-dock-notice .diu-notice > button[aria-expanded='false']::before {
+  display: none;
 }
 
-.acp-runtime-status[data-acp-runtime="memory"] .acp-runtime-dot {
-  background: var(--dsw-alias-state-warning-primary, #e5933a);
+[data-composer-dock] .acp-dock-notice .diu-notice > button svg {
+  width: 14px;
+  height: 14px;
 }
 
-.acp-runtime-status[data-acp-runtime="starting"] .acp-runtime-dot {
-  background: var(--dsw-alias-state-business-primary, #3b82f6);
+/* --- Fallback ContextMeter (mirrors ContextMeter.module.css) --- */
+.acp-stat-details {
+  display: grid;
+  grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.acp-stat-details dt,
+.acp-stat-details dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.acp-stat-details dd {
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.acp-stat-route {
+  overflow-wrap: anywhere;
 }
 
 .acp-context-root {
@@ -1112,6 +1050,7 @@ export const SESSION_STYLES = `
   background: var(--dsw-alias-state-business-primary, var(--dsw-alias-label-secondary));
 }
 
+/* --- Read-Only & Resume-Error Banners inside conversation.input.dock --- */
 .acp-readonly-lead {
   display: inline-flex;
   align-items: center;
@@ -1119,30 +1058,16 @@ export const SESSION_STYLES = `
   min-width: 0;
 }
 
-.acp-spin-icon {
-  animation: acp-icon-spin 800ms linear infinite;
-}
-
-@keyframes acp-icon-spin {
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .acp-spin-icon {
-    animation-duration: 2400ms;
-  }
-}
-
 .acp-readonly-wrap {
   display: flex;
   justify-content: center;
-  padding: 0 var(--dsh-composer-side-clearance) 12px;
+  padding: 0 var(--dsh-composer-side-clearance, 16px);
 }
 
 .acp-readonly-banner,
 .acp-resume-error-strip {
   width: 100%;
-  max-width: var(--dsh-composer-card-max-width);
+  max-width: var(--dsh-composer-card-max-width, 792px);
   box-sizing: border-box;
   padding: 12px 14px;
   display: flex;
@@ -1168,220 +1093,7 @@ export const SESSION_STYLES = `
   flex-wrap: wrap;
 }
 
-/* --- Native Hero Stage (mirrors ConversationRoot + HeroShell + AgentPresetSeat geometry) --- */
-.acp-hero {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.acp-composer-hero-stack {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-self: center;
-  gap: 8px;
-  width: min(calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)), 100%);
-  padding: 0 var(--dsh-composer-side-clearance) 32px;
-  z-index: 1;
-}
-
-.acp-hero-headline {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 10px;
-  row-gap: 12px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 8px;
-  margin-bottom: 16px;
-  font-size: 26px;
-  line-height: 32px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-}
-
-.acp-fish-hitbox {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-}
-
-.acp-fish {
-  display: block;
-  overflow: visible;
-  transform-origin: 50% 60%;
-  color: var(--dsw-alias-label-primary);
-}
-
-@keyframes acp-hero-fish-swim {
-  0%,
-  100% {
-    transform: none;
-  }
-  35% {
-    transform: rotate(-4deg) translate(-0.4px, -0.9px);
-  }
-  70% {
-    transform: rotate(1.6deg) translate(0.3px, 0.2px);
-  }
-}
-
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .acp-fish-hitbox:hover .acp-fish {
-    animation: acp-hero-fish-swim 1.6s ease-in-out infinite;
-  }
-}
-
-.acp-hero-title-group {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  column-gap: 7px;
-  row-gap: 4px;
-  min-width: 0;
-}
-
-.acp-hero-badge {
-  align-self: flex-start;
-  margin-top: 2px;
-  padding: 1px 7px 0;
-  border: 0.5px solid var(--dsw-alias-interactive-bg-hover);
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--dsw-alias-state-business-tertiary);
-  color: var(--dsw-alias-label-primary-bluish);
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  font-size: 12px;
-  line-height: 18px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.acp-hero-workspace-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  padding-left: 4px;
-}
-
-.acp-hero-workspace,
-.acp-hero-agent {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  min-height: 28px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.acp-hero-workspace {
-  max-width: min(100%, 360px);
-}
-
-.acp-hero-agent-anchor {
-  display: inline-flex;
-  min-width: 54px;
-  max-width: 100%;
-}
-
-.acp-hero-agent {
-  max-width: min(100%, 240px);
-  white-space: nowrap;
-}
-
-.acp-hero-workspace[aria-expanded='true'],
-.acp-hero-agent[aria-expanded='true'] {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-@media (hover: hover) {
-  .acp-hero-workspace:not(:disabled):hover,
-  .acp-hero-agent:not(:disabled):not(.acp-hero-profile-static):hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-.acp-hero-workspace:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.acp-hero-agent:disabled {
-  cursor: default;
-  color: var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary));
-}
-
-.acp-hero-profile-static {
-  cursor: default;
-}
-
-.acp-hero-folder {
-  flex: none;
-  color: var(--dsw-alias-label-primary);
-}
-
-.acp-hero-workspace-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.acp-hero-chevron {
-  flex: none;
-  color: var(--dsw-alias-label-caption);
-}
-
-.acp-hero-options {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  margin-left: auto;
-}
-
-.acp-hero-stage-btn {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-@media (hover: hover) {
-  .acp-hero-stage-btn:not(:disabled):hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-.acp-hero-stage-btn:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
+/* --- Shared Session Dialogs --- */
 .acp-loading-row {
   display: inline-flex;
   gap: 8px;
@@ -1401,7 +1113,7 @@ export const SESSION_STYLES = `
   display: grid;
 }
 
-/* The doubled class outranks the host button's own text color. */
+/* Doubled class outranks the host button's own text color. */
 .acp-danger.acp-danger {
   color: var(--dsw-alias-state-error-primary);
 }
@@ -1444,117 +1156,7 @@ export const SESSION_STYLES = `
   overflow-wrap: anywhere;
 }
 
-/* --- Collapsed-Sidebar Top-Left New ACP Session Action --- */
-/* Plain Web (including mobile) keeps only the sidebar opener in the leading
-   seat; match the native New Session control, which is Desktop-only there. */
-html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
-  display: none;
-}
-
-[data-dsh-acp-collapsed-new-mount] {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  margin-inline-start: 8px;
-  -webkit-app-region: no-drag;
-}
-
-[data-dsh-acp-collapsed-new-windows] {
-  position: fixed;
-  top: calc((var(--dsh-windows-titlebar-height, 38px) - 28px) / 2);
-  left: 84px;
-  z-index: 30;
-  display: inline-flex;
-  align-items: center;
-  -webkit-app-region: no-drag;
-}
-
-/* Web/Linux 56 px rail rendering moved into native \`sidebar.session.action\`;
-   suppress any fallback rail mount node created on non-macOS Desktop. */
-[data-dsh-acp-collapsed-new-rail] {
-  display: none;
-}
-
-.acp-collapsed-new-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-
-.acp-collapsed-new-btn[data-layout='rail'] {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--dsw-radius-md);
-  color: var(--dsw-alias-label-primary);
-}
-
-@media (hover: hover) {
-  .acp-collapsed-new-btn:hover {
-    background-color: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-.acp-collapsed-new-btn:focus-visible {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.acp-new-chat-icon {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-
-.acp-new-chat-icon[data-size='rail'] {
-  width: 18px;
-  height: 18px;
-}
-
-.acp-new-chat-icon-base {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  -webkit-mask-image: radial-gradient(circle at 14px 14px, transparent 5.2px, #000 5.7px);
-  mask-image: radial-gradient(circle at 14px 14px, transparent 5.2px, #000 5.7px);
-}
-
-.acp-new-chat-icon[data-size='rail'] .acp-new-chat-icon-base {
-  -webkit-mask-image: radial-gradient(circle at 15.5px 15.5px, transparent 5.7px, #000 6.2px);
-  mask-image: radial-gradient(circle at 15.5px 15.5px, transparent 5.7px, #000 6.2px);
-}
-
-.acp-new-chat-icon-badge {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-
-/* --- Native conversation takeover controls --- */
-.acp-native-composer-seat {
-  position: relative;
-  width: 100%;
-  padding-top: 4px;
-}
-
+/* --- Header Badge & Wake Banner --- */
 /* Mirrors native AgentPresetLabel.module.css: quiet passive chrome beside the title. */
 .acp-header-badge {
   box-sizing: border-box;
@@ -1603,7 +1205,7 @@ html:not([data-platform]) [data-dsh-acp-collapsed-new-mount] {
   font-size: 12px;
 }
 
-/* --- Native-aligned ACP question answering dock & panel --- */
+/* --- Native-aligned ACP Question Answering Dock & Panel --- */
 .acp-question-frame {
   display: flex;
   justify-content: center;

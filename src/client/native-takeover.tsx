@@ -1,16 +1,23 @@
 /**
- * Native DSH conversation takeover registrations for interactive ACP sessions.
+ * Native DSH conversation integrations for interactive ACP sessions.
  *
- * Contributes three lightweight slot integrations directly inside DSH's native
- * `main.conversation` view:
- * 1. Dynamic per-session `conversation.composer` chain entries replacing only
- *    ACP-owned sessions with the ACP composer stack (approval, plan, queue,
- *    notices, composer card, and `"由 DSH 接管"` zero-copy release).
- * 2. `conversation.session.header.actions` entry rendering a compact read-only
- *    `ACP · <profile>` status badge while owned (with runtime tooltip; actions
- *    live in DSH's native `contextMenus`) and a provenance badge after release.
- * 3. `conversation.chat.user.before` chain entry rendering autonomous wake
- *    banners from `source.acpWake`.
+ * Embeds ACP state directly inside DSH's native `main.conversation` view
+ * while leaving the native `InputBar` and Lexical `DraftEditor` live:
+ * 1. `conversation.input.dock` (`id: 'acp-input-dock'`, `order: 20`):
+ *    follow-up queue card, minimized-question reopen strip (standalone mode),
+ *    and read-only / resume-failed banners with `"由 DSH 接管"`.
+ * 2. `conversation.composer.dock` (`id: 'acp-composer-dock'`, `order: 10`):
+ *    transient error `Toast`, Activity Hub `PermissionNotice` / `QuestionNotice`,
+ *    and fallback `AcpContextMeter` when native `contextPressure.pressureTokens`
+ *    is absent.
+ * 3. Temporary `conversation.composer` chain entries (`priority: 1`):
+ *    elected only in standalone mode while a permission request or non-minimized
+ *    question awaits reply. Standard 2- or 4-option permissions reuse native
+ *    `conversation.approval.card`; custom option sets fall back to
+ *    `AcpApprovalDock`; questions render `AcpQuestionDock` with minimize.
+ * 4. `conversation.session.header.actions`: compact `ACP · <profile>` badge
+ *    while owned and provenance badge after release.
+ * 5. `conversation.chat.user.before`: autonomous wake banner from `source.acpWake`.
  *
  * @module @miorin/dsh-acp-agents/client/native-takeover
  */
@@ -20,7 +27,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import {
   Button,
   IconAgentPresetOutlineRegular,
+  IconChevronUpOutlineRegular,
   IconInfoOutlineRegular,
+  IconQuestionOutlineRegular,
   IconWarningOutlineRegular,
   StateDot,
   Toast,
@@ -28,21 +37,20 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { VoiceRuntime } from '@miorin/dsh-voice-dictation'
 import type {
   AcpConversationSummary,
   AcpConversationView,
+  AcpPendingPermission,
+  AcpPermissionOption,
   AcpWakeMeta,
 } from '../lib/session-protocol.js'
 import type { ConversationT, QuestionT, SessionT } from './locale.js'
 import { bindQuestionLocale } from './locale.js'
 import { PermissionNotice } from './permission-review.js'
-import { createSubmissionRuntime, type SubmissionRuntime } from './presentation-policy.js'
 import { AcpQuestionDock, QuestionNotice } from './question-review.js'
-import { releaseBlockersForConversation } from './release-dialog.js'
 import { runtimeSummaryText, summaryDotState, type SessionDialogRequest } from './session-actions.js'
-import { AcpComposer } from './session-composer.js'
-import { AcpApprovalDock, AcpPlanDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
+import { AcpContextMeter } from './session-composer.js'
+import { AcpApprovalDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
 import { currentConversation, type AcpSessionStore } from './session-store.js'
 
 /**
@@ -82,13 +90,11 @@ export function syncNativeDraft(scope: Context, id: string, text: string): void 
   }
 }
 
-interface NativeTakeoverOptions {
+export interface NativeTakeoverOptions {
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly tQuestion?: QuestionT | undefined
   readonly openDialog: (request: SessionDialogRequest) => void
-  readonly submissionRuntime?: SubmissionRuntime | undefined
-  readonly voiceRuntime?: VoiceRuntime | undefined
 }
 
 function resolveConversationView(
@@ -122,6 +128,62 @@ function isWakeMeta(value: unknown): value is AcpWakeMeta {
     && value !== null
     && typeof (value as AcpWakeMeta).source === 'string'
     && (value as AcpWakeMeta).source.trim() !== ''
+}
+
+interface StandardPermissionOptions {
+  readonly allowOnce: AcpPermissionOption
+  readonly rejectOnce: AcpPermissionOption
+  readonly allowAlways?: AcpPermissionOption
+  readonly rejectAlways?: AcpPermissionOption
+}
+
+function classifyStandardPermissionOptions(
+  options: readonly AcpPermissionOption[],
+): StandardPermissionOptions | undefined {
+  if (options.length !== 2 && options.length !== 4) return undefined
+  const seen = new Map<string, AcpPermissionOption>()
+  for (const option of options) {
+    if (
+      option.kind !== 'allow_once'
+      && option.kind !== 'reject_once'
+      && option.kind !== 'allow_always'
+      && option.kind !== 'reject_always'
+    ) {
+      return undefined
+    }
+    if (seen.has(option.kind)) return undefined
+    seen.set(option.kind, option)
+  }
+  const allowOnce = seen.get('allow_once')
+  const rejectOnce = seen.get('reject_once')
+  if (allowOnce === undefined || rejectOnce === undefined) return undefined
+  if (options.length === 2) return { allowOnce, rejectOnce }
+  const allowAlways = seen.get('allow_always')
+  const rejectAlways = seen.get('reject_always')
+  if (allowAlways === undefined || rejectAlways === undefined) return undefined
+  return { allowOnce, rejectOnce, allowAlways, rejectAlways }
+}
+
+function formatPermissionDescription(entry: AcpPendingPermission, hasToolDetail: boolean): string | undefined {
+  const parts: string[] = []
+  const command = entry.command?.trim()
+  if (command && !hasToolDetail) {
+    parts.push(command)
+  }
+  if (entry.diffs !== undefined && entry.diffs.length > 0) {
+    const paths = entry.diffs.map(diff => diff.path).filter(Boolean)
+    if (paths.length > 0) parts.push(paths.join('\n'))
+  }
+  const detail = entry.detail?.trim()
+  if (detail && detail !== command && !parts.includes(detail)) {
+    parts.push(detail)
+  }
+  return parts.length > 0 ? parts.join('\n\n') : undefined
+}
+
+function readDshCallId(entry: AcpPendingPermission): string | undefined {
+  const candidate = (entry as AcpPendingPermission & { readonly dshCallId?: unknown }).dshCallId
+  return typeof candidate === 'string' && candidate !== '' ? candidate : undefined
 }
 
 interface NativeSessionsStatusHost {
@@ -186,8 +248,22 @@ interface DynamicSlotHost {
   ): () => void
 }
 
+function readConversationState(snapshot: ReturnType<AcpSessionStore['getSnapshot']>, sessionId: string) {
+  const summary = currentConversation(snapshot, sessionId)
+  if (summary === undefined || summary.released) return undefined
+  const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
+  const view = resolveConversationView(summary, detail)
+  const profiles = snapshot.state?.profiles ?? []
+  const profileMissing = snapshot.state !== undefined && !profiles.some(profile => profile.id === view.profileId)
+  const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
+  const readOnly = profileMissing || noLoadStopped
+  const resumeFailed = !readOnly && !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
+  return { view, profileMissing, readOnly, resumeFailed }
+}
+
 /**
- * Attach all native-conversation takeover slots for ACP-backed sessions.
+ * Attach native-conversation docks, notices, temporary interaction takeovers,
+ * header badges, wake banners, and status/interaction sync for ACP sessions.
  * Returns a disposer that tears down every dynamic and static registration.
  */
 export function attachNativeTakeover(
@@ -195,48 +271,71 @@ export function attachNativeTakeover(
   store: AcpSessionStore,
   options: NativeTakeoverOptions,
 ): () => void {
-  const { t, tConv, openDialog, voiceRuntime } = options
+  const { t, tConv, openDialog } = options
   const tQuestion = options.tQuestion ?? bindQuestionLocale(scope.locale)
-  const fallbackSubmission = createSubmissionRuntime()
-  const activeSubmission = options.submissionRuntime ?? fallbackSubmission
   const slots = scope.slots as unknown as DynamicSlotHost
   const stopStore = store.start(false)
   let disposed = false
 
-  function AcpNativeComposer(props: Record<string, unknown>) {
-    const sessionId = props.matched as string
-    const useInput = props.useInput as (<T>(selector: (state: { readonly draft: string }) => T) => T) | undefined
-    const nativeDraft = typeof useInput === 'function' ? useInput(s => s.draft) : undefined
+  // Tracks which frontmost question requestId is minimized per session so
+  // minimizing restores the live native InputBar with a reopen strip in
+  // conversation.input.dock, while a new or next request opens automatically.
+  const minimizedQuestions = new Map<string, string>()
+  let minimizedVersion = 0
+  const minimizedListeners = new Set<() => void>()
+  const subscribeMinimized = (listener: () => void): (() => void) => {
+    minimizedListeners.add(listener)
+    return () => { minimizedListeners.delete(listener) }
+  }
+  const emitMinimized = (): void => {
+    minimizedVersion += 1
+    for (const listener of [...minimizedListeners]) listener()
+  }
+  const isQuestionMinimized = (sessionId: string, requestId: string): boolean =>
+    minimizedQuestions.get(sessionId) === requestId
+  const setQuestionMinimized = (sessionId: string, requestId: string, minimized: boolean): void => {
+    if (minimized) {
+      if (minimizedQuestions.get(sessionId) === requestId) return
+      minimizedQuestions.set(sessionId, requestId)
+    } else {
+      if (minimizedQuestions.get(sessionId) !== requestId) return
+      minimizedQuestions.delete(sessionId)
+    }
+    emitMinimized()
+    syncInteractionComposers()
+  }
+  const pruneMinimizedQuestions = (): void => {
+    if (minimizedQuestions.size === 0) return
+    const snapshot = store.getSnapshot()
+    let changed = false
+    for (const [sessionId, requestId] of [...minimizedQuestions]) {
+      const state = readConversationState(snapshot, sessionId)
+      const topId = state === undefined || state.view.cancelling || snapshot.cancellingIds.includes(sessionId)
+        ? undefined
+        : state.view.pendingQuestionRequests[0]?.requestId
+          ?? snapshot.state?.conversations.find(conv => conv.id === sessionId)?.pendingQuestions?.[0]?.requestId
+      if (snapshot.activityHub || topId !== requestId) {
+        minimizedQuestions.delete(sessionId)
+        changed = true
+      }
+    }
+    if (changed) emitMinimized()
+  }
+
+  function AcpInputDock(props: Record<string, unknown>) {
+    const sessionId = props.sessionId as string
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
-    const busyEnter = useSyncExternalStore(activeSubmission.subscribe, activeSubmission.getSnapshot)
-    const [toastSeq, setToastSeq] = useState(0)
-    const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
+    useSyncExternalStore(subscribeMinimized, () => minimizedVersion)
+    const state = readConversationState(snapshot, sessionId)
+    const acpOwned = state !== undefined
 
-    useEffect(() => store.watchConversation(sessionId), [sessionId])
+    useEffect(() => (acpOwned ? store.watchConversation(sessionId) : undefined), [acpOwned, sessionId])
 
-    useEffect(() => {
-      if (nativeDraft !== undefined && (store.getSnapshot().drafts[sessionId] ?? '') !== nativeDraft) {
-        store.setDraft(sessionId, nativeDraft, false)
-      }
-    }, [nativeDraft, sessionId])
-
-    useEffect(() => {
-      if (snapshot.errorSeq > 0 && snapshot.error !== undefined && snapshot.error !== '') {
-        setToastSeq(snapshot.errorSeq)
-      }
-    }, [snapshot.error, snapshot.errorSeq])
-
-    const summary = currentConversation(snapshot, sessionId)
-    if (summary === undefined || summary.released) return null
-    const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
-    const view = resolveConversationView(summary, detail)
-    const profiles = snapshot.state?.profiles ?? []
-    const profileMissing = snapshot.state !== undefined && !profiles.some(profile => profile.id === view.profileId)
-    const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
-    const readOnly = profileMissing || noLoadStopped
-    const resumeFailed = !readOnly && !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
+    if (state === undefined) return null
+    const { view, profileMissing, readOnly, resumeFailed } = state
     const pending = view.pendingPermissionRequests
     const pendingQuestions = view.pendingQuestionRequests
+    const topQuestion = pendingQuestions[0]
     const queuedItems = snapshot.queues[sessionId] ?? []
     const convBusy = snapshot.busyIds.includes(sessionId)
     const sending = snapshot.sendingIds.includes(sessionId)
@@ -248,157 +347,281 @@ export function attachNativeTakeover(
       && !cancelling
       && pending.length === 0
       && pendingQuestions.length === 0
+    const showQueue = queuedItems.length > 0 && !readOnly
+    const showReopen = !snapshot.activityHub
+      && !cancelling
+      && pending.length === 0
+      && topQuestion !== undefined
+      && isQuestionMinimized(sessionId, topQuestion.requestId)
+    if (!showQueue && !showReopen && !resumeFailed && !readOnly) return null
 
     const openRelease = (): void => { openDialog({ kind: 'release', sessionId }) }
-    const canDockRelease = !readOnly
-      && !resumeFailed
-      && view.hasSession
-      && releaseBlockersForConversation(view, {
-        queuedPrompts: queuedItems.length,
-        requestInFlight: convBusy || sending || steering,
-      }).length === 0
 
     return (
-      <div className="acp-composer-seat acp-native-composer-seat" data-acp-native-composer={sessionId}>
-        <div className="acp-composer-stack">
-          {snapshot.error !== undefined && toastSeq > 0 ? (
-            <Toast
-              key={toastSeq}
-              text={snapshot.error}
-              onDone={() => {
-                setToastSeq(0)
-                store.clearError()
-              }}
-            />
-          ) : null}
+      <>
+        {showQueue ? (
+          <AcpQueueDock
+            items={queuedItems}
+            canSendNow={
+              view.status !== 'running'
+              && view.status !== 'starting'
+              && pending.length === 0
+              && pendingQuestions.length === 0
+            }
+            canSteerNow={canSteerNow}
+            sending={sending}
+            steering={steering}
+            onEdit={(itemId, text) => store.updateQueued(itemId, text, sessionId)}
+            onRemove={itemId => store.removeQueued(itemId, sessionId)}
+            onSendNow={itemId => { void store.sendQueuedNow(itemId, sessionId) }}
+            onSteerNow={itemId => { void store.steerQueued(itemId, sessionId) }}
+            tConv={tConv}
+          />
+        ) : null}
 
-          {!snapshot.activityHub && pending.length > 0 ? (
-            <AcpApprovalDock
-              pending={pending}
-              answeringPermissions={snapshot.answeringPermissions}
-              diffLabels={diffLabels}
-              onAnswer={(requestId, optionId) => {
-                const entry = pending[0]
-                if (entry?.requestId === requestId) void store.answerPermission(sessionId, entry, optionId)
-              }}
-              t={t}
-              tConv={tConv}
-            />
-          ) : null}
-
-          {!snapshot.activityHub && pendingQuestions.length > 0 ? (
-            <AcpQuestionDock
-              store={store}
-              conversationId={sessionId}
-              pending={pendingQuestions}
-              t={t}
-              tConv={tConv}
-              tQuestion={tQuestion}
-            />
-          ) : null}
-
-          {view.plan !== undefined && view.plan.entries.length > 0 ? (
-            <AcpPlanDock conversationId={sessionId} plan={view.plan} tConv={tConv} />
-          ) : null}
-
-          {queuedItems.length > 0 && !readOnly ? (
-            <AcpQueueDock
-              items={queuedItems}
-              canSendNow={
-                view.status !== 'running'
-                && view.status !== 'starting'
-                && pending.length === 0
-                && pendingQuestions.length === 0
-              }
-              canSteerNow={canSteerNow}
-              sending={sending}
-              steering={steering}
-              onEdit={(itemId, text) => store.updateQueued(itemId, text, sessionId)}
-              onRemove={itemId => store.removeQueued(itemId, sessionId)}
-              onSendNow={itemId => { void store.sendQueuedNow(itemId, sessionId) }}
-              onSteerNow={itemId => { void store.steerQueued(itemId, sessionId) }}
-              tConv={tConv}
-            />
-          ) : null}
-
-          {resumeFailed ? (
-            <div className="acp-readonly-wrap">
-              <div className="acp-resume-error-strip" role="status">
-                <span className="acp-readonly-lead">
-                  <IconWarningOutlineRegular size={15} />
-                  <span>{view.lastError ?? t('resumeFailedHint')}</span>
+        {showReopen ? (() => {
+          const reopenTitle = topQuestion.title.trim() || t('questionReopen')
+          const firstQuestionText = topQuestion.questions[0]?.question?.trim()
+          const reopenPreview = firstQuestionText && firstQuestionText !== reopenTitle
+            ? firstQuestionText
+            : undefined
+          return (
+            <div className="acp-question-reopen-dock" data-acp-question-reopen={topQuestion.requestId}>
+              <button
+                type="button"
+                className="acp-question-reopen-btn"
+                aria-label={t('questionReopen')}
+                onClick={() => setQuestionMinimized(sessionId, topQuestion.requestId, false)}
+              >
+                <span className="acp-question-reopen-lead" aria-hidden="true">
+                  <IconQuestionOutlineRegular size={16} />
                 </span>
-                <div className="acp-readonly-actions">
-                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={openRelease}>
-                    {t('takeover.action')}
-                  </Button>
-                </div>
+                <span className="acp-question-reopen-title">
+                  {reopenTitle}
+                  {pendingQuestions.length > 1
+                    ? ` · ${t('approvalQueue', { current: 1, total: pendingQuestions.length })}`
+                    : ''}
+                </span>
+                {reopenPreview !== undefined ? (
+                  <span className="acp-question-reopen-preview">{reopenPreview}</span>
+                ) : null}
+                <span className="acp-question-reopen-chevron" aria-hidden="true">
+                  <IconChevronUpOutlineRegular size={14} />
+                </span>
+              </button>
+            </div>
+          )
+        })() : null}
+
+        {resumeFailed ? (
+          <div className="acp-readonly-wrap">
+            <div className="acp-resume-error-strip" role="status">
+              <span className="acp-readonly-lead">
+                <IconWarningOutlineRegular size={15} />
+                <span>{view.lastError ?? t('resumeFailedHint')}</span>
+              </span>
+              <div className="acp-readonly-actions">
+                <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={openRelease}>
+                  {t('takeover.action')}
+                </Button>
               </div>
             </div>
-          ) : null}
+          </div>
+        ) : null}
 
-          {readOnly ? (
-            <div className="acp-readonly-wrap">
-              <div className="acp-readonly-banner">
-                <span className="acp-readonly-lead">
-                  <IconInfoOutlineRegular size={15} />
-                  <span>
-                    {profileMissing
-                      ? t('profileMissingHint', { profile: view.profileLabel })
-                      : t('noLoadSessionHint')}
-                  </span>
+        {readOnly ? (
+          <div className="acp-readonly-wrap">
+            <div className="acp-readonly-banner">
+              <span className="acp-readonly-lead">
+                <IconInfoOutlineRegular size={15} />
+                <span>
+                  {profileMissing
+                    ? t('profileMissingHint', { profile: view.profileLabel })
+                    : t('noLoadSessionHint')}
                 </span>
-                <div className="acp-readonly-actions">
-                  <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={openRelease}>
-                    {t('takeover.action')}
-                  </Button>
-                </div>
+              </span>
+              <div className="acp-readonly-actions">
+                <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={openRelease}>
+                  {t('takeover.action')}
+                </Button>
               </div>
             </div>
-          ) : (
-            <AcpComposer
-              conversation={view}
-              draft={nativeDraft ?? snapshot.drafts[sessionId] ?? ''}
-              onDraftChange={text => store.setDraft(sessionId, text)}
-              sending={sending || convBusy}
-              steering={steering}
-              cancelling={cancelling}
-              busyEnter={busyEnter}
-              canSteer={canSteerNow}
-              queuedCount={queuedItems.length}
-              onSend={text => { void store.send(text, sessionId) }}
-              onQueue={text => { store.enqueue(text, sessionId) }}
-              onSteer={text => { void store.steer(text, sessionId) }}
-              onSteerQueue={() => { void store.steerAllQueued(sessionId) }}
-              onStop={force => { void store.cancel(sessionId, force) }}
-              onConfig={(optionId, value) => { void store.setConfig(optionId, value, sessionId) }}
-              onRelease={canDockRelease ? openRelease : undefined}
-              voiceRuntime={voiceRuntime}
-              locale={scope.locale.getLocale().active}
-              renderFactorySlot={props.renderFactorySlot as RenderFactorySlot | undefined}
-              t={t}
-              tConv={tConv}
-            />
-          )}
-
-          {snapshot.activityHub && pending.length > 0 ? (
-            <PermissionNotice key={`perm:${sessionId}`} store={store} conversation={view} pending={pending} t={t} tConv={tConv} />
-          ) : null}
-
-          {snapshot.activityHub && pendingQuestions.length > 0 ? (
-            <QuestionNotice
-              key={`q:${sessionId}`}
-              store={store}
-              conversation={view}
-              pending={pendingQuestions}
-              t={t}
-              tConv={tConv}
-              tQuestion={tQuestion}
-            />
-          ) : null}
-        </div>
-      </div>
+          </div>
+        ) : null}
+      </>
     )
+  }
+
+  function AcpComposerDock(props: Record<string, unknown>) {
+    const sessionId = props.sessionId as string
+    const useProjection = props.useProjection as ((key: string) => unknown) | undefined
+    const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    const [toastSeq, setToastSeq] = useState(0)
+    const state = readConversationState(snapshot, sessionId)
+    const acpOwned = state !== undefined
+    const pressure = typeof useProjection === 'function'
+      ? (useProjection('contextPressure') as { readonly pressureTokens?: number } | undefined)
+      : undefined
+
+    useEffect(() => (acpOwned ? store.watchConversation(sessionId) : undefined), [acpOwned, sessionId])
+
+    useEffect(() => {
+      if (acpOwned && snapshot.errorSeq > 0 && snapshot.error !== undefined && snapshot.error !== '') {
+        setToastSeq(snapshot.errorSeq)
+      }
+    }, [acpOwned, snapshot.error, snapshot.errorSeq])
+
+    if (state === undefined) return null
+    const { view } = state
+    const pending = view.pendingPermissionRequests
+    const pendingQuestions = view.pendingQuestionRequests
+    const showPermNotice = snapshot.activityHub && pending.length > 0
+    const showQuestionNotice = snapshot.activityHub && pendingQuestions.length > 0
+    const showContextMeter = pressure?.pressureTokens === undefined
+      && view.usage?.used !== undefined
+      && view.usage?.size !== undefined
+      && view.usage.size > 0
+    const showToast = snapshot.error !== undefined && toastSeq > 0
+    if (!showToast && !showPermNotice && !showQuestionNotice && !showContextMeter) return null
+
+    return (
+      <>
+        {showToast ? (
+          <Toast
+            key={toastSeq}
+            text={snapshot.error!}
+            onDone={() => {
+              setToastSeq(0)
+              store.clearError()
+            }}
+          />
+        ) : null}
+
+        {showPermNotice || showQuestionNotice ? (
+          <div className="acp-dock-notice">
+            {showPermNotice ? (
+              <PermissionNotice
+                key={`perm:${sessionId}`}
+                store={store}
+                conversation={view}
+                pending={pending}
+                t={t}
+                tConv={tConv}
+              />
+            ) : null}
+            {showQuestionNotice ? (
+              <QuestionNotice
+                key={`q:${sessionId}`}
+                store={store}
+                conversation={view}
+                pending={pendingQuestions}
+                t={t}
+                tConv={tConv}
+                tQuestion={tQuestion}
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        {showContextMeter ? (
+          <AcpContextMeter
+            usage={view.usage}
+            profileLabel={view.profileLabel}
+            configOptions={view.configOptions}
+            t={t}
+            tConv={tConv}
+          />
+        ) : null}
+      </>
+    )
+  }
+
+  function AcpInteractionComposer(props: Record<string, unknown>) {
+    const sessionId = props.matched as string
+    const renderFactorySlot = props.renderFactorySlot as RenderFactorySlot | undefined
+    const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    useSyncExternalStore(subscribeMinimized, () => minimizedVersion)
+    const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
+
+    useEffect(() => store.watchConversation(sessionId), [sessionId])
+
+    if (snapshot.activityHub) return null
+    const state = readConversationState(snapshot, sessionId)
+    if (state === undefined) return null
+    const { view } = state
+    if (view.cancelling || snapshot.cancellingIds.includes(sessionId)) return null
+    const pending = view.pendingPermissionRequests
+    const pendingQuestions = view.pendingQuestionRequests
+
+    if (pending.length > 0) {
+      const entry = pending[0]!
+      const fallback = (
+        <AcpApprovalDock
+          pending={pending}
+          answeringPermissions={snapshot.answeringPermissions}
+          diffLabels={diffLabels}
+          onAnswer={(requestId, optionId) => {
+            if (entry.requestId === requestId) void store.answerPermission(sessionId, entry, optionId)
+          }}
+          t={t}
+          tConv={tConv}
+        />
+      )
+      const standard = classifyStandardPermissionOptions(entry.options)
+      if (standard === undefined || typeof renderFactorySlot !== 'function') {
+        return fallback
+      }
+      const dshCallId = readDshCallId(entry)
+      const answerOption = (optionId: string): Promise<void> =>
+        store.answerPermission(sessionId, entry, optionId).then(ok => {
+          if (!ok && store.isPending(sessionId, entry.requestId)) {
+            throw new Error(t('permissionRetry'))
+          }
+        })
+      const cardInput = {
+        requestKey: `acp-perm:${sessionId}:${entry.requestId}`,
+        title: entry.title || t('permission'),
+        ...(() => {
+          const description = formatPermissionDescription(entry, dshCallId !== undefined)
+          return description === undefined ? {} : { description }
+        })(),
+        subject: { name: view.profileLabel },
+        ...(dshCallId === undefined ? {} : { callId: dshCallId }),
+        canAnswer: () => store.isPending(sessionId, entry.requestId),
+        onAllow: () => answerOption(standard.allowOnce.optionId),
+        onReject: () => answerOption(standard.rejectOnce.optionId),
+        ...(standard.allowAlways !== undefined && standard.rejectAlways !== undefined
+          ? {
+              remember: {
+                onAllow: () => answerOption(standard.allowAlways!.optionId),
+                onReject: () => answerOption(standard.rejectAlways!.optionId),
+              },
+            }
+          : {}),
+      }
+      return (renderFactorySlot as (
+        name: string,
+        input: Record<string, unknown>,
+        opts: { readonly fallback: unknown },
+      ) => unknown)('conversation.approval.card', cardInput, { fallback })
+    }
+
+    const topQuestion = pendingQuestions[0]
+    if (topQuestion !== undefined && !isQuestionMinimized(sessionId, topQuestion.requestId)) {
+      return (
+        <AcpQuestionDock
+          store={store}
+          conversationId={sessionId}
+          pending={pendingQuestions}
+          onMinimize={() => setQuestionMinimized(sessionId, topQuestion.requestId, true)}
+          t={t}
+          tConv={tConv}
+          tQuestion={tQuestion}
+        />
+      )
+    }
+
+    return null
   }
 
   function AcpHeaderActions(props: Record<string, unknown>) {
@@ -447,11 +670,25 @@ export function attachNativeTakeover(
     registrations.clear()
   }
 
-  const syncComposers = (): void => {
+  const syncInteractionComposers = (): void => {
     if (disposed) return
+    pruneMinimizedQuestions()
+    const snapshot = store.getSnapshot()
     const nextIds = new Set<string>()
-    for (const conv of store.getSnapshot().state?.conversations ?? []) {
-      if (!conv.released) nextIds.add(conv.id)
+    if (!snapshot.activityHub) {
+      for (const raw of snapshot.state?.conversations ?? []) {
+        const state = readConversationState(snapshot, raw.id)
+        if (state === undefined || state.view.cancelling || snapshot.cancellingIds.includes(raw.id)) continue
+        const { view } = state
+        if (view.pendingPermissionRequests.length > 0) {
+          nextIds.add(raw.id)
+          continue
+        }
+        const topQuestion = view.pendingQuestionRequests[0]
+        if (topQuestion !== undefined && !isQuestionMinimized(raw.id, topQuestion.requestId)) {
+          nextIds.add(raw.id)
+        }
+      }
     }
     for (const [id, stop] of [...registrations]) {
       if (!nextIds.has(id)) {
@@ -463,9 +700,9 @@ export function attachNativeTakeover(
       if (registrations.has(id)) continue
       const stop = slots.register({
         name: 'conversation.composer',
-        priority: -10,
+        priority: 1,
         select: owner => (owner.sessionId === id ? id : null),
-      }, AcpNativeComposer)
+      }, AcpInteractionComposer)
       registrations.set(id, stop)
     }
   }
@@ -585,9 +822,21 @@ export function attachNativeTakeover(
         syncPendingInteractions()
       })
 
+  const stopInputDockSlot = slots.inject('conversation.input.dock', () => slots.register({
+    name: 'conversation.input.dock',
+    id: 'acp-input-dock',
+    order: 20,
+  }, AcpInputDock))
+
+  const stopComposerDockSlot = slots.inject('conversation.composer.dock', () => slots.register({
+    name: 'conversation.composer.dock',
+    id: 'acp-composer-dock',
+    order: 10,
+  }, AcpComposerDock))
+
   const stopComposerSlot = slots.inject('conversation.composer', () => {
-    syncComposers()
-    const unsubscribe = store.subscribe(syncComposers)
+    syncInteractionComposers()
+    const unsubscribe = store.subscribe(syncInteractionComposers)
     return () => {
       unsubscribe()
       clearComposers()
@@ -615,6 +864,8 @@ export function attachNativeTakeover(
     stopStatusStore?.()
     stopRunningList?.()
     clearPendingInteractions()
+    minimizedQuestions.clear()
+    minimizedListeners.clear()
     if (sessionsHost !== undefined) {
       const { byId } = sessionsHost.list.getSnapshot()
       for (const id of assertedRunning) {
@@ -623,6 +874,8 @@ export function attachNativeTakeover(
       assertedRunning.clear()
       reconciledMissing.clear()
     }
+    stopInputDockSlot()
+    stopComposerDockSlot()
     stopComposerSlot()
     stopHeaderSlot()
     stopWakeSlot()

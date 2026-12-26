@@ -1,11 +1,10 @@
 /**
- * Native docked panels anchored above the ACP composer card inside `.acp-composer-stack`.
+ * Native docked panels anchored above the composer card inside `conversation.input.dock`
+ * and fallback approval card inside temporary `conversation.composer` takeovers.
  *
  * - `AcpApprovalDock`: amber-accented warning strip with live `StateDot`,
  *   bounded body with `CommandText` / `DiffBlock` / `CodeBlock`, queue counter,
  *   `aria-busy`, and `Enter` / `Esc` shortcuts.
- * - `AcpPlanDock`: collapsed-by-default glassmorphic strip displaying ACP plan
- *   progress while the native `conversation.input.dock` fallback is hidden.
  * - `AcpQueueDock`: tucked glassmorphic queue card above the composer holding
  *   follow-up prompts typed while an ACP turn is running.
  *
@@ -18,7 +17,6 @@ import {
   CodeBlock,
   CommandText,
   DiffBlock,
-  IconChecklistOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   IconEditOutlineRegular,
@@ -31,9 +29,8 @@ import {
   Tooltip,
   type CodeToolbarLabels,
   type DiffBlockLabels,
-  type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AcpPendingPermission, AcpPlanSnapshot } from '../lib/session-protocol.js'
+import type { AcpPendingPermission } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import type { QueuedPrompt } from './session-store.js'
 
@@ -56,34 +53,6 @@ export function buildDiffLabels(tConv: ConversationT): DiffBlockLabels {
     collapse: tConv('collapse'),
     expand: (count) => tConv('diff.expandRest', { count }),
   }
-}
-
-function planItemDotState(status: string): StateDotState {
-  switch (status) {
-    case 'completed': return 'done'
-    case 'failed': return 'error'
-    case 'in_progress': return 'ongoing'
-    default: return 'idle'
-  }
-}
-
-function planStatusLabel(status: string, tConv: ConversationT): string {
-  switch (status) {
-    case 'completed': return tConv('todo.status.completed')
-    case 'in_progress': return tConv('todo.status.inProgress')
-    default: return tConv('todo.status.pending')
-  }
-}
-
-function formatPlanProgress(entries: AcpPlanSnapshot['entries'], tConv: ConversationT): string {
-  const done = entries.filter(item => item.status === 'completed').length
-  const active = entries.filter(item => item.status === 'in_progress').length
-  const pending = entries.length - done - active
-  return [
-    ...done > 0 ? [tConv('todo.progress.done', { done })] : [],
-    ...active > 0 ? [tConv('todo.progress.active', { active })] : [],
-    ...pending > 0 ? [tConv('todo.progress.pending', { pending })] : [],
-  ].join('\u2002·\u2002')
 }
 
 function pickShortcutOption(
@@ -299,67 +268,6 @@ export function AcpApprovalDock({
         </div>
       </div>
     </div>
-  )
-}
-
-interface PlanDockProps {
-  readonly conversationId: string
-  readonly plan: AcpPlanSnapshot
-  readonly tConv: ConversationT
-}
-
-/** Docked native collapsible plan progress panel, collapsed by default like DSH `TodoPanel`. */
-export function AcpPlanDock({ conversationId, plan, tConv }: PlanDockProps) {
-  const [collapsed, setCollapsed] = useState(true)
-
-  useEffect(() => {
-    setCollapsed(true)
-  }, [conversationId])
-
-  if (plan.entries.length === 0) return null
-
-  const expanded = !collapsed
-  const progressText = formatPlanProgress(plan.entries, tConv)
-
-  return (
-    <section className="acp-todo-dock" aria-label={tConv('todo.title')}>
-      <div className="acp-todo-body">
-        <button
-          type="button"
-          className="acp-todo-header"
-          aria-expanded={expanded}
-          onClick={() => setCollapsed(prev => !prev)}
-        >
-          <span className="acp-todo-lead" aria-hidden="true">
-            <IconChecklistOutlineRegular size={16} />
-          </span>
-          <span className="acp-todo-title">{tConv('todo.title')}</span>
-          <span className="acp-todo-progress" title={progressText}>{progressText}</span>
-          <span className="acp-todo-chevron" aria-hidden="true">
-            {expanded
-              ? <IconChevronDownOutlineRegular size={14} />
-              : <IconChevronUpOutlineRegular size={14} />}
-          </span>
-        </button>
-        {expanded ? (
-          <ul className="acp-todo-list">
-            {plan.entries.map((item, index) => (
-              <li
-                key={`${plan.updatedAt}-${index}`}
-                className="acp-todo-item"
-                data-status={item.status}
-                title={item.content}
-              >
-                <span className="acp-todo-glyph" role="img" aria-label={planStatusLabel(item.status, tConv)}>
-                  <StateDot state={planItemDotState(item.status)} size={6} />
-                </span>
-                <span className="acp-todo-content">{item.content}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-    </section>
   )
 }
 

@@ -936,3 +936,243 @@ test('NativeSessionBridge defers empty pending tool_call until classified, binds
   assert.ok(orphanResult)
   assert.equal((orphanResult.data.message as { isError: boolean }).isError, true)
 })
+
+const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test('NativeSessionBridge adopts agentless blank sessions in place, refuses live Agent-owned blank sessions, and resolves workingDirectory cwd and workspaceId', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const checkoutCwd = `${process.cwd()}/.worktrees/feat-x`
+  const blankId = 'session-12121212-1212-4121-8121-121212121212'
+  const agentBlankId = 'session-13131313-1313-4131-8131-131313131313'
+  const makeBlank = (id: string, cwd: string, events: { seq: number; type: string; data: Record<string, unknown>; surfaceOp?: unknown }[]) => ({
+    id,
+    cwd,
+    events,
+    flushedCount: 0,
+    closedCount: 0,
+    detachedCount: 0,
+    append(batch: readonly unknown[]) {
+      const added = []
+      for (const item of batch) {
+        const tuple = item as [string, Record<string, unknown>, { surfaceOp?: unknown }?]
+        const ev = {
+          seq: events.length,
+          type: tuple[0],
+          data: structuredClone(tuple[1]),
+          ...tuple[2]?.surfaceOp === undefined ? {} : { surfaceOp: tuple[2].surfaceOp },
+        }
+        events.push(ev)
+        added.push(ev)
+      }
+      return added
+    },
+  })
+
+  const blankEvents = [
+    {
+      seq: 0,
+      type: 'system/message',
+      surfaceOp: 'append',
+      data: { message: { id: 'sys-0', role: 'system', source: { kind: 'system-prompt' }, content: [] } },
+    },
+  ]
+  const blankSession = makeBlank(blankId, checkoutCwd, blankEvents)
+  const agentBlankEvents: { seq: number; type: string; data: Record<string, unknown>; surfaceOp?: unknown }[] = []
+  const agentBlankSession = makeBlank(agentBlankId, process.cwd(), agentBlankEvents)
+  const liveAgentCtx = new Context()
+  const liveAgent = { id: agentBlankId, ctx: liveAgentCtx, session: agentBlankSession }
+
+  Object.assign(ctx.get('agents') as Record<string, unknown>, {
+    get: (id: string) => (id === agentBlankId ? liveAgent : undefined),
+    turnBoundaryOf(session: { events: { type: string; data: Record<string, unknown> }[] }) {
+      let lastTurn = 0
+      for (const ev of session.events) {
+        if ((ev.type === 'turn/start' || ev.type === 'turn/end') && typeof ev.data.turn === 'number') {
+          if (ev.data.turn > lastTurn) lastTurn = ev.data.turn
+        }
+      }
+      return { lastTurn }
+    },
+  })
+  ctx.provide('workingDirectory', {
+    get: (target: unknown) => {
+      if (target === liveAgentCtx) return checkoutCwd
+      return undefined
+    },
+  })
+
+  native.stored.set(blankId, blankSession)
+  native.live.set(blankId, blankSession)
+  native.stored.set(agentBlankId, agentBlankSession)
+  native.live.set(agentBlankId, agentBlankSession)
+  Object.assign(native.workspace, { sessionIds: [blankId, agentBlankId] })
+
+  const bridge = new NativeSessionBridge(ctx)
+
+  // Agentless blank session is adoptable in place.
+  assert.deepEqual(bridge.peekBlankSession(blankId), {
+    adoptable: true,
+    cwd: checkoutCwd,
+    workspaceId: 'ws-default',
+  })
+  const adopted = await bridge.createSession({
+    sessionId: blankId,
+    cwd: process.cwd(),
+    workspaceId: 'ws-default',
+    title: 'Adopted blank',
+    prompt: 'Turn 1 on blank',
+    profileId: 'codex',
+  })
+  assert.equal(adopted, true)
+  assert.equal(blankSession.events.filter(ev => ev.type === 'system/message').length, 1)
+  assert.equal(native.attached.get('ws-default'), undefined)
+  assert.equal(bridge.peekBlankSession(blankId), undefined)
+
+  await bridge.settleTurn(blankId, { kind: 'completed' })
+  await bridge.hibernate(blankId)
+  assert.equal(blankSession.closedCount, 0)
+  assert.equal(blankSession.detachedCount, 0)
+  assertV4ToolInvariants(blankSession.events)
+
+  // Live Agent-owned blank session reports adoptable: false while exposing workingDirectory cwd and workspaceId.
+  assert.deepEqual(bridge.peekBlankSession(agentBlankId), {
+    adoptable: false,
+    cwd: checkoutCwd,
+    workspaceId: 'ws-default',
+  })
+  // Even calling createSession directly refuses to borrow a live Agent-owned blank session.
+  native.callLog.length = 0
+  await bridge.createSession({
+    sessionId: agentBlankId,
+    cwd: process.cwd(),
+    title: 'Owned create',
+    prompt: 'Must not mutate live agent blank',
+    profileId: 'codex',
+  })
+  assert.ok(native.callLog.includes(`create:${agentBlankId}`))
+  assert.equal(agentBlankEvents.length, 0)
+})
+
+test('NativeSessionBridge admits image attachments with canonical base64, falls back cleanly without service, exposes dshCallId, and preserves deferred steer attachments', async () => {
+  const admittedCalls: unknown[] = []
+  const ctxWithAttachments = new Context()
+  const nativeWithAttachments = createMemoryNativeSessions(ctxWithAttachments)
+  ctxWithAttachments.provide('attachments', {
+    async admitPromptContent(content: readonly Record<string, unknown>[]) {
+      admittedCalls.push(content)
+      return content.map((part, idx) =>
+        part.type === 'image'
+          ? { type: 'image', attachment: { attachmentId: `att-${String(idx)}`, mediaType: part.mediaType, name: part.name } }
+          : part,
+      )
+    },
+  })
+  const bridge = new NativeSessionBridge(ctxWithAttachments)
+  const sessionId = 'session-34343434-3434-4343-8343-343434343434'
+  await bridge.createSession({
+    sessionId,
+    cwd: process.cwd(),
+    title: 'Images',
+    prompt: 'Inspect screenshot',
+    attachments: [
+      { type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64, name: 'shot.png' },
+      { type: 'file', name: 'notes.md', path: '/tmp/notes.md' },
+    ],
+    profileId: 'codex',
+  })
+
+  // Must pass canonical base64 string (not Buffer) into ctx.attachments.admitPromptContent.
+  assert.equal(admittedCalls.length, 1)
+  const firstCall = admittedCalls[0] as readonly Record<string, unknown>[]
+  assert.equal(typeof firstCall[0]!.data, 'string')
+  assert.equal(firstCall[0]!.data, TINY_PNG_BASE64)
+
+  const session = nativeWithAttachments.stored.get(sessionId)!
+  const firstUser = session.events.find(ev => ev.type === 'user/message')!
+  const firstContent = firstUser.data.content as readonly Record<string, unknown>[]
+  assert.equal(firstContent[0]!.type, 'image')
+  assert.deepEqual(firstContent[0]!.attachment, { attachmentId: 'att-0', mediaType: 'image/png', name: 'shot.png' })
+  assert.equal(firstContent[1]!.type, 'text')
+  assert.equal(firstContent[1]!.text, '[File: notes.md] (/tmp/notes.md)')
+  assert.equal(firstContent[2]!.text, 'Inspect screenshot')
+
+  // dshCallIdForTool exposes callId only while active tool is advertised in an open turn.
+  assert.equal(bridge.dshCallIdForTool(sessionId, 'acp-exec-1'), undefined)
+  bridge.upsertTool(sessionId, 'acp-exec-1', { title: 'Echo', toolKind: 'execute', command: 'echo ok' }, 'in_progress')
+  const callId = bridge.dshCallIdForTool(sessionId, 'acp-exec-1')
+  const loggedCall = session.events.find(ev => ev.type === 'tool/call')!
+  assert.equal(callId, loggedCall.data.callId)
+
+  // Deferred steer preserves admitted image blocks after open tool settles.
+  const steerContent = await bridge.admitUserContent('Check this too', [
+    { type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64, name: 'second.png' },
+  ])
+  bridge.appendSteer(sessionId, 'Check this too', steerContent)
+  bridge.upsertTool(sessionId, 'acp-exec-1', { output: 'ok', exitCode: 0 }, 'completed')
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+  assert.equal(bridge.dshCallIdForTool(sessionId, 'acp-exec-1'), undefined)
+
+  const steerMsg = session.events.find(ev => ev.type === 'user/message' && (ev.data.source as { acpSteer?: boolean })?.acpSteer === true)!
+  assert.equal(((steerMsg.data.content as readonly Record<string, unknown>[])[0]!).type, 'image')
+  assertV4ToolInvariants(session.events)
+
+  // Rejected attachment admission leaves a blank session completely untouched.
+  const failingCtx = new Context()
+  const failingNative = createMemoryNativeSessions(failingCtx)
+  const blankId = 'session-56565656-5656-4565-8565-565656565656'
+  const blankEvents: { seq: number; type: string; data: Record<string, unknown> }[] = []
+  const blank = {
+    id: blankId,
+    cwd: process.cwd(),
+    events: blankEvents,
+    flushedCount: 0,
+    closedCount: 0,
+    detachedCount: 0,
+    append(batch: readonly unknown[]) {
+      const added = []
+      for (const item of batch) {
+        const tuple = item as [string, Record<string, unknown>]
+        const ev = { seq: blankEvents.length, type: tuple[0], data: structuredClone(tuple[1]) }
+        blankEvents.push(ev)
+        added.push(ev)
+      }
+      return added
+    },
+  }
+  failingNative.stored.set(blankId, blank)
+  failingNative.live.set(blankId, blank)
+  failingCtx.provide('attachments', {
+    async admitPromptContent() { throw new Error('IMAGE_TOO_LARGE') },
+  })
+  const failingBridge = new NativeSessionBridge(failingCtx)
+  await assert.rejects(
+    failingBridge.createSession({
+      sessionId: blankId,
+      cwd: process.cwd(),
+      title: 'Rejected image',
+      prompt: '',
+      attachments: [{ type: 'image', mediaType: 'image/png', data: TINY_PNG_BASE64 }],
+      profileId: 'codex',
+    }),
+    /IMAGE_TOO_LARGE/,
+  )
+  assert.equal(blankEvents.length, 0)
+  assert.equal(failingBridge.hasOpenTurn(blankId), false)
+
+  // Without ctx.attachments, image attachments degrade gracefully to text summaries.
+  const minimalCtx = new Context()
+  const minimalNative = createMemoryNativeSessions(minimalCtx)
+  const minimalBridge = new NativeSessionBridge(minimalCtx)
+  const fallbackId = 'session-78787878-7878-4787-8787-787878787878'
+  await minimalBridge.createSession({
+    sessionId: fallbackId,
+    cwd: process.cwd(),
+    title: 'Fallback',
+    prompt: '',
+    attachments: [{ type: 'image', mediaType: 'image/webp', data: TINY_PNG_BASE64, name: 'preview.webp' }],
+    profileId: 'codex',
+  })
+  const fallbackUser = minimalNative.stored.get(fallbackId)!.events.find(ev => ev.type === 'user/message')!
+  assert.deepEqual(fallbackUser.data.content, [{ type: 'text', text: '[Image: preview.webp (image/webp)]' }])
+})

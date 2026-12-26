@@ -92,6 +92,19 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     )
   }
 
+  const MenuItemButton: ComponentType<AnyProps> = props => createElement(
+    'button',
+    {
+      type: 'button',
+      role: 'menuitem',
+      'data-primitive': 'MenuItemButton',
+      'data-current': Boolean(props.current),
+      disabled: Boolean(props.disabled),
+      onClick: () => { if (!props.disabled && typeof props.onSelect === 'function') (props.onSelect as () => void)() },
+    },
+    props.children,
+  )
+
   const Modal: ComponentType<AnyProps> = props => {
     if (!props.open) return null
     return createElement(
@@ -415,6 +428,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     ].map(name => [name, () => createElement('span', { 'data-primitive': name })])),
     Button,
     Menu,
+    MenuItemButton,
     MenuSurface,
     Modal,
     modalSelector: '[role="dialog"][aria-modal="true"], [data-menu-popup]',

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Fix the Session Panel **Environment** Git
+  and change-request status stream reporting `Status updates stopped` / `状态已停止更新` (`session/writer-held`)
+  on ACP-owned native sessions: mount an ACP-owned `AgentHandle` via `ctx.agents.create` / `ctx.agents.resume` (bound
+  to `ctx[Symbol.for('cordis.root')]` so plugin unload settles open turns before disposing the handle,
+  omitting `agentPreset` to keep `agentPresetSelectable` open) so Typert `session`/`agent` lookups (`forgePanel`,
+  `worktreeUi`, `@` file references, native rename) resolve the live `Agent`,
+  and dispose that handle right before `sessionController.resolveAgent` on **Let DSH take over**
+  so DSH resumes a fresh `ReactLoopAgent` at `lastTurn === N`.
+
 ## 0.2.5 — 2026-12-26
 
 - Support the DSH 0.4.0 release line.

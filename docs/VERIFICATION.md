@@ -1,5 +1,51 @@
 # 实现与验证
 
+## 2026-12-26 修复 ACP 托管会话下 Session Panel 环境状态停止更新（`session/writer-held`）
+
+- **根因与回归来源**：Session Panel 的**环境**区经 `forgePanel.follow(sessionId, signal)` 建立实时状态流，
+  服务端 Typert `'session'` 参数查找会调用 `resolveAgent(sessionId)`。
+  此前 `NativeSessionBridge.mountOwnedHandle` 仅持有 `sessionData` 独占写锁而未在 `ctx.agents` 注册存活 `Agent`，
+  导致 `resolveAgent` 尝试二次 `open(..., { mode: 'write' })` 并抛出 `SessionAlreadyOwnedError`
+  （`session/writer-held`），触发「状态已停止更新 / Git 与变更请求信息可能已过时」。
+  早先原位复用 Hero 空白会话时曾意外保留存活 `Agent`，
+  而在 `0.2.5`（提交 `c948db3`）为防止旧 `Agent` 缓存 `phase.lastTurn === 0` 在接管后重复写入 `turn: 1`、
+  改为跳过已被存活 `Agent` 持有的空白会话后，所有正常 Hero 流程都新建了无 `Agent` 的写锁会话，使该问题稳定复现。
+- **修复范围**（`package.json` 保持 `0.2.5`）：
+  - [native-session-bridge.ts](../src/lib/native-session-bridge.ts)：
+    当宿主提供 `ctx.agents.create` / `ctx.agents.resume` 时，经 `ctx[Symbol.for('cordis.root')]` 获取根级
+    `agents` 注册表挂载 ACP 归属的 `AgentHandle`（避免 Cordis 子上下文代理拒绝读取字符串属性 `ctx.root`，
+    同时确保卸载时先结清进行中的回合再调用 `AgentHandle.dispose()`）；保持 `meta.agentPreset` 与预设挂载为空，
+    使 `agentPresetSelectable` 在 ACP 回合期间维持可用；`agent/pre-step` 继续拦截原生 LLM 步骤；
+    「由 DSH 接管」时先处置该 `AgentHandle` 再调用 `sessionController.resolveAgent`，
+    以 `lastTurn === N` 恢复全新的 `ReactLoopAgent`。
+  - [native-session-bridge.test.mts](../test/native-session-bridge.test.mts)：
+    新增回归测试使用 `ctx.extend({})` 验证 Cordis 代理下 `agents.create` / `agents.resume` 挂载、
+    无 `session/writer-held`、`releaseToDsh` 刷新 `cachedLastTurn`、`dispose()` 先结算未完结回合再释放写锁，
+    以及 `forget()` 释放。
+  - [check-takeover-preset.mts](../fixtures/check-takeover-preset.mts)：
+    启用可选包 `@deepseek-ai/dsh-experimental-forge-bundle` 并初始化真实 `main` 分支 Git 仓库，在接管前后
+    均断言 `[data-forge-checkout]`（含 `main`）与 `[data-forge-local]` 渲染且无 `[data-forge-connection]` 警告。
+- **最终产物体积**（`scripts/build.mjs`）：
+  - `index.js`：**6.8 KiB**
+  - `client.js`：**235.4 KiB**
+  - `client.settings.js`：**88.8 KiB**
+- **静态检查、打包与单元测试**（均退出码 `0`）：
+  - `CI=1 npm --prefix plugins/dsh-acp-agents test && CI=1 npm --prefix plugins/dsh-acp-agents run check`：
+    **342/342** 项通过（`fail 0`、`cancelled 0`、`skipped 0`）；`typecheck` 与 `scripts/build.mjs --check` 通过。
+  - 回退验证：临时令 `hasAgentLifecycle` 返回 `false` 后，新增回归测试按预期失败（`createCalls` 为 `[]`，
+    未走 `agents.create` 路径），其余 17 项通过，随后已还原。
+  - `node tools/dsh-notices/cli.mts --check plugins/dsh-acp-agents`：通过（0 问题）。
+  - `node tools/dsh-plugin-ts/check-inject.mts plugins/dsh-acp-agents`：通过（0 问题）。
+  - `node tools/new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`：`skeleton is complete`。
+  - `node tools/check-md-links.mts plugins/dsh-acp-agents`：11 个 Markdown 文件，0 处断链或锚点错误。
+  - `npm --prefix plugins/dsh-the-harness run test:unit`：**13/13** 项通过（`fail 0`）。
+  - `npm pack --dry-run --json`：通过。
+- **实机 Chromium E2E**（退出码 `0`，零 `consoleError` / 页面异常）：
+  - [check-takeover-preset.mts](../fixtures/check-takeover-preset.mts)：
+    - `[PASS] scenario-a: workspace default -> pre-turn composer switch -> native turn -> header switch`
+    - `[PASS] scenario-b: standalone fallback to global default -> native turn -> header label`
+    - 两种场景在接管前 ACP 会话与接管后原生回合下均正常渲染 `main` 检出与本地变更行，无「状态已停止更新」警告。
+
 ## 2026-12-25 纯插件全流程 ACP 原生界面融合
 
 - **范围**：在不修改 DSH 本体（`DSH 0.4.0-alpha.1` / `cordis 4.2.2-alpha.3`）的前提下，

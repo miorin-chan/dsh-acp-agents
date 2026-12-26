@@ -11,6 +11,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -38,6 +39,11 @@ const RELEASE_BTN = '[data-acp-release="composer"]'
 const RELEASE_CONFIRM = '[data-acp-release-confirm]'
 const PROVENANCE_BADGE = '[data-acp-provenance="codex"]'
 const SWITCH_TRIGGER = '.dshps-trigger'
+const SESSION_PANEL = '[data-session-panel]'
+const SESSION_PANEL_TOGGLE = '[data-session-panel-toggle]'
+const FORGE_CHECKOUT = '[data-forge-checkout]'
+const FORGE_LOCAL = '[data-forge-local]'
+const FORGE_CONNECTION = '[data-forge-connection]'
 const DEFAULT_PRESET_NAME = '标准模式'
 const CHAT_PRESET_NAME = '聊天模式'
 
@@ -97,6 +103,26 @@ async function isVisible(page: Page, selector: string): Promise<boolean> {
   })()`) as boolean
 }
 
+async function enableForgeBundle(home: string): Promise<void> {
+  const pkgPath = join(home, 'profiles/web/package.json')
+  const manifest = JSON.parse(await readFile(pkgPath, 'utf8')) as {
+    dsh?: { profile?: { bundles?: string[] } }
+    [key: string]: unknown
+  }
+  const bundles = manifest.dsh?.profile?.bundles ?? []
+  const forgeBundle = '@deepseek-ai/dsh-experimental-forge-bundle'
+  if (!bundles.includes(forgeBundle)) {
+    manifest.dsh = {
+      ...manifest.dsh,
+      profile: {
+        ...manifest.dsh?.profile,
+        bundles: [...bundles, forgeBundle],
+      },
+    }
+    await writeFile(pkgPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  }
+}
+
 async function appendAcpProfile(home: string, agentScript: string): Promise<void> {
   const patchPath = join(home, 'profiles/web/cordis.patch.yml')
   const patch = await readFile(patchPath, 'utf8')
@@ -128,6 +154,52 @@ async function dismissWelcome(page: Page): Promise<void> {
   }
 }
 
+async function initGitRepo(workspace: string): Promise<void> {
+  await writeFile(join(workspace, 'README.md'), '# Takeover Fixture\n')
+  execFileSync('git', ['init', '-b', 'main'], { cwd: workspace, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: workspace, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workspace, stdio: 'ignore' })
+  execFileSync('git', ['add', 'README.md'], { cwd: workspace, stdio: 'ignore' })
+  execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'commit', '--no-gpg-sign', '-m', 'init'], { cwd: workspace, stdio: 'ignore' })
+}
+
+async function assertForgeEnvironmentLive(page: Page, label: string): Promise<void> {
+  await page.waitFor(`Boolean(${q(SESSION_PANEL)}) || Boolean(${q(SESSION_PANEL_TOGGLE)})`, 10_000)
+  let openedOverlay = false
+  if (!(await isVisible(page, SESSION_PANEL))) {
+    await click(page, bySel(SESSION_PANEL_TOGGLE), `${label}: open session panel`)
+    await page.waitFor(`Boolean(${q(SESSION_PANEL)})`, 10_000)
+    openedOverlay = (await page.eval(`${q(SESSION_PANEL)}?.getAttribute('data-session-panel') === 'overlay'`)) as boolean
+  }
+  await page.waitFor(
+    `Boolean(${q(FORGE_CHECKOUT)}) || Boolean(${q(FORGE_CONNECTION)})`,
+    15_000,
+  )
+  const forge = await page.eval(`(() => {
+    const checkout = ${q(FORGE_CHECKOUT)};
+    const local = ${q(FORGE_LOCAL)};
+    const connection = ${q(FORGE_CONNECTION)};
+    return {
+      checkoutText: checkout?.innerText ?? null,
+      hasLocal: Boolean(local),
+      hasConnectionWarning: Boolean(connection),
+      connectionText: connection?.innerText ?? null,
+    };
+  })()`) as {
+    checkoutText: string | null
+    hasLocal: boolean
+    hasConnectionWarning: boolean
+    connectionText: string | null
+  }
+  assert.equal(forge.hasConnectionWarning, false, `${label}: forge status warning should be absent, got ${JSON.stringify(forge.connectionText)}`)
+  assert.ok(forge.checkoutText?.includes('main'), `${label}: forge checkout should show main, got ${JSON.stringify(forge.checkoutText)}`)
+  assert.equal(forge.hasLocal, true, `${label}: forge local changes row should render`)
+  if (openedOverlay) {
+    await click(page, bySel(SESSION_PANEL_TOGGLE), `${label}: close session panel overlay`)
+    await page.waitFor(`!(${q(SESSION_PANEL)})`, 5_000)
+  }
+}
+
 async function startAcpConversationAndOpenRelease(page: Page, label: string): Promise<void> {
   await click(page, bySel(HERO_SEAT), `${label}: open unified Hero executor menu`)
   await click(page, byText('Codex', '[role="menuitem"], .acp-hero-menu button'), `${label}: select Codex`)
@@ -147,6 +219,8 @@ async function startAcpConversationAndOpenRelease(page: Page, label: string): Pr
 
   assert.equal(await page.eval(`Boolean(document.querySelector('[data-acp-composer="active"]'))`), true, `${label}: ACP composer marker present before takeover`)
   assert.equal(await isVisible(page, PRESET_SEAT), false, `${label}: native preset seat hidden before takeover`)
+
+  await assertForgeEnvironmentLive(page, `${label} (before takeover)`)
 
   await click(page, bySel(RELEASE_BTN), `${label}: open release dialog`)
   await page.waitFor(`Boolean(${q(RELEASE_CONFIRM)})`, 10_000)
@@ -192,11 +266,13 @@ async function runScenarioA(agentScript: string): Promise<void> {
   const workspace = join(root, 'project')
   try {
     await mkdir(workspace, { recursive: true })
+    await initGitRepo(workspace)
     await prepare(home, workspace, pluginDir, false)
     await withEnvironment({ home, workspace }, {
       async seed() {
         await addLocalPlugin(home, workspaceDefaultPresetDir)
         await addLocalPlugin(home, agentPresetSwitchDir)
+        await enableForgeBundle(home)
         await mkdir(join(workspace, '.dsh'), { recursive: true })
         await writeFile(
           join(workspace, '.dsh', 'agent-preset.json'),
@@ -224,6 +300,7 @@ async function runScenarioA(agentScript: string): Promise<void> {
           )
 
           await sendNativeTurn(page, 'scenario-a')
+          await assertForgeEnvironmentLive(page, 'scenario-a (after takeover)')
           await page.waitFor(
             `Boolean(${q(PROVENANCE_BADGE)}) && (${q(SWITCH_TRIGGER)})?.getClientRects().length > 0 && ${q(SWITCH_TRIGGER)}.innerText.includes(${JSON.stringify(CHAT_PRESET_NAME)})`,
             15_000,
@@ -257,9 +334,11 @@ async function runScenarioB(agentScript: string): Promise<void> {
   const workspace = join(root, 'project')
   try {
     await mkdir(workspace, { recursive: true })
+    await initGitRepo(workspace)
     await prepare(home, workspace, pluginDir, false)
     await withEnvironment({ home, workspace }, {
       async seed() {
+        await enableForgeBundle(home)
         await appendAcpProfile(home, agentScript)
       },
     }, 'dark', 'zh', async (url) => {
@@ -270,6 +349,7 @@ async function runScenarioB(agentScript: string): Promise<void> {
           await startAcpConversationAndOpenRelease(page, 'scenario-b')
           await confirmTakeover(page, DEFAULT_PRESET_NAME, 'scenario-b')
           await sendNativeTurn(page, 'scenario-b')
+          await assertForgeEnvironmentLive(page, 'scenario-b (after takeover)')
           assert.equal(await isVisible(page, SWITCH_TRIGGER), false, 'scenario-b: no .dshps-trigger without switch plugin')
           await page.waitFor(`(() => {
             const header = document.querySelector(${JSON.stringify(PROVENANCE_BADGE)})?.closest('header');

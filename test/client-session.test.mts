@@ -1378,7 +1378,7 @@ test('native contextMenus registers icons, header/sidebar/process actions, and s
   const styleText = document.querySelector('style[data-dsh-acp-agents-sessions="true"]')?.textContent ?? ''
   assert.doesNotMatch(styleText, /\.acp-header-menu/u)
   assert.match(styleText, /\.acp-header-badge\s*\{[^}]*height:\s*22px;[^}]*--dsw-alias-fill-tsp-secondary/u)
-  assert.match(styleText, /@container\s*\(max-width:\s*540px\)\s*\{\s*\.acp-header-badge\s*\{\s*display:\s*none;\s*\}\s*\}/u)
+  assert.match(styleText, /@container\s*\(max-width:\s*540px\)\s*\{\s*\.acp-header-badge\s*\{\s*display:\s*none;?\s*\}\s*\}/u)
 
   // Every ACP menu icon key is registered in `contextMenu.icon`.
   assert.deepEqual(

@@ -61,12 +61,7 @@ function formatCompactTokens(value: number, tConv: ConversationT): string {
 
 /** Exact integer token count with 3-digit comma grouping. */
 function formatExactTokens(value: number): string {
-  const digits = String(Math.max(0, Math.round(value)))
-  const groups: string[] = []
-  for (let end = digits.length; end > 0; end -= 3) {
-    groups.unshift(digits.slice(Math.max(0, end - 3), end))
-  }
-  return groups.join(',')
+  return Math.max(0, Math.round(value)).toLocaleString('en-US')
 }
 
 const SEP = '\u0000'
@@ -372,6 +367,33 @@ function AcpModelEffortSelector({
     }
   }
 
+  const renderOptionChoice = (
+    option: AcpConfigOption,
+    choice: { readonly value: string; readonly name: string },
+    key = choice.value,
+  ) => {
+    const selected = choice.value === option.currentValue
+    return (
+      <button
+        key={key}
+        type="button"
+        role="menuitemradio"
+        aria-checked={selected}
+        data-menu-item={`${option.id}${SEP}${choice.value}`}
+        className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
+        onClick={() => {
+          closeMenu()
+          onSelectValue(option.id, choice.value)
+        }}
+      >
+        <span className="acp-model-option-name">{choice.name}</span>
+        <span className="acp-model-option-check">
+          {selected ? <IconCheckOutlineRegular size={14} /> : null}
+        </span>
+      </button>
+    )
+  }
+
   return (
     <Menu
       open={open}
@@ -486,55 +508,13 @@ function AcpModelEffortSelector({
               </div>
             ) : null}
             <div className="acp-model-options">
-              {filteredTopChoices.map(choice => {
-                const selected = choice.value === modelOption.currentValue
-                return (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    data-menu-item={`${modelOption.id}${SEP}${choice.value}`}
-                    className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
-                    onClick={() => {
-                      closeMenu()
-                      onSelectValue(modelOption.id, choice.value)
-                    }}
-                  >
-                    <span className="acp-model-option-name">{choice.name}</span>
-                    <span className="acp-model-option-check">
-                      {selected ? <IconCheckOutlineRegular size={14} /> : null}
-                    </span>
-                  </button>
-                )
-              })}
+              {filteredTopChoices.map(choice => renderOptionChoice(modelOption, choice))}
               {filteredGroups.map(group => (
                 <div key={group.key} className="acp-model-group">
                   {group.name !== '' ? (
                     <div className="acp-model-group-label">{group.name}</div>
                   ) : null}
-                  {group.options.map(choice => {
-                    const selected = choice.value === modelOption.currentValue
-                    return (
-                      <button
-                        key={`${group.key}-${choice.value}`}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        data-menu-item={`${modelOption.id}${SEP}${choice.value}`}
-                        className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
-                        onClick={() => {
-                          closeMenu()
-                          onSelectValue(modelOption.id, choice.value)
-                        }}
-                      >
-                        <span className="acp-model-option-name">{choice.name}</span>
-                        <span className="acp-model-option-check">
-                          {selected ? <IconCheckOutlineRegular size={14} /> : null}
-                        </span>
-                      </button>
-                    )
-                  })}
+                  {group.options.map(choice => renderOptionChoice(modelOption, choice, `${group.key}-${choice.value}`))}
                 </div>
               ))}
               {!hasFilteredModels ? (
@@ -559,28 +539,7 @@ function AcpModelEffortSelector({
               </button>
             ) : null}
             <div className="acp-model-options">
-              {effortChoices.map(choice => {
-                const selected = choice.value === effortOption.currentValue
-                return (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    data-menu-item={`${effortOption.id}${SEP}${choice.value}`}
-                    className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
-                    onClick={() => {
-                      closeMenu()
-                      onSelectValue(effortOption.id, choice.value)
-                    }}
-                  >
-                    <span className="acp-model-option-name">{choice.name}</span>
-                    <span className="acp-model-option-check">
-                      {selected ? <IconCheckOutlineRegular size={14} /> : null}
-                    </span>
-                  </button>
-                )
-              })}
+              {effortChoices.map(choice => renderOptionChoice(effortOption, choice))}
             </div>
           </>
         ) : null}
@@ -705,6 +664,35 @@ export function AcpContextMeter({
   )
 }
 
+function runtimeBadgeInfo(conversation: AcpConversationView, t: SessionT): {
+  readonly state: 'live' | 'memory' | 'starting' | 'sleeping' | 'unstarted'
+  readonly label: string
+  readonly tip: string
+} {
+  if (conversation.status === 'starting') {
+    const label = conversation.hasSession ? t('resuming') : t('creating')
+    return { state: 'starting', label, tip: label }
+  }
+  if (conversation.live) {
+    return conversation.canLoadSession === false
+      ? {
+          state: 'memory',
+          label: t('runtimeLiveMemoryOnly'),
+          tip: t('runtimeLiveMemoryOnlyTip', { agent: conversation.profileLabel }),
+        }
+      : {
+          state: 'live',
+          label: t('runtimeLive'),
+          tip: t('runtimeLiveTip', { agent: conversation.profileLabel }),
+        }
+  }
+  if (conversation.hasSession) {
+    return { state: 'sleeping', label: t('runtimeSleeping'), tip: t('runtimeSleepingTip') }
+  }
+  const label = t('runtimeUnstarted')
+  return { state: 'unstarted', label, tip: label }
+}
+
 function AcpRuntimeBadge({
   conversation,
   t,
@@ -712,34 +700,7 @@ function AcpRuntimeBadge({
   readonly conversation: AcpConversationView
   readonly t: SessionT
 }) {
-  let state: 'live' | 'memory' | 'starting' | 'sleeping' | 'unstarted'
-  let label: string
-  let tip: string
-
-  if (conversation.status === 'starting') {
-    state = 'starting'
-    label = conversation.hasSession ? t('resuming') : t('creating')
-    tip = label
-  } else if (conversation.live) {
-    if (conversation.canLoadSession === false) {
-      state = 'memory'
-      label = t('runtimeLiveMemoryOnly')
-      tip = t('runtimeLiveMemoryOnlyTip', { agent: conversation.profileLabel })
-    } else {
-      state = 'live'
-      label = t('runtimeLive')
-      tip = t('runtimeLiveTip', { agent: conversation.profileLabel })
-    }
-  } else if (conversation.hasSession) {
-    state = 'sleeping'
-    label = t('runtimeSleeping')
-    tip = t('runtimeSleepingTip')
-  } else {
-    state = 'unstarted'
-    label = t('runtimeUnstarted')
-    tip = label
-  }
-
+  const { state, label, tip } = runtimeBadgeInfo(conversation, t)
   return (
     <Tooltip label={tip} side="top" delayMs={200} portal>
       <span className="acp-runtime-status" data-acp-runtime={state}>

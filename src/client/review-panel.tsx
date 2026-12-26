@@ -7,7 +7,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { InteractionSource } from '@miorin/dsh-interaction-ui'
-import type { AcpConversationView } from '../lib/session-protocol.js'
+import type { AcpConversationSummary, AcpConversationView } from '../lib/session-protocol.js'
 import type { SessionT } from './locale.js'
 import { loadConversation } from './session-api.js'
 import type { AcpSessionStore } from './session-store.js'
@@ -73,6 +73,10 @@ export function useReviewConversationEntry<T>({
   ))
   const expired = current.missing || !snapshot.activityHub || !ownerPresent() || !isStillPending(store, conversationId, requestId)
 
+  const updateState = (updater: (base: ReviewEntryState<T>) => ReviewEntryState<T>): void => {
+    setState(prev => updater(prev.key === key ? prev : initialEntryState(key, initial)))
+  }
+
   useLayoutEffect(() => {
     setState(prev => {
       const base = prev.key === key ? prev : initialEntryState(key, initial)
@@ -89,38 +93,17 @@ export function useReviewConversationEntry<T>({
       const match = detail?.id === conversationId && !detail.released && !detail.cancelling
         ? pickEntryRef.current(detail, requestId)
         : undefined
-      setState(prev => {
-        const base = prev.key === key ? prev : initialEntryState(key, initial)
-        return match !== undefined ? { ...base, entry: match } : { ...base, missing: true }
-      })
+      updateState(base => match !== undefined ? { ...base, entry: match } : { ...base, missing: true })
     }).catch(reason => {
       if (controller.signal.aborted) return
-      setState(prev => {
-        const base = prev.key === key ? prev : initialEntryState(key, initial)
-        return { ...base, error: String(reason) }
-      })
+      updateState(base => ({ ...base, error: String(reason) }))
     })
     return () => controller.abort()
   }, [key, conversationId, requestId, initial, expired, current.closing, current.attempt])
 
-  const setError = (error: string | undefined): void => {
-    setState(prev => {
-      const base = prev.key === key ? prev : initialEntryState(key, initial)
-      return { ...base, error }
-    })
-  }
-  const retry = (): void => {
-    setState(prev => {
-      const base = prev.key === key ? prev : initialEntryState(key, initial)
-      return { ...base, error: undefined, attempt: base.attempt + 1 }
-    })
-  }
-  const close = (): void => {
-    setState(prev => {
-      const base = prev.key === key ? prev : initialEntryState(key, initial)
-      return { ...base, closing: true }
-    })
-  }
+  const setError = (error: string | undefined): void => updateState(base => ({ ...base, error }))
+  const retry = (): void => updateState(base => ({ ...base, error: undefined, attempt: base.attempt + 1 }))
+  const close = (): void => updateState(base => ({ ...base, closing: true }))
 
   return {
     snapshot,
@@ -145,6 +128,48 @@ export function restoreReviewFocus(
   if (anchor.isConnected && anchor.getClientRects().length) return false
   focusHeading?.()
   return true
+}
+
+/** Shared navigation, focus-restoration, and source-header wiring for anchored review panels. */
+export function useReviewPanelChrome({
+  anchor,
+  conversation,
+  sourceDisabled,
+  t,
+  close,
+  onClose,
+  openSource,
+  focusHeading,
+}: {
+  readonly anchor: HTMLButtonElement
+  readonly conversation: AcpConversationSummary
+  readonly sourceDisabled: boolean
+  readonly t: SessionT
+  readonly close: () => void
+  readonly onClose: () => void
+  readonly openSource?: () => void
+  readonly focusHeading?: () => void
+}) {
+  const navigate = useRef(false)
+  const title = conversation.title.trim() || t('newConversation')
+  const source = (
+    <ReviewSourceHeader
+      profileLabel={conversation.profileLabel}
+      title={title}
+      workspace={conversation.cwd}
+      openLabel={t('openConversation')}
+      disabled={sourceDisabled}
+      onOpen={openSource ? () => { navigate.current = true; close() } : undefined}
+    />
+  )
+  return {
+    source,
+    afterClose: () => {
+      onClose()
+      if (navigate.current) openSource?.()
+    },
+    restoreFocus: () => restoreReviewFocus(anchor, navigate.current, focusHeading),
+  }
 }
 
 /** Previous / position / next controls rendered inside `InteractionPanel`'s footer. */

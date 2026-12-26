@@ -1,12 +1,11 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { ComposerNotice, InteractionPanel, type PanelTrigger } from '@miorin/dsh-interaction-ui'
 import type { AcpConversationSummary, AcpPendingPermission } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import {
-  restoreReviewFocus,
   ReviewQueueStepper,
-  ReviewSourceHeader,
   useReviewConversationEntry,
+  useReviewPanelChrome,
 } from './review-panel.js'
 import { buildDiffLabels, PermissionActions, PermissionDetails } from './session-docks.js'
 import type { AcpSessionStore } from './session-store.js'
@@ -50,8 +49,7 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
     focusHeading?(): void
   }) {
   const [sending, setSending] = useState(false)
-  const navigate = useRef(false)
-  const { id, profileLabel, cwd } = conversation
+  const { id } = conversation
   const {
     snapshot,
     entry,
@@ -74,6 +72,16 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
   const busy = sending || snapshot.answeringPermissions.includes(requestId)
   const queue = snapshot.state?.conversations.find(c => c.id === id)?.pendingPermissions ?? []
   const index = queue.findIndex(item => item.requestId === requestId)
+  const { source, afterClose, restoreFocus } = useReviewPanelChrome({
+    anchor,
+    conversation,
+    sourceDisabled: busy || !snapshot.state?.conversations.some(c => c.id === id),
+    t,
+    close,
+    onClose,
+    openSource,
+    focusHeading,
+  })
 
   async function answer(key: string, optionId?: string) {
     if (!entry || key !== requestId || expired || busy || closing || !ownerPresent()) return
@@ -85,7 +93,6 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
     finally { setSending(false) }
   }
 
-  const title = conversation.title.trim() || t('newConversation')
   const deny = entry?.options.find(option => option.kind === 'reject_once')
   const allow = entry?.options.find(option => option.kind === 'allow_once')
   const pair = entry?.options.length === 2 && deny && allow ? [deny, allow] : undefined
@@ -93,18 +100,8 @@ export function PermissionReview({ store, conversation, requestId, anchor, trigg
   return <InteractionPanel anchor={anchor} trigger={trigger} title={t('permissionTag')} closeLabel={t('closeReview')}
     layout={pair ? 'detached-pair' : 'inline'}
     bodyLabel={t('permission')} phase={closing ? 'closing' : stale ? 'expired' : busy ? 'submitting' : 'ready'}
-    allowCloseWhileSubmitting onRequestClose={close} onAfterClose={() => {
-      onClose()
-      if (navigate.current) openSource?.()
-    }} restoreFocus={() => restoreReviewFocus(anchor, navigate.current, focusHeading)}
-    source={<ReviewSourceHeader
-      profileLabel={profileLabel}
-      title={title}
-      workspace={cwd}
-      openLabel={t('openConversation')}
-      disabled={busy || !snapshot.state?.conversations.some(c => c.id === id)}
-      onOpen={openSource ? () => { navigate.current = true; close() } : undefined}
-    />}
+    allowCloseWhileSubmitting onRequestClose={close} onAfterClose={afterClose} restoreFocus={restoreFocus}
+    source={source}
     feedback={stale ? t('permissionExpired') : error}
     footer={onReview && !expired && queue.length > 1 && index >= 0 && (
       <ReviewQueueStepper

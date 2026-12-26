@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/client/agent-editor
  */
 
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import {
   Button,
   CommandText,
@@ -90,16 +90,10 @@ function sessionOptionsToLines(record: Readonly<Record<string, AcpConfigValue>>)
 function parseSessionOptionsLines(
   text: string,
 ): { readonly ok: true; readonly record: Record<string, AcpConfigValue> } | { readonly ok: false; readonly reason: 'format' | 'emptyValue' } {
+  const parsed = parseKvLines(text, true)
+  if (!parsed.ok) return parsed
   const out: Record<string, AcpConfigValue> = {}
-  for (const rawLine of text.split(/\r?\n/u)) {
-    const line = rawLine.trim()
-    if (line === '') continue
-    const eq = line.indexOf('=')
-    if (eq <= 0) return { ok: false, reason: 'format' }
-    const key = line.slice(0, eq).trim()
-    const rawVal = line.slice(eq + 1).trim()
-    if (key === '') return { ok: false, reason: 'format' }
-    if (rawVal === '') return { ok: false, reason: 'emptyValue' }
+  for (const [key, rawVal] of Object.entries(parsed.record)) {
     if (rawVal === 'true') {
       out[key] = true
     } else if (rawVal === 'false') {
@@ -223,45 +217,15 @@ export function emptyAgentDraft(): AgentEditorDraft {
   }
 }
 
-/** Copy a pure-data preset template into a fresh editable draft. */
-export function draftFromPreset(
-  preset: AcpPresetView,
-  existingIds: ReadonlySet<string>,
-  preserveId?: string,
-): AgentEditorDraft {
-  const id = preserveId ?? nextAvailableId(preset.id, existingIds)
-  const label = preserveId === undefined && id !== preset.id
-    ? `${preset.label} (${id})`
-    : preset.label
-  return {
-    id,
-    label,
-    command: preset.command,
-    argsText: preset.args.join('\n'),
-    envText: recordToLines(preset.env),
-    sessionOptionsText: sessionOptionsToLines(preset.sessionOptions),
-    mcpServersText: mcpServersToText(preset.mcpServers),
-    permission: preset.permission,
-    sessionPermission: preset.sessionPermission ?? 'ask',
-    model: preset.model ?? '',
-    effort: preset.effort ?? '',
-    modelConfigId: preset.modelConfigId ?? '',
-    effortConfigId: preset.effortConfigId ?? '',
-    timeoutMsText: preset.timeoutMs !== undefined ? String(preset.timeoutMs) : '',
-    ...preset.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: preset.idleTimeoutMs },
-    teardownMode: preset.teardownMode ?? 'kill',
-    presetId: preset.id,
-  }
-}
-
-/** Convert an existing profile definition into an editable draft. */
-export function draftFromDefinition(
-  definition: AcpProfileDefinitionView,
+function definitionToDraft(
+  definition: Omit<AcpProfileDefinitionView, 'id' | 'label'>,
+  id: string,
+  label: string,
   presetId?: string,
 ): AgentEditorDraft {
   return {
-    id: definition.id,
-    label: definition.label,
+    id,
+    label,
     command: definition.command,
     argsText: definition.args.join('\n'),
     envText: recordToLines(definition.env),
@@ -278,6 +242,27 @@ export function draftFromDefinition(
     teardownMode: definition.teardownMode ?? 'kill',
     ...presetId === undefined ? {} : { presetId },
   }
+}
+
+/** Copy a pure-data preset template into a fresh editable draft. */
+export function draftFromPreset(
+  preset: AcpPresetView,
+  existingIds: ReadonlySet<string>,
+  preserveId?: string,
+): AgentEditorDraft {
+  const id = preserveId ?? nextAvailableId(preset.id, existingIds)
+  const label = preserveId === undefined && id !== preset.id
+    ? `${preset.label} (${id})`
+    : preset.label
+  return definitionToDraft(preset, id, label, preset.id)
+}
+
+/** Convert an existing profile definition into an editable draft. */
+export function draftFromDefinition(
+  definition: AcpProfileDefinitionView,
+  presetId?: string,
+): AgentEditorDraft {
+  return definitionToDraft(definition, definition.id, definition.label, presetId)
 }
 
 /** Build a clean JSON string representing the draft (optionally omitting `env` and MCP secrets for safe sharing). */
@@ -516,6 +501,56 @@ export interface AcpAgentEditorModalProps {
   readonly onClose: () => void
   readonly onSave: (input: AcpProfileDefinitionInput) => Promise<boolean>
   readonly onRestoreBaseline?: (id: string) => Promise<boolean>
+}
+
+function EditorField({
+  id,
+  label,
+  hint,
+  children,
+}: {
+  readonly id: string
+  readonly label: string
+  readonly hint?: string
+  readonly children: ReactNode
+}) {
+  return (
+    <div className="acp-editor-field">
+      <label className="acp-editor-label" htmlFor={id}>{label}</label>
+      {children}
+      {hint !== undefined && <span className="acp-editor-hint">{hint}</span>}
+    </div>
+  )
+}
+
+function EditorSegmentRow<T extends string>({
+  id,
+  label,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  readonly id: string
+  readonly label: string
+  readonly value: T
+  readonly options: readonly SegmentedControlOption<T>[]
+  readonly disabled: boolean
+  readonly onChange: (next: T) => void
+}) {
+  return (
+    <div className="acp-editor-inline-row">
+      <span className="acp-editor-label">{label}</span>
+      <SegmentedControl
+        id={id}
+        label={label}
+        value={value}
+        options={options}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </div>
+  )
 }
 
 export function AcpAgentEditorModal({
@@ -772,8 +807,7 @@ export function AcpAgentEditorModal({
         {method === 'form' ? (
           <div className="acp-editor-form">
             <div className="acp-editor-grid">
-              <div className="acp-editor-field">
-                <label className="acp-editor-label" htmlFor={`${baseId}-id`}>{t('fieldId')}</label>
+              <EditorField id={`${baseId}-id`} label={t('fieldId')} hint={t('fieldIdHint')}>
                 <Input
                   id={`${baseId}-id`}
                   aria-label={t('fieldId')}
@@ -785,11 +819,9 @@ export function AcpAgentEditorModal({
                     setError(undefined)
                   }}
                 />
-                <span className="acp-editor-hint">{t('fieldIdHint')}</span>
-              </div>
+              </EditorField>
 
-              <div className="acp-editor-field">
-                <label className="acp-editor-label" htmlFor={`${baseId}-label`}>{t('fieldLabel')}</label>
+              <EditorField id={`${baseId}-label`} label={t('fieldLabel')}>
                 <Input
                   id={`${baseId}-label`}
                   aria-label={t('fieldLabel')}
@@ -801,11 +833,10 @@ export function AcpAgentEditorModal({
                     setError(undefined)
                   }}
                 />
-              </div>
+              </EditorField>
             </div>
 
-            <div className="acp-editor-field">
-              <label className="acp-editor-label" htmlFor={`${baseId}-cmd`}>{t('fieldCommand')}</label>
+            <EditorField id={`${baseId}-cmd`} label={t('fieldCommand')}>
               <Input
                 id={`${baseId}-cmd`}
                 aria-label={t('fieldCommand')}
@@ -817,10 +848,9 @@ export function AcpAgentEditorModal({
                   setError(undefined)
                 }}
               />
-            </div>
+            </EditorField>
 
-            <div className="acp-editor-field">
-              <label className="acp-editor-label" htmlFor={`${baseId}-args`}>{t('fieldArgs')}</label>
+            <EditorField id={`${baseId}-args`} label={t('fieldArgs')}>
               <textarea
                 id={`${baseId}-args`}
                 className="acp-editor-textarea"
@@ -834,31 +864,25 @@ export function AcpAgentEditorModal({
                   setError(undefined)
                 }}
               />
-            </div>
+            </EditorField>
 
-            <div className="acp-editor-inline-row">
-              <span className="acp-editor-label">{t('delegationPermLabel')}</span>
-              <SegmentedControl
-                id={`${baseId}-delegation`}
-                label={t('delegationPermLabel')}
-                value={draft.permission}
-                options={delegationOptions}
-                disabled={saving}
-                onChange={next => setDraft(prev => ({ ...prev, permission: next }))}
-              />
-            </div>
+            <EditorSegmentRow
+              id={`${baseId}-delegation`}
+              label={t('delegationPermLabel')}
+              value={draft.permission}
+              options={delegationOptions}
+              disabled={saving}
+              onChange={next => setDraft(prev => ({ ...prev, permission: next }))}
+            />
 
-            <div className="acp-editor-inline-row">
-              <span className="acp-editor-label">{t('sessionPermLabel')}</span>
-              <SegmentedControl
-                id={`${baseId}-session-perm`}
-                label={t('sessionPermLabel')}
-                value={draft.sessionPermission}
-                options={sessionPermOptions}
-                disabled={saving}
-                onChange={next => setDraft(prev => ({ ...prev, sessionPermission: next }))}
-              />
-            </div>
+            <EditorSegmentRow
+              id={`${baseId}-session-perm`}
+              label={t('sessionPermLabel')}
+              value={draft.sessionPermission}
+              options={sessionPermOptions}
+              disabled={saving}
+              onChange={next => setDraft(prev => ({ ...prev, sessionPermission: next }))}
+            />
 
             <button
               type="button"
@@ -875,8 +899,7 @@ export function AcpAgentEditorModal({
 
             {showAdvanced && (
               <div className="acp-editor-advanced">
-                <div className="acp-editor-field">
-                  <label className="acp-editor-label" htmlFor={`${baseId}-opts`}>{t('fieldSessionOptions')}</label>
+                <EditorField id={`${baseId}-opts`} label={t('fieldSessionOptions')}>
                   <textarea
                     id={`${baseId}-opts`}
                     className="acp-editor-textarea"
@@ -890,10 +913,9 @@ export function AcpAgentEditorModal({
                       setError(undefined)
                     }}
                   />
-                </div>
+                </EditorField>
 
-                <div className="acp-editor-field">
-                  <label className="acp-editor-label" htmlFor={`${baseId}-mcp`}>{t('fieldMcpServers')}</label>
+                <EditorField id={`${baseId}-mcp`} label={t('fieldMcpServers')} hint={t('fieldMcpServersHint')}>
                   <textarea
                     id={`${baseId}-mcp`}
                     className="acp-editor-textarea"
@@ -907,11 +929,9 @@ export function AcpAgentEditorModal({
                       setError(undefined)
                     }}
                   />
-                  <span className="acp-editor-hint">{t('fieldMcpServersHint')}</span>
-                </div>
+                </EditorField>
 
-                <div className="acp-editor-field">
-                  <label className="acp-editor-label" htmlFor={`${baseId}-env`}>{t('fieldEnv')}</label>
+                <EditorField id={`${baseId}-env`} label={t('fieldEnv')} hint={t('fieldEnvHint')}>
                   <textarea
                     id={`${baseId}-env`}
                     className="acp-editor-textarea"
@@ -925,12 +945,10 @@ export function AcpAgentEditorModal({
                       setError(undefined)
                     }}
                   />
-                  <span className="acp-editor-hint">{t('fieldEnvHint')}</span>
-                </div>
+                </EditorField>
 
                 <div className="acp-editor-grid">
-                  <div className="acp-editor-field">
-                    <label className="acp-editor-label" htmlFor={`${baseId}-model`}>{t('fieldModel')}</label>
+                  <EditorField id={`${baseId}-model`} label={t('fieldModel')}>
                     <Input
                       id={`${baseId}-model`}
                       aria-label={t('fieldModel')}
@@ -938,9 +956,8 @@ export function AcpAgentEditorModal({
                       disabled={saving}
                       onChange={event => setDraft(prev => ({ ...prev, model: event.target.value }))}
                     />
-                  </div>
-                  <div className="acp-editor-field">
-                    <label className="acp-editor-label" htmlFor={`${baseId}-effort`}>{t('fieldEffort')}</label>
+                  </EditorField>
+                  <EditorField id={`${baseId}-effort`} label={t('fieldEffort')}>
                     <Input
                       id={`${baseId}-effort`}
                       aria-label={t('fieldEffort')}
@@ -948,24 +965,20 @@ export function AcpAgentEditorModal({
                       disabled={saving}
                       onChange={event => setDraft(prev => ({ ...prev, effort: event.target.value }))}
                     />
-                  </div>
+                  </EditorField>
                 </div>
 
-                <div className="acp-editor-inline-row">
-                  <span className="acp-editor-label">{t('fieldTeardown')}</span>
-                  <SegmentedControl
-                    id={`${baseId}-teardown`}
-                    label={t('fieldTeardown')}
-                    value={draft.teardownMode}
-                    options={teardownOptions}
-                    disabled={saving}
-                    onChange={next => setDraft(prev => ({ ...prev, teardownMode: next }))}
-                  />
-                </div>
+                <EditorSegmentRow
+                  id={`${baseId}-teardown`}
+                  label={t('fieldTeardown')}
+                  value={draft.teardownMode}
+                  options={teardownOptions}
+                  disabled={saving}
+                  onChange={next => setDraft(prev => ({ ...prev, teardownMode: next }))}
+                />
 
                 <div className="acp-editor-grid">
-                  <div className="acp-editor-field">
-                    <label className="acp-editor-label" htmlFor={`${baseId}-timeout`}>{t('fieldTimeoutMs')}</label>
+                  <EditorField id={`${baseId}-timeout`} label={t('fieldTimeoutMs')}>
                     <Input
                       id={`${baseId}-timeout`}
                       aria-label={t('fieldTimeoutMs')}
@@ -978,9 +991,8 @@ export function AcpAgentEditorModal({
                         setError(undefined)
                       }}
                     />
-                  </div>
-                  <div className="acp-editor-field">
-                    <label className="acp-editor-label" htmlFor={`${baseId}-model-id`}>{t('fieldModelConfigId')}</label>
+                  </EditorField>
+                  <EditorField id={`${baseId}-model-id`} label={t('fieldModelConfigId')}>
                     <Input
                       id={`${baseId}-model-id`}
                       aria-label={t('fieldModelConfigId')}
@@ -988,11 +1000,10 @@ export function AcpAgentEditorModal({
                       disabled={saving}
                       onChange={event => setDraft(prev => ({ ...prev, modelConfigId: event.target.value }))}
                     />
-                  </div>
+                  </EditorField>
                 </div>
 
-                <div className="acp-editor-field">
-                  <label className="acp-editor-label" htmlFor={`${baseId}-effort-id`}>{t('fieldEffortConfigId')}</label>
+                <EditorField id={`${baseId}-effort-id`} label={t('fieldEffortConfigId')}>
                   <Input
                     id={`${baseId}-effort-id`}
                     aria-label={t('fieldEffortConfigId')}
@@ -1000,7 +1011,7 @@ export function AcpAgentEditorModal({
                     disabled={saving}
                     onChange={event => setDraft(prev => ({ ...prev, effortConfigId: event.target.value }))}
                   />
-                </div>
+                </EditorField>
               </div>
             )}
           </div>

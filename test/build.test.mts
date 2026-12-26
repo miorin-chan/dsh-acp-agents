@@ -92,3 +92,68 @@ test('Client build trims host-only locale keys while preserving client keys and 
     assert.equal(bundle.includes(stripped), false, `expected host-only string ${stripped} to be trimmed`)
   }
 })
+
+test('Client build splits settings chunk and minifies inline CSS when settings-chunk entry exists', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-client-settings-chunk-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'scripts'))
+  mkdirSync(join(dir, 'locale'))
+  mkdirSync(join(dir, 'src/client'), { recursive: true })
+  copyFileSync(new URL('../scripts/build.mjs', import.meta.url), join(dir, 'scripts/build.mjs'))
+  symlinkSync(realpathSync(new URL('../node_modules', import.meta.url)), join(dir, 'node_modules'), 'junction')
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'acp-split-test' }))
+  writeFileSync(join(dir, 'locale/en.json'), JSON.stringify({
+    meta: { title: 'HOST_META_TITLE' },
+    activity: { heading: 'CLIENT_ACTIVITY_HEADING' },
+    commandMenu: { title: 'CLIENT_CMD_MENU_TITLE' },
+    command: {
+      hint: 'CLIENT_CMD_HINT',
+      noAttachments: 'CLIENT_CMD_NO_ATTACH',
+      usage: 'CLIENT_CMD_USAGE',
+      description: 'HOST_CMD_DESC',
+    },
+    session: { navLabel: 'CLIENT_SESSION_NAV' },
+    settings: { settingsHeading: 'CLIENT_SETTINGS_HEADING' },
+  }))
+  writeFileSync(join(dir, 'src/client/session-styles.ts'), [
+    'export const SESSION_STYLES = `',
+    '/* SECRET_CSS_COMMENT */',
+    '.acp-root { color: #ff0000; display: flex; }',
+    '`',
+  ].join('\n'))
+  writeFileSync(join(dir, 'src/client/settings.tsx'), [
+    'const EXTRA_STYLES = `',
+    '/* SETTINGS_CSS_COMMENT */',
+    '.acp-extra { padding: 4px 4px; }',
+    '`',
+    'export function renderExtra() { return EXTRA_STYLES }',
+  ].join('\n'))
+  writeFileSync(join(dir, 'src/client/settings-chunk.ts'), [
+    "import en from '../../locale/en.json' with { type: 'json' }",
+    "export { renderExtra } from './settings.js'",
+    'export const settingsLabels = en.settings',
+  ].join('\n'))
+  writeFileSync(join(dir, 'src/client/index.ts'), [
+    "import en from '../../locale/en.json' with { type: 'json' }",
+    "import { SESSION_STYLES } from './session-styles.js'",
+    'export { en, SESSION_STYLES }',
+  ].join('\n'))
+
+  const result = spawnSync(process.execPath, ['scripts/build.mjs'], { cwd: dir, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+
+  const mainBundle = readFileSync(join(dir, 'client.js'), 'utf8')
+  const settingsBundle = readFileSync(join(dir, 'client.settings.js'), 'utf8')
+  assert.ok(mainBundle.includes("require.async('./client.settings.js')"))
+  assert.equal(mainBundle.includes('CLIENT_SETTINGS_HEADING'), false)
+  assert.equal(mainBundle.includes('SECRET_CSS_COMMENT'), false)
+  assert.ok(mainBundle.includes('.acp-root{color:red;display:flex}'))
+  assert.ok(mainBundle.includes('CLIENT_ACTIVITY_HEADING'))
+
+  assert.ok(settingsBundle.includes("chunk: 'client.settings.js'"))
+  assert.ok(settingsBundle.includes('CLIENT_SETTINGS_HEADING'))
+  assert.equal(settingsBundle.includes('SETTINGS_CSS_COMMENT'), false)
+  assert.ok(settingsBundle.includes('.acp-extra{padding:4px}'))
+  assert.equal(settingsBundle.includes('CLIENT_ACTIVITY_HEADING'), false)
+  assert.equal(settingsBundle.includes('HOST_META_TITLE'), false)
+})

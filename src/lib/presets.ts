@@ -79,8 +79,3 @@ export const ACP_PRESETS: readonly AcpPresetDefinition[] = Object.freeze([
     loginHintKey: 'opencode' as const,
   }),
 ])
-
-/** Find a built-in preset by exact id. */
-export function findAcpPreset(id: string): AcpPresetDefinition | undefined {
-  return ACP_PRESETS.find(preset => preset.id === id)
-}

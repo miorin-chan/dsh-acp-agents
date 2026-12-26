@@ -195,7 +195,7 @@ test('registers native activity item content and icon slots without a custom pan
   assert.equal(content.options.locale, 'acpAgents')
   const icon = p.slots.find(slot => slot.name === ACTIVITY_ICON)!
   assert.equal(icon.options.key, 'acp-activity')
-  assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions', 'acpSettings'])
+  assert.deepEqual(Object.keys(p.translationsByNs).sort(), ['acpAgents', 'acpSessions'])
   for (const bundle of Object.values(p.translationsByNs)) {
     const { en, ...others } = bundle
     assert.deepEqual(Object.keys(bundle).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])

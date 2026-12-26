@@ -135,6 +135,13 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function omitRecordKey<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
 const INACTIVE_SESSION_SNAPSHOT: AcpActiveSessionSnapshot = Object.freeze({
   panelActive: false,
   view: 'none',
@@ -345,9 +352,9 @@ export class AcpSessionStore {
 
   setDraft(id: string, text: string, syncNative = true): void {
     if ((this.snapshot.drafts[id] ?? '') === text) return
-    const next = { ...this.snapshot.drafts }
-    if (text === '') delete next[id]
-    else next[id] = text
+    const next = text === ''
+      ? omitRecordKey(this.snapshot.drafts, id)
+      : { ...this.snapshot.drafts, [id]: text }
     this.update({ drafts: next })
     if (syncNative) this.syncNativeDraft?.(id, text)
   }
@@ -439,42 +446,35 @@ export class AcpSessionStore {
 
   /** Send a message in an ACP-owned conversation; clears its draft only on success. */
   async send(text: string, id = this.snapshot.activeId): Promise<boolean> {
-    const trimmed = text.trim()
-    if (!id || !trimmed || !this.canPrompt(id) || this.snapshot.sendingIds.includes(id)) return false
-    this.suppressedAutoFlush.delete(id)
-    this.addId('sendingIds', id)
-    this.update({ error: undefined })
-    try {
-      await runAction({ action: 'prompt', id, text: trimmed }, new AbortController().signal)
-      if (this.snapshot.drafts[id]?.trim() === trimmed) this.setDraft(id, '')
-      if (!this.hasLiveStream) await this.refresh()
-      return true
-    } catch (error) {
-      this.handleFailure(error)
-      return false
-    } finally {
-      this.removeId('sendingIds', id)
-    }
+    return this.dispatchPrompt('prompt', text, id)
   }
 
   /** Steer a running ACP turn with a mid-turn follow-up; clears its draft only on success. */
   async steer(text: string, id = this.snapshot.activeId): Promise<boolean> {
+    return this.dispatchPrompt('steer', text, id)
+  }
+
+  private async dispatchPrompt(
+    action: 'prompt' | 'steer',
+    text: string,
+    id = this.snapshot.activeId,
+  ): Promise<boolean> {
     const trimmed = text.trim()
-    if (!id || !trimmed || !this.canPrompt(id) || this.snapshot.steeringIds.includes(id)) return false
+    const field = action === 'prompt' ? 'sendingIds' : 'steeringIds'
+    if (!id || !trimmed || !this.canPrompt(id) || this.snapshot[field].includes(id)) return false
     this.suppressedAutoFlush.delete(id)
-    this.addId('steeringIds', id)
     this.update({ error: undefined })
-    try {
-      await runAction({ action: 'steer', id, text: trimmed }, new AbortController().signal)
-      if (this.snapshot.drafts[id]?.trim() === trimmed) this.setDraft(id, '')
-      if (!this.hasLiveStream) await this.refresh()
-      return true
-    } catch (error) {
-      this.handleFailure(error)
-      return false
-    } finally {
-      this.removeId('steeringIds', id)
-    }
+    return this.withBusyId(field, id, async () => {
+      try {
+        await runAction({ action, id, text: trimmed }, new AbortController().signal)
+        if (this.snapshot.drafts[id]?.trim() === trimmed) this.setDraft(id, '')
+        if (!this.hasLiveStream) await this.refresh()
+        return true
+      } catch (error) {
+        this.handleFailure(error)
+        return false
+      }
+    })
   }
 
   /** Queue a follow-up prompt while a turn is running; clears the current draft. */
@@ -488,9 +488,8 @@ export class AcpSessionStore {
       createdAt: Date.now(),
     }
     const existing = this.snapshot.queues[id] ?? []
-    const hadDraft = id in this.snapshot.drafts
-    const nextDrafts = { ...this.snapshot.drafts }
-    delete nextDrafts[id]
+    const nextDrafts = omitRecordKey(this.snapshot.drafts, id)
+    const hadDraft = nextDrafts !== this.snapshot.drafts
     this.update({
       drafts: nextDrafts,
       queues: { ...this.snapshot.queues, [id]: [...existing, item] },
@@ -526,9 +525,9 @@ export class AcpSessionStore {
     if (existing === undefined) return
     const remaining = existing.filter(item => item.id !== itemId)
     if (remaining.length === existing.length) return
-    const nextQueues = { ...this.snapshot.queues }
-    if (remaining.length === 0) delete nextQueues[id]
-    else nextQueues[id] = remaining
+    const nextQueues = remaining.length === 0
+      ? omitRecordKey(this.snapshot.queues, id)
+      : { ...this.snapshot.queues, [id]: remaining }
     this.update({ queues: nextQueues })
   }
 
@@ -564,9 +563,9 @@ export class AcpSessionStore {
     if (index < 0) return false
     const item = existing[index]!
     const remaining = [...existing.slice(0, index), ...existing.slice(index + 1)]
-    const nextQueues = { ...this.snapshot.queues }
-    if (remaining.length === 0) delete nextQueues[id]
-    else nextQueues[id] = remaining
+    const nextQueues = remaining.length === 0
+      ? omitRecordKey(this.snapshot.queues, id)
+      : { ...this.snapshot.queues, [id]: remaining }
     this.suppressedAutoFlush.delete(id)
     const field = action === 'prompt' ? 'sendingIds' : 'steeringIds'
     this.update({ queues: nextQueues, [field]: [...this.snapshot[field], id], error: undefined })
@@ -647,31 +646,23 @@ export class AcpSessionStore {
   ): Promise<boolean> {
     if (!id || !this.canMutate(id)) return false
     this.suppressedAutoFlush.add(id)
-    this.addId('busyIds', id)
-    try {
+    return this.withBusyId('busyIds', id, async () => {
       const ok = await this.act({ action: 'release', id, ...force ? { force: true } : {} }, options)
       if (ok && !this.disposed) {
-        const nextQueues = { ...this.snapshot.queues }
-        delete nextQueues[id]
-        this.update({ queues: nextQueues })
+        this.update({ queues: omitRecordKey(this.snapshot.queues, id) })
         await this.refresh()
         void this.refreshNativeSessions?.().catch(() => {})
       }
       return ok
-    } finally {
-      this.removeId('busyIds', id)
-    }
+    })
   }
 
   async cancel(id = this.snapshot.activeId, force = false): Promise<void> {
     if (!id || !this.canMutate(id)) return
     this.suppressedAutoFlush.add(id)
-    if (!force) this.addId('cancellingIds', id)
-    try {
-      await this.act({ action: 'cancel', id, ...force ? { force: true } : {} })
-    } finally {
-      this.removeId('cancellingIds', id)
-    }
+    await this.withBusyId('cancellingIds', id, () => (
+      this.act({ action: 'cancel', id, ...force ? { force: true } : {} })
+    ), !force)
   }
 
   /** Stop one tracked ACP child process by its child ID. */
@@ -682,33 +673,18 @@ export class AcpSessionStore {
       if (!this.canMutate(child.conversationId)) return false
       this.suppressedAutoFlush.add(child.conversationId)
     }
-    this.addId('busyIds', id)
-    try {
-      return await this.act({ action: 'stop_process', id })
-    } finally {
-      this.removeId('busyIds', id)
-    }
+    return this.withBusyId('busyIds', id, () => this.act({ action: 'stop_process', id }))
   }
 
   async disconnect(id = this.snapshot.activeId): Promise<void> {
     if (!id || !this.canMutate(id)) return
     this.suppressedAutoFlush.add(id)
-    this.addId('busyIds', id)
-    try {
-      await this.act({ action: 'disconnect', id })
-    } finally {
-      this.removeId('busyIds', id)
-    }
+    await this.withBusyId('busyIds', id, () => this.act({ action: 'disconnect', id }))
   }
 
   async restart(fresh = false, id = this.snapshot.activeId): Promise<void> {
     if (!id || !this.canMutate(id)) return
-    this.addId('busyIds', id)
-    try {
-      await this.act({ action: 'restart', id, ...fresh ? { fresh: true } : {} })
-    } finally {
-      this.removeId('busyIds', id)
-    }
+    await this.withBusyId('busyIds', id, () => this.act({ action: 'restart', id, ...fresh ? { fresh: true } : {} }))
   }
 
   async rename(title: string, id = this.snapshot.activeId): Promise<boolean> {
@@ -721,13 +697,9 @@ export class AcpSessionStore {
     if (!await this.act({ action: 'delete', id })) return
     this.suppressedAutoFlush.delete(id)
     this.lastStatuses.delete(id)
-    const nextDrafts = { ...this.snapshot.drafts }
-    delete nextDrafts[id]
-    const nextQueues = { ...this.snapshot.queues }
-    delete nextQueues[id]
     this.update({
-      drafts: nextDrafts,
-      queues: nextQueues,
+      drafts: omitRecordKey(this.snapshot.drafts, id),
+      queues: omitRecordKey(this.snapshot.queues, id),
       ...this.snapshot.activeId === id ? { active: undefined } : {},
     })
     this.syncNativeDraft?.(id, '')
@@ -736,12 +708,7 @@ export class AcpSessionStore {
 
   async setConfig(optionId: string, value: AcpConfigValue, id = this.snapshot.activeId): Promise<void> {
     if (!id || !this.canMutate(id)) return
-    this.addId('busyIds', id)
-    try {
-      await this.act({ action: 'config', id, optionId, value })
-    } finally {
-      this.removeId('busyIds', id)
-    }
+    await this.withBusyId('busyIds', id, () => this.act({ action: 'config', id, optionId, value }))
   }
 
   setActivityHub(activityHub: boolean): void {
@@ -969,12 +936,10 @@ export class AcpSessionStore {
         if (payload.id !== undefined) {
           this.suppressedAutoFlush.delete(payload.id)
           this.lastStatuses.delete(payload.id)
-          const nextQueues = { ...this.snapshot.queues }
-          const hadQueue = payload.id in nextQueues
-          if (hadQueue) delete nextQueues[payload.id]
-          const nextDrafts = { ...this.snapshot.drafts }
-          const hadDraft = payload.id in nextDrafts
-          if (hadDraft) delete nextDrafts[payload.id]
+          const nextQueues = omitRecordKey(this.snapshot.queues, payload.id)
+          const nextDrafts = omitRecordKey(this.snapshot.drafts, payload.id)
+          const hadQueue = nextQueues !== this.snapshot.queues
+          const hadDraft = nextDrafts !== this.snapshot.drafts
           if (hadQueue || hadDraft || this.snapshot.active?.id === payload.id) {
             this.update({
               ...hadQueue ? { queues: nextQueues } : {},
@@ -1094,6 +1059,20 @@ export class AcpSessionStore {
         : this.snapshot.cancellingIds.filter(id => id !== conversation.id),
     })
     if (flush) void this.flushNextQueued(conversation.id)
+  }
+
+  private async withBusyId<T>(
+    field: 'busyIds' | 'sendingIds' | 'steeringIds' | 'cancellingIds',
+    id: string,
+    task: () => Promise<T>,
+    track = true,
+  ): Promise<T> {
+    if (track) this.addId(field, id)
+    try {
+      return await task()
+    } finally {
+      this.removeId(field, id)
+    }
   }
 
   private addId(field: 'busyIds' | 'sendingIds' | 'steeringIds' | 'cancellingIds', id: string): void {

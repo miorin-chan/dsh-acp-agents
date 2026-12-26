@@ -1,14 +1,14 @@
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import de from '../../locale/de.json'
-import en from '../../locale/en.json'
-import es from '../../locale/es.json'
-import fr from '../../locale/fr.json'
-import ja from '../../locale/ja.json'
-import pt from '../../locale/pt.json'
-import ru from '../../locale/ru.json'
-import zh from '../../locale/zh.json'
+import de from '../../locale/de.json' with { type: 'json' }
+import en from '../../locale/en.json' with { type: 'json' }
+import es from '../../locale/es.json' with { type: 'json' }
+import fr from '../../locale/fr.json' with { type: 'json' }
+import ja from '../../locale/ja.json' with { type: 'json' }
+import pt from '../../locale/pt.json' with { type: 'json' }
+import ru from '../../locale/ru.json' with { type: 'json' }
+import zh from '../../locale/zh.json' with { type: 'json' }
 
 export const NS = 'acpAgents' as const
 export const SESSION_NS = 'acpSessions' as const
@@ -44,7 +44,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 export type SessionT = TranslateNS<typeof SESSION_NS>
 export type ConversationT = TranslateNS<'conversation'>
-export type ChatT = TranslateNS<'chat'>
 
 export type QuestionFallbackKey =
   | 'nav.prev'

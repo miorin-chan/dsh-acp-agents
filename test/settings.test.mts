@@ -769,7 +769,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     for (const dispose of disposers) dispose()
   })
 
-  assert.ok(registeredLocales.has(SETTINGS_NS))
+  assert.equal(registeredLocales.has(SETTINGS_NS), false)
   const configSlot = registeredSlots.get('plugins.bundle.config:@miorin/dsh-acp-agents')
   assert.ok(configSlot !== undefined, 'plugins.bundle.config slot should be registered')
   assert.equal(configSlot.meta.locale, SETTINGS_NS)
@@ -777,19 +777,21 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const tFn = (key: string) => (settingsLabels.en as Record<string, string>)[key] ?? key
   const ConfigComponent = configSlot.component
 
-  // Summary view returns null.
+  // Summary view returns null without loading settings chunk or registering its locale.
   let summaryTree: ReactTestRenderer | undefined
   await act(async () => {
     summaryTree = create(createElement(ConfigComponent, { view: 'summary', t: tFn }))
   })
   assert.equal(summaryTree!.toJSON(), null)
+  assert.equal(registeredLocales.has(SETTINGS_NS), false)
   await act(async () => { summaryTree!.unmount() })
 
-  // Page view loads settings and renders controls.
+  // Page view loads settings chunk lazily, registers its locale, and renders controls.
   let tree: ReactTestRenderer | undefined
   await act(async () => {
     tree = create(createElement(ConfigComponent, { view: 'page', t: tFn }))
   })
+  assert.ok(registeredLocales.has(SETTINGS_NS))
   const root = tree!.root
 
   const findSwitches = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Switch')

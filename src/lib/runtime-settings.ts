@@ -14,6 +14,7 @@
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Domain, DomainFacility, DomainSpec, DomainTableSpec, KvTable } from '@deepseek-ai/dsh-storage-domain'
+import { isRecord } from './acp-core.js'
 import {
   MAX_TIMER_DELAY_MS,
   PROFILE_ID_PATTERN,
@@ -28,7 +29,6 @@ import { ACP_PRESETS } from './presets.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   MAX_IDLE_TIMEOUT_MS,
-  type AcpConfigValue,
   type AcpEffectiveSettingsView,
   type AcpMcpServerConfig,
   type AcpPresetView,
@@ -53,6 +53,13 @@ const ALLOWED_PROFILE_KEYS = new Set(['enabled', 'permission', 'sessionPermissio
 
 const storedConfigValueSchema = z.union([z.string().min(1), z.boolean()])
 
+const remoteMcpServerSchema = <T extends 'http' | 'sse'>(type: T) => z.object({
+  type: z.literal(type),
+  name: z.string().min(1),
+  url: z.string().min(1),
+  headers: z.record(z.string(), z.string()),
+})
+
 const storedMcpServerSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('stdio'),
@@ -61,18 +68,8 @@ const storedMcpServerSchema = z.discriminatedUnion('type', [
     args: z.array(z.string()),
     env: z.record(z.string(), z.string()),
   }),
-  z.object({
-    type: z.literal('http'),
-    name: z.string().min(1),
-    url: z.string().min(1),
-    headers: z.record(z.string(), z.string()),
-  }),
-  z.object({
-    type: z.literal('sse'),
-    name: z.string().min(1),
-    url: z.string().min(1),
-    headers: z.record(z.string(), z.string()),
-  }),
+  remoteMcpServerSchema('http'),
+  remoteMcpServerSchema('sse'),
 ])
 
 const storedProfileOverridesSchema = z.object({
@@ -157,10 +154,6 @@ export class AcpSettingsValidationError extends Error {
   }
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 type MutableMcpServer = z.infer<typeof storedMcpServerSchema>
 
 function cloneMcpServer(server: AcpMcpServerConfig): MutableMcpServer {
@@ -196,16 +189,18 @@ export function sameMcpServers(
       return left.command === right.command
         && left.args.length === right.args.length
         && left.args.every((arg, argIdx) => arg === right.args[argIdx])
-        && sameStringRecord(left.env, right.env)
+        && sameRecord(left.env, right.env)
     }
     if (left.type !== 'stdio' && right.type !== 'stdio') {
-      return left.url === right.url && sameStringRecord(left.headers, right.headers)
+      return left.url === right.url && sameRecord(left.headers, right.headers)
     }
     return false
   })
 }
 
-function cloneProfileDefinition(source: StoredProfileDefinition): StoredProfileDefinition {
+type MutableProfileCore = Omit<StoredProfileDefinition, 'enabled' | 'presetId'>
+
+function cloneProfileCore(source: ProfileConfig): MutableProfileCore {
   return {
     id: source.id,
     label: source.label,
@@ -223,64 +218,26 @@ function cloneProfileDefinition(source: StoredProfileDefinition): StoredProfileD
     ...source.timeoutMs === undefined ? {} : { timeoutMs: source.timeoutMs },
     ...source.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: source.idleTimeoutMs },
     ...source.teardownMode === undefined ? {} : { teardownMode: source.teardownMode },
+  }
+}
+
+function cloneProfileDefinition(source: StoredProfileDefinition): StoredProfileDefinition {
+  return {
+    ...cloneProfileCore(source),
     ...source.enabled === undefined ? {} : { enabled: source.enabled },
     ...source.presetId === undefined ? {} : { presetId: source.presetId },
   }
 }
 
 function profileConfigToView(profile: ProfileConfig): AcpProfileDefinitionView {
-  return {
-    id: profile.id,
-    label: profile.label,
-    command: profile.command,
-    args: [...profile.args],
-    env: { ...profile.env },
-    sessionOptions: { ...profile.sessionOptions },
-    ...profile.mcpServers === undefined ? {} : { mcpServers: profile.mcpServers.map(cloneMcpServer) },
-    permission: profile.permission,
-    ...profile.sessionPermission === undefined ? {} : { sessionPermission: profile.sessionPermission },
-    ...profile.model === undefined ? {} : { model: profile.model },
-    ...profile.effort === undefined ? {} : { effort: profile.effort },
-    ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
-    ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
-    ...profile.timeoutMs === undefined ? {} : { timeoutMs: profile.timeoutMs },
-    ...profile.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: profile.idleTimeoutMs },
-    ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
-  }
+  return cloneProfileCore(profile)
 }
 
 function storedToProfileConfig(stored: StoredProfileDefinition): ProfileConfig {
-  return {
-    id: stored.id,
-    label: stored.label,
-    command: stored.command,
-    args: [...stored.args],
-    env: { ...stored.env },
-    sessionOptions: { ...stored.sessionOptions },
-    ...stored.mcpServers === undefined ? {} : { mcpServers: stored.mcpServers.map(cloneMcpServer) },
-    permission: stored.permission,
-    ...stored.sessionPermission === undefined ? {} : { sessionPermission: stored.sessionPermission },
-    ...stored.model === undefined ? {} : { model: stored.model },
-    ...stored.effort === undefined ? {} : { effort: stored.effort },
-    ...stored.modelConfigId === undefined ? {} : { modelConfigId: stored.modelConfigId },
-    ...stored.effortConfigId === undefined ? {} : { effortConfigId: stored.effortConfigId },
-    ...stored.timeoutMs === undefined ? {} : { timeoutMs: stored.timeoutMs },
-    ...stored.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: stored.idleTimeoutMs },
-    ...stored.teardownMode === undefined ? {} : { teardownMode: stored.teardownMode },
-  }
+  return cloneProfileCore(stored)
 }
 
-function sameStringRecord(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  return keysA.every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
-}
-
-function sameConfigValueRecord(
-  a: Readonly<Record<string, AcpConfigValue>>,
-  b: Readonly<Record<string, AcpConfigValue>>,
-): boolean {
+function sameRecord<T>(a: Readonly<Record<string, T>>, b: Readonly<Record<string, T>>): boolean {
   const keysA = Object.keys(a)
   const keysB = Object.keys(b)
   if (keysA.length !== keysB.length) return false
@@ -293,8 +250,8 @@ function sameCoreProfileFields(a: ProfileConfig, b: ProfileConfig): boolean {
     && a.command === b.command
     && a.args.length === b.args.length
     && a.args.every((arg, index) => arg === b.args[index])
-    && sameStringRecord(a.env, b.env)
-    && sameConfigValueRecord(a.sessionOptions, b.sessionOptions)
+    && sameRecord(a.env, b.env)
+    && sameRecord(a.sessionOptions, b.sessionOptions)
     && sameMcpServers(a.mcpServers, b.mcpServers)
     && a.model === b.model
     && a.effort === b.effort
@@ -365,6 +322,24 @@ function foldBaselineProfileOverrides(
   return hasAnyProfileOverride(folded) ? folded : undefined
 }
 
+function readIdleTimeoutOverride(value: unknown, label: string, resetValue: number | undefined): number | undefined {
+  if (value === null) return resetValue
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_IDLE_TIMEOUT_MS) {
+    return value
+  }
+  throw new AcpSettingsValidationError(
+    `${label} must be an integer between 0 and ${String(MAX_IDLE_TIMEOUT_MS)} or null`,
+  )
+}
+
+function requireProfileId(raw: Record<string, unknown>, key: string): string {
+  const value = raw[key]
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new AcpSettingsValidationError(`${key} must be a non-empty profile id`)
+  }
+  return value
+}
+
 function applyProfileOverridePatch(
   profileId: string,
   rawPatch: Record<string, unknown>,
@@ -413,23 +388,47 @@ function applyProfileOverridePatch(
     }
   }
   if ('idleTimeoutMs' in rawPatch) {
-    const val = rawPatch.idleTimeoutMs
-    if (val === null) {
-      idleTimeoutMs = resetDefaults.idleTimeoutMs
-    } else if (
-      typeof val === 'number'
-      && Number.isSafeInteger(val)
-      && val >= 0
-      && val <= MAX_IDLE_TIMEOUT_MS
-    ) {
-      idleTimeoutMs = val
-    } else {
-      throw new AcpSettingsValidationError(
-        `profiles.${profileId}.idleTimeoutMs must be an integer between 0 and ${String(MAX_IDLE_TIMEOUT_MS)} or null`,
-      )
-    }
+    idleTimeoutMs = readIdleTimeoutOverride(
+      rawPatch.idleTimeoutMs,
+      `profiles.${profileId}.idleTimeoutMs`,
+      resetDefaults.idleTimeoutMs,
+    )
   }
   return { enabled, permission, sessionPermission, idleTimeoutMs }
+}
+
+function readBooleanOverride(
+  raw: Record<string, unknown>,
+  key: string,
+  current: boolean | undefined,
+  defaultValue: boolean,
+): boolean | undefined {
+  if (!(key in raw)) return current
+  const value = raw[key]
+  if (value === null) return undefined
+  if (typeof value === 'boolean') return value === defaultValue ? undefined : value
+  throw new AcpSettingsValidationError(`${key} must be a boolean or null`)
+}
+
+function withCustomProfileRuntime(
+  entry: StoredProfileDefinition,
+  resolved: {
+    readonly enabled: boolean
+    readonly permission: PermissionPolicy
+    readonly sessionPermission: SessionPermissionPolicy | undefined
+    readonly idleTimeoutMs: number | undefined
+  },
+): StoredProfileDefinition {
+  const updated: StoredProfileDefinition = {
+    ...cloneProfileDefinition(entry),
+    enabled: resolved.enabled,
+    permission: resolved.permission,
+  }
+  if (resolved.sessionPermission !== undefined) updated.sessionPermission = resolved.sessionPermission
+  else delete updated.sessionPermission
+  if (resolved.idleTimeoutMs !== undefined) updated.idleTimeoutMs = resolved.idleTimeoutMs
+  else delete updated.idleTimeoutMs
+  return updated
 }
 
 function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
@@ -454,21 +453,7 @@ function commandSummaryOf(profile: Pick<ProfileConfig, 'command' | 'args'>): str
 
 const PRESET_VIEWS: readonly AcpPresetView[] = Object.freeze(
   ACP_PRESETS.map(preset => Object.freeze({
-    id: preset.id,
-    label: preset.label,
-    command: preset.command,
-    args: [...preset.args],
-    env: { ...preset.env },
-    sessionOptions: { ...preset.sessionOptions },
-    permission: preset.permission,
-    ...preset.sessionPermission === undefined ? {} : { sessionPermission: preset.sessionPermission },
-    ...preset.model === undefined ? {} : { model: preset.model },
-    ...preset.effort === undefined ? {} : { effort: preset.effort },
-    ...preset.modelConfigId === undefined ? {} : { modelConfigId: preset.modelConfigId },
-    ...preset.effortConfigId === undefined ? {} : { effortConfigId: preset.effortConfigId },
-    ...preset.timeoutMs === undefined ? {} : { timeoutMs: preset.timeoutMs },
-    ...preset.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: preset.idleTimeoutMs },
-    ...preset.teardownMode === undefined ? {} : { teardownMode: preset.teardownMode },
+    ...cloneProfileCore(preset),
     loginHintKey: preset.loginHintKey,
   })),
 )
@@ -688,7 +673,7 @@ export class AcpRuntimeSettingsStore {
 
   /** Validate, persist, and apply a partial settings or agent-registry patch atomically. */
   async applyPatch(raw: unknown): Promise<AcpEffectiveSettingsView> {
-    if (!isPlainObject(raw)) {
+    if (!isRecord(raw)) {
       throw new AcpSettingsValidationError('settings payload must be a JSON object')
     }
     for (const key of Object.keys(raw)) {
@@ -701,56 +686,24 @@ export class AcpRuntimeSettingsStore {
     }
 
     const base = raw.reset === true ? {} : cloneOverrides(this.overrides)
-    let nextSessions = base.sessions
-    let nextCollapsedNew = base.collapsedNewButton
-    let nextDeleteRemote = base.deleteRemoteOnReleaseOrArchive
+    const nextSessions = readBooleanOverride(raw, 'sessions', base.sessions, this.defaultSessions)
+    const nextCollapsedNew = readBooleanOverride(
+      raw,
+      'collapsedNewButton',
+      base.collapsedNewButton,
+      this.defaultCollapsedNewButton,
+    )
+    const nextDeleteRemote = readBooleanOverride(
+      raw,
+      'deleteRemoteOnReleaseOrArchive',
+      base.deleteRemoteOnReleaseOrArchive,
+      this.defaultDeleteRemoteOnReleaseOrArchive,
+    )
     let nextIdleMs = base.sessionIdleTimeoutMs
     let nextMcpServers = base.mcpServers
-    const nextProfiles: Record<string, StoredProfileOverrides> = {}
-    if (base.profiles !== undefined) {
-      for (const [id, entry] of Object.entries(base.profiles)) {
-        nextProfiles[id] = { ...entry }
-      }
-    }
-    const nextCustom: Record<string, StoredProfileDefinition> = {}
-    if (base.customProfiles !== undefined) {
-      for (const [id, entry] of Object.entries(base.customProfiles)) {
-        nextCustom[id] = cloneProfileDefinition(entry)
-      }
-    }
+    const nextProfiles: Record<string, StoredProfileOverrides> = base.profiles ?? {}
+    const nextCustom: Record<string, StoredProfileDefinition> = base.customProfiles ?? {}
     const nextRemoved = new Set<string>(base.removedProfiles ?? [])
-
-    if ('sessions' in raw) {
-      if (raw.sessions === null) {
-        nextSessions = undefined
-      } else if (typeof raw.sessions === 'boolean') {
-        nextSessions = raw.sessions === this.defaultSessions ? undefined : raw.sessions
-      } else {
-        throw new AcpSettingsValidationError('sessions must be a boolean or null')
-      }
-    }
-
-    if ('collapsedNewButton' in raw) {
-      if (raw.collapsedNewButton === null) {
-        nextCollapsedNew = undefined
-      } else if (typeof raw.collapsedNewButton === 'boolean') {
-        nextCollapsedNew = raw.collapsedNewButton === this.defaultCollapsedNewButton ? undefined : raw.collapsedNewButton
-      } else {
-        throw new AcpSettingsValidationError('collapsedNewButton must be a boolean or null')
-      }
-    }
-
-    if ('deleteRemoteOnReleaseOrArchive' in raw) {
-      if (raw.deleteRemoteOnReleaseOrArchive === null) {
-        nextDeleteRemote = undefined
-      } else if (typeof raw.deleteRemoteOnReleaseOrArchive === 'boolean') {
-        nextDeleteRemote = raw.deleteRemoteOnReleaseOrArchive === this.defaultDeleteRemoteOnReleaseOrArchive
-          ? undefined
-          : raw.deleteRemoteOnReleaseOrArchive
-      } else {
-        throw new AcpSettingsValidationError('deleteRemoteOnReleaseOrArchive must be a boolean or null')
-      }
-    }
 
     if ('mcpServers' in raw) {
       if (raw.mcpServers === null) {
@@ -767,32 +720,18 @@ export class AcpRuntimeSettingsStore {
     }
 
     if ('sessionIdleTimeoutMs' in raw) {
-      if (raw.sessionIdleTimeoutMs === null) {
-        nextIdleMs = undefined
-      } else if (
-        typeof raw.sessionIdleTimeoutMs === 'number'
-        && Number.isSafeInteger(raw.sessionIdleTimeoutMs)
-        && raw.sessionIdleTimeoutMs >= 0
-        && raw.sessionIdleTimeoutMs <= MAX_IDLE_TIMEOUT_MS
-      ) {
-        nextIdleMs = raw.sessionIdleTimeoutMs === this.defaultSessionIdleTimeoutMs ? undefined : raw.sessionIdleTimeoutMs
-      } else {
-        throw new AcpSettingsValidationError(
-          `sessionIdleTimeoutMs must be an integer between 0 and ${String(MAX_IDLE_TIMEOUT_MS)} or null`,
-        )
-      }
+      const parsed = readIdleTimeoutOverride(raw.sessionIdleTimeoutMs, 'sessionIdleTimeoutMs', undefined)
+      nextIdleMs = parsed === this.defaultSessionIdleTimeoutMs ? undefined : parsed
     }
 
     if ('restoreProfile' in raw) {
-      if (typeof raw.restoreProfile !== 'string' || raw.restoreProfile.trim() === '') {
-        throw new AcpSettingsValidationError('restoreProfile must be a non-empty profile id')
+      const targetId = requireProfileId(raw, 'restoreProfile')
+      if (!this.profilesById.has(targetId)) {
+        throw new AcpSettingsValidationError(`cannot restore non-baseline ACP profile "${targetId}"`)
       }
-      if (!this.profilesById.has(raw.restoreProfile)) {
-        throw new AcpSettingsValidationError(`cannot restore non-baseline ACP profile "${raw.restoreProfile}"`)
-      }
-      nextRemoved.delete(raw.restoreProfile)
-      delete nextCustom[raw.restoreProfile]
-      delete nextProfiles[raw.restoreProfile]
+      nextRemoved.delete(targetId)
+      delete nextCustom[targetId]
+      delete nextProfiles[targetId]
     }
 
     if ('upsertProfile' in raw) {
@@ -803,10 +742,7 @@ export class AcpRuntimeSettingsStore {
     }
 
     if ('deleteProfile' in raw) {
-      if (typeof raw.deleteProfile !== 'string' || raw.deleteProfile.trim() === '') {
-        throw new AcpSettingsValidationError('deleteProfile must be a non-empty profile id')
-      }
-      const targetId = raw.deleteProfile
+      const targetId = requireProfileId(raw, 'deleteProfile')
       const hasCustom = Object.prototype.hasOwnProperty.call(nextCustom, targetId)
       const hasBaseline = this.profilesById.has(targetId) && !nextRemoved.has(targetId)
       if (!hasCustom && !hasBaseline) {
@@ -820,7 +756,7 @@ export class AcpRuntimeSettingsStore {
     }
 
     if ('profiles' in raw) {
-      if (!isPlainObject(raw.profiles)) {
+      if (!isRecord(raw.profiles)) {
         throw new AcpSettingsValidationError('profiles must be an object keyed by profile id')
       }
       for (const [profileId, rawProfilePatch] of Object.entries(raw.profiles)) {
@@ -832,29 +768,18 @@ export class AcpRuntimeSettingsStore {
         }
         if (rawProfilePatch === null) {
           if (customEntry !== undefined) {
-            const resetBase = activeBaseline
-            const updated: StoredProfileDefinition = {
-              ...cloneProfileDefinition(customEntry),
+            nextCustom[profileId] = withCustomProfileRuntime(customEntry, {
               enabled: true,
-              permission: resetBase?.permission ?? 'reject',
-            }
-            if (resetBase?.sessionPermission !== undefined) {
-              updated.sessionPermission = resetBase.sessionPermission
-            } else {
-              delete updated.sessionPermission
-            }
-            if (resetBase?.idleTimeoutMs !== undefined) {
-              updated.idleTimeoutMs = resetBase.idleTimeoutMs
-            } else {
-              delete updated.idleTimeoutMs
-            }
-            nextCustom[profileId] = updated
+              permission: activeBaseline?.permission ?? 'reject',
+              sessionPermission: activeBaseline?.sessionPermission,
+              idleTimeoutMs: activeBaseline?.idleTimeoutMs,
+            })
           } else {
             delete nextProfiles[profileId]
           }
           continue
         }
-        if (!isPlainObject(rawProfilePatch)) {
+        if (!isRecord(rawProfilePatch)) {
           throw new AcpSettingsValidationError(`profiles.${profileId} must be an object or null`)
         }
         for (const key of Object.keys(rawProfilePatch)) {
@@ -879,16 +804,7 @@ export class AcpRuntimeSettingsStore {
               idleTimeoutMs: activeBaseline?.idleTimeoutMs,
             },
           )
-          const updated: StoredProfileDefinition = {
-            ...cloneProfileDefinition(customEntry),
-            enabled: resolved.enabled,
-            permission: resolved.permission,
-          }
-          if (resolved.sessionPermission !== undefined) updated.sessionPermission = resolved.sessionPermission
-          else delete updated.sessionPermission
-          if (resolved.idleTimeoutMs !== undefined) updated.idleTimeoutMs = resolved.idleTimeoutMs
-          else delete updated.idleTimeoutMs
-          nextCustom[profileId] = updated
+          nextCustom[profileId] = withCustomProfileRuntime(customEntry, resolved)
           continue
         }
 
@@ -948,7 +864,7 @@ export class AcpRuntimeSettingsStore {
     existingCustom: Readonly<Record<string, StoredProfileDefinition>>,
     existingOverrides: Readonly<Record<string, StoredProfileOverrides>>,
   ): StoredProfileDefinition {
-    if (!isPlainObject(raw)) {
+    if (!isRecord(raw)) {
       throw new AcpSettingsValidationError('upsertProfile must be a JSON object')
     }
     let enabled: boolean | undefined
@@ -976,17 +892,12 @@ export class AcpRuntimeSettingsStore {
     } catch (error) {
       throw new AcpSettingsValidationError(error instanceof Error ? error.message : String(error))
     }
-    const { mcpServers: parsedMcpServers, ...parsedRest } = parsed
     const priorCustom = existingCustom[parsed.id]
     const priorOverride = existingOverrides[parsed.id]
     const effectiveEnabled = enabled ?? priorCustom?.enabled ?? priorOverride?.enabled ?? true
     const effectivePresetId = presetId ?? priorCustom?.presetId
     return {
-      ...parsedRest,
-      args: [...parsed.args],
-      env: { ...parsed.env },
-      sessionOptions: { ...parsed.sessionOptions },
-      ...parsedMcpServers === undefined ? {} : { mcpServers: parsedMcpServers.map(cloneMcpServer) },
+      ...cloneProfileCore(parsed),
       ...effectiveEnabled === false ? { enabled: false } : {},
       ...effectivePresetId === undefined ? {} : { presetId: effectivePresetId },
     }

@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/client/settings
  */
 
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import {
   Button,
   IconAgentPresetOutlineRegular,
@@ -65,24 +65,8 @@ export interface AcpSettingsApi {
   readonly saveSettings: (patch: AcpSettingsPatch) => Promise<AcpSettingsResponse>
 }
 
-async function defaultFetchSettings(signal?: AbortSignal): Promise<AcpSettingsResponse> {
-  const response = await fetch(SETTINGS_API_PATH, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-    signal,
-  })
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
-  const data = (await response.json()) as Partial<AcpSettingsResponse>
-  if (data.ok !== true || data.settings === undefined) throw new Error('Invalid settings response')
-  return data as AcpSettingsResponse
-}
-
-async function defaultSaveSettings(patch: AcpSettingsPatch): Promise<AcpSettingsResponse> {
-  const response = await fetch(SETTINGS_API_PATH, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(patch),
-  })
+async function requestSettingsJson(init: RequestInit): Promise<AcpSettingsResponse> {
+  const response = await fetch(SETTINGS_API_PATH, init)
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
   const data = (await response.json()) as Partial<AcpSettingsResponse>
   if (data.ok !== true || data.settings === undefined) throw new Error('Invalid settings response')
@@ -90,8 +74,16 @@ async function defaultSaveSettings(patch: AcpSettingsPatch): Promise<AcpSettings
 }
 
 const DEFAULT_API: AcpSettingsApi = {
-  fetchSettings: defaultFetchSettings,
-  saveSettings: defaultSaveSettings,
+  fetchSettings: signal => requestSettingsJson({
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  }),
+  saveSettings: patch => requestSettingsJson({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(patch),
+  }),
 }
 
 const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
@@ -398,6 +390,67 @@ function buildProfileIdleDrafts(profiles: AcpEffectiveSettingsView['profiles']):
   return drafts
 }
 
+function parseIdleMinutes(raw: string): number | undefined {
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= MAX_IDLE_TIMEOUT_MINUTES
+    ? parsed * 60_000
+    : undefined
+}
+
+function omitKey<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
+function SwitchKnobRow({
+  id,
+  icon,
+  title,
+  description,
+  checked,
+  ariaBusy,
+  showIndicator,
+  disabled,
+  feedback,
+  onChange,
+}: {
+  readonly id: string
+  readonly icon: ReactNode
+  readonly title: string
+  readonly description: string
+  readonly checked: boolean
+  readonly ariaBusy: boolean
+  readonly showIndicator: boolean
+  readonly disabled: boolean
+  readonly feedback: { readonly id: string; readonly text: string; readonly tone: ReturnType<typeof knobsFeedbackTone> } | undefined
+  readonly onChange: (next: boolean) => void
+}) {
+  return (
+    <KnobRow
+      aria-busy={ariaBusy || undefined}
+      icon={icon}
+      title={title}
+      indicator={showIndicator && <StateDot state="ongoing" size={12} />}
+      description={description}
+      descriptionId={`${id}-help`}
+      feedback={feedback}
+      control={
+        <Switch
+          checked={checked}
+          label={title}
+          describedBy={`${id}-help`}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      }
+    />
+  )
+}
+
 export type AcpSettingsPanelProps = PluginConfigViewProps & PropsLocale<typeof SETTINGS_NS> & {
   readonly api?: AcpSettingsApi
   readonly onSettingsSaved?: (settings: AcpEffectiveSettingsView) => void
@@ -455,21 +508,27 @@ function AcpSettingsPanelBody({
   const globalMcpId = useId()
   const profilesBaseId = useId()
 
+  const applySettingsView = (raw: AcpEffectiveSettingsView): AcpEffectiveSettingsView => {
+    const normalized: AcpEffectiveSettingsView = {
+      ...raw,
+      presets: raw.presets ?? ACP_PRESETS,
+    }
+    setSettings(normalized)
+    setIdleDraft(msToMinutesString(normalized.sessionIdleTimeoutMs))
+    setIdleError(undefined)
+    setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
+    setGlobalMcpError(undefined)
+    setProfileIdleDrafts(buildProfileIdleDrafts(normalized.profiles))
+    setProfileIdleErrors({})
+    return normalized
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     void api.fetchSettings(controller.signal).then(
       response => {
         if (controller.signal.aborted) return
-        setSettings({
-          ...response.settings,
-          presets: response.settings.presets ?? ACP_PRESETS,
-        })
-        setIdleDraft(msToMinutesString(response.settings.sessionIdleTimeoutMs))
-        setIdleError(undefined)
-        setGlobalMcpDraft(formatMcpServersDraft(response.settings.mcpServers))
-        setGlobalMcpError(undefined)
-        setProfileIdleDrafts(buildProfileIdleDrafts(response.settings.profiles))
-        setProfileIdleErrors({})
+        applySettingsView(response.settings)
         setStatus('ready')
       },
       () => {
@@ -483,18 +542,7 @@ function AcpSettingsPanelBody({
   const persistPatch = async (patch: AcpSettingsPatch): Promise<boolean> => {
     try {
       const updated = await api.saveSettings(patch)
-      const normalized: AcpEffectiveSettingsView = {
-        ...updated.settings,
-        presets: updated.settings.presets ?? ACP_PRESETS,
-      }
-      setSettings(normalized)
-      setIdleDraft(msToMinutesString(normalized.sessionIdleTimeoutMs))
-      setIdleError(undefined)
-      setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
-      setGlobalMcpError(undefined)
-      setProfileIdleDrafts(buildProfileIdleDrafts(normalized.profiles))
-      setProfileIdleErrors({})
-      onSettingsSaved?.(normalized)
+      onSettingsSaved?.(applySettingsView(updated.settings))
       return true
     } catch {
       return false
@@ -525,36 +573,21 @@ function AcpSettingsPanelBody({
   )
   const quickPresets = settings.profiles.length === 0 ? presets : unusedPresets
 
-  const sessionsFeedback = knobsFeedbackKey({
-    status: sourceStatus,
-    writable: true,
-    saving: saveSessions.pending !== undefined,
-    failed: saveSessions.failed,
-  })
-  const collapsedFeedback = knobsFeedbackKey({
-    status: sourceStatus,
-    writable: true,
-    saving: saveCollapsedNew.pending !== undefined,
-    failed: saveCollapsedNew.failed,
-  })
-  const deleteRemoteFeedback = knobsFeedbackKey({
-    status: sourceStatus,
-    writable: true,
-    saving: saveDeleteRemote.pending !== undefined,
-    failed: saveDeleteRemote.failed,
-  })
-  const idleFeedback = knobsFeedbackKey({
-    status: sourceStatus,
-    writable: true,
-    saving: saveIdleTimeout.pending !== undefined,
-    failed: saveIdleTimeout.failed,
-  })
-  const globalMcpFeedback = knobsFeedbackKey({
-    status: sourceStatus,
-    writable: true,
-    saving: saveGlobalMcp.pending !== undefined,
-    failed: saveGlobalMcp.failed,
-  })
+  const feedbackOf = (saving: boolean, failed: boolean) =>
+    knobsFeedbackKey({ status: sourceStatus, writable: true, saving, failed })
+
+  const feedbackView = (id: string, key: ReturnType<typeof feedbackOf>, error?: string) =>
+    error !== undefined
+      ? { id, text: error, tone: 'alert' as const }
+      : key === undefined
+        ? undefined
+        : { id, text: t(key), tone: knobsFeedbackTone(key) }
+
+  const sessionsFeedback = feedbackOf(saveSessions.pending !== undefined, saveSessions.failed)
+  const collapsedFeedback = feedbackOf(saveCollapsedNew.pending !== undefined, saveCollapsedNew.failed)
+  const deleteRemoteFeedback = feedbackOf(saveDeleteRemote.pending !== undefined, saveDeleteRemote.failed)
+  const idleFeedback = feedbackOf(saveIdleTimeout.pending !== undefined, saveIdleTimeout.failed)
+  const globalMcpFeedback = feedbackOf(saveGlobalMcp.pending !== undefined, saveGlobalMcp.failed)
 
   const delegationOptions = useMemo<readonly SegmentedControlOption<PermissionPolicy>[]>(() => [
     { value: 'reject', label: t('permReject') },
@@ -567,23 +600,17 @@ function AcpSettingsPanelBody({
     { value: 'reject', label: t('permReject') },
   ], [t])
 
+  const clearProfileIdleError = (profileId: string): void => {
+    setProfileIdleErrors(prev => omitKey(prev, profileId))
+  }
+
   const commitIdleMinutes = (): void => {
-    const trimmed = idleDraft.trim()
-    if (trimmed === '') {
-      setIdleError(t('idleTimeoutInvalid'))
-      return
-    }
-    const parsed = Number(trimmed)
-    if (
-      !Number.isSafeInteger(parsed)
-      || parsed < 0
-      || parsed > MAX_IDLE_TIMEOUT_MINUTES
-    ) {
+    const nextMs = parseIdleMinutes(idleDraft)
+    if (nextMs === undefined) {
       setIdleError(t('idleTimeoutInvalid'))
       return
     }
     setIdleError(undefined)
-    const nextMs = parsed * 60_000
     if (!canEdit || nextMs === settings.sessionIdleTimeoutMs) return
     void saveIdleTimeout.commit(nextMs)
   }
@@ -618,14 +645,8 @@ function AcpSettingsPanelBody({
     setPendingProfiles(prev => {
       const current = prev[profileId]
       if (current === undefined) return prev
-      const next = { ...current }
-      delete next[field]
-      if (!hasPendingEntry(next)) {
-        const rest = { ...prev }
-        delete rest[profileId]
-        return rest
-      }
-      return { ...prev, [profileId]: next }
+      const { [field]: _omitted, ...next } = current
+      return hasPendingEntry(next) ? { ...prev, [profileId]: next } : omitKey(prev, profileId)
     })
     if (!ok) {
       setFailedProfiles(prev => ({
@@ -694,78 +715,52 @@ function AcpSettingsPanelBody({
         after={<p className="acp-settings-yaml-note">{t('yamlNote')}</p>}
         data-dsh-acp-agents-settings=""
       >
-        <KnobRow
-          aria-busy={saveSessions.pending !== undefined || status === 'loading' || undefined}
+        <SwitchKnobRow
+          id={sessionsId}
           icon={<IconWindowOutlineMedium size={16} />}
           title={t('sessionsTitle')}
-          indicator={(saveSessions.pending !== undefined || status === 'loading') && <StateDot state="ongoing" size={12} />}
           description={t('sessionsDesc')}
-          descriptionId={`${sessionsId}-help`}
-          feedback={status === 'error'
-            ? { id: `${sessionsId}-status`, text: t('loadError'), tone: 'alert' }
-            : sessionsFeedback === undefined
-              ? undefined
-              : { id: `${sessionsId}-status`, text: t(sessionsFeedback), tone: knobsFeedbackTone(sessionsFeedback) }}
-          control={
-            <Switch
-              checked={activeSessions}
-              label={t('sessionsTitle')}
-              describedBy={`${sessionsId}-help`}
-              disabled={!canEdit || saveSessions.pending !== undefined}
-              onChange={next => {
-                if (!canEdit || next === settings.sessions) return
-                void saveSessions.commit(next)
-              }}
-            />
-          }
+          checked={activeSessions}
+          ariaBusy={saveSessions.pending !== undefined || status === 'loading'}
+          showIndicator={saveSessions.pending !== undefined || status === 'loading'}
+          disabled={!canEdit || saveSessions.pending !== undefined}
+          feedback={feedbackView(`${sessionsId}-status`, sessionsFeedback, status === 'error' ? t('loadError') : undefined)}
+          onChange={next => {
+            if (!canEdit || next === settings.sessions) return
+            void saveSessions.commit(next)
+          }}
         />
 
-        <KnobRow
-          aria-busy={saveCollapsedNew.pending !== undefined || status === 'loading' || undefined}
+        <SwitchKnobRow
+          id={collapsedNewId}
           icon={<IconNewChatOutlineRegular size={16} />}
           title={t('collapsedNewTitle')}
-          indicator={saveCollapsedNew.pending !== undefined && <StateDot state="ongoing" size={12} />}
           description={t('collapsedNewDesc')}
-          descriptionId={`${collapsedNewId}-help`}
-          feedback={collapsedFeedback === undefined
-            ? undefined
-            : { id: `${collapsedNewId}-status`, text: t(collapsedFeedback), tone: knobsFeedbackTone(collapsedFeedback) }}
-          control={
-            <Switch
-              checked={activeCollapsedNew}
-              label={t('collapsedNewTitle')}
-              describedBy={`${collapsedNewId}-help`}
-              disabled={!canEdit || !activeSessions || saveCollapsedNew.pending !== undefined}
-              onChange={next => {
-                if (!canEdit || !activeSessions || next === settings.collapsedNewButton) return
-                void saveCollapsedNew.commit(next)
-              }}
-            />
-          }
+          checked={activeCollapsedNew}
+          ariaBusy={saveCollapsedNew.pending !== undefined || status === 'loading'}
+          showIndicator={saveCollapsedNew.pending !== undefined}
+          disabled={!canEdit || !activeSessions || saveCollapsedNew.pending !== undefined}
+          feedback={feedbackView(`${collapsedNewId}-status`, collapsedFeedback)}
+          onChange={next => {
+            if (!canEdit || !activeSessions || next === settings.collapsedNewButton) return
+            void saveCollapsedNew.commit(next)
+          }}
         />
 
-        <KnobRow
-          aria-busy={saveDeleteRemote.pending !== undefined || status === 'loading' || undefined}
+        <SwitchKnobRow
+          id={deleteRemoteId}
           icon={<IconTrashOutlineRegular size={16} />}
           title={t('deleteRemoteTitle')}
-          indicator={saveDeleteRemote.pending !== undefined && <StateDot state="ongoing" size={12} />}
           description={t('deleteRemoteDesc')}
-          descriptionId={`${deleteRemoteId}-help`}
-          feedback={deleteRemoteFeedback === undefined
-            ? undefined
-            : { id: `${deleteRemoteId}-status`, text: t(deleteRemoteFeedback), tone: knobsFeedbackTone(deleteRemoteFeedback) }}
-          control={
-            <Switch
-              checked={activeDeleteRemote}
-              label={t('deleteRemoteTitle')}
-              describedBy={`${deleteRemoteId}-help`}
-              disabled={!canEdit || saveDeleteRemote.pending !== undefined}
-              onChange={next => {
-                if (!canEdit || next === settings.deleteRemoteOnReleaseOrArchive) return
-                void saveDeleteRemote.commit(next)
-              }}
-            />
-          }
+          checked={activeDeleteRemote}
+          ariaBusy={saveDeleteRemote.pending !== undefined || status === 'loading'}
+          showIndicator={saveDeleteRemote.pending !== undefined}
+          disabled={!canEdit || saveDeleteRemote.pending !== undefined}
+          feedback={feedbackView(`${deleteRemoteId}-status`, deleteRemoteFeedback)}
+          onChange={next => {
+            if (!canEdit || next === settings.deleteRemoteOnReleaseOrArchive) return
+            void saveDeleteRemote.commit(next)
+          }}
         />
 
         <KnobRow
@@ -776,11 +771,7 @@ function AcpSettingsPanelBody({
           indicator={saveIdleTimeout.pending !== undefined && <StateDot state="ongoing" size={12} />}
           description={t('idleTimeoutDesc')}
           descriptionId={`${idleId}-help`}
-          feedback={idleError !== undefined
-            ? { id: `${idleId}-status`, text: idleError, tone: 'alert' }
-            : idleFeedback === undefined
-              ? undefined
-              : { id: `${idleId}-status`, text: t(idleFeedback), tone: knobsFeedbackTone(idleFeedback) }}
+          feedback={feedbackView(`${idleId}-status`, idleFeedback, idleError)}
           control={
             <div className={KNOBS_INPUT_GROUP_CLASS}>
               <Input
@@ -911,70 +902,33 @@ function AcpSettingsPanelBody({
               ?? (effectiveProfileIdleMs === null ? '' : msToMinutesString(effectiveProfileIdleMs))
             const currentProfileIdleError = profileIdleErrors[profile.id]
 
-            const enabledFeedback = knobsFeedbackKey({
-              status: sourceStatus,
-              writable: true,
-              saving: enabledBusy,
-              failed: failed?.enabled === true,
-            })
-            const delegationFeedback = knobsFeedbackKey({
-              status: sourceStatus,
-              writable: true,
-              saving: delegationBusy,
-              failed: failed?.permission === true,
-            })
-            const sessionFeedback = knobsFeedbackKey({
-              status: sourceStatus,
-              writable: true,
-              saving: sessionBusy,
-              failed: failed?.sessionPermission === true,
-            })
-            const profileIdleFeedback = knobsFeedbackKey({
-              status: sourceStatus,
-              writable: true,
-              saving: idleBusy,
-              failed: failed?.idleTimeoutMs === true,
-            })
-            const activeFeedback = failed?.enabled
-              ? enabledFeedback
+            const failedBusy = failed?.enabled
+              ? enabledBusy
               : failed?.permission
-                ? delegationFeedback
+                ? delegationBusy
                 : failed?.sessionPermission
-                  ? sessionFeedback
+                  ? sessionBusy
                   : failed?.idleTimeoutMs
-                    ? profileIdleFeedback
-                    : enabledFeedback ?? delegationFeedback ?? sessionFeedback ?? profileIdleFeedback
+                    ? idleBusy
+                    : undefined
+            const activeFeedback = failedBusy !== undefined
+              ? feedbackOf(failedBusy, true)
+              : feedbackOf(enabledBusy || delegationBusy || sessionBusy || idleBusy, false)
 
             const commitProfileIdleDraft = (): void => {
-              const trimmed = currentProfileIdleDraft.trim()
-              if (trimmed === '') {
-                if (defaultProfileIdleMs === null) {
-                  setProfileIdleErrors(prev => {
-                    if (!(profile.id in prev)) return prev
-                    const next = { ...prev }
-                    delete next[profile.id]
-                    return next
-                  })
-                  if (effectiveProfileIdleMs !== null) {
-                    void commitProfileField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
-                  }
-                  return
+              if (currentProfileIdleDraft.trim() === '' && defaultProfileIdleMs === null) {
+                clearProfileIdleError(profile.id)
+                if (effectiveProfileIdleMs !== null) {
+                  void commitProfileField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
                 }
+                return
+              }
+              const nextMs = parseIdleMinutes(currentProfileIdleDraft)
+              if (nextMs === undefined) {
                 setProfileIdleErrors(prev => ({ ...prev, [profile.id]: t('idleTimeoutInvalid') }))
                 return
               }
-              const parsed = Number(trimmed)
-              if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_IDLE_TIMEOUT_MINUTES) {
-                setProfileIdleErrors(prev => ({ ...prev, [profile.id]: t('idleTimeoutInvalid') }))
-                return
-              }
-              setProfileIdleErrors(prev => {
-                if (!(profile.id in prev)) return prev
-                const next = { ...prev }
-                delete next[profile.id]
-                return next
-              })
-              const nextMs = parsed * 60_000
+              clearProfileIdleError(profile.id)
               if (!canEdit || nextMs === effectiveProfileIdleMs) return
               void commitProfileField(profile.id, 'idleTimeoutMs', nextMs, { idleTimeoutMs: nextMs })
             }
@@ -1089,12 +1043,7 @@ function AcpSettingsPanelBody({
                           disabled={!canEdit || idleBusy}
                           onChange={event => {
                             setProfileIdleDrafts(prev => ({ ...prev, [profile.id]: event.target.value }))
-                            setProfileIdleErrors(prev => {
-                              if (!(profile.id in prev)) return prev
-                              const next = { ...prev }
-                              delete next[profile.id]
-                              return next
-                            })
+                            clearProfileIdleError(profile.id)
                           }}
                           onBlur={commitProfileIdleDraft}
                           onKeyDown={event => {
@@ -1114,12 +1063,7 @@ function AcpSettingsPanelBody({
                             || effectiveProfileIdleMs === defaultProfileIdleMs
                           }
                           onClick={() => {
-                            setProfileIdleErrors(prev => {
-                              if (!(profile.id in prev)) return prev
-                              const next = { ...prev }
-                              delete next[profile.id]
-                              return next
-                            })
+                            clearProfileIdleError(profile.id)
                             setProfileIdleDrafts(prev => ({
                               ...prev,
                               [profile.id]: defaultProfileIdleMs === null ? '' : msToMinutesString(defaultProfileIdleMs),

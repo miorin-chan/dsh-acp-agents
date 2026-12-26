@@ -18,7 +18,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ChangeEvent,
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -50,10 +50,9 @@ import type {
 } from '../lib/session-protocol.js'
 import type { ConversationT, QuestionT, SessionT } from './locale.js'
 import {
-  restoreReviewFocus,
   ReviewQueueStepper,
-  ReviewSourceHeader,
   useReviewConversationEntry,
+  useReviewPanelChrome,
 } from './review-panel.js'
 import type { AcpSessionStore } from './session-store.js'
 
@@ -80,11 +79,7 @@ const registries = new WeakMap<AcpSessionStore, DraftRegistry>()
 
 const draftKey = (conversationId: string, requestId: string): string => `${conversationId}:${requestId}`
 
-function codePointLength(text: string): number {
-  let count = 0
-  for (const _ of text) count += 1
-  return count
-}
+const codePointLength = (text: string): number => Array.from(text).length
 
 function initialDraftFor(question: AcpQuestionItem): DraftAnswer {
   switch (question.kind) {
@@ -601,9 +596,8 @@ export function QuestionReview({
   readonly openSource?: () => void
   readonly focusHeading?: () => void
 }) {
-  const navigate = useRef(false)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const { id, profileLabel, cwd } = conversation
+  const { id } = conversation
   const {
     snapshot,
     entry,
@@ -624,23 +618,16 @@ export function QuestionReview({
   })
   const queue = snapshot.state?.conversations.find(item => item.id === id)?.pendingQuestions ?? []
   const queueIndex = queue.findIndex(item => item.requestId === requestId)
-
-  const title = conversation.title.trim() || t('newConversation')
-  const source = (
-    <ReviewSourceHeader
-      profileLabel={profileLabel}
-      title={title}
-      workspace={cwd}
-      openLabel={t('openConversation')}
-      disabled={closing || snapshot.answeringQuestions.includes(requestId) || !snapshot.state?.conversations.some(item => item.id === id)}
-      onOpen={openSource ? () => { navigate.current = true; close() } : undefined}
-    />
-  )
-  const afterClose = () => {
-    onClose()
-    if (navigate.current) openSource?.()
-  }
-  const restoreFocus = () => restoreReviewFocus(anchor, navigate.current, focusHeading)
+  const { source, afterClose, restoreFocus } = useReviewPanelChrome({
+    anchor,
+    conversation,
+    sourceDisabled: closing || snapshot.answeringQuestions.includes(requestId) || !snapshot.state?.conversations.some(item => item.id === id),
+    t,
+    close,
+    onClose,
+    openSource,
+    focusHeading,
+  })
 
   if (entry === undefined) {
     const stale = expired && !closing
@@ -736,44 +723,60 @@ function QuestionPromptBlock({
 
 function QuestionCustomInput({
   question,
-  value,
-  disabled,
-  placeholder,
-  rows,
-  className,
-  ariaLabel,
-  ariaDescribedBy,
   inputRef,
-  onChange,
-  onKeyDown,
-}: {
+  onValueChange,
+  ...rest
+}: Omit<ComponentProps<'textarea'>, 'onChange' | 'inputMode' | 'dir' | 'ref'> & {
   readonly question: AcpQuestionItem
-  readonly value: string
-  readonly disabled: boolean
-  readonly placeholder: string
-  readonly rows: number
-  readonly className?: string
-  readonly ariaLabel?: string
-  readonly ariaDescribedBy?: string
   readonly inputRef?: React.RefObject<HTMLTextAreaElement | null>
-  readonly onChange: (value: string) => void
-  readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
+  readonly onValueChange: (value: string) => void
 }) {
   return (
     <textarea
+      {...rest}
       ref={inputRef}
-      className={className}
-      aria-label={ariaLabel}
-      aria-describedby={ariaDescribedBy}
-      rows={rows}
       dir="auto"
       inputMode={inputModeOf(question)}
-      placeholder={placeholder}
-      value={value}
-      disabled={disabled}
-      onChange={(event: ChangeEvent<HTMLTextAreaElement>) => onChange(event.currentTarget.value)}
-      onKeyDown={onKeyDown}
+      onChange={event => onValueChange(event.currentTarget.value)}
     />
+  )
+}
+
+function OptionCheckOrIndex({
+  multi,
+  checked,
+  children,
+}: {
+  readonly multi: boolean
+  readonly checked: boolean
+  readonly children: ReactNode
+}) {
+  if (multi) {
+    return (
+      <span className={`acp-question-checkbox${checked ? ' acp-question-checkbox-checked' : ''}`} aria-hidden="true">
+        {checked ? <IconCheckOutlineRegular size={12} /> : null}
+      </span>
+    )
+  }
+  return <span className="acp-question-number" aria-hidden="true">{children}</span>
+}
+
+function DockIconButton({
+  label,
+  className = 'acp-question-icon-btn',
+  children,
+  ...rest
+}: Omit<ComponentProps<'button'>, 'type' | 'aria-label' | 'className'> & {
+  readonly label: string
+  readonly className?: string
+  readonly children: ReactNode
+}) {
+  return (
+    <Tooltip label={label} side="top" portal>
+      <button {...rest} type="button" className={className} aria-label={label}>
+        {children}
+      </button>
+    </Tooltip>
   )
 }
 
@@ -953,13 +956,13 @@ function QuestionReviewBody({
         {allowsCustom(ctrl.question) ? (
           <QuestionCustomInput
             question={ctrl.question}
-            ariaLabel={tQuestion('custom.placeholder')}
-            ariaDescribedBy={groupId}
+            aria-label={tQuestion('custom.placeholder')}
+            aria-describedby={groupId}
             rows={options.length > 0 ? 1 : 3}
             placeholder={tQuestion('custom.placeholder')}
             value={ctrl.answer.custom}
             disabled={busy || stale}
-            onChange={ctrl.writeCustom}
+            onValueChange={ctrl.writeCustom}
             onKeyDown={ctrl.onCustomKeyDown}
           />
         ) : null}
@@ -1069,7 +1072,7 @@ function AcpQuestionDockCard({
       disabled={answering}
       rows={1}
       placeholder={tQuestion('custom.placeholder')}
-      onChange={ctrl.writeCustom}
+      onValueChange={ctrl.writeCustom}
       onKeyDown={ctrl.onCustomKeyDown}
     />
   )
@@ -1102,27 +1105,19 @@ function AcpQuestionDockCard({
                 {t('questionConfirmDismiss')}
               </Button>
             ) : null}
-            <Tooltip label={minimized ? tQuestion('nav.maximize') : tQuestion('nav.minimize')} side="top" portal>
-              <button
-                type="button"
-                className="acp-question-icon-btn"
-                aria-label={minimized ? tQuestion('nav.maximize') : tQuestion('nav.minimize')}
-                onClick={() => setMinimized(value => !value)}
-              >
-                {minimized ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
-              </button>
-            </Tooltip>
-            <Tooltip label={ctrl.confirmDismiss ? t('questionConfirmDismiss') : tQuestion('nav.cancel')} side="top" portal>
-              <button
-                type="button"
-                className="acp-question-icon-btn"
-                aria-label={ctrl.confirmDismiss ? t('questionConfirmDismiss') : tQuestion('nav.cancel')}
-                disabled={answering}
-                onClick={ctrl.dismiss}
-              >
-                <IconCloseOutlineRegular size={14} />
-              </button>
-            </Tooltip>
+            <DockIconButton
+              label={minimized ? tQuestion('nav.maximize') : tQuestion('nav.minimize')}
+              onClick={() => setMinimized(value => !value)}
+            >
+              {minimized ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
+            </DockIconButton>
+            <DockIconButton
+              label={ctrl.confirmDismiss ? t('questionConfirmDismiss') : tQuestion('nav.cancel')}
+              disabled={answering}
+              onClick={ctrl.dismiss}
+            >
+              <IconCloseOutlineRegular size={14} />
+            </DockIconButton>
           </div>
         </header>
 
@@ -1152,13 +1147,9 @@ function AcpQuestionDockCard({
                         disabled={answering}
                         onClick={() => ctrl.toggleOption(option.value, true)}
                       >
-                        {multi ? (
-                          <span className={`acp-question-checkbox${selected ? ' acp-question-checkbox-checked' : ''}`} aria-hidden="true">
-                            {selected ? <IconCheckOutlineRegular size={12} /> : null}
-                          </span>
-                        ) : (
-                          <span className="acp-question-number" aria-hidden="true">{optIndex + 1}</span>
-                        )}
+                        <OptionCheckOrIndex multi={multi} checked={selected}>
+                          {optIndex + 1}
+                        </OptionCheckOrIndex>
                         <span className="acp-question-option-copy">
                           <span className="acp-question-option-label">
                             <bdi>{option.label}</bdi>
@@ -1177,18 +1168,15 @@ function AcpQuestionDockCard({
                         </span>
                       </button>
                       {hasDesc ? (
-                        <Tooltip label={descToggleLabel} side="top" portal>
-                          <button
-                            type="button"
-                            className="acp-question-icon-btn acp-question-desc-toggle"
-                            aria-label={descToggleLabel}
-                            aria-expanded={descExpanded}
-                            aria-controls={descId}
-                            onClick={() => toggleDesc(optIndex)}
-                          >
-                            {descExpanded ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
-                          </button>
-                        </Tooltip>
+                        <DockIconButton
+                          label={descToggleLabel}
+                          className="acp-question-icon-btn acp-question-desc-toggle"
+                          aria-expanded={descExpanded}
+                          aria-controls={descId}
+                          onClick={() => toggleDesc(optIndex)}
+                        >
+                          {descExpanded ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
+                        </DockIconButton>
                       ) : null}
                     </div>
                   )
@@ -1201,15 +1189,9 @@ function AcpQuestionDockCard({
                         !multi && ctrl.answer.selected.length > 0 ? ' acp-question-custom-yielded' : ''
                       }`}
                     >
-                      {multi ? (
-                        <span className={`acp-question-checkbox${ctrl.answer.custom !== '' ? ' acp-question-checkbox-checked' : ''}`} aria-hidden="true">
-                          {ctrl.answer.custom !== '' ? <IconCheckOutlineRegular size={12} /> : null}
-                        </span>
-                      ) : (
-                        <span className="acp-question-number" aria-hidden="true">
-                          <IconEditOutlineRegular size={12} />
-                        </span>
-                      )}
+                      <OptionCheckOrIndex multi={multi} checked={ctrl.answer.custom !== ''}>
+                        <IconEditOutlineRegular size={12} />
+                      </OptionCheckOrIndex>
                       {customField('inline')}
                     </div>
                   ) : customField('block')

@@ -17,6 +17,7 @@
  * @module @miorin/dsh-acp-agents/client
  */
 
+import { useEffect, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -58,13 +59,17 @@ import {
 import { attachActivityHub } from './session-hub.js'
 import { AcpSessionStore } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
-import { AcpSettingsPanel } from './settings.js'
-import { SETTINGS_NS, settingsLabels } from './settings-locales.js'
+import type { AcpSettingsPanelProps } from './settings.js'
+import type { SETTINGS_NS as SettingsNsType, SettingsLabelKey } from './settings-locales.js'
 import { attachAcpStopShortcut, createNewSessionShortcut } from './shortcut.js'
 import { connectVoice } from '@miorin/dsh-voice-dictation'
 
+type SettingsChunk = typeof import('./settings-chunk.js')
+declare const __DSH_LOAD_SETTINGS__: () => Promise<SettingsChunk>
+
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
 const CONFIG_SLOT = 'plugins.bundle.config'
+const SETTINGS_NS: typeof SettingsNsType = 'acpSettings'
 const SESSION_ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
 const SESSION_ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const ACP_ACTIVITY_ID = 'acp-activity'
@@ -211,21 +216,79 @@ export function apply(ctx: Context): void {
   let invalidateCommandCatalog: (() => void) | undefined
   ctx.effect(() => ctx.locale.register(NS, labels), 'acp-agents: activity translations')
   ctx.effect(() => ctx.locale.register(SESSION_NS, sessionLabels), 'acp-agents: session translations')
-  ctx.effect(() => ctx.locale.register(SETTINGS_NS, settingsLabels), 'acp-agents: settings translations')
+
+  let disposed = false
+  let disposeSettingsLocale: (() => void) | undefined
+  let settingsRegistered = false
+  let settingsChunk: SettingsChunk | undefined
+  let settingsChunkPromise: Promise<SettingsChunk> | undefined
+
+  const registerSettingsLocale = (mod: SettingsChunk): void => {
+    if (disposed || settingsRegistered) return
+    settingsRegistered = true
+    disposeSettingsLocale = ctx.locale.register(SETTINGS_NS, mod.settingsLabels)
+  }
+
+  const loadSettingsChunk = (): Promise<SettingsChunk> => {
+    if (settingsChunk !== undefined) {
+      registerSettingsLocale(settingsChunk)
+      return Promise.resolve(settingsChunk)
+    }
+    settingsChunkPromise ??= __DSH_LOAD_SETTINGS__().then(mod => {
+      settingsChunk = mod
+      registerSettingsLocale(mod)
+      return mod
+    }, error => {
+      settingsChunkPromise = undefined
+      throw error
+    })
+    return settingsChunkPromise
+  }
+
+  ctx.effect(() => () => {
+    disposed = true
+    disposeSettingsLocale?.()
+    disposeSettingsLocale = undefined
+    settingsRegistered = false
+  }, 'acp-agents: settings translations')
+
+  function LazyAcpSettingsPanel(props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) {
+    const [mod, setMod] = useState<SettingsChunk | undefined>(() => settingsChunk)
+    useEffect(() => {
+      if (props.view !== 'page') return
+      if (settingsChunk !== undefined) {
+        registerSettingsLocale(settingsChunk)
+        if (mod !== settingsChunk) setMod(settingsChunk)
+        return
+      }
+      let active = true
+      void loadSettingsChunk().then(
+        loaded => {
+          if (active) setMod(loaded)
+        },
+        () => {
+          // Leave empty if chunk fails to load; retry on next page mount.
+        },
+      )
+      return () => { active = false }
+    }, [props.view, mod])
+
+    if (props.view !== 'page' || mod === undefined) return null
+    const panelProps: AcpSettingsPanelProps = {
+      ...props,
+      onSettingsSaved: next => {
+        activeStore?.notifySettingsChanged(next.sessions)
+        invalidateCommandCatalog?.()
+      },
+    }
+    return <mod.AcpSettingsPanel {...panelProps} />
+  }
 
   ctx.effect(() => ctx.slots.inject(CONFIG_SLOT, () => ctx.slots.register({
     name: CONFIG_SLOT,
     key: PACKAGE_NAME,
     locale: SETTINGS_NS,
-  }, (props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) => (
-    <AcpSettingsPanel
-      {...props}
-      onSettingsSaved={next => {
-        activeStore?.notifySettingsChanged(next.sessions)
-        invalidateCommandCatalog?.()
-      }}
-    />
-  ))), 'acp-agents: detail-page settings')
+  }, LazyAcpSettingsPanel)), 'acp-agents: detail-page settings')
 
   const tActivity = ctx.locale.bind?.(NS)
   const activityHeading = (): string => (tActivity ? tActivity('heading') : 'ACP run details')

@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentActivation, SubagentStopReason } from '@deepseek-ai/dsh-subagent'
+import { isRecord } from './acp-core.js'
 import { startupCleanupDiagnostic } from './acp.js'
 import { startActivity, type PublishActivity, type TerminalState } from './activity.js'
 import type { ProfileConfig } from './config.js'
@@ -80,10 +81,6 @@ export class DelegationStartError extends Error {
     super(cleanup ? `${message}\n${cleanup}` : message, { cause })
     if (reason === 'cancelled') this.name = 'AbortError'
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /**

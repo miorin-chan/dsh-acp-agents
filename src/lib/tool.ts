@@ -13,6 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { isRecord } from './acp-core.js'
 import { singleLineTitle, type PublishActivity } from './activity.js'
 import type { AcpAgentsConfig, ProfileConfig } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
@@ -36,10 +37,6 @@ interface AskAcpCall {
   readonly additionalDirectories?: readonly string[]
   readonly wait: boolean
   readonly timeoutMs?: number
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function optionalText(value: unknown, name: string): string | undefined {

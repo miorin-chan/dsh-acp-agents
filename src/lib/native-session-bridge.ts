@@ -20,7 +20,7 @@
 import { randomUUID } from 'node:crypto'
 import { extname, isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { AcpError, type NativeTokenUsage } from './acp-core.js'
+import { AcpError, isRecord, type NativeTokenUsage } from './acp-core.js'
 import type { ExtractedToolFields } from './acp-session.js'
 import {
   parseRawQuestionToolInput,
@@ -273,10 +273,6 @@ function emitEvent(ctx: Context, event: string, ...args: unknown[]): void {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function extractFirstUserPrompt(session: NativeSessionLike | undefined): string | undefined {
   const events = session?.events
   if (!Array.isArray(events)) return undefined
@@ -426,33 +422,44 @@ export class NativeSessionBridge {
     return turn !== undefined && !turn.closed
   }
 
-  /** Create a brand-new native `Session`, attach it to the workspace, and open Turn 1. */
-  async createSession(input: CreateNativeSessionInput): Promise<boolean> {
-    const sessionData = getService<NativeSessionDataService>(this.ctx, 'sessionData')
-    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
-    if (sessionData === undefined || sessions === undefined) return false
-
-    const data = await sessionData.create(input.sessionId, { cwd: input.cwd })
-    const session = sessions.prepare(data, { mode: 'create' })
+  private async mountOwnedHandle(
+    sessionData: NativeSessionDataService,
+    sessions: NativeSessionStoreService,
+    sessionId: string,
+    mode: 'create' | 'restore',
+    cwd: string,
+  ): Promise<NativeHandle> {
+    const data = mode === 'create'
+      ? await sessionData.create(sessionId, { cwd })
+      : await sessionData.open(sessionId, { mode: 'write' })
+    const session = sessions.prepare(data, { mode })
     await data.flush()
     const detach = sessions.enter(session)
     sessions.announce(session)
     const handle: NativeHandle = {
-      sessionId: input.sessionId,
+      sessionId,
       session,
       data,
       detach,
       borrowed: false,
-      cwd: input.cwd,
+      cwd: mode === 'restore' ? (session.cwd ?? cwd) : cwd,
     }
-    this.handles.set(input.sessionId, handle)
+    this.handles.set(sessionId, handle)
+    return handle
+  }
 
-    const turnState: TurnState = {
-      turn: 1,
+  private createTurnState(
+    turn: number,
+    profileId: string,
+    model: string | undefined,
+    cwd: string,
+  ): TurnState {
+    return {
+      turn,
       step: 1,
-      profileId: input.profileId,
-      model: normalizeModelId(input.model) ?? input.profileId,
-      cwd: input.cwd,
+      profileId,
+      model: normalizeModelId(model) ?? profileId,
+      cwd,
       revision: 0,
       chunkIndex: 0,
       streamStarted: false,
@@ -468,9 +475,36 @@ export class NativeSessionBridge {
       tools: new Map(),
       closed: false,
     }
-    this.turns.set(input.sessionId, turnState)
+  }
 
-    session.append([
+  private userMessageEntry(
+    profileId: string,
+    text: string,
+    extraSource?: Record<string, unknown>,
+  ): unknown[] {
+    return ['user/message', {
+      id: randomUUID(),
+      role: 'user',
+      source: { kind: 'user', acpProfile: profileId, ...extraSource },
+      content: [{ type: 'text', text }],
+    }, { surfaceOp: 'append' }]
+  }
+
+  private async awaitOpeningTurn(sessionId: string): Promise<void> {
+    const pendingTurn = this.openingTurns.get(sessionId)
+    if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
+  }
+
+  /** Create a brand-new native `Session`, attach it to the workspace, and open Turn 1. */
+  async createSession(input: CreateNativeSessionInput): Promise<boolean> {
+    const sessionData = getService<NativeSessionDataService>(this.ctx, 'sessionData')
+    const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+    if (sessionData === undefined || sessions === undefined) return false
+
+    const handle = await this.mountOwnedHandle(sessionData, sessions, input.sessionId, 'create', input.cwd)
+    this.turns.set(input.sessionId, this.createTurnState(1, input.profileId, input.model, input.cwd))
+
+    handle.session.append([
       ['turn/start', { turn: 1 }],
       ['step/start', { turn: 1, step: 1 }],
       ['system/message', {
@@ -478,16 +512,11 @@ export class NativeSessionBridge {
         step: 1,
         message: { id: randomUUID(), role: 'system', source: { kind: 'system-prompt' }, content: [] },
       }, { surfaceOp: 'append' }],
-      ['user/message', {
-        id: randomUUID(),
-        role: 'user',
-        source: { kind: 'user', acpProfile: input.profileId },
-        content: [{ type: 'text', text: input.prompt }],
-      }, { surfaceOp: 'append' }],
+      this.userMessageEntry(input.profileId, input.prompt),
       ['session/title', { title: input.title, messageSeqs: [], source: { kind: 'user' } }],
     ])
 
-    await sessions.flush(session)
+    await sessions.flush(handle.session)
     await this.attachWorkspace(input.sessionId, input.cwd, input.workspaceId)
     emitEvent(this.ctx, 'api-session/status', input.sessionId, true)
     return true
@@ -504,23 +533,11 @@ export class NativeSessionBridge {
     const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
     if (sessionData === undefined || sessions === undefined) return false
 
-    const data = await sessionData.create(input.sessionId, { cwd: input.cwd })
-    const session = sessions.prepare(data, { mode: 'create' })
-    await data.flush()
-    const detach = sessions.enter(session)
-    sessions.announce(session)
-    this.handles.set(input.sessionId, {
-      sessionId: input.sessionId,
-      session,
-      data,
-      detach,
-      borrowed: false,
-      cwd: input.cwd,
-    })
-    session.append([
+    const handle = await this.mountOwnedHandle(sessionData, sessions, input.sessionId, 'create', input.cwd)
+    handle.session.append([
       ['session/title', { title: input.title, messageSeqs: [], source: { kind: 'user' } }],
     ])
-    await sessions.flush(session)
+    await sessions.flush(handle.session)
     await this.attachWorkspace(input.sessionId, input.cwd, input.workspaceId)
     return true
   }
@@ -561,21 +578,7 @@ export class NativeSessionBridge {
         return borrowed
       }
       try {
-        const data = await sessionData.open(sessionId, { mode: 'write' })
-        const session = sessions.prepare(data, { mode: 'restore' })
-        await data.flush()
-        const detach = sessions.enter(session)
-        sessions.announce(session)
-        const opened: NativeHandle = {
-          sessionId,
-          session,
-          data,
-          detach,
-          borrowed: false,
-          cwd: session.cwd ?? cwd,
-        }
-        this.handles.set(sessionId, opened)
-        return opened
+        return await this.mountOwnedHandle(sessionData, sessions, sessionId, 'restore', cwd)
       } catch (error) {
         this.ctx.logger?.warn?.(
           `acp-agents: could not reopen native session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -618,29 +621,7 @@ export class NativeSessionBridge {
         ? Math.max(rawLast, foldLastTurn(handle.session))
         : foldLastTurn(handle.session)
       const turn = lastTurn + 1
-
-      const turnState: TurnState = {
-        turn,
-        step: 1,
-        profileId: input.profileId,
-        model: normalizeModelId(input.model) ?? input.profileId,
-        cwd: handle.cwd,
-        revision: 0,
-        chunkIndex: 0,
-        streamStarted: false,
-        activeBlockIndex: -1,
-        blocks: [],
-        stepSettledTools: false,
-        stepHasAssistantMessage: false,
-        openToolIds: new Set(),
-        pendingResults: [],
-        pendingSteers: [],
-        pendingDeferredElicitations: [],
-        elicitationBindings: new Map(),
-        tools: new Map(),
-        closed: false,
-      }
-      this.turns.set(input.sessionId, turnState)
+      this.turns.set(input.sessionId, this.createTurnState(turn, input.profileId, input.model, handle.cwd))
 
       const batch: unknown[] = [
         ['turn/start', { turn }],
@@ -657,27 +638,15 @@ export class NativeSessionBridge {
         const wakeText = input.prompt !== undefined && input.prompt.trim() !== ''
           ? input.prompt
           : input.wake.summary
-        batch.push(['user/message', {
-          id: randomUUID(),
-          role: 'user',
-          source: {
-            kind: 'user',
-            acpProfile: input.profileId,
-            acpWake: {
-              source: input.wake.source,
-              ...input.wake.trigger === undefined ? {} : { trigger: input.wake.trigger },
-              summary: input.wake.summary,
-            },
+        batch.push(this.userMessageEntry(input.profileId, wakeText, {
+          acpWake: {
+            source: input.wake.source,
+            ...input.wake.trigger === undefined ? {} : { trigger: input.wake.trigger },
+            summary: input.wake.summary,
           },
-          content: [{ type: 'text', text: wakeText }],
-        }, { surfaceOp: 'append' }])
+        }))
       } else if (input.prompt !== undefined && input.prompt !== '') {
-        batch.push(['user/message', {
-          id: randomUUID(),
-          role: 'user',
-          source: { kind: 'user', acpProfile: input.profileId },
-          content: [{ type: 'text', text: input.prompt }],
-        }, { surfaceOp: 'append' }])
+        batch.push(this.userMessageEntry(input.profileId, input.prompt))
       }
       if (input.title !== undefined && input.title.trim() !== '') {
         batch.push(['session/title', { title: input.title.trim(), messageSeqs: [], source: { kind: 'user' } }])
@@ -833,12 +802,7 @@ export class NativeSessionBridge {
     }
 
     if (state.advertised && !state.resultReady && (state.status === 'completed' || state.status === 'failed')) {
-      state.resultReady = true
-      turn.openToolIds.delete(state.dshCallId)
-      turn.pendingResults.push(state)
-      if (turn.openToolIds.size === 0) {
-        this.flushSettledToolBatch(handle.session, turn)
-      }
+      this.queueToolResult(handle.session, turn, state)
     }
   }
 
@@ -877,14 +841,7 @@ export class NativeSessionBridge {
 
     const acpToolCallId = `elicitation:${requestId}`
     const dshCallId = `call-${randomUUID()}`
-    if (turn.openToolIds.size > 0) {
-      turn.elicitationBindings.set(requestId, {
-        kind: 'deferred',
-        acpToolCallId,
-        dshCallId,
-        questions,
-      })
-      turn.pendingDeferredElicitations.push(requestId)
+    if (this.deferElicitationIfToolsOpen(turn, requestId, acpToolCallId, dshCallId, questions)) {
       return
     }
 
@@ -910,16 +867,7 @@ export class NativeSessionBridge {
     if (binding === undefined) {
       const acpToolCallId = `elicitation:${requestId}`
       const dshCallId = `call-${randomUUID()}`
-      if (turn.openToolIds.size > 0) {
-        binding = {
-          kind: 'deferred',
-          acpToolCallId,
-          dshCallId,
-          questions: outcome.questions,
-          outcome,
-        }
-        turn.elicitationBindings.set(requestId, binding)
-        turn.pendingDeferredElicitations.push(requestId)
+      if (this.deferElicitationIfToolsOpen(turn, requestId, acpToolCallId, dshCallId, outcome.questions, outcome)) {
         return
       }
       this.advertiseSyntheticQuestion(handle.session, turn, requestId, acpToolCallId, dshCallId, outcome.questions)
@@ -1023,10 +971,7 @@ export class NativeSessionBridge {
     skipPendingWait = false,
     usage?: NativeTokenUsage,
   ): Promise<void> {
-    if (!skipPendingWait) {
-      const pendingTurn = this.openingTurns.get(sessionId)
-      if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
-    }
+    if (!skipPendingWait) await this.awaitOpeningTurn(sessionId)
     const handle = this.handles.get(sessionId)
     const turn = this.turns.get(sessionId)
     if (turn !== undefined && !turn.closed && handle !== undefined) {
@@ -1080,8 +1025,7 @@ export class NativeSessionBridge {
    * does not drop persisted ACP sessions from connected clients' session lists.
    */
   async hibernate(sessionId: string, preserveListing = true): Promise<void> {
-    const pendingTurn = this.openingTurns.get(sessionId)
-    if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
+    await this.awaitOpeningTurn(sessionId)
     if (this.hasOpenTurn(sessionId)) {
       await this.settleTurn(sessionId, { kind: 'interrupted' }, true)
     }
@@ -1139,8 +1083,7 @@ export class NativeSessionBridge {
    * native pre-turn composer preset picker immediately reflects it.
    */
   async releaseToDsh(sessionId: string): Promise<void> {
-    const pendingTurn = this.openingTurns.get(sessionId)
-    if (pendingTurn !== undefined) await pendingTurn.promise.catch(() => {})
+    await this.awaitOpeningTurn(sessionId)
     if (this.hasOpenTurn(sessionId)) {
       await this.settleTurn(sessionId, { kind: 'cancelled' }, true)
     }
@@ -1389,14 +1332,36 @@ export class NativeSessionBridge {
   }
 
   private emitSteerMessage(session: NativeSessionLike, turn: TurnState, text: string): void {
-    session.append([
-      ['user/message', {
-        id: randomUUID(),
-        role: 'user',
-        source: { kind: 'user', acpProfile: turn.profileId, acpSteer: true },
-        content: [{ type: 'text', text }],
-      }, { surfaceOp: 'append' }],
-    ])
+    session.append([this.userMessageEntry(turn.profileId, text, { acpSteer: true })])
+  }
+
+  private deferElicitationIfToolsOpen(
+    turn: TurnState,
+    requestId: string,
+    acpToolCallId: string,
+    dshCallId: string,
+    questions: readonly DshLoggedQuestion[],
+    outcome?: ElicitationOutcome,
+  ): boolean {
+    if (turn.openToolIds.size === 0) return false
+    turn.elicitationBindings.set(requestId, {
+      kind: 'deferred',
+      acpToolCallId,
+      dshCallId,
+      questions,
+      ...outcome === undefined ? {} : { outcome },
+    })
+    turn.pendingDeferredElicitations.push(requestId)
+    return true
+  }
+
+  private queueToolResult(session: NativeSessionLike, turn: TurnState, state: ToolState): void {
+    state.resultReady = true
+    turn.openToolIds.delete(state.dshCallId)
+    turn.pendingResults.push(state)
+    if (turn.openToolIds.size === 0) {
+      this.flushSettledToolBatch(session, turn)
+    }
   }
 
   private advertiseSyntheticQuestion(
@@ -1407,10 +1372,6 @@ export class NativeSessionBridge {
     dshCallId: string,
     questions: readonly DshLoggedQuestion[],
   ): ToolState {
-    if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
-      this.commitAssistantStream(session, turn)
-      this.advanceStep(session, turn)
-    }
     const args = safeJsonStringify({ questions })
     const state: ToolState = {
       acpToolCallId,
@@ -1419,7 +1380,7 @@ export class NativeSessionBridge {
       arguments: args,
       title: questions[0]?.question ?? 'ask_user_question',
       status: 'in_progress',
-      advertised: true,
+      advertised: false,
       resultReady: false,
       settled: false,
       advertisedQuestions: questions,
@@ -1428,19 +1389,7 @@ export class NativeSessionBridge {
     }
     turn.tools.set(acpToolCallId, state)
     turn.elicitationBindings.set(requestId, { kind: 'tool', acpToolCallId })
-    this.commitAssistantStream(session, turn, [
-      { type: 'tool-call', id: dshCallId, name: 'ask_user_question', arguments: args },
-    ])
-    session.append([
-      ['tool/call', {
-        turn: turn.turn,
-        step: turn.step,
-        callId: dshCallId,
-        name: 'ask_user_question',
-        arguments: args,
-      }],
-    ])
-    turn.openToolIds.add(dshCallId)
+    this.advertiseToolState(session, turn, state, { name: 'ask_user_question', arguments: args })
     return state
   }
 
@@ -1492,13 +1441,8 @@ export class NativeSessionBridge {
     }
 
     if (settleIfOpen && !state.sawAcpToolUpdate && !state.resultReady) {
-      state.resultReady = true
       state.status = outcome.kind === 'accepted' ? 'completed' : 'failed'
-      turn.openToolIds.delete(state.dshCallId)
-      turn.pendingResults.push(state)
-      if (turn.openToolIds.size === 0) {
-        this.flushSettledToolBatch(session, turn)
-      }
+      this.queueToolResult(session, turn, state)
     }
   }
 
@@ -1800,22 +1744,39 @@ export class NativeSessionBridge {
       }
     }
 
+    this.appendToolResultEvent(session, turn, state, {
+      text,
+      isError,
+      ...meta === undefined ? {} : { meta },
+      ...isError
+        ? { error: errorObj ?? { name: 'AcpToolError', code: 'TOOL_FAILED', reason: text.slice(0, 500) } }
+        : {},
+    })
+  }
+
+  private appendToolResultEvent(
+    session: NativeSessionLike,
+    turn: TurnState,
+    state: ToolState,
+    payload: {
+      readonly text: string
+      readonly isError: boolean
+      readonly meta?: Record<string, unknown>
+      readonly error?: { readonly name: string; readonly code: string; readonly reason: string }
+    },
+  ): void {
     const resultData: Record<string, unknown> = {
       turn: turn.turn,
       step: turn.step,
-      ...meta === undefined ? {} : { meta },
-      ...isError
-        ? {
-            error: errorObj ?? { name: 'AcpToolError', code: 'TOOL_FAILED', reason: text.slice(0, 500) },
-          }
-        : {},
+      ...payload.meta === undefined ? {} : { meta: payload.meta },
+      ...payload.error === undefined ? {} : { error: payload.error },
       message: {
         id: randomUUID(),
         role: 'tool',
         source: { kind: 'tool', callId: state.dshCallId },
         toolCallId: state.dshCallId,
-        isError,
-        content: [{ type: 'text', text }],
+        isError: payload.isError,
+        content: [{ type: 'text', text: payload.text }],
       },
     }
     session.append([['tool/result', resultData, { surfaceOp: 'append' }]])
@@ -1830,11 +1791,9 @@ export class NativeSessionBridge {
     reason: NativeTurnEndReason,
   ): void {
     if (state.name === 'ask_user_question') {
-      if (state.questionVerdict === 'accepted' || state.questionVerdict === 'declined') {
-        this.appendToolResult(session, turn, state)
-        return
+      if (state.questionVerdict !== 'accepted' && state.questionVerdict !== 'declined') {
+        state.questionVerdict = 'cancelled'
       }
-      state.questionVerdict = 'cancelled'
       this.appendToolResult(session, turn, state)
       return
     }
@@ -1852,26 +1811,15 @@ export class NativeSessionBridge {
       this.appendToolResult(session, turn, state)
       return
     }
-    const resultData: Record<string, unknown> = {
-      turn: turn.turn,
-      step: turn.step,
+    this.appendToolResultEvent(session, turn, state, {
+      text: label,
+      isError: true,
       error: {
         name: 'AcpToolInterrupted',
         code: reason.kind === 'cancelled' ? 'CANCELLED' : 'INTERRUPTED',
         reason: label.slice(0, 500),
       },
-      message: {
-        id: randomUUID(),
-        role: 'tool',
-        source: { kind: 'tool', callId: state.dshCallId },
-        toolCallId: state.dshCallId,
-        isError: true,
-        content: [{ type: 'text', text: label }],
-      },
-    }
-    session.append([['tool/result', resultData, { surfaceOp: 'append' }]])
-    state.settled = true
-    turn.openToolIds.delete(state.dshCallId)
+    })
   }
 
   private toTurnEndReason(reason: NativeTurnEndReason): Record<string, unknown> {

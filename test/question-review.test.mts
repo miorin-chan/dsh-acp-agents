@@ -176,6 +176,10 @@ async function mount(t: test.TestContext, options: { withHub?: boolean } = {}) {
 
   const hub = {
     version: 1,
+    surface: {
+      getSnapshot: () => ({ wide: true, popoverOpen: false, dialogOpen: false, listVisible: true }),
+      subscribe: () => () => {},
+    },
     registerSource(feed: typeof source) {
       source = feed
       registered = true

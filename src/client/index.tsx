@@ -36,6 +36,7 @@ import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { ACTIVITY_HUB_SERVICE } from '@miorin/dsh-activity-bus'
 import type { ActivityRow } from '../lib/activity.js'
 import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
 import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed.js'
@@ -479,11 +480,11 @@ export function apply(ctx: Context): void {
       <AcpSessionDialogs store={store} dialogs={sessionDialogs} t={t} tConv={tConv} />
     ))), 'acp-agents: session dialogs')
 
-    injectOptional(['sidebarActivityHub'], hubScope => {
+    injectOptional([ACTIVITY_HUB_SERVICE], hubScope => {
       const typed = hubScope as unknown as OptionalServiceScope
       if (!tSession) return
       typed.effect(() => attachActivityHub(
-        typed.get?.('sidebarActivityHub'),
+        typed.get?.(ACTIVITY_HUB_SERVICE),
         store,
         tSession,
         tConv,

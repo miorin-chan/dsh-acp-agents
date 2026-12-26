@@ -1,36 +1,16 @@
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useSyncExternalStore } from 'react'
+import {
+  isActivityHubV1,
+  type ActivityItem,
+  type ActivityOverlayContext,
+  type ActivitySource,
+} from '@miorin/dsh-activity-bus'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
 import { bindQuestionLocale, type ConversationT, type QuestionT, type SessionT } from './locale.js'
 import { PermissionReview } from './permission-review.js'
 import { QuestionReview } from './question-review.js'
 import { processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
-
-interface Row {
-  id: string
-  title: string
-  kindLabel: string
-  subtitle: string
-  meta: string
-  tooltip: string
-  timestamp: number
-  urgency: 'attention' | 'active' | 'warning' | 'info'
-  current?: boolean
-  tone?: 'brand' | 'error'
-  interactive: boolean
-  ariaHasPopup?: 'dialog'
-  active?: boolean
-}
-
-interface Overlay {
-  closePopover(): void
-  focusHeading(): void
-}
-
-interface Trigger extends Overlay {
-  rowElement: HTMLButtonElement
-  event: MouseEvent
-}
 
 interface Owner {
   process: AcpProcessView
@@ -49,19 +29,6 @@ interface Review {
   trigger: MouseEvent
 }
 
-/** The optional v1 contract is structural, so standalone installations have no dependency on the hub. */
-interface ActivityHub {
-  version: 1
-  registerSource(source: {
-    id: string
-    items: { getSnapshot(): readonly Row[]; subscribe(listener: () => void): () => void }
-    keepMounted: { getSnapshot(): boolean; subscribe(listener: () => void): () => void }
-    onActivate(id: string, context: Trigger): void
-    onContextMenu(id: string, context: Trigger): void
-    renderOverlay(context: Overlay): ReactNode
-  }): () => void
-}
-
 export function attachActivityHub(
   candidate: unknown,
   store: AcpSessionStore,
@@ -73,8 +40,8 @@ export function attachActivityHub(
   openProcessMenu: (processId: string, point: { readonly x: number; readonly y: number }) => void,
   tQuestion: QuestionT = bindQuestionLocale(undefined),
 ) {
-  const hub = candidate as Partial<ActivityHub> | undefined
-  if (hub?.version !== 1 || typeof hub.registerSource !== 'function') return () => {}
+  if (!isActivityHubV1(candidate)) return () => {}
+  const hub = candidate
 
   const listeners = new Set<() => void>()
   const subscribe = (listener: () => void) => {
@@ -82,7 +49,7 @@ export function attachActivityHub(
     return () => { listeners.delete(listener) }
   }
   let disposed = false
-  let rows: Row[] = []
+  let rows: ActivityItem[] = []
   let selected: Review | undefined
   let catalog = store.getSnapshot().state
   const owners = new Map<string, Owner>()
@@ -147,7 +114,7 @@ export function attachActivityHub(
     }
     for (const listener of listeners) listener()
   }
-  function navigate(id: string, overlay: Pick<Overlay, 'closePopover'>) {
+  function navigate(id: string, overlay: Pick<ActivityOverlayContext, 'closePopover'>) {
     if (disposed || !store.getSnapshot().state?.conversations.some(item => item.id === id)) return
     overlay.closePopover()
     openConversation(id)
@@ -177,7 +144,7 @@ export function attachActivityHub(
   }
   try {
     publish()
-    unregister = hub.registerSource({
+    const source: ActivitySource = {
       id: 'acp-sessions',
       items: { subscribe, getSnapshot: () => rows },
       keepMounted: { subscribe, getSnapshot: () => !!selected },
@@ -256,7 +223,8 @@ export function attachActivityHub(
           onClose={() => { if (selected === current) { selected = undefined; publish() } }}
           openSource={() => navigate(current.conversation.id, overlay)} focusHeading={overlay.focusHeading} />
       },
-    })
+    }
+    unregister = hub.registerSource(source)
     if (typeof unregister !== 'function') throw new Error('Invalid activity hub subscription')
     store.setActivityHub(true)
     return dispose

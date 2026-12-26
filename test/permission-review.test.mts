@@ -116,6 +116,10 @@ async function mount(t, { renderFactorySlot } = {}) {
   })
   const hub = {
     version: 1,
+    surface: {
+      getSnapshot: () => ({ wide: true, popoverOpen: false, dialogOpen: false, listVisible: true }),
+      subscribe: () => () => {},
+    },
     registerSource(feed) {
       source = feed
       registered = true

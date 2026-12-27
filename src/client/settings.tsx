@@ -101,7 +101,7 @@ const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
 }
 
 const EXTRA_STYLES = `
-.acp-settings-idle-input {
+.acp-settings-idle-input.acp-settings-idle-input {
   width: 96px;
 }
 .acp-settings-idle-input input {

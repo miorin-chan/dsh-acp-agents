@@ -110,7 +110,7 @@ export const SESSION_STYLES = `
 }
 
 /* --- Unified Hero Agent Picker (mirrors AgentPresetSeat.module.css & PresetPicker.module.css) --- */
-.acp-hero-seat-anchor {
+.acp-hero-seat-anchor.acp-hero-seat-anchor {
   display: inline-flex;
   min-width: 54px;
   max-width: 100%;

@@ -64,12 +64,13 @@ import {
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type {
-  AcpConfigOption,
-  AcpConfigValue,
-  AcpConversationSummary,
-  AcpConversationView,
-  AcpPromptAttachment,
+import {
+  MAX_IMAGE_BASE64_LENGTH,
+  type AcpConfigOption,
+  type AcpConfigValue,
+  type AcpConversationSummary,
+  type AcpConversationView,
+  type AcpPromptAttachment,
 } from '../lib/session-protocol.js'
 import { OWNED_COMPOSER, useAncestorFlag } from './ancestor-flag.js'
 import { SESSION_NS, type ConversationT, type SessionT } from './locale.js'
@@ -399,6 +400,10 @@ async function encodeAttachments(
   t: SessionT,
 ): Promise<readonly AcpPromptAttachment[]> {
   if (attachments.length === 0) return []
+  // Base64 turns every 3 bytes into 4 characters. Check before reading, since the Host refuses a larger image.
+  if (attachments.some(({ kind, file }) => kind === 'image' && Math.ceil(file.size / 3) * 4 > MAX_IMAGE_BASE64_LENGTH)) {
+    throw new Error(t('imageTooLarge', { size: Math.floor(MAX_IMAGE_BASE64_LENGTH / 4 * 3 / 1_000_000) }))
+  }
   return Promise.all(attachments.map(async (attachment): Promise<AcpPromptAttachment> => {
     if (attachment.kind === 'image') {
       if (!IMAGE_MEDIA_TYPES.has(attachment.file.type)) {

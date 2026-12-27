@@ -303,7 +303,8 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   并将发送/排队/插话/停止按钮 portal 到 `.trailing` 最右侧，展开语音输入也不会位移。
   `Enter` 与 `Cmd/Ctrl+Enter` 完整避让中文输入法组字（含 10ms `compositionend` 保护）、触发菜单与已认领的斜杠命令。
   图片附件（PNG/JPEG/WebP/GIF）在智能体声明 `promptCapabilities.image` 时编码写入原生 V4 图片块，
-  未声明支持时明确报错并保留草稿；文件附件在支持 `embeddedContext` 时发送 `resource_link`，否则回退文本摘要。
+  未声明支持或单张超过 22 MB 时明确报错并保留草稿；文件附件在支持 `embeddedContext` 时发送 `resource_link`，
+  否则回退文本摘要。
   配置档缺失、无恢复能力已退出或恢复失败时写入原生 `conversation.blocks` 只读锁，
   并经薄包装路由 `ctx.conversation.{sendSession,send,cancel}`（卸载时还原）。
   计划进度直接由原生 `TodoPanel` 渲染 `todo/write`（移除 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染：

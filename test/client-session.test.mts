@@ -11,6 +11,7 @@ const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></bod
 const { window, document, localStorage } = dom
 window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 window.HTMLDialogElement.prototype.close = function () { this.open = false }
+globalThis.FileReader = window.FileReader
 const { createRoot } = await import('react-dom/client')
 
 const HERO_BLANK_ID = 'session-00000000-0000-4000-8000-000000000000'
@@ -79,6 +80,7 @@ function mountClient(t, initialState, opts = {}) {
       }
     },
   }
+  let attachments = []
   const ensureSessionInput = (sessionId, initialDraft = '') => {
     let record = sessionInputs.get(sessionId)
     if (record) return record
@@ -103,14 +105,14 @@ function mountClient(t, initialState, opts = {}) {
         record.lastNotice = { kind, text }
       },
       useInput(selector) {
-        return selector({ draft, attachmentIds: [], phase: 'plain' })
+        return selector({ draft, attachmentIds: attachments.map(({ id }) => id), phase: 'plain' })
       },
       subscribe(listener) {
         listeners.add(listener)
         return () => { listeners.delete(listener) }
       },
       state: {
-        getSnapshot: () => ({ draft, attachmentIds: [], phase: 'plain' }),
+        getSnapshot: () => ({ draft, attachmentIds: attachments.map(({ id }) => id), phase: 'plain' }),
         subscribe(listener) {
           listeners.add(listener)
           return () => { listeners.delete(listener) }
@@ -225,6 +227,7 @@ function mountClient(t, initialState, opts = {}) {
             return sessionInputs.get(actx.sessionId)
           },
         },
+        resolveDraftAttachments: ids => attachments.filter(({ id }) => ids.includes(id)),
         blocks: {
           storeFor: id => ({ getSnapshot: () => blockMap.get(id) }),
           set: (id, value) => {
@@ -366,6 +369,7 @@ function mountClient(t, initialState, opts = {}) {
     blockMap,
     ensureSessionInput,
     failNextAction: (action, message) => { failNextAction = action; failNextMessage = message },
+    setAttachments: next => { attachments = next },
     nativeRefreshCalls: () => nativeRefreshCalls,
     getSessionRow: id => sessionById[id],
     setSessionListPhase: next => act(async () => {
@@ -953,6 +957,42 @@ test('preserves native SessionInput draft across send failure, clears on success
   assert.equal(localStorage.getItem(`dsh.conversation.${orphanId}`), null)
 })
 
+test('refuses an oversized image before reading it, keeps the draft, and sends one that fits', async t => {
+  const id = 'session-99999999-9999-4999-8999-999999999999'
+  const conv = {
+    id, title: 'Images', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'idle', live: true, hasSession: true, pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv], processes: [],
+  })
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
+  const input = f.ensureSessionInput(id, 'See the poster')
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderInputBar(id)))
+  const send = async () => {
+    await act(async () => { document.querySelector('[data-acp-primary]').click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); rerender() })
+  }
+  await act(async () => { plugin.apply(f.scope); rerender() })
+  await act(async () => { f.events().dispatchEvent(new Event('open')); rerender() })
+
+  // Not a real Blob, so reading it would fail with another message.
+  f.setAttachments([{ id: 'poster', kind: 'image', file: { type: 'image/png', name: 'poster.png', size: 22_500_001 } }])
+  await send()
+  assert.deepEqual(input.lastNotice, { kind: 'error', text: '单张图片不能超过 22 MB，请缩小后重新发送。' })
+  assert.equal(input.getDraft(), 'See the poster')
+  assert.deepEqual(f.actions, [])
+
+  f.setAttachments([{ id: 'poster', kind: 'image', file: new window.File(['png'], 'poster.png', { type: 'image/png' }) }])
+  await send()
+  assert.deepEqual(f.actions, [{
+    action: 'prompt', id, text: 'See the poster',
+    attachments: [{ type: 'image', mediaType: 'image/png', data: 'cG5n', name: 'poster.png' }],
+  }])
+  assert.equal(input.getDraft(), '')
+})
+
 test('unified Hero seat groups DSH presets and ACP profiles, persists mode/profile, stages preload, and falls back when removed', async t => {
   const failedId = 'session-abababab-abab-4bab-8bab-abababababab'
   const stoppedId = 'session-cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
@@ -1492,4 +1532,86 @@ test('bridges live ACP usage_update into native contextPressure projection and r
   unsub()
   assert.notEqual(face.getSnapshot, undefined)
   assert.ok(typeof origGetSnapshot === 'function')
+})
+
+test('SSE automatic reconnect resets first-frame markers so restarted Host state and detail replace stale snapshots', async t => {
+  const convId = 'conv-sse-reconnect'
+  const makeConv = (live: boolean) => ({
+    id: convId,
+    title: 'Reconnect check',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    status: 'idle',
+    live,
+    hasSession: true,
+    pendingPermission: false,
+    pendingQuestion: false,
+    cancelling: false,
+    updatedAt: 10,
+    revision: 3,
+  })
+  const makeState = (revision: number, live: boolean) => ({
+    revision,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [makeConv(live)],
+    processes: [],
+  })
+  let streamRuns = 0
+  const streams: ReturnType<typeof createMockSseStream>[] = []
+  const restored = Promise.withResolvers<void>()
+  t.mock.method(globalThis, 'fetch', async (rawInput: RequestInfo | URL, init?: RequestInit) => {
+    const url = toUrl(rawInput)
+    if (url.pathname.endsWith('/state')) return Response.json(makeState(20, true))
+    if (url.pathname.endsWith('/conversation')) {
+      return Response.json({
+        revision: 3,
+        conversation: { ...makeConv(true), createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] },
+      })
+    }
+    if (url.pathname.endsWith('/events')) {
+      const first = ++streamRuns === 1
+      const stream = createMockSseStream(init)
+      streams.push(stream)
+      queueMicrotask(() => {
+        stream.emit('state', makeState(first ? 20 : 4, first))
+        stream.emit('conversation', {
+          revision: 3,
+          conversation: { ...makeConv(first), createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] },
+        })
+        if (first) stream.close()
+        else restored.resolve()
+      })
+      return stream.response
+    }
+    return Response.json({ ok: true })
+  })
+
+  const req = createRequire(import.meta.url)
+  const { build } = req('esbuild')
+  const built = await build({
+    absWorkingDir: new URL('..', import.meta.url).pathname,
+    entryPoints: ['src/client/session-store.ts'],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    target: 'es2022',
+  })
+  const mod = { exports: {} as any }
+  new Function('module', 'exports', 'require', built.outputFiles[0].text)(mod, mod.exports, req)
+  const store = new mod.exports.AcpSessionStore()
+  const stop = store.watchConversation(convId)
+  try {
+    await restored.promise
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(streamRuns, 2)
+    assert.equal(store.getSnapshot().state?.revision, 4)
+    assert.equal(store.getSnapshot().active?.live, false)
+  } finally {
+    stop()
+    store.dispose()
+    for (const s of streams) s.close()
+  }
 })

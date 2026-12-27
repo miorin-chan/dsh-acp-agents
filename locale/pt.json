@@ -68,6 +68,7 @@
     "placeholder": "Mensagem para {agent}…",
     "heroPlaceholder": "Descreva uma tarefa ou pergunte a {agent}…",
     "imageUnsupported": "Este agente ACP não informa suporte a envio de imagens.",
+    "imageTooLarge": "Cada imagem pode ter no máximo {size} MB. Reduza-a e envie novamente.",
     "agent": "Agente",
     "autonomousWake": "Despertar autônomo",
     "plan": "Plano",

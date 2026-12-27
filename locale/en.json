@@ -69,6 +69,7 @@
     "placeholder": "Message {agent}…",
     "heroPlaceholder": "Describe a task or ask {agent} anything…",
     "imageUnsupported": "This ACP agent does not advertise image prompt support.",
+    "imageTooLarge": "Each image can be at most {size} MB. Make it smaller and send again.",
     "agent": "Agent",
     "autonomousWake": "Autonomous wake",
     "plan": "Plan",

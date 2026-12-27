@@ -1015,6 +1015,8 @@ export class AcpSessionStore {
       maxDelayMs: MAX_RECONNECT_MS,
       onOpen: () => {
         if (this.streamSubscription !== subscription) return
+        receivedState = false
+        receivedDetail = false
         this.streamConnected = true
       },
       onEvent: event => {

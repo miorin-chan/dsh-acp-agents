@@ -10,7 +10,7 @@ import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
 import { SESSION_API_PREFIX } from '../lib/session-routes.js'
 import { actionSchema, conversationDomain } from '../lib/session-schema.js'
-import { NATIVE_TARGET_ID } from '../lib/session-protocol.js'
+import { MAX_ACTION_BODY_BYTES, NATIVE_TARGET_ID } from '../lib/session-protocol.js'
 
 function assistantTexts(events: readonly { type: string; data: Record<string, unknown> }[]): string[] {
   const out: string[] = []
@@ -504,6 +504,51 @@ test('HTTP routes validate action payloads and recover interrupted active bindin
   assert.equal(actionSchema.safeParse({ action: 'release', id, force: true }).success, true)
   assert.equal(actionSchema.safeParse({ action: 'release', id, force: 'yes' }).success, false)
   assert.equal(actionSchema.safeParse({ action: 'invalid' }).success, false)
+})
+
+test('action route takes a full screenshot and refuses an oversized body with 413 before the manager sees it', async t => {
+  const prompts: { type: string; data?: string }[][] = []
+  const h = makeHarness(t, {
+    promptCapabilities: { image: true },
+    onPrompt: params => {
+      prompts.push(params.prompt as { type: string; data?: string }[])
+      return 'end_turn'
+    },
+  })
+  await h.ready
+  const path = `${SESSION_API_PREFIX}/action`
+  const post = (body: string, headers: Record<string, string> = {}) => h.routes.get(path)!.fetch(
+    new Request(`http://dsh.local${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body }),
+  )
+  const act = t.mock.method(h.manager, 'act')
+
+  // A common screenshot of 843 KB passes 1 MiB once it is encoded as Base64.
+  const data = Buffer.alloc(843_418, 7).toString('base64')
+  const sent = await post(JSON.stringify({
+    action: 'create',
+    profileId: 'codex',
+    cwd: process.cwd(),
+    initialPrompt: 'What is wrong here?',
+    attachments: [{ type: 'image', mediaType: 'image/png', data }],
+  }))
+  assert.equal(sent.status, 200)
+  await waitUntil(() => prompts.length === 1)
+  assert.ok(prompts[0]!.some(block => block.type === 'image' && block.data === data), 'the agent receives the whole image')
+  assert.equal(act.mock.callCount(), 1)
+
+  const oversized = await post('{}', { 'Content-Length': String(MAX_ACTION_BODY_BYTES + 1) })
+  assert.equal(oversized.status, 413)
+  assert.deepEqual(await oversized.json(), {
+    ok: false,
+    error: { code: 'body-too-large', message: 'the request body exceeds 300 MiB' },
+  })
+  const malformed = await post('{')
+  assert.equal(malformed.status, 400)
+  assert.deepEqual(await malformed.json(), {
+    ok: false,
+    error: { code: 'invalid-body', message: 'the request body must be JSON' },
+  })
+  assert.equal(act.mock.callCount(), 1)
 })
 
 test('staged Hero preload promotes seamlessly into the newly created native session', async t => {

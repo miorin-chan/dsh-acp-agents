@@ -24,7 +24,7 @@ import {
 } from './http-bridge.js'
 import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
 import { AcpOwnershipError, type AcpSessionManager, type SessionChange } from './session-manager.js'
-import { SETTINGS_API_PATH } from './session-protocol.js'
+import { MAX_ACTION_BODY_BYTES, SETTINGS_API_PATH } from './session-protocol.js'
 import { actionSchema } from './session-schema.js'
 
 export const SESSION_API_PREFIX = '/api/acp-agents/sessions'
@@ -302,7 +302,10 @@ export function registerSessionRoutes(
         if (!sessionsEnabled()) return failure('sessions-disabled', 'interactive ACP sessions are disabled', 404)
         const bodyResult = await readJsonBody(request, {
           allowMissingContentType: true,
-          formatError: () => failure('invalid-body', 'the request body must be JSON', 400),
+          maxBytes: MAX_ACTION_BODY_BYTES,
+          formatError: ({ reason, status }) => reason === 'payload-too-large'
+            ? failure('body-too-large', `the request body exceeds ${MAX_ACTION_BODY_BYTES / 1024 ** 2} MiB`, status)
+            : failure('invalid-body', 'the request body must be JSON', 400),
         })
         if (!bodyResult.ok) return bodyResult.response
         const parsed = actionSchema.safeParse(bodyResult.value)

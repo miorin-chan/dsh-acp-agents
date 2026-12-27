@@ -204,6 +204,8 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   发送时从 Lexical `draftSnapshot` 序列化文本、引用与引用块，并按 `promptCapabilities` 门控多模态附件：
   图片（PNG/JPEG/WebP/GIF）在 agent 声明 `promptCapabilities.image: true` 时编码为 base64
   发往 ACP 并经宿主 `attachments.admitPromptContent` 写入原生 V4 图片块，未声明支持时在发送前明确报错并保留草稿；
+  单张图片最大 22.5 MB，超出时在读取前提示并保留草稿。
+  一次请求的总大小沿用 DSH 默认的 300 MiB 上限，超出时返回 413，不把它当成格式错误；
   文件附件在支持 `embeddedContext` 且具备路径/URI 时发送 `resource_link`，否则回退文本摘要。
   上下文占用始终使用原生 `ContextMeter`：Host 按当轮 `usage_update.used` 将多步累计 `PromptResponse.usage`
   拆分为 `assistant/attempt` 与 `assistant/message` 以分别保真计费总量与单窗占用，

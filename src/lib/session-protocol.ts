@@ -350,6 +350,15 @@ export interface AcpConversationDetail {
   readonly conversation: AcpConversationView
 }
 
+/** Longest Base64 payload of one image attachment, 22.5 MB of image data. */
+export const MAX_IMAGE_BASE64_LENGTH = 30_000_000
+
+/**
+ * Largest action request. Images travel inside it as Base64, so this follows DSH's own default body
+ * limit, which leaves room for every image its composer lets into one message.
+ */
+export const MAX_ACTION_BODY_BYTES = 300 * 1024 * 1024
+
 /** Requests the browser sends to the Host action route. */
 export type AcpActionRequest =
   | {

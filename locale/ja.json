@@ -68,6 +68,7 @@
     "placeholder": "{agent} にメッセージ…",
     "heroPlaceholder": "タスクを入力するか {agent} に質問…",
     "imageUnsupported": "この ACP エージェントは画像入力への対応を宣言していません。",
+    "imageTooLarge": "画像は 1 枚につき {size} MB までです。縮小してから送信し直してください。",
     "agent": "エージェント",
     "autonomousWake": "自律ウェイク",
     "plan": "計画",

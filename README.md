@@ -352,9 +352,10 @@ The row disappears on exit and the sidebar keeps the conversation.
   with the Send/Queue/Steer/Stop button portaled to the rightmost edge so Voice Input never shifts it.
   `Enter` and `Cmd/Ctrl+Enter` capture guards CJK IME composition (including a 10 ms `compositionend` window),
   trigger popups, and claimed leading `/` commands.
-  Image attachments (`png`, `jpeg`, `webp`, `gif`) are encoded and stored as native V4 image blocks
-  when the agent advertises `promptCapabilities.image`, and rejected with a localized error while preserving the draft
-  when unsupported; file attachments send `resource_link` when `embeddedContext` is advertised, or a text summary.
+  Image attachments (`png`, `jpeg`, `webp`, `gif`) are encoded and stored
+  as native V4 image blocks when the agent advertises `promptCapabilities.image`,
+  and rejected with a localized error while preserving the draft when unsupported or larger than 22 MB each;
+  file attachments send `resource_link` when `embeddedContext` is advertised, or a text summary.
   `conversation.blocks` enforces read-only locks for missing profiles,
   non-resumable exited sessions, and failed resumes,
   and a thin `ctx.conversation.{sendSession,send,cancel}` wrapper routes programmatic callers cleanly

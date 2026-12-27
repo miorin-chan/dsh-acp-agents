@@ -10,7 +10,7 @@
 
 import { z } from 'zod'
 import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domain'
-import { NATIVE_TARGET_ID } from './session-protocol.js'
+import { MAX_IMAGE_BASE64_LENGTH, NATIVE_TARGET_ID } from './session-protocol.js'
 
 const configValue = z.union([z.string(), z.boolean()])
 
@@ -18,7 +18,7 @@ const promptAttachmentSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('image'),
     mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
-    data: z.string().min(1).max(30_000_000).refine(
+    data: z.string().min(1).max(MAX_IMAGE_BASE64_LENGTH).refine(
       value => Buffer.from(value, 'base64').toString('base64') === value,
       { message: 'Image data must be canonical base64.' },
     ),

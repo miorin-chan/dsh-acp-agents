@@ -68,6 +68,7 @@
     "placeholder": "Écrire à {agent}…",
     "heroPlaceholder": "Décrivez une tâche ou demandez à {agent}…",
     "imageUnsupported": "Cet agent ACP ne déclare pas la prise en charge des images.",
+    "imageTooLarge": "Chaque image peut peser au maximum {size} Mo. Réduisez-la, puis renvoyez le message.",
     "agent": "Agent",
     "autonomousWake": "Réveil autonome",
     "plan": "Plan",

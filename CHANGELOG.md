@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refuse an image above 22 MB before reading it, with a localized message and the draft kept,
+  instead of letting the Host answer `the action is malformed`.
 - Fix the Session Panel **Environment** Git
   and change-request status stream reporting `Status updates stopped` / `状态已停止更新` (`session/writer-held`)
   on ACP-owned native sessions: mount an ACP-owned `AgentHandle` via `ctx.agents.create` / `ctx.agents.resume` (bound

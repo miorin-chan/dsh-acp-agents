@@ -69,6 +69,7 @@
     "placeholder": "给 {agent} 发消息…",
     "heroPlaceholder": "描述任务或向 {agent} 提问…",
     "imageUnsupported": "当前 ACP 智能体未声明支持图片输入。",
+    "imageTooLarge": "单张图片不能超过 {size} MB，请缩小后重新发送。",
     "agent": "智能体",
     "autonomousWake": "自主唤醒",
     "plan": "计划",

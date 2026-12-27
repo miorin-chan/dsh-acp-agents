@@ -78,11 +78,13 @@ export function apply(ctx: Context, rawConfig: unknown): void {
         }
         return rest
       })
-      const stopSession = (request: unknown): void => {
-        const sessionId = (request as { sessionId?: string })?.sessionId
-        if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
-          void manager.stopForArchive(sessionId)
-        }
+      const stopSession = async (request: unknown): Promise<void> => {
+        const typed = request as { sessionIds?: readonly unknown[]; sessionId?: unknown } | undefined
+        const rawIds = Array.isArray(typed?.sessionIds)
+          ? typed.sessionIds
+          : (typeof typed?.sessionId === 'string' ? [typed.sessionId] : [])
+        const ids = rawIds.filter((id): id is string => typeof id === 'string' && manager.isAcpOwned(id))
+        await Promise.all(ids.map(id => manager.stopForArchive(id)))
       }
       const archiveSession = (request: unknown): void => {
         const sessionId = (request as { sessionId?: string })?.sessionId

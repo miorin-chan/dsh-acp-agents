@@ -169,6 +169,25 @@ test('host plugin registers agent/pre-step guard and workspace archive hooks', a
   const activity = listeners.get('workspace/session-activity')![0]!
   const items = await activity({ sessionId: 'session-unknown' }, async () => [{ kind: 'job' }])
   assert.deepEqual(items, [{ kind: 'job' }])
+
+  // DSH 0.4.0-rc.1 passes SessionStopRequest `{ sessionIds }` to workspace/session-stop and awaits it.
+  const stopHook = listeners.get('workspace/session-stop')![0]!
+  const stopped: string[] = []
+  let resolveStop!: () => void
+  const stopPending = new Promise<void>(resolve => { resolveStop = resolve })
+  t.mock.method(AcpSessionManager.prototype, 'isAcpOwned', (id: string) => id === 'acp-owned-1')
+  t.mock.method(AcpSessionManager.prototype, 'stopForArchive', async (id: string) => {
+    stopped.push(id)
+    await stopPending
+  })
+  let stopSettled = false
+  const stopPromise = Promise.resolve(stopHook({ sessionIds: ['acp-owned-1', 'other-unknown'] })).then(() => { stopSettled = true })
+  await Promise.resolve()
+  assert.deepEqual(stopped, ['acp-owned-1'])
+  assert.equal(stopSettled, false, 'workspace/session-stop must await stopForArchive')
+  resolveStop()
+  await stopPromise
+  assert.equal(stopSettled, true)
 })
 
 test('lists and attaches external ACP sessions via HTTP and companion service (replay, resume-only, duplicate guard)', async t => {

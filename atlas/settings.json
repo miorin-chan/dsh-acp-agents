@@ -1,6 +1,18 @@
 {
   "version": 1,
   "owner": "@miorin/dsh-acp-agents",
+  "flags": {
+    "workflowImpact": {
+      "en": "The agent may hand tasks to external agents such as Codex or Claude Code on its own. They run under your user account, outside the DSH sandbox.",
+      "zh": "智能体可能自行把任务交给 Codex、Claude Code 等外部智能体。它们以你的用户身份运行，不受 DSH 沙箱约束。",
+      "ja": "エージェントが自らの判断で、Codex や Claude Code などの外部エージェントにタスクを任せることがあります。外部エージェントはあなたのユーザー権限で動作し、DSH のサンドボックスの制限を受けません。",
+      "de": "Der Agent kann Aufgaben von sich aus an externe Agenten wie Codex oder Claude Code übergeben. Diese laufen unter Ihrem Benutzerkonto und außerhalb der DSH-Sandbox.",
+      "es": "El agente puede delegar tareas por iniciativa propia en agentes externos como Codex o Claude Code. Estos se ejecutan con su cuenta de usuario, fuera de la zona de pruebas de DSH.",
+      "fr": "L’agent peut confier de lui-même des tâches à des agents externes comme Codex ou Claude Code. Ceux-ci s’exécutent avec votre compte utilisateur, hors du bac à sable de DSH.",
+      "pt": "O agente pode, por conta própria, delegar tarefas a agentes externos como Codex ou Claude Code. Eles rodam com a sua conta de usuário, fora do sandbox do DSH.",
+      "ru": "Агент может сам поручать задачи внешним агентам, таким как Codex или Claude Code. Они работают от имени вашей учётной записи, вне песочницы DSH."
+    }
+  },
   "items": [
     {
       "id": "detail",

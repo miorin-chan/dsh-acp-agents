@@ -93,6 +93,9 @@ importers:
       '@miorin/dsh-activity-bus':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
+      '@miorin/dsh-client-micro-ui':
+        specifier: link:../../packages/dsh-client-micro-ui
+        version: link:../../packages/dsh-client-micro-ui
       '@miorin/dsh-http-bridge':
         specifier: 0.1.0
         version: 0.1.0

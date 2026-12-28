@@ -41,7 +41,8 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal } from '@miorin/dsh-client-micro-ui/portal'
+import { isComposingEvent, observePrimaryModifier } from '@miorin/dsh-client-micro-ui/keyboard'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   ComposerAttachment,
@@ -271,61 +272,12 @@ function serializeDraftSnapshot(
   }))).then(build)
 }
 
-function primaryModifierHeld(event: {
-  readonly metaKey: boolean
-  readonly ctrlKey: boolean
-  readonly altKey: boolean
-  readonly shiftKey: boolean
-  readonly type?: string
-  readonly key?: string
-  getModifierState?(keyArg: string): boolean
-}): boolean {
-  const desktop = typeof document !== 'undefined' ? document.documentElement.dataset.platform : undefined
-  const mac = desktop === undefined
-    ? (typeof navigator !== 'undefined' && /mac|iphone|ipad/iu.test(navigator.platform))
-    : isDarwinDesktop()
-  const keyState = (key: string, flag: boolean) => (event.key === key ? event.type === 'keydown' : flag)
-  const meta = keyState('Meta', event.metaKey)
-  const ctrl = keyState('Control', event.ctrlKey)
-  const alt = keyState('Alt', event.altKey)
-  const shift = keyState('Shift', event.shiftKey)
-  const altGraph = event.key === 'AltGraph' ? event.type === 'keydown' : event.getModifierState?.('AltGraph') === true
-  return (mac ? meta && !ctrl : ctrl && !meta) && !alt && !shift && !altGraph
-}
-
 function usePrimaryModifier(): boolean {
   const [held, setHeld] = useState(false)
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return undefined
-    let current = false
-    const set = (next: boolean): void => {
-      if (current === next) return
-      current = next
-      setHeld(next)
-    }
-    const onKey = (event: KeyboardEvent): void => set(primaryModifierHeld(event))
-    const onPointer = (event: MouseEvent): void => {
-      if (current && !primaryModifierHeld(event)) set(false)
-    }
-    const reset = (): void => set(false)
-    window.addEventListener('keydown', onKey, { capture: true, passive: true })
-    window.addEventListener('keyup', onKey, { capture: true, passive: true })
-    window.addEventListener('pointermove', onPointer, { capture: true, passive: true })
-    window.addEventListener('pointerdown', onPointer, { capture: true, passive: true })
-    window.addEventListener('mousedown', onPointer, { capture: true, passive: true })
-    window.addEventListener('blur', reset)
-    window.addEventListener('focus', reset)
-    document.addEventListener('visibilitychange', reset)
+    const observer = observePrimaryModifier(setHeld, { isDarwinDesktop })
     return () => {
-      window.removeEventListener('keydown', onKey, { capture: true })
-      window.removeEventListener('keyup', onKey, { capture: true })
-      window.removeEventListener('pointermove', onPointer, { capture: true })
-      window.removeEventListener('pointerdown', onPointer, { capture: true })
-      window.removeEventListener('mousedown', onPointer, { capture: true })
-      window.removeEventListener('blur', reset)
-      window.removeEventListener('focus', reset)
-      document.removeEventListener('visibilitychange', reset)
-      current = false
+      observer.dispose()
     }
   }, [])
   return held
@@ -1261,8 +1213,7 @@ export function attachNativeInputIntegration(
         || event.getModifierState('AltGraph')
         || event.repeat
         || event.defaultPrevented
-        || event.nativeEvent.isComposing
-        || event.keyCode === 229
+        || isComposingEvent(event)
       ) {
         return
       }

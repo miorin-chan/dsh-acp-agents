@@ -30,6 +30,7 @@ import {
   type CodeToolbarLabels,
   type DiffBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
 import type { AcpPendingPermission } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import type { QueuedPrompt } from './session-store.js'
@@ -212,7 +213,7 @@ export function AcpApprovalDock({
           alt: event.altKey,
           shift: event.shiftKey,
           repeat: event.repeat,
-          composing: event.isComposing || event.keyCode === 229,
+          composing: isComposingEvent(event),
         },
         () => event.preventDefault(),
         () => event.stopPropagation(),
@@ -235,7 +236,7 @@ export function AcpApprovalDock({
         alt: event.altKey,
         shift: event.shiftKey,
         repeat: event.repeat,
-        composing: Boolean(event.nativeEvent?.isComposing) || event.keyCode === 229,
+        composing: isComposingEvent(event),
       },
       () => event.preventDefault(),
       () => event.stopPropagation(),

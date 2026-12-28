@@ -36,6 +36,7 @@ import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { mountPluginStyle } from '@miorin/dsh-client-micro-ui/style'
 import { ACTIVITY_HUB_SERVICE } from '@miorin/dsh-activity-bus'
 import type { ActivityRow } from '../lib/activity.js'
 import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
@@ -300,14 +301,10 @@ export function apply(ctx: Context): void {
     name: SESSION_ACTIVITY_ICON, key: ACP_ACTIVITY_ID,
   }, AcpActivityIcon)), 'acp-agents: session panel activity icon')
 
-  ctx.effect(() => {
-    if (typeof document === 'undefined' || !document.head) return () => {}
-    const style = document.createElement('style')
-    style.dataset.dshAcpAgentsSessions = 'true'
-    style.textContent = SESSION_STYLES
-    document.head.appendChild(style)
-    return () => { style.remove() }
-  }, 'acp-agents: session styles')
+  ctx.effect(
+    () => mountPluginStyle('dsh-acp-agents', SESSION_STYLES, { attributes: { 'data-dsh-acp-agents-sessions': 'true' } }),
+    'acp-agents: session styles',
+  )
 
   if (typeof ctx.inject !== 'function') return
 

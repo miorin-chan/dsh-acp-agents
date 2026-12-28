@@ -36,6 +36,7 @@ import {
   Tooltip,
   type MarkdownLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
 import {
   ComposerNotice,
   InteractionPanel,
@@ -176,9 +177,6 @@ function subscribeRegistry(registry: DraftRegistry, listener: () => void): () =>
   registry.listeners.add(listener)
   return () => { registry.listeners.delete(listener) }
 }
-
-const isComposing = (event: KeyboardEvent<HTMLTextAreaElement>): boolean =>
-  event.nativeEvent.isComposing || (event.nativeEvent as { keyCode?: number }).keyCode === 229
 
 function optionsOf(question: AcpQuestionItem, t: SessionT): readonly AcpQuestionOption[] {
   switch (question.kind) {
@@ -480,7 +478,7 @@ function useQuestionController({
   }
 
   const onCustomKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (isComposing(event)) {
+    if (isComposingEvent(event)) {
       event.stopPropagation()
       return
     }

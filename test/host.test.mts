@@ -55,7 +55,7 @@ function fakeContext(spawn?: (spec: unknown) => unknown) {
   return { ctx, providers: () => [...providers.values()], tools, warnings, activationRequests }
 }
 
-test('registers one provider per profile with agentOptions:false and the ask_acp tool', () => {
+test('registers one provider per profile with agentOptions:false and omits ask_acp by default', () => {
   const { ctx, providers, tools, warnings } = fakeContext()
   apply(ctx as never, {
     profiles: [
@@ -71,6 +71,20 @@ test('registers one provider per profile with agentOptions:false and the ask_acp
     agentPreset: false,
     depthLimit: false,
   })
+  assert.equal(tools.length, 0)
+})
+
+test('registers the ask_acp tool when delegation is enabled', () => {
+  const { ctx, providers, tools, warnings } = fakeContext()
+  apply(ctx as never, {
+    delegation: true,
+    profiles: [
+      { id: 'opencode', command: 'opencode', args: ['acp'] },
+      { id: 'codex', command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp'], permission: 'allow' },
+    ],
+  })
+  assert.equal(warnings.length, 0)
+  assert.equal(providers().length, 2)
   assert.equal(tools.length, 1)
   const [registry] = tools
   assert.equal((registry?.get('ask_acp') as { name: string } | undefined)?.name, 'ask_acp')
@@ -79,17 +93,34 @@ test('registers one provider per profile with agentOptions:false and the ask_acp
   assert.deepEqual(registry?.getAll({ presetId: 'default' }), [])
 })
 
-test('stays inert with no profiles and logs the configured toolName', () => {
+test('stays inert with no profiles and logs the configured toolName only when delegation is enabled', () => {
+  const quiet = fakeContext()
+  apply(quiet.ctx as never, { profiles: [], toolName: 'ask_vendor' })
+  assert.equal(quiet.providers().length, 0)
+  assert.equal(quiet.tools.length, 0)
+  assert.equal(quiet.warnings.length, 0)
+
   const { ctx, providers, tools, warnings } = fakeContext()
-  apply(ctx as never, { profiles: [], toolName: 'ask_vendor' })
+  apply(ctx as never, { delegation: true, profiles: [], toolName: 'ask_vendor' })
   assert.equal(providers().length, 0)
   assert.equal(tools.length, 0)
   assert.match(warnings[0] ?? '', /no profiles configured; the ask_vendor tool is not registered/u)
 })
 
-test('skips the tool when maxDepth is 0 and logs the configured toolName', () => {
+test('skips the tool when maxDepth is 0 and logs the configured toolName only when delegation is enabled', () => {
+  const quiet = fakeContext()
+  apply(quiet.ctx as never, {
+    maxDepth: 0,
+    toolName: 'ask_vendor',
+    profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
+  })
+  assert.equal(quiet.providers().length, 1)
+  assert.equal(quiet.tools.length, 0)
+  assert.equal(quiet.warnings.length, 0)
+
   const { ctx, providers, tools, warnings } = fakeContext()
   apply(ctx as never, {
+    delegation: true,
     maxDepth: 0,
     toolName: 'ask_vendor',
     profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
@@ -102,6 +133,7 @@ test('skips the tool when maxDepth is 0 and logs the configured toolName', () =>
 test('registers the depth-gated tool when subagents may delegate', () => {
   const { ctx, tools } = fakeContext()
   apply(ctx as never, {
+    delegation: true,
     maxDepth: 2,
     profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
   })
@@ -130,6 +162,7 @@ test('passes concurrent per-call model and effort overrides privately without ho
   })
   const { ctx, tools, activationRequests } = fakeContext((spec) => fake.spawn(spec as never))
   apply(ctx as never, {
+    delegation: true,
     profiles: [{ id: 'codex', command: 'fake-codex', model: 'm1', effort: 'low', sessionOptions: { model: 'm1', effort: 'low' } }],
   })
   const definition = tools[0]?.get('ask_acp') as { execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }
@@ -333,7 +366,7 @@ test('dynamically syncs providers and the ask_acp tool enum when agents are adde
   const settingsRoute = routes.get('/api/acp-agents/settings')
   assert.ok(settingsRoute !== undefined)
 
-  // Dynamically add an agent via settings API.
+  // Dynamically add an agent via settings API; ask_acp stays unregistered while delegation defaults to false.
   const addRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -343,6 +376,16 @@ test('dynamically syncs providers and the ask_acp tool enum when agents are adde
   }))
   assert.equal(addRes.status, 200)
   assert.deepEqual([...providers.keys()], ['acp:opencode'])
+  assert.equal(includedRegistries.length, 0)
+  assert.equal(includeCount, 0)
+
+  // Enabling delegation exposes ask_acp immediately with the active profile enum.
+  const enableDelegationRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delegation: true }),
+  }))
+  assert.equal(enableDelegationRes.status, 200)
   assert.equal(includedRegistries.length, 1)
   assert.equal(includeCount, 1)
   const toolAfterAdd = includedRegistries[0]!.get('ask_acp') as {
@@ -370,6 +413,32 @@ test('dynamically syncs providers and the ask_acp tool enum when agents are adde
   )
   assert.equal(execResult.text, 'ok-from-dynamic')
   assert.deepEqual(spawnedSpecs.at(-1)?.argv, ['opencode-v2', 'acp', '--fast'])
+
+  // Turning delegation off removes ask_acp while keeping the provider registered and rejects stale calls.
+  const disableDelegationRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delegation: false }),
+  }))
+  assert.equal(disableDelegationRes.status, 200)
+  assert.equal(includedRegistries.length, 0)
+  assert.deepEqual([...providers.keys()], ['acp:opencode'])
+  await assert.rejects(
+    toolAfterAdd.execute(
+      { profile: 'opencode', prompt: 'hello', wait: true },
+      { agent: { session: { header: {} } }, signal: new AbortController().signal },
+    ),
+    /ask_acp is disabled/u,
+  )
+
+  // Turning delegation back on restores ask_acp cleanly.
+  const reenableDelegationRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delegation: true }),
+  }))
+  assert.equal(reenableDelegationRes.status, 200)
+  assert.equal(includedRegistries.length, 1)
 
   // Disabling the only agent unregisters provider and tool cleanly.
   const disableRes = await settingsRoute.fetch(new Request('http://dsh.local/api/acp-agents/settings', {
@@ -471,6 +540,7 @@ test('forwards merged global+profile mcpServers and workspace additionalDirector
   }
 
   apply(ctx as never, {
+    delegation: true,
     mcpServers: [
       { type: 'stdio', name: 'shared', command: 'global-cmd', args: [], env: { G: '1' } },
       { type: 'http', name: 'docs', url: 'https://global.example.com' },
@@ -511,4 +581,55 @@ test('forwards merged global+profile mcpServers and workspace additionalDirector
   ])
 
   for (const dispose of disposers) dispose()
+})
+
+test('hydrates persisted delegation overrides from acp_settings into tool registration', async () => {
+  for (const [baseline, persisted, expected] of [
+    [undefined, true, true],
+    [true, false, false],
+  ] as const) {
+    const included: { get(name: string, scope?: unknown): unknown }[] = []
+    const disposers: (() => void)[] = []
+    const storageDomain = {
+      async open() {
+        return {
+          table: () => ({
+            get: (key: string) => (key === 'overrides' ? { delegation: persisted } : undefined),
+            async put() {},
+            async delete() {},
+          }),
+          async close() {},
+        }
+      },
+    }
+    const ctx: Record<string, unknown> = {
+      effect(fn: () => (() => void) | void) {
+        const cleanup = fn()
+        if (typeof cleanup === 'function') disposers.push(cleanup)
+      },
+      get: (name: string) => (name === 'storageDomain' ? storageDomain : undefined),
+      inject() {},
+      logger: { warn: () => {}, debug: () => {} },
+      subagents: { registerProvider: () => () => {} },
+      tools: {
+        include(registry: { get(name: string, scope?: unknown): unknown }) {
+          included.push(registry)
+          return () => {
+            const idx = included.indexOf(registry)
+            if (idx >= 0) included.splice(idx, 1)
+          }
+        },
+      },
+      subprocess: { spawn: () => { throw new Error('unused') } },
+    }
+    apply(ctx as never, {
+      ...baseline === undefined ? {} : { delegation: baseline },
+      profiles: [{ id: 'codex', command: 'fake-codex' }],
+    })
+    assert.equal(included.length, baseline === true ? 1 : 0)
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(included.length, expected ? 1 : 0)
+    for (const dispose of disposers) dispose()
+  }
 })

@@ -145,6 +145,8 @@
     "loadError": "Impossible de charger les paramètres ACP depuis l’hôte DSH.",
     "sessionsTitle": "Sessions interactives multi-tours",
     "sessionsDesc": "Active les sessions ACP interactives. La désactivation met en veille les processus inactifs sans interrompre les tours actifs.",
+    "delegationTitle": "Délégation ponctuelle (ask_acp)",
+    "delegationDesc": "Autorise l’agent DSH à déléguer des tâches aux agents ACP activés via ask_acp (exécutés avec votre compte utilisateur, hors du bac à sable DSH). La désactivation masque l’outil sans interrompre les tâches en cours.",
     "deleteRemoteTitle": "Supprimer la session distante lors de la reprise ou de l’archivage",
     "deleteRemoteDesc": "Appelle session/delete après une reprise DSH réussie ou un archivage si pris en charge. La suppression ACP explicite le tente toujours.",
     "idleTimeoutTitle": "Mise en veille des processus inactifs (minutes)",

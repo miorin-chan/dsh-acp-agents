@@ -84,7 +84,8 @@ profiles:
 在 **插件 → ACP 外部智能体** 中无需编辑 YAML 或重启 DSH 即可管理宿主设置与 ACP 智能体，
 修改立即生效且不中断运行中的 ACP 轮次：
 
-- 实时开关交互式多轮会话（`sessions`）。
+- 实时开关交互式多轮会话（`sessions`，默认开启）与单次委派工具 `ask_acp`（`delegation`，
+  默认关闭；关闭后隐藏工具，不中断运行中的任务和审批）。
 - 控制在「由 DSH 接管」成功或归档会话后是否自动调用远端 `session/delete`（`deleteRemoteOnReleaseOrArchive`，
   默认开启；显式执行 ACP 删除始终尝试清理远端）。
 - 配置全局 `mcpServers`（`stdio`、`http`、`sse` JSON 数组）并转发给所有外部 ACP 智能体；单智能体条目按 `name` 原位覆盖。
@@ -158,6 +159,7 @@ profiles:
 | `maxDepth` | `1` | 最大委派深度。`0` 表示不注册该工具。 |
 | `timeoutMs` | 无（不限时） | 可选，委派任务的默认取消预算（毫秒）；省略或设为 `0` 不限时。 |
 | `maxOutputChars` | 100000 | 委派最终答案保留的 Unicode 码点数上限。 |
+| `delegation` | `false` | 是否向模型注册 `ask_acp` 单次委派工具。关闭时仍保留 `acp:<id>` provider，且不中断已启动的委派任务和待处理审批。 |
 | `sessions` | `true` | 在宿主提供 `connection` / `layout` 服务时是否启用交互式多轮 ACP 会话路由与面板。 |
 | `deleteRemoteOnReleaseOrArchive` | `true` | 在「由 DSH 接管」成功或归档会话（`workspace/session-archived`）后自动尝试调用远端 `session/delete`；`workspace/session-stop` 仅断开进程。显式执行 ACP 删除始终尝试清理远端。 |
 | `mcpServers` | `[]` | 可选，全局 MCP 服务器配置（`stdio`、`http`、`sse`），转发至所有外部 ACP 智能体并可按 `name` 在 profile 覆写；agent 缺少 `mcpCapabilities.http` 或 `mcpCapabilities.sse` 时明确报错。 |
@@ -169,7 +171,9 @@ profiles:
 
 ## 使用
 
-父会话模型调用一个工具。默认在子 agent 启动后立即返回：
+`ask_acp` 默认关闭。先在 **插件 → ACP 外部智能体** 中打开 **单次委派（`ask_acp`）**，
+或在 `cordis.patch.yml` 中设置 `delegation: true`。
+开启后，父会话模型调用一个工具。默认在子 agent 启动后立即返回：
 
 ```text
 ask_acp({

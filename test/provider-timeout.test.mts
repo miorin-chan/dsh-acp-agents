@@ -49,10 +49,11 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   }
   let child: SubprocessHandle | undefined
   let execute: Ask | undefined
-  let route: ConnectionFetchRoute | undefined
+  let toolIncluded = false
+  const routes = new Map<string, ConnectionFetchRoute>()
   ctx.provide('connection', { fetch: { register(value: ConnectionFetchRoute) {
-    route = value
-    return () => { route = undefined }
+    routes.set(value.path, value)
+    return () => { if (routes.get(value.path) === value) routes.delete(value.path) }
   } } })
   ctx.provide('agents', { get: (id: string) => id === parent.id ? parent : undefined })
   ctx.provide('sessionProjections', { register: () => ({ stateOf: () => ({}) }) })
@@ -73,7 +74,8 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
     },
     include: (registry: { getAll(): readonly { execute: Ask }[] }) => {
       execute = registry.getAll()[0]?.execute
-      return () => {}
+      toolIncluded = true
+      return () => { toolIncluded = false }
     },
   })
   // An old implementation may never settle. Reject independently, abort startup,
@@ -94,6 +96,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   t.after(() => bounded(ctx.fiber.dispose()))
   await bounded(ctx.plugin(SubagentRuntime))
   const plugin = await ctx.plugin(bundle, {
+    delegation: true,
     timeoutMs: options.globalMs,
     disposeEofGraceMs: options.disposeEofGraceMs,
     profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs, sessionOptions: options.sessionOptions,
@@ -107,6 +110,17 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
 
   return {
     parent, reviews, reply: () => reply,
+    toolIncluded: () => toolIncluded,
+    async patchSettings(patch: Record<string, unknown>) {
+      const settingsRoute = routes.get('/api/acp-agents/settings')
+      assert.ok(settingsRoute)
+      const response = await settingsRoute.fetch(new Request(`http://fixture.invalid${settingsRoute.path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      }))
+      assert.equal(response.status, 200)
+    },
     unload: () => bounded(plugin.dispose()),
     fake,
     bounded,
@@ -126,8 +140,9 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
     async history(): Promise<ActivityRow[]> {
       // The host resolves the activation's result after sending the parent notice.
       await nextTurn()
-      assert.ok(route)
-      const response = await route.fetch(new Request(`http://fixture.invalid${route.path}?sessionId=parent`))
+      const activityRoute = routes.get('/api/acp-agents/activity')
+      assert.ok(activityRoute)
+      const response = await activityRoute.fetch(new Request(`http://fixture.invalid${activityRoute.path}?sessionId=parent`))
       assert.equal(response.status, 200)
       return (await response.json()).rows
     },
@@ -184,6 +199,34 @@ test('ask uses parent delivery even with wait, accepts deferred decisions by id 
     { outcome: { outcome: 'selected', optionId: 'yes-second' } },
     { outcome: { outcome: 'selected', optionId: 'no-first' } },
   ])
+})
+
+test('disabling delegation hides ask_acp without interrupting an in-flight permission review', async t => {
+  const outcome = Promise.withResolvers<unknown>()
+  const h = await host(t, {
+    async onPrompt(_params, api) {
+      outcome.resolve(await api.requestPermission({ options: [{ kind: 'allow_once', optionId: 'yes' }] }))
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'finished after hide' } })
+      return 'end_turn'
+    },
+  }, { permission: 'ask' })
+  assert.equal(h.toolIncluded(), true)
+  assert.equal((await h.ask({ title: 'Pending review' })).state, 'started')
+  await nextTurn()
+  const tool = h.reply()
+  assert.ok(tool)
+  const { requestId } = h.reviews[0]!.source as { requestId: string }
+
+  await h.patchSettings({ delegation: false })
+  assert.equal(h.toolIncluded(), false)
+  assert.equal(h.reply(), tool)
+
+  await tool.execute({ requestId, decision: 'allow_once' }, {
+    agent: h.parent, signal: new AbortController().signal,
+  } as never)
+  assert.deepEqual(await h.bounded(outcome.promise), { outcome: { outcome: 'selected', optionId: 'yes' } })
+  assert.match(JSON.stringify((await h.notice()).content), /finished after hide/u)
+  assert.equal(h.reply(), undefined)
 })
 
 test('unloading the plugin withdraws pending ask_acp reviews from an idle parent', async t => {

@@ -96,7 +96,9 @@ Open **Plugins → ACP agent profiles** to manage host settings and ACP agents
 without restarting DSH or editing `cordis.patch.yml`.
 Changes take effect live without interrupting active turns:
 
-- Toggle interactive multi-turn sessions (`sessions`) on or off live.
+- Toggle interactive multi-turn sessions (`sessions`, on by default)
+  and the one-shot `ask_acp` delegation tool (`delegation`, off by default; turning it off hides the tool
+  without interrupting running tasks or pending approvals) live.
 - Toggle automatic remote `session/delete` after a successful DSH takeover or archive (`deleteRemoteOnReleaseOrArchive`,
   defaults to `true`; explicit ACP deletion always attempts remote deletion).
 - Configure global `mcpServers` (`stdio`, `http`, or `sse` JSON array) forwarded to every external ACP agent;
@@ -174,6 +176,7 @@ Plugin-wide fields:
 | `maxDepth` | `1` | Maximum delegation depth. `0` disables the tool. |
 | `timeoutMs` | None (unlimited) | Optional default cancellation budget in milliseconds for delegation; omit or set `0` for no time limit. |
 | `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the delegation final answer. |
+| `delegation` | `false` | Register the model-facing `ask_acp` delegation tool. Turning it off keeps `acp:<id>` providers registered and does not interrupt running tasks or pending approvals. |
 | `sessions` | `true` | Enable interactive multi-turn ACP session routes and UI panel when `connection` / `layout` services exist. |
 | `deleteRemoteOnReleaseOrArchive` | `true` | Call remote `session/delete` after a successful DSH takeover or when DSH archives the session (`workspace/session-archived`); `workspace/session-stop` only disconnects. Explicit ACP delete always attempts remote deletion. |
 | `mcpServers` | `[]` | Optional global MCP server definitions (`stdio`, `http`, or `sse`) forwarded to every ACP agent and overridable per profile by `name`. Fails clearly if an agent lacks `mcpCapabilities.http` or `mcpCapabilities.sse`. |
@@ -185,7 +188,10 @@ Plugin-wide fields:
 
 ## Use
 
-The parent model calls one tool. By default it returns as soon as the child starts:
+`ask_acp` is disabled by default. Enable **One-shot delegation (`ask_acp`)**
+in **Plugins → ACP agent profiles** or set `delegation: true` in `cordis.patch.yml`.
+Once enabled, the parent model calls one tool.
+By default it returns as soon as the child starts:
 
 ```text
 ask_acp({

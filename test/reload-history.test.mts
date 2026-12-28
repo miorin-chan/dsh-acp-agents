@@ -49,7 +49,7 @@ const compiled = await build({
   platform: 'node', format: 'esm', write: false,
 })
 const freshBundle = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`)
-const config = { profiles: [{ id: 'probe', command: 'fake-acp' }], timeoutMs: 3_000 }
+const config = { delegation: true, profiles: [{ id: 'probe', command: 'fake-acp' }], timeoutMs: 3_000 }
 
 async function started(t: TestContext, mode: 'online' | 'slow write' | 'offline') {
   const ctx = new Context()

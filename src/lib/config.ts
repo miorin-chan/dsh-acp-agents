@@ -63,6 +63,8 @@ export interface AcpAgentsConfig {
   readonly maxOutputChars: number
   readonly disposeEofGraceMs: number
   readonly disposeGraceMs: number
+  /** Enable the model-facing `ask_acp` delegation tool (defaults to false). */
+  readonly delegation?: boolean
   /** Enable interactive multi-turn sessions in the Web UI (defaults to true). */
   readonly sessions?: boolean
   /** Delete remote ACP sessions via `session/delete` after successful DSH takeover or archive (defaults to true). */
@@ -83,7 +85,7 @@ export const PROFILE_KEYS: ReadonlySet<string> = new Set([
 ])
 const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
-  'disposeEofGraceMs', 'disposeGraceMs', 'sessions', 'deleteRemoteOnReleaseOrArchive',
+  'disposeEofGraceMs', 'disposeGraceMs', 'delegation', 'sessions', 'deleteRemoteOnReleaseOrArchive',
   'mcpServers', 'defaultCwd', 'sessionTimeoutMs', 'sessionIdleTimeoutMs',
 ])
 const MCP_STDIO_KEYS = new Set(['type', 'name', 'command', 'args', 'env'])
@@ -324,6 +326,7 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
   const toolName = optionalString(source.toolName, 'config.toolName') ?? 'ask_acp'
   if (!TOOL_NAME.test(toolName)) invalid('config.toolName', 'must start with a lowercase letter and contain only lowercase letters, digits, or underscores')
 
+  const delegation = optionalBoolean(source.delegation, 'config.delegation')
   const sessions = optionalBoolean(source.sessions, 'config.sessions')
   const deleteRemoteOnReleaseOrArchive = optionalBoolean(
     source.deleteRemoteOnReleaseOrArchive,
@@ -346,6 +349,7 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
     maxOutputChars: positiveInteger(source.maxOutputChars, 'config.maxOutputChars', DEFAULT_MAX_OUTPUT_CHARS, 1_000_000),
     disposeEofGraceMs: positiveInteger(source.disposeEofGraceMs, 'config.disposeEofGraceMs', DEFAULT_DISPOSE_EOF_GRACE_MS, MAX_TIMER_DELAY_MS),
     disposeGraceMs: positiveInteger(source.disposeGraceMs, 'config.disposeGraceMs', DEFAULT_DISPOSE_GRACE_MS, MAX_TIMER_DELAY_MS),
+    ...delegation === undefined ? {} : { delegation },
     ...sessions === undefined ? {} : { sessions },
     ...deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive },
     mcpServers,

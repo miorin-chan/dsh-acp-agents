@@ -1,5 +1,18 @@
 # 实现与验证
 
+## 2026-12-28 独立开关 `ask_acp` 并默认关闭
+
+- 用构建后的 `index.js` 挂载临时宿主并驱动真实 `opencode acp`（OpenCode 2.5.1），
+  配置档 `opencode`，模型 `local/probe`（连向本机回环模拟模型服务器，不访问云端模型）。
+  命令：`node <scratch>/smoke-delegation-toggle.mjs plugins/dsh-acp-agents`（在沙箱外执行，
+  因为 OpenCode 需要本机回环服务）。
+- 默认状态仅注册 `acp:opencode` provider，不注册 `ask_acp`。
+  经 `POST /api/acp-agents/settings` 提交 `{ delegation: true }` 后立即注册 `ask_acp`，
+  同步调用返回 `completed` 与 `TOGGLE-SMOKE-OK`。
+  再提交 `{ delegation: false }` 后立即移除 `ask_acp`、保留 `acp:opencode` provider，
+  陈旧引用调用以 `ask_acp is disabled` 拒绝。
+- 单元测试另验证在途权限审批不因关闭 `delegation` 中断、`acp_settings` 重开回填覆盖、详情页开关默认关闭与 8 语词条齐全。
+
 ## 2026-12-28 移除单次委派的斜杠命令
 
 原快捷入口允许用户跳过主模型，直接按配置档默认值启动后台任务。

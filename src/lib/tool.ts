@@ -113,6 +113,7 @@ export function createTool(
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,
   getProfiles?: () => readonly ProfileConfig[],
+  isEnabled?: () => boolean,
 ): ToolDefinition {
   const resolveProfiles = getProfiles ?? (() => config.profiles)
   const profileIds = resolveProfiles().map((profile) => profile.id)
@@ -209,6 +210,9 @@ export function createTool(
     // tool-call contract.
     isConcurrencySafe: () => true,
     async execute(args: unknown, exec: ToolRunContext): Promise<AcpDelegationResult> {
+      if (isEnabled !== undefined && !isEnabled()) {
+        throw new Error(`${config.toolName} is disabled`)
+      }
       const call = parseCall(args, config, resolveProfiles())
       const parent = exec.agent
       if (parent === undefined) throw new Error(`${config.toolName} requires an agent context`)

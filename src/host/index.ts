@@ -149,27 +149,47 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       registeredProviders.set(profile.id, typeof dispose === 'function' ? dispose : () => {})
     }
 
-    if (config.maxDepth === 0 || store === undefined) return
-    const nextToolIdsKey = active.map(profile => profile.id).join('\0')
+    const canExposeTool = settingsStore.delegationEnabled() && config.maxDepth > 0 && store !== undefined
+    const nextToolIdsKey = canExposeTool ? active.map(profile => profile.id).join('\0') : ''
     if (nextToolIdsKey === toolIdsKey) return
     toolIdsKey = nextToolIdsKey
     try { disposeTool?.() } catch { /* inclusion already removed */ }
     disposeTool = undefined
-    if (active.length === 0) return
-    const tool = createTool(ctx, config, overrides, store.publish, () => settingsStore.activeProfiles())
+    if (!canExposeTool || active.length === 0) return
+    const tool = createTool(
+      ctx,
+      config,
+      overrides,
+      store.publish,
+      () => settingsStore.activeProfiles(),
+      () => settingsStore.delegationEnabled(),
+    )
     const registry: Pick<ToolRegistry, 'get' | 'getAll'> = {
-      get: (name, scope) => (name === tool.name && (scope === undefined || isDelegableAgent(scope)) ? tool : undefined),
-      getAll: (scope) => (scope === undefined || isDelegableAgent(scope) ? [tool] : []),
+      get: (name, scope) => (
+        settingsStore.delegationEnabled()
+        && name === tool.name
+        && (scope === undefined || isDelegableAgent(scope))
+          ? tool
+          : undefined
+      ),
+      getAll: (scope) => (
+        settingsStore.delegationEnabled()
+        && (scope === undefined || isDelegableAgent(scope))
+          ? [tool]
+          : []
+      ),
     }
     const remove = ctx.tools.include(registry)
     disposeTool = typeof remove === 'function' ? remove : undefined
   }
 
   const initialProfiles = settingsStore.activeProfiles()
-  if (initialProfiles.length === 0) {
-    ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
-  } else if (config.maxDepth === 0) {
-    ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
+  if (settingsStore.delegationEnabled()) {
+    if (initialProfiles.length === 0) {
+      ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
+    } else if (config.maxDepth === 0) {
+      ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
+    }
   }
 
   syncDelegation()

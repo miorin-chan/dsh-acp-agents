@@ -14,6 +14,7 @@ test('normalizes profiles and plugin defaults', () => {
     }],
   })
   assert.equal(config.toolName, 'ask_acp')
+  assert.equal(config.delegation, undefined)
   assert.equal(config.maxDepth, 1)
   assert.equal(config.timeoutMs, undefined)
   assert.equal(config.sessionTimeoutMs, undefined)
@@ -335,6 +336,15 @@ test('validates top-level and per-profile mcpServers and deleteRemoteOnReleaseOr
     () => normalizeConfig({ deleteRemoteOnReleaseOrArchive: 'true', profiles: [] }),
     /boolean/iu,
   )
+})
+
+test('validates delegation as an optional boolean', () => {
+  assert.equal(normalizeConfig({}).delegation, undefined)
+  assert.equal(normalizeConfig({ delegation: true }).delegation, true)
+  assert.equal(normalizeConfig({ delegation: false }).delegation, false)
+  for (const bad of ['true', 1, null]) {
+    assert.throws(() => normalizeConfig({ delegation: bad }), /boolean/iu)
+  }
 })
 
 test('exports PROFILE_KEYS matching accepted profile fields and excludes unknown keys', () => {

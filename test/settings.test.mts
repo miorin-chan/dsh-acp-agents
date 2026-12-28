@@ -79,6 +79,7 @@ function makeHarness(
   options: {
     readonly fakeOptions?: FakeAgentOptions | ((count: number) => FakeAgentOptions)
     readonly profiles?: readonly Partial<ProfileConfig>[]
+    readonly delegation?: boolean
     readonly sessions?: boolean
     readonly sessionIdleTimeoutMs?: number
     readonly existingStorage?: ReturnType<typeof createMemoryStorage>['domains']
@@ -118,6 +119,7 @@ function makeHarness(
     profiles: rawProfiles,
     disposeEofGraceMs: 40,
     disposeGraceMs: 25,
+    ...options.delegation === undefined ? {} : { delegation: options.delegation },
     ...options.sessions === undefined ? {} : { sessions: options.sessions },
     ...options.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: options.sessionIdleTimeoutMs },
   })
@@ -158,6 +160,8 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(initialRes.status, 200)
   const initialBody = (await initialRes.json()) as AcpSettingsResponse
   assert.equal(initialBody.ok, true)
+  assert.equal(initialBody.settings.delegation, false)
+  assert.equal(initialBody.settings.defaultDelegation, false)
   assert.equal(initialBody.settings.sessions, true)
   assert.equal(initialBody.settings.defaultSessions, true)
   assert.equal('collapsedNewButton' in initialBody.settings, false)
@@ -177,6 +181,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      delegation: true,
       deleteRemoteOnReleaseOrArchive: false,
       sessionIdleTimeoutMs: 180_000,
       mcpServers: [
@@ -191,6 +196,8 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(patchRes.status, 200)
   const patched = (await patchRes.json()) as AcpSettingsResponse
   assert.equal('collapsedNewButton' in patched.settings, false)
+  assert.equal(patched.settings.delegation, true)
+  assert.equal(patched.settings.defaultDelegation, false)
   assert.equal(patched.settings.deleteRemoteOnReleaseOrArchive, false)
   assert.equal(patched.settings.mcpServers?.length, 2)
   assert.equal(patched.settings.sessionIdleTimeoutMs, 180_000)
@@ -212,6 +219,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     '"string"',
     JSON.stringify({ unknownField: true }),
     JSON.stringify({ reset: 'yes' }),
+    JSON.stringify({ delegation: 'true' }),
     JSON.stringify({ sessions: 'true' }),
     JSON.stringify({ collapsedNewButton: false }),
     JSON.stringify({ deleteRemoteOnReleaseOrArchive: 'false' }),
@@ -246,6 +254,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   }
 
   // Verify nothing mutated from the rejected patches.
+  assert.equal(first.settingsStore.delegationEnabled(), true)
   assert.equal(first.settingsStore.sessionsEnabled(), true)
   assert.equal(first.settingsStore.deleteRemoteOnReleaseOrArchiveEnabled(), false)
   assert.equal(first.settingsStore.globalMcpServers().length, 2)
@@ -260,6 +269,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   await reopened.ready
   const reloaded = reopened.settingsStore.view()
   assert.equal('collapsedNewButton' in reloaded, false)
+  assert.equal(reloaded.delegation, true)
   assert.equal(reloaded.deleteRemoteOnReleaseOrArchive, false)
   assert.equal(reloaded.mcpServers?.length, 2)
   assert.equal(reloaded.sessionIdleTimeoutMs, 180_000)
@@ -273,6 +283,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      delegation: null,
       sessionIdleTimeoutMs: null,
       deleteRemoteOnReleaseOrArchive: null,
       mcpServers: null,
@@ -281,6 +292,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   })
   assert.equal(clearIdleRes.status, 200)
   const clearedIdle = (await clearIdleRes.json()) as AcpSettingsResponse
+  assert.equal(clearedIdle.settings.delegation, false)
   assert.equal(clearedIdle.settings.sessionIdleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
   assert.equal(clearedIdle.settings.deleteRemoteOnReleaseOrArchive, true)
   assert.deepEqual(clearedIdle.settings.mcpServers, [])
@@ -301,6 +313,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(resetRes.status, 200)
   const afterReset = (await resetRes.json()) as AcpSettingsResponse
   assert.equal('collapsedNewButton' in afterReset.settings, false)
+  assert.equal(afterReset.settings.delegation, false)
   assert.equal(afterReset.settings.deleteRemoteOnReleaseOrArchive, true)
   assert.deepEqual(afterReset.settings.mcpServers, [])
   assert.equal(afterReset.settings.sessionIdleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
@@ -322,6 +335,19 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   await baselineIdle.settingsStore.applyPatch({ profiles: { keepalive: { idleTimeoutMs: 0 } } })
   assert.equal(baselineIdle.settingsStore.view().hasOverrides, false)
   assert.equal(baselineIdle.settingsStore.view().profiles[0]?.idleTimeoutMs, 0)
+
+  // Baseline delegation: true can be overridden to false and reset back to true.
+  const baselineDelegation = makeHarness(t, { delegation: true })
+  await baselineDelegation.ready
+  assert.equal(baselineDelegation.settingsStore.view().delegation, true)
+  assert.equal(baselineDelegation.settingsStore.view().defaultDelegation, true)
+  assert.equal(baselineDelegation.settingsStore.view().hasOverrides, false)
+  await baselineDelegation.settingsStore.applyPatch({ delegation: false })
+  assert.equal(baselineDelegation.settingsStore.view().delegation, false)
+  assert.equal(baselineDelegation.settingsStore.view().hasOverrides, true)
+  await baselineDelegation.settingsStore.applyPatch({ reset: true })
+  assert.equal(baselineDelegation.settingsStore.view().delegation, true)
+  assert.equal(baselineDelegation.settingsStore.view().hasOverrides, false)
 })
 
 test('per-profile idleTimeoutMs keeps keep-alive profiles connected while sibling profiles hibernate on schedule', async t => {
@@ -584,6 +610,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   globals.IS_REACT_ACT_ENVIRONMENT = true
 
   let currentSettings: AcpEffectiveSettingsView = {
+    delegation: false,
+    defaultDelegation: false,
     sessions: true,
     defaultSessions: true,
     deleteRemoteOnReleaseOrArchive: true,
@@ -634,6 +662,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
       if (patch.reset === true) {
         currentSettings = {
           ...currentSettings,
+          delegation: currentSettings.defaultDelegation,
           sessions: true,
           deleteRemoteOnReleaseOrArchive: true,
           mcpServers: [],
@@ -667,6 +696,11 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
         })
         currentSettings = {
           ...currentSettings,
+          delegation: patch.delegation === null
+            ? currentSettings.defaultDelegation
+            : typeof patch.delegation === 'boolean'
+              ? patch.delegation
+              : currentSettings.delegation,
           sessions: typeof patch.sessions === 'boolean' ? patch.sessions : currentSettings.sessions,
           deleteRemoteOnReleaseOrArchive: patch.deleteRemoteOnReleaseOrArchive === null
             ? currentSettings.defaultDeleteRemoteOnReleaseOrArchive
@@ -753,10 +787,11 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const findInputs = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Input')
   const findSegments = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'SegmentedControl')
 
-  assert.equal(findSwitches().length, 3)
+  assert.equal(findSwitches().length, 4)
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
-  assert.equal(findSwitches()[1]!.props['aria-checked'], true)
+  assert.equal(findSwitches()[1]!.props['aria-checked'], false)
   assert.equal(findSwitches()[2]!.props['aria-checked'], true)
+  assert.equal(findSwitches()[3]!.props['aria-checked'], true)
   assert.equal(root.findAllByProps({ 'data-dsh-default-view': '' }).length, 0)
   assert.equal(postedPatches.length, 0)
   assert.equal(findInputs().length, 2)
@@ -770,9 +805,16 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   }
   assert.ok(root.find(n => n.type === 'p' && n.children.includes(settingsLabels.en.permAskHint)))
 
-  // Toggle deleteRemoteOnReleaseOrArchive switch off.
+  // Toggle delegation (ask_acp) switch on.
   await act(async () => {
     ;(findSwitches()[1]!.props.onClick as () => void)()
+  })
+  assert.deepEqual(postedPatches.at(-1), { delegation: true })
+  assert.equal(findSwitches()[1]!.props['aria-checked'], true)
+
+  // Toggle deleteRemoteOnReleaseOrArchive switch off.
+  await act(async () => {
+    ;(findSwitches()[2]!.props.onClick as () => void)()
   })
   assert.deepEqual(postedPatches.at(-1), { deleteRemoteOnReleaseOrArchive: false })
 
@@ -889,7 +931,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   })
   assert.deepEqual(postedPatches.at(-1), { reset: true })
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
-  assert.equal(findSwitches()[1]!.props['aria-checked'], true)
+  assert.equal(findSwitches()[1]!.props['aria-checked'], false)
+  assert.equal(findSwitches()[2]!.props['aria-checked'], true)
   assert.equal(local.getItem('dsh.acp-agents.default-expanded.v1'), null)
   assert.equal(findInputs()[0]!.props.value, '15')
 

@@ -46,6 +46,10 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 
 ### 一、单次子代理委派（`ask_acp`）
 
+`ask_acp` 由独立开关 `delegation` 控制，默认关闭。
+用户可在 `cordis.patch.yml` 设置 `delegation: true`，或在插件详情页的「单次委派（`ask_acp`）」开关中随时开启或关闭。
+关闭后立即对模型隐藏该工具，同时保留已注册的 `acp:<id>` provider，不中断已启动的后台委派和待处理的审批。
+
 一个 `ask_acp` 工具覆盖所有配置的厂商。调用方选择 `profile`，并可选择 `model` 与 `effort`；
 插件启动对应 profile 的子进程，建 ACP 会话，应用模型与 effort，执行一次任务。
 默认调用立即返回子 agent 名字，答案在子 agent 结束时以完成通知回到父会话；固定权限策略下传 `wait: true` 时工具保持打开，
@@ -417,8 +421,10 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 
 - **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
   即使 `cordis.patch.yml` 初始设为 `sessions: false` 也可在详情页重新开启；
-  关闭后 `/api/acp-agents/sessions/*` 立即返回 `404`、关闭在途 SSE 连接并休眠空闲进程，
-  不中断运行中轮次）、接管或归档后自动删除远端会话开关（`deleteRemoteOnReleaseOrArchive`，默认开启）、
+  关闭后 `/api/acp-agents/sessions/*` 立即返回 `404`、关闭在途 SSE 连接并休眠空闲进程，不中断运行中轮次）、
+  单次委派工具开关（`delegation`，默认关闭；开启后按 `maxDepth` 与启用中的智能体即时注册 `ask_acp`，
+  关闭后立即隐藏工具且拒绝陈旧引用调用，同时保留 `acp:<id>` provider 与运行中的委派及审批）、
+  接管或归档后自动删除远端会话开关（`deleteRemoteOnReleaseOrArchive`，默认开启）、
   全局 MCP 服务器列表（`mcpServers` JSON）、可恢复会话空闲休眠时长（分钟输入 `0`–`1440`，
   `0` 关闭，支持一键恢复基线）以及每个 ACP 智能体的启用/停用开关（`enabled`）、单次委派权限策略（`permission`:
   `reject`/`ask`/`allow`，即时作用于下一次委派）、交互式会话权限策略（`sessionPermission`: `reject`/`ask`/`allow`，
@@ -450,6 +456,7 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 - 三家适配器的权限模式交给各自的会话配置项：Claude 与 Antigravity 默认 `auto`，Codex 默认 `agent`（保留沙箱）。
 - 默认后台委派。工具返回 `started` 与子 agent 名字，答案稍后送达。
   询问模式下 `wait: true` 也按后台委派处理。
+- `ask_acp` 由独立开关 `delegation` 控制，默认关闭；仅在开启、`maxDepth > 0` 且至少有一个启用中的智能体时向模型暴露。
 - `maxDepth` 按调用方真实的委派深度限制递归，设为 `0` 时不注册 `ask_acp`。
 - 父会话收到最终 assistant 文本。询问模式下，父会话还会收到审批所需的操作摘要、命令或差异。
   活动历史只保存原始任务与进度字段。
@@ -521,7 +528,7 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 结构化提问 schema 校验 | 空 `properties` 仍按 `empty-confirm` 渲染；未知非空属性类型或缺少选择项约束的数组以 `unsupported-property` 拒答；畸形 schema 返回 `-32602`（`bad-schema`） |
 | 延迟 `acp_tool` 发布与内容块投影 | 初始参数为空的 `pending` `acp_tool` 推迟至 `tool_call_update`、`elicitation/create` 或回合收尾补齐参数与语义后发布（并识别 SDK 1.4.0 `ToolCall.name`）；`resource`、`resource_link` 与媒体 `ContentBlock` 由 `contentBlockText` 投影为可读文本而非静默丢弃 |
 | 接管与删除的远端会话回收 | 仅在 `canDeleteSession === true` 时回收远端会话（缺失该字段的历史记录不冷启动外部 CLI）；存活空闲会话复用既有管道在拆除前发送 `session/delete`；已休眠或强制停止的会话在后台异步回收而不阻塞界面，`dispose()` 统一等待在途回收完成 |
-| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp` 与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；旧 `acp_settings` 中残留的 `collapsedNewButton` 静默读取并在下次写入时丢弃；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线；8 语词条均以 `locale/*.json` 为单一来源，详情页设置面板与 `settings` 词条通过 `client.settings.js` 按需加载，启动主包 `client.js` 裁剪宿主专用 `meta` 键并压缩内置 CSS/JS |
+| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、单次委派（`ask_acp`）开关（默认关闭；切换即时生效且不中断在途任务或审批）、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp` 与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；旧 `acp_settings` 中残留的 `collapsedNewButton` 静默读取并在下次写入时丢弃；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线；8 语词条均以 `locale/*.json` 为单一来源，详情页设置面板与 `settings` 词条通过 `client.settings.js` 按需加载，启动主包 `client.js` 裁剪宿主专用 `meta` 键并压缩内置 CSS/JS |
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
 | 自主唤醒轮次（`source.acpWake`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入原生 V4 `user/message`（`source.acpWake`）锚定独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` `version: 2` 仅保留轻量绑定元数据 |
 | 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 提供可选 `isAcpOwned(id)`（与宿主 `agent/pre-step` 拦截一致）、拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 报告 `panelActive: false` 并按主视图 `view`（`hero`、`conversation`、`none`）、会话切换与 Hero 上下文变更零轮询同步快照，停用插件时随作用域清理 |

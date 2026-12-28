@@ -145,6 +145,8 @@
     "loadError": "DSH ホストから ACP ランタイム設定を読み込めませんでした。",
     "sessionsTitle": "対話型マルチターンセッション",
     "sessionsDesc": "対話型 ACP セッションを有効にします。オフにすると待機中のプロセスを休止し、実行中のターンは継続します。",
+    "delegationTitle": "単発委譲（ask_acp）",
+    "delegationDesc": "DSH エージェントが ask_acp で有効な ACP エージェントにタスクを委譲できるようにします（現在のユーザー権限で DSH サンドボックス外で動作します）。オフにすると実行中のタスクを止めずにツールを非表示にします。",
     "deleteRemoteTitle": "引き継ぎ・アーカイブ時にリモートを削除",
     "deleteRemoteDesc": "DSH への引き継ぎ完了後またはアーカイブ時に、外部エージェントが session/delete に対応していれば削除します。明示的な ACP 削除では常に試行します。",
     "idleTimeoutTitle": "待機プロセスの休止時間（分）",

@@ -479,6 +479,8 @@ export interface AcpProfileSettingsView {
 
 /** Effective runtime settings returned by `GET` / `POST /api/acp-agents/settings`. */
 export interface AcpEffectiveSettingsView {
+  readonly delegation: boolean
+  readonly defaultDelegation: boolean
   readonly sessions: boolean
   readonly defaultSessions: boolean
   readonly deleteRemoteOnReleaseOrArchive: boolean
@@ -531,6 +533,7 @@ export interface AcpProfileDefinitionInput {
 /** Partial runtime settings patch submitted to `POST /api/acp-agents/settings`. */
 export interface AcpSettingsPatch {
   readonly reset?: boolean
+  readonly delegation?: boolean | null
   readonly sessions?: boolean | null
   readonly deleteRemoteOnReleaseOrArchive?: boolean | null
   readonly sessionIdleTimeoutMs?: number | null

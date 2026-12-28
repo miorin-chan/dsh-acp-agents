@@ -252,7 +252,7 @@ test('the registered ask_acp tool can start and finish before storage becomes av
         return () => {}
       },
     },
-  } as never, { profiles: [{ id: 'probe', command: 'fake-acp' }] })
+  } as never, { delegation: true, profiles: [{ id: 'probe', command: 'fake-acp' }] })
   assert.ok(ask)
   const call = ask({ profile: 'probe', title: 'Cold run', prompt: 'private text', wait: true }, {
     callId: 'call', agent: { id: 'agent', session: { id: 'parent', header: {} } }, signal: new AbortController().signal,

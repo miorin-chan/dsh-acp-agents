@@ -146,6 +146,8 @@
     "loadError": "无法从 DSH 宿主读取 ACP 运行时设置。",
     "sessionsTitle": "交互式多轮会话",
     "sessionsDesc": "启用交互式 ACP 会话。关闭后休眠空闲进程，不中断正在运行的轮次。",
+    "delegationTitle": "单次委派（ask_acp）",
+    "delegationDesc": "允许 DSH 智能体通过 ask_acp 将任务委派给已启用的外部 ACP 智能体（以当前用户身份在 DSH 沙箱外运行）。关闭后隐藏该工具，不中断运行中的任务。",
     "deleteRemoteTitle": "接管或归档后删除远端会话",
     "deleteRemoteDesc": "在「由 DSH 接管」成功或归档会话后，若外部智能体支持 session/delete 则自动清理远端会话。显式执行 ACP 删除始终尝试清理远端。",
     "idleTimeoutTitle": "空闲进程休眠时间（分钟）",

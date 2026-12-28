@@ -13,6 +13,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import {
   Button,
   IconAgentPresetOutlineRegular,
+  IconAgentsOutlineMedium,
   IconAlarmClockOutlineMedium,
   IconEditOutlineRegular,
   IconPlusOutlineRegular,
@@ -90,6 +91,8 @@ const DEFAULT_API: AcpSettingsApi = {
 }
 
 const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
+  delegation: false,
+  defaultDelegation: false,
   sessions: true,
   defaultSessions: true,
   deleteRemoteOnReleaseOrArchive: true,
@@ -501,6 +504,7 @@ function AcpSettingsPanelBody({
   const [deleteTarget, setDeleteTarget] = useState<AcpProfileSettingsView | undefined>(undefined)
   const [deleteSaving, setDeleteSaving] = useState(false)
 
+  const delegationId = useId()
   const sessionsId = useId()
   const deleteRemoteId = useId()
   const idleId = useId()
@@ -553,6 +557,12 @@ function AcpSettingsPanelBody({
   const canEdit = status === 'ready'
   const sourceStatus = status === 'error' ? 'unavailable' : status
 
+  const delegationField = useKnobField<boolean>({
+    value: settings.delegation,
+    status: sourceStatus,
+    writable: true,
+    save: next => persistPatch({ delegation: next }),
+  })
   const sessionsField = useKnobField<boolean>({
     value: settings.sessions,
     status: sourceStatus,
@@ -718,6 +728,21 @@ function AcpSettingsPanelBody({
             : sessionsField.rowFeedback(t, `${sessionsId}-status`)}
           onChange={next => {
             void sessionsField.commit(next)
+          }}
+        />
+
+        <SwitchKnobRow
+          id={delegationId}
+          icon={<IconAgentsOutlineMedium size={16} />}
+          title={t('delegationTitle')}
+          description={t('delegationDesc')}
+          checked={delegationField.value}
+          ariaBusy={delegationField.busy}
+          showIndicator={delegationField.pending !== undefined}
+          disabled={delegationField.disabled}
+          feedback={delegationField.rowFeedback(t, `${delegationId}-status`)}
+          onChange={next => {
+            void delegationField.commit(next)
           }}
         />
 

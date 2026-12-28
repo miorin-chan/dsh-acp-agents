@@ -146,6 +146,8 @@
     "loadError": "Could not load ACP runtime settings from the DSH host.",
     "sessionsTitle": "Interactive multi-turn sessions",
     "sessionsDesc": "Enable interactive ACP sessions. Turning this off hibernates idle processes without interrupting running turns.",
+    "delegationTitle": "One-shot delegation (ask_acp)",
+    "delegationDesc": "Let the DSH agent delegate tasks to enabled ACP agents via ask_acp. External agents run under your user account outside the DSH sandbox; turning this off hides ask_acp without interrupting running tasks.",
     "deleteRemoteTitle": "Delete remote session on takeover or archive",
     "deleteRemoteDesc": "Call session/delete on the external agent after handing a session back to DSH or archiving it. Explicit ACP deletion always attempts remote deletion.",
     "idleTimeoutTitle": "Idle process hibernation (minutes)",

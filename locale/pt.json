@@ -145,6 +145,8 @@
     "loadError": "Não foi possível carregar as configurações de ACP do host DSH.",
     "sessionsTitle": "Sessões interativas multiturno",
     "sessionsDesc": "Ativa sessões ACP interativas. Desativar hiberna processos ociosos sem interromper turnos em andamento.",
+    "delegationTitle": "Delegação única (ask_acp)",
+    "delegationDesc": "Permite que o agente do DSH delegue tarefas a agentes ACP ativados via ask_acp (executados com sua conta de usuário, fora do sandbox do DSH). Desativar oculta a ferramenta sem interromper tarefas em andamento.",
     "deleteRemoteTitle": "Excluir sessão remota ao assumir ou arquivar",
     "deleteRemoteDesc": "Chama session/delete após assumir no DSH ou arquivar, quando suportado. A exclusão explícita de ACP sempre tenta excluir remotamente.",
     "idleTimeoutTitle": "Hibernação de processos ociosos (minutos)",

@@ -145,6 +145,8 @@
     "loadError": "ACP-Laufzeiteinstellungen konnten nicht vom DSH-Host geladen werden.",
     "sessionsTitle": "Interaktive Mehrrunden-Sitzungen",
     "sessionsDesc": "Aktiviert interaktive ACP-Sitzungen. Beim Deaktivieren pausieren inaktive Prozesse, laufende Runden bleiben aktiv.",
+    "delegationTitle": "Einmalige Delegation (ask_acp)",
+    "delegationDesc": "Erlaubt dem DSH-Agenten, Aufgaben per ask_acp an aktivierte ACP-Agenten zu übergeben (diese laufen unter Ihrem Benutzerkonto außerhalb der DSH-Sandbox). Beim Deaktivieren wird das Tool ausgeblendet, ohne laufende Aufgaben abzubrechen.",
     "deleteRemoteTitle": "Remote-Sitzung bei Übernahme oder Archivierung löschen",
     "deleteRemoteDesc": "Ruft nach erfolgreicher Übergabe an DSH oder beim Archivieren session/delete auf, sofern unterstützt. Explizites ACP-Löschen versucht es immer.",
     "idleTimeoutTitle": "Ruhezustand inaktiver Prozesse (Minuten)",

@@ -1,6 +1,7 @@
 # Activates the bundle. The Host half registers one ACP subagent provider per
-# configured profile and the model-facing `ask_acp` tool. Adjust this list to
-# the vendor CLIs installed on the machine.
+# configured profile; the model-facing `ask_acp` tool is disabled by default
+# and can be enabled via `delegation: true` or the plugin settings page.
+# Adjust this list to the vendor CLIs installed on the machine.
 - insert:
     - id: dsh-acp-agents
       name: '@miorin/dsh-acp-agents'

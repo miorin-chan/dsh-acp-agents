@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.6 — 2026-12-28
 
+- Add **Ask** for one-shot delegation.
+  The parent agent can review each permission request and reject it or grant it once through `answer_acp_permission`.
+  With **Ask**, `ask_acp` runs in the background even with `wait: true`.
+  Interactive sessions still send permission requests to you.
+- Remove the `/acp-<profile>` shortcuts. Ask the agent to delegate with `ask_acp`,
+  or choose an ACP agent on the New Session page for an interactive conversation.
+- Explain in Atlas that delegated agents run under your account outside the DSH sandbox.
 - Refuse an image above 22 MB before reading it, with a localized message and the draft kept,
   instead of letting the Host answer `the action is malformed`.
 - Fix the Session Panel **Environment** Git

@@ -12,6 +12,8 @@
   `worktreeUi`, `@` file references, native rename) resolve the live `Agent`,
   and dispose that handle right before `sessionController.resolveAgent` on **Let DSH take over**
   so DSH resumes a fresh `ReactLoopAgent` at `lastTurn === N`.
+- Show the reset buttons of single settings as icons with a tooltip, and stop squeezing their text
+  and **Reset overrides** into a square button.
 
 ## 0.2.5 — 2026-12-26
 

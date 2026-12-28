@@ -16,6 +16,7 @@ import {
   IconAlarmClockOutlineMedium,
   IconEditOutlineRegular,
   IconPlusOutlineRegular,
+  IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
   IconWindowOutlineMedium,
   Input,
@@ -31,10 +32,10 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   KNOBS_DANGER_CLASS,
   KNOBS_INPUT_GROUP_CLASS,
-  KNOBS_RESET_BUTTON_CLASS,
   KnobItem,
   KnobRow,
   KnobsPanel,
+  knobResetButtonProps,
   knobsFeedbackKey,
   knobsFeedbackTone,
   type KnobFeedback,
@@ -696,7 +697,6 @@ function AcpSettingsPanelBody({
           <Button
             variant="ghost"
             size="sm"
-            className={KNOBS_RESET_BUTTON_CLASS}
             disabled={saveResetAll.pending !== undefined}
             onClick={() => {
               idleNumber.cancel()
@@ -766,9 +766,8 @@ function AcpSettingsPanelBody({
                 disabled={!canEdit || saveIdleTimeout.pending !== undefined}
               />
               <Button
-                variant="ghost"
-                size="sm"
-                className={KNOBS_RESET_BUTTON_CLASS}
+                {...knobResetButtonProps(t('idleTimeoutReset'), t('idleTimeoutTitle'))}
+                icon={<IconRefreshOutlineRegular />}
                 disabled={
                   !canEdit
                   || saveIdleTimeout.pending !== undefined
@@ -776,9 +775,7 @@ function AcpSettingsPanelBody({
                 }
                 onPointerDown={idleNumber.preventBlurOnPointerDown}
                 onClick={idleNumber.resetToDefault}
-              >
-                {t('idleTimeoutReset')}
-              </Button>
+              />
             </div>
           }
         />
@@ -796,9 +793,8 @@ function AcpSettingsPanelBody({
                 {t('globalMcpSave')}
               </Button>
               <Button
-                variant="ghost"
-                size="sm"
-                className={KNOBS_RESET_BUTTON_CLASS}
+                {...knobResetButtonProps(t('globalMcpReset'), t('globalMcpTitle'))}
+                icon={<IconRefreshOutlineRegular />}
                 disabled={
                   !canEdit
                   || saveGlobalMcp.pending !== undefined
@@ -809,9 +805,7 @@ function AcpSettingsPanelBody({
                   setGlobalMcpDraft(formatMcpServersDraft(settings.defaultMcpServers))
                   void saveGlobalMcp.commit(null)
                 }}
-              >
-                {t('globalMcpReset')}
-              </Button>
+              />
             </div>
           </div>
           <p className="acp-editor-hint">{t('globalMcpDesc')}</p>
@@ -1023,9 +1017,8 @@ function AcpSettingsPanelBody({
                           }}
                         />
                         <Button
-                          variant="ghost"
-                          size="sm"
-                          className={KNOBS_RESET_BUTTON_CLASS}
+                          {...knobResetButtonProps(t('idleTimeoutReset'), `${profile.label} — ${t('profileIdleLabel')}`)}
+                          icon={<IconRefreshOutlineRegular />}
                           disabled={
                             !canEdit
                             || idleBusy
@@ -1039,9 +1032,7 @@ function AcpSettingsPanelBody({
                             }))
                             void commitProfileField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
                           }}
-                        >
-                          {t('idleTimeoutReset')}
-                        </Button>
+                        />
                       </div>
                     </div>
                   </div>

@@ -800,7 +800,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
 
   const globalMcpCard = root.find(n => n.props['data-acp-global-mcp'] === '')
   const globalMcpResetBtn = globalMcpCard.find(n =>
-    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.globalMcpReset),
+    n.props['data-primitive'] === 'Button'
+    && n.props['aria-label'] === `${settingsLabels.en.globalMcpReset} · ${settingsLabels.en.globalMcpTitle}`,
   )
   await act(async () => {
     ;(globalMcpResetBtn.props.onClick as () => void)()
@@ -858,7 +859,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const codexCard = root.find(n => n.props['data-acp-profile-settings'] === 'codex')
   const profileIdleResetBtn = codexCard.find(n =>
     n.props['data-primitive'] === 'Button'
-    && n.children.includes(settingsLabels.en.idleTimeoutReset),
+    && n.props['aria-label'] === `${settingsLabels.en.idleTimeoutReset} · Codex — ${settingsLabels.en.profileIdleLabel}`,
   )
   await act(async () => {
     ;(profileIdleResetBtn.props.onClick as () => void)()

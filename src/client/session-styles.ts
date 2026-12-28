@@ -1192,8 +1192,10 @@ button[data-acp-hero-seat]:disabled,
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.acp-question-option-row:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .acp-question-option-row:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .acp-question-option-selected {
@@ -1316,8 +1318,10 @@ button[data-acp-hero-seat]:disabled,
   cursor: pointer;
 }
 
-.acp-question-icon-btn:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .acp-question-icon-btn:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .acp-question-icon-btn:disabled {
@@ -1338,8 +1342,10 @@ button[data-acp-hero-seat]:disabled,
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.acp-question-custom-row:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .acp-question-custom-row:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .acp-question-custom-row:focus-within:not(.acp-question-custom-yielded),
@@ -1436,13 +1442,17 @@ button[data-acp-hero-seat]:disabled,
 .acp-question-panel-body .acp-question-caption, .acp-question-panel-body small { display: block; color: var(--sub); font-size: 13px }
 .acp-question-panel-body h3 { font: inherit; font-weight: 500; margin: 4px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere }
 .acp-question-panel-body label { display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; margin-block: 6px; padding: 9px 12px; cursor: pointer; white-space: pre-wrap }
-.acp-question-panel-body label:hover, .acp-question-panel-body label:has(:checked) { background: var(--hover) }
-.acp-question-panel-body label:has(:checked) { border-color: var(--dsw-alias-border-l3) }
+@media (hover: hover) {
+  .acp-question-panel-body label:hover { background: var(--hover) }
+}
+.acp-question-panel-body label:has(:checked) { background: var(--hover); border-color: var(--dsw-alias-border-l3) }
 .acp-question-panel-body input { flex: none; margin: 3px 0; inline-size: 15px; block-size: 15px; accent-color: var(--dsw-alias-button-primary-fill) }
 .acp-question-panel-body em { margin-inline-start: 6px; font: inherit; font-size: 12px; color: var(--sub) }
 .acp-question-panel-body textarea { display: block; width: 100%; box-sizing: border-box; padding: 9px 12px; margin-top: 10px; font: inherit; color: inherit; background: transparent; field-sizing: content; resize: vertical; min-height: 42px; max-height: 25vh; border: 1px solid var(--dsw-alias-border-l3); border-radius: 12px }
 .acp-question-panel-body button.acp-question-dismiss { margin-top: 8px; color: var(--sub); padding: 3px 5px; font-size: 12px }
-.acp-question-panel-body button.acp-question-dismiss:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary) }
+@media (hover: hover) {
+  .acp-question-panel-body button.acp-question-dismiss:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary) }
+}
 
 @media (max-width: 720px) {
   .acp-question-header {

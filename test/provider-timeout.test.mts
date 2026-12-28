@@ -9,7 +9,7 @@ import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { assertSupportedJsonSchema, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
-import { apply } from '../index.js'
+import * as bundle from '../index.js'
 
 const timeoutMessage = /timed out|timeout|deadline|did not start within/iu
 // Keep cleanup on wall time even when a test advances the plugin's clock.
@@ -93,7 +93,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   }
   t.after(() => bounded(ctx.fiber.dispose()))
   await bounded(ctx.plugin(SubagentRuntime))
-  apply(ctx, {
+  const plugin = await ctx.plugin(bundle, {
     timeoutMs: options.globalMs,
     disposeEofGraceMs: options.disposeEofGraceMs,
     profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs, sessionOptions: options.sessionOptions,
@@ -107,6 +107,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
 
   return {
     parent, reviews, reply: () => reply,
+    unload: () => bounded(plugin.dispose()),
     fake,
     bounded,
     cancel: () => caller.abort(),
@@ -183,6 +184,23 @@ test('ask uses parent delivery even with wait, accepts deferred decisions by id 
     { outcome: { outcome: 'selected', optionId: 'yes-second' } },
     { outcome: { outcome: 'selected', optionId: 'no-first' } },
   ])
+})
+
+test('unloading the plugin withdraws pending ask_acp reviews from an idle parent', async t => {
+  const outcome = Promise.withResolvers<unknown>()
+  const h = await host(t, {
+    async onPrompt(_params, api) {
+      outcome.resolve(await api.requestPermission({ options: [{ kind: 'allow_once', optionId: 'yes' }] }))
+      return 'end_turn'
+    },
+  }, { permission: 'ask' })
+  await h.ask({})
+  await nextTurn()
+  assert.ok(h.reply())
+  h.parent.status = 'idle'
+  await h.unload()
+  assert.equal(h.reply(), undefined)
+  assert.deepEqual(await h.bounded(outcome.promise), { outcome: { outcome: 'cancelled' } })
 })
 
 test('a delegation deadline withdraws the pending decision and rejects late grants', async t => {

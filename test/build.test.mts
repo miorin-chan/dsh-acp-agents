@@ -48,15 +48,6 @@ test('Client build trims host-only locale keys while preserving client keys and 
   writeFileSync(join(dir, 'locale/en.json'), JSON.stringify({
     meta: { title: 'HOST_META_TITLE', description: 'HOST_META_DESC', detail: 'HOST_META_DETAIL' },
     activity: { heading: 'CLIENT_ACTIVITY_HEADING' },
-    commandMenu: { title: 'CLIENT_CMD_MENU_TITLE' },
-    command: {
-      hint: 'CLIENT_CMD_HINT',
-      noAttachments: 'CLIENT_CMD_NO_ATTACH',
-      usage: 'CLIENT_CMD_USAGE',
-      description: 'HOST_CMD_DESC',
-      context: 'HOST_CMD_CONTEXT',
-      subcommands: 'HOST_CMD_SUBCOMMANDS',
-    },
     session: { navLabel: 'CLIENT_SESSION_NAV' },
     settings: { settingsHeading: 'CLIENT_SETTINGS_HEADING' },
   }))
@@ -72,10 +63,6 @@ test('Client build trims host-only locale keys while preserving client keys and 
   assert.ok(bundle.includes('require("@deepseek-ai/dsh-client-ui-primitives")'))
   for (const kept of [
     'CLIENT_ACTIVITY_HEADING',
-    'CLIENT_CMD_MENU_TITLE',
-    'CLIENT_CMD_HINT',
-    'CLIENT_CMD_NO_ATTACH',
-    'CLIENT_CMD_USAGE',
     'CLIENT_SESSION_NAV',
     'CLIENT_SETTINGS_HEADING',
   ]) {
@@ -85,9 +72,6 @@ test('Client build trims host-only locale keys while preserving client keys and 
     'HOST_META_TITLE',
     'HOST_META_DESC',
     'HOST_META_DETAIL',
-    'HOST_CMD_DESC',
-    'HOST_CMD_CONTEXT',
-    'HOST_CMD_SUBCOMMANDS',
   ]) {
     assert.equal(bundle.includes(stripped), false, `expected host-only string ${stripped} to be trimmed`)
   }
@@ -105,13 +89,6 @@ test('Client build splits settings chunk and minifies inline CSS when settings-c
   writeFileSync(join(dir, 'locale/en.json'), JSON.stringify({
     meta: { title: 'HOST_META_TITLE' },
     activity: { heading: 'CLIENT_ACTIVITY_HEADING' },
-    commandMenu: { title: 'CLIENT_CMD_MENU_TITLE' },
-    command: {
-      hint: 'CLIENT_CMD_HINT',
-      noAttachments: 'CLIENT_CMD_NO_ATTACH',
-      usage: 'CLIENT_CMD_USAGE',
-      description: 'HOST_CMD_DESC',
-    },
     session: { navLabel: 'CLIENT_SESSION_NAV' },
     settings: { settingsHeading: 'CLIENT_SETTINGS_HEADING' },
   }))

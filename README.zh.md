@@ -4,12 +4,11 @@
 
 基于同一套 ACP v1 协议内核同时提供两种外部 [ACP](https://agentclientprotocol.com) agent 使用方式：
 
-1. **单次委派（`ask_acp` 工具与 `/acp-<profile> <任务>` 斜杠命令）**，支持按 profile 与运行时配置模型及推理等级。
+1. **单次委派（`ask_acp` 工具）**，支持按 profile 与运行时配置模型及推理等级。
 2. **交互式多轮 ACP 会话**，直接在 DSH 原生「新会话」Hero 与原生会话（`session-<uuid>`）内运行。
 
 单次委派默认在子 agent 启动后立即返回，答案稍后以完成通知到达。
 权限策略为「拒绝」或「放行」时，可用 `wait: true` 同步获取答案。
-也可以直接在 Web 输入框用[斜杠命令](#斜杠命令)发起后台委派，例如 `/acp-codex <任务>`。
 
 交互式对话直接从 DSH 原生「新会话」Hero 发起，继承空白会话的工作区与有效工作目录（含 Git Worktree 检出路径）：
 无存活 `Agent` 的空白会话原位接管，已被存活原生 `Agent` 持有的空白会话则新建 ACP 归属的原生 V4 `Session` 并平滑切换，
@@ -91,8 +90,7 @@ profiles:
 - 配置全局 `mcpServers`（`stdio`、`http`、`sse` JSON 数组）并转发给所有外部 ACP 智能体；单智能体条目按 `name` 原位覆盖。
 - 以分钟为单位设置全局可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠），
   并支持按智能体单独覆写空闲休眠时长（例如将常驻型设为 `0` 常驻，其余照常休眠）。
-- 按智能体独立启用或停用（`enabled` 开关），停用后立即从 `ask_acp`、斜杠命令与新建会话选择器隐藏，
-  同时保留配置与历史会话。
+- 按智能体独立启用或停用（`enabled` 开关），停用后立即从 `ask_acp` 与新建会话选择器隐藏，同时保留配置与历史会话。
 - 从内置纯数据模板（Codex、Claude Code、Antigravity、OpenCode）预填，
   或通过**表单（stdio 命令，含无损布尔/字符串 `sessionOptions` 与单智能体 `mcpServers`）**与**JSON 定义**两种
   通用形式新增、编辑、恢复默认或删除 ACP 智能体；保存前展示完整启动命令与 MCP 摘要预览，
@@ -140,7 +138,7 @@ profiles:
 
 | 字段 | 含义 |
 | --- | --- |
-| `id` | 工具枚举值、provider 后缀与斜杠命令后缀（`/acp-<id>`）；小写字母、数字、连字符。 |
+| `id` | 工具枚举值与 provider 后缀。使用小写字母、数字、连字符。 |
 | `command`、`args`、`env` | 子进程的精确启动方式；`env` 叠加在已清洗的父进程环境上。 |
 | `permission` | 单次委派的权限策略。`reject`（默认）自动拒绝，`ask` 交给发起委派的主智能体逐次判断，`allow` 自动放行。自动策略优先选择 `*_once`，其次为 `*_always`，均无则取消请求。 |
 | `sessionPermission` | 交互式多轮 ACP 会话的权限策略：`ask`（默认，渲染交互式权限卡片人工审批）、`allow` 或 `reject`。自动策略优先 `*_once` 并回退 `*_always`（均无时返回 `cancelled`）；仅传 `toolCallId` 的权限请求会自动复用缓存的 `tool_call` 上下文，并支持 `$/cancel_request` 以 `-32800` 撤回在途审批或提问。 |
@@ -157,7 +155,7 @@ profiles:
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
 | `toolName` | `ask_acp` | 模型可见的工具名。 |
-| `maxDepth` | `1` | 允许调用该工具与斜杠命令的最深委派层级；`0` 表示两者均不注册。 |
+| `maxDepth` | `1` | 最大委派深度。`0` 表示不注册该工具。 |
 | `timeoutMs` | 无（不限时） | 可选，委派任务的默认取消预算（毫秒）；省略或设为 `0` 不限时。 |
 | `maxOutputChars` | 100000 | 委派最终答案保留的 Unicode 码点数上限。 |
 | `sessions` | `true` | 在宿主提供 `connection` / `layout` 服务时是否启用交互式多轮 ACP 会话路由与面板。 |
@@ -192,7 +190,7 @@ ask_acp({
 结果是 `started` 与子 agent 的名字，答案稍后以完成通知到达。
 使用固定策略时，加 `wait: true` 可在同一次调用中拿到最终文本。
 
-选择 `permission: ask` 后，`ask_acp` 和斜杠命令始终在后台运行，即使传了 `wait: true`。
+选择 `permission: ask` 后，`ask_acp` 始终在后台运行，即使传了 `wait: true`。
 子智能体申请权限时，活动区显示「等待主智能体审批」。
 主智能体可先核实情况、处理其他任务或直接问你，跨回合答复也可以。
 临时工具 `answer_acp_permission` 用 `{}` 列出待办，用 `requestId` 和 `decision`（`reject` 或 `allow_once`）答复一项。
@@ -232,41 +230,6 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 选项消失或值被改写时，启动失败并指出对应选项。
 `maxDepth` 按调用方真实的委派深度判断，嵌套子代理只在层级允许时看到该工具。
 
-### 斜杠命令
-
-在 Web 会话输入框开头输入 `/委派` 或 `/acp`，默认可选 Codex、Claude Code 和 Antigravity。
-输入 `/codex` 可找到「委派给 Codex」，旁边的灰色 `acp-codex` 是命令名。
-选中后填写任务，按回车提交。也可以直接输入完整命令。
-
-```text
-/acp-codex 检查这个模块的并发行为。
-```
-
-执行 `/acp-<profile> <任务>` 会直接向 `acp:<profile>` 发起一次后台委派（`delivery: 'parent'`），
-不会产生模型消息，也不会切换当前会话运行的 agent。
-它使用该 profile 的默认 `model`、`effort` 与 `timeoutMs`，末尾附加与 `ask_acp` 相同的委派约束，
-立即返回含 profile 名与子 agent 名字的本地化回执；最终答案稍后以完成通知到达父会话。
-本次运行也会出现在多智能体菜单的 ACP 活动卡片中，标题取任务首行（单行、最多 80 字符，空则回退为 `ACP <label>`）。
-命令启动后还会向当前会话注入一条模型可见的 context notice，记录命令、profile、子 agent 名与完整任务；
-它不会唤醒空闲的模型，而是在下一次请求（通常就是完成通知所在的那次）进入上下文。
-父会话在该步之前被取消或销毁时，尚未领取的 notice 可能被丢弃。
-
-菜单标题、说明、任务提示和回执跟随 Web 界面语言。自定义名称保持原样。
-本地化标题用于搜索，直接输入整行时请用 `/acp-<id>`。
-未识别的普通文本可能作为聊天消息发出。
-
-- **仅使用默认配置。** 任务以 `--model`、`--effort`、`--wait` 或 `--cwd` 选项开头时，命令会拒绝启动。
-  可以在正文里提及这些选项，例如 `/acp-codex 解释 --wait 的作用`。
-  需要覆盖参数时请让智能体调用 `ask_acp`。
-- **修改后重试。** 附件、无效选项、深度超限或启动失败时，Web 输入框保留草稿。
-  如果没有收到启动回执，先查看活动记录，避免重复委派。
-- **入口与权限。** Web 命令供所有者使用，启动反馈显示在输入区，进度记录在 ACP 活动中。
-  同一宿主的命令目录不再列出这些命令，仅通过该目录调用的其他客户端无法使用它们。
-  没有 Web 入口时，插件沿用宿主命令目录。
-  宿主按明确的语言偏好显示回执，自动语言回退为英文。
-- **无头宿主与深度限制。** 没有 `commands` 服务的无头宿主仍会正常挂载所有 provider 与 `ask_acp`。
-  未配置 profile 或 `maxDepth: 0` 时不注册命令；嵌套会话在执行命令时会再次校验 `maxDepth`。
-
 ### 交互式 ACP 会话（原生新会话 Hero 与输入栏）
 
 打开 DSH 原生「新会话」页，在预设选择器中切换至 **ACP 智能体** 分组（上方为 **DSH 预设**，下方为 **ACP 智能体**）。
@@ -295,8 +258,7 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 - **ACP 审批与结构化提问**。交互式会话在握手中声明 `clientCapabilities.elicitation.form: {}` 与
   `clientCapabilities.session.configOptions.boolean: {}`，并解析 `agentCapabilities.promptCapabilities`（`image`、
   `audio`、`embeddedContext`）。
-  单次委派（`ask_acp` / `/acp-<profile>`）省略表单提问能力并直接拒绝以保持非阻塞，
-  `sessionPermission` 策略也不会自动代答提问。
+  单次委派（`ask_acp`）省略表单提问能力并直接拒绝以保持非阻塞，`sessionPermission` 策略也不会自动代答提问。
   未知非空属性类型（及缺少选项约束的数组）以 `unsupported-property` 拒答，
   `empty-confirm` 仅在 `properties` 为空时启用，畸形 schema 返回 JSON-RPC `-32602`（`bad-schema`）；
   启动期收到的入站 `elicitation/create` 与 `session/request_permission` 直接拒答/取消而不返回 `-32601`。
@@ -366,8 +328,7 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 
 ## 限制
 
-- **单次委派与多轮会话分工。** `ask_acp` 与 `/acp-<profile>` 仍然是一次性子代理委派，
-  父会话接收最终助手文本和按需发送的权限通知。
+- **单次委派与多轮会话分工。** `ask_acp` 每次委派一个任务，父会话接收最终助手文本和按需发送的权限通知。
   单次委派直接拒绝 `elicitation/create`。多轮追问、完整工具 diff/终端流、
   逐条人工权限审批（`sessionPermission: ask`）与交互式结构化提问均在原生「新会话」Hero 发起的交互式 ACP 会话中使用。
 - **权限范围。** 三种策略只处理子 agent 发来的 `session/request_permission` 请求。

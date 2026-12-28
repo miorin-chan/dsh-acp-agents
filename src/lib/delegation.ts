@@ -1,5 +1,5 @@
 /**
- * Shared ACP delegation lifecycle used by both `ask_acp` and per-profile slash commands.
+ * ACP delegation lifecycle for `ask_acp`.
  *
  * Owns depth inspection, the delegation constraints suffix, deadline management,
  * activity publishing, `ctx.subagents.startActivation`, cancellation/timeout races,
@@ -24,13 +24,13 @@ import type { AcpRunOverrides } from './provider.js'
  * unsandboxed bypass and then receives a denial may otherwise stop without a
  * final message; the report keeps the reason visible in the parent session.
  */
-export const DELEGATION_CONSTRAINTS = [
+const DELEGATION_CONSTRAINTS = [
   'Delegation constraints:',
   '- Run git and build commands inside the workspace without requesting an unsandboxed bypass (for example Antigravity `BypassSandbox`).',
   '- If a permission request is denied, continue with the remaining steps you can complete and finish with a written report naming what was denied and what remains.',
 ].join('\n')
 
-export interface AcpDelegationRequest {
+interface AcpDelegationRequest {
   readonly parent: Agent
   readonly profile: ProfileConfig
   readonly activityId: string
@@ -45,12 +45,12 @@ export interface AcpDelegationRequest {
   readonly additionalDirectories?: readonly string[]
 }
 
-export interface AcpDelegationDeps {
+interface AcpDelegationDeps {
   readonly overrides?: AcpRunOverrides
   readonly publish?: PublishActivity
 }
 
-export interface StartedAcpDelegation {
+interface StartedAcpDelegation {
   readonly profile: string
   readonly state: 'started'
   readonly name: string
@@ -58,7 +58,7 @@ export interface StartedAcpDelegation {
   readonly effort?: string
 }
 
-export interface CompletedAcpDelegation {
+interface CompletedAcpDelegation {
   readonly profile: string
   readonly state: 'completed'
   readonly name: string
@@ -69,19 +69,6 @@ export interface CompletedAcpDelegation {
 }
 
 export type AcpDelegationResult = StartedAcpDelegation | CompletedAcpDelegation
-
-/** Keep the tool diagnostic and let command adapters localize the failure without parsing it. */
-export class DelegationStartError extends Error {
-  constructor(
-    message: string,
-    readonly reason: 'cancelled' | 'timeout' | 'failed',
-    cause: unknown,
-    readonly cleanup?: string,
-  ) {
-    super(cleanup ? `${message}\n${cleanup}` : message, { cause })
-    if (reason === 'cancelled') this.name = 'AbortError'
-  }
-}
 
 /**
  * Read the caller's delegation depth.
@@ -120,8 +107,8 @@ export function canDelegate(agent: Agent | undefined, maxDepth: number): boolean
   return delegationDepth(agent) < maxDepth
 }
 
-function abortError(message: string): Error {
-  const error = new Error(message)
+function abortError(message: string, cause?: unknown): Error {
+  const error = new Error(message, { cause })
   error.name = 'AbortError'
   return error
 }
@@ -138,29 +125,13 @@ function outputText(output: readonly ContentBlock[]): string {
  * Start one ACP subagent activation and drive its deadline, activity updates,
  * cancellation handling, and optional inline wait.
  */
-export function runAcpDelegation(
-  ctx: Context,
-  request: AcpDelegationRequest & { readonly wait: false },
-  deps?: AcpDelegationDeps,
-): Promise<StartedAcpDelegation>
-export function runAcpDelegation(
-  ctx: Context,
-  request: AcpDelegationRequest & { readonly wait: true },
-  deps?: AcpDelegationDeps,
-): Promise<CompletedAcpDelegation>
-export function runAcpDelegation(
-  ctx: Context,
-  request: AcpDelegationRequest,
-  deps?: AcpDelegationDeps,
-): Promise<AcpDelegationResult>
 export async function runAcpDelegation(
   ctx: Context,
   request: AcpDelegationRequest,
   deps?: AcpDelegationDeps,
 ): Promise<AcpDelegationResult> {
   if (request.signal.aborted) {
-    throw new DelegationStartError(`ACP ${request.profile.id} was cancelled before it started`,
-      'cancelled', request.signal.reason)
+    throw abortError(`ACP ${request.profile.id} was cancelled before it started`, request.signal.reason)
   }
 
   const model = request.model ?? request.profile.model
@@ -184,14 +155,14 @@ export async function runAcpDelegation(
   }
   const startupController = new AbortController()
   const rejectCancelledStartup = (cleanup?: string): never => {
+    const detail = cleanup ? `\n${cleanup}` : ''
+    const cause = startupController.signal.reason
     if (cancelCause === 'timeout') {
       activity.finish('timeout')
-      throw new DelegationStartError(`ACP ${request.profile.id} did not start within ${String(timeoutMs)} ms`,
-        'timeout', startupController.signal.reason, cleanup)
+      throw new Error(`ACP ${request.profile.id} did not start within ${String(timeoutMs)} ms${detail}`, { cause })
     }
     activity.finish('cancelled')
-    throw new DelegationStartError(`ACP ${request.profile.id} was cancelled before it started`,
-      'cancelled', startupController.signal.reason, cleanup)
+    throw abortError(`ACP ${request.profile.id} was cancelled before it started${detail}`, cause)
   }
   const stopActivation = (target: SubagentActivation): void => {
     void target.dispose().catch(() => {
@@ -245,7 +216,7 @@ export async function runAcpDelegation(
     if (startupController.signal.aborted) rejectCancelledStartup(startupCleanupDiagnostic(error))
     activity.finish('error')
     const detail = error instanceof Error ? error.message : String(error)
-    throw new DelegationStartError(`ACP ${request.profile.id} could not start: ${detail}`, 'failed', error)
+    throw new Error(`ACP ${request.profile.id} could not start: ${detail}`, { cause: error })
   } finally {
     deps?.overrides?.delete(prompt)
   }

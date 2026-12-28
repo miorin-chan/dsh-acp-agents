@@ -2,9 +2,9 @@
  * Host half of `dsh-acp-agents`.
  *
  * Registers one subagent provider per configured ACP profile, one model-facing
- * `ask_acp` tool, optional per-profile `/acp-<profile>` slash commands, and (when
- * `connection` is present and `sessions !== false`) interactive multi-turn ACP
- * sessions backed directly by DSH native v4 `Session`s. Each resource is bound
+ * `ask_acp` tool and interactive multi-turn ACP sessions when `connection` is
+ * present and `sessions !== false`. DSH native v4 `Session`s back the interactive
+ * sessions. Each resource is bound
  * to Cordis effect scope so disabling the bundle removes everything cleanly.
  *
  * @module @miorin/dsh-acp-agents
@@ -14,7 +14,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { openActivityStore } from '../lib/activity-store.js'
-import { registerProfileCommands } from '../lib/command.js'
 import { ACP_SESSIONS_SERVICE } from '../lib/companion.js'
 import { normalizeConfig } from '../lib/config.js'
 import { DelegationPermissions } from '../lib/delegation-permissions.js'
@@ -28,8 +27,7 @@ export const name = 'acp-agents'
 export const inject = ['subagents', 'subprocess', 'tools']
 
 /**
- * Register the configured profiles, interactive session routes, delegation
- * tool, and optional slash commands.
+ * Register the configured profiles, interactive session routes and delegation tool.
  * @param ctx - Host context with the subagent, subprocess, and tool services.
  * @param rawConfig - the bundle row's `config` mapping.
  */
@@ -189,9 +187,4 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       registeredProviders.clear()
     }, 'acp-agents: dynamic delegation registry')
   }
-
-  registerProfileCommands(ctx, config, overrides, store?.publish, {
-    getProfiles: () => settingsStore.activeProfiles(),
-    subscribe: listener => settingsStore.subscribe(listener),
-  })
 }

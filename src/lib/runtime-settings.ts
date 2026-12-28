@@ -542,7 +542,7 @@ export class AcpRuntimeSettingsStore {
     return this.resolveManagedProfiles(this.overrides)
   }
 
-  /** Currently enabled ACP profiles driving providers, `ask_acp`, slash commands, and interactive sessions. */
+  /** Currently enabled ACP profiles driving providers, `ask_acp` and interactive sessions. */
   activeProfiles(): readonly ProfileConfig[] {
     return this.resolveManagedProfiles(this.overrides)
       .filter(entry => entry.enabled)

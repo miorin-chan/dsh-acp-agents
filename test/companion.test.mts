@@ -137,7 +137,6 @@ test('host plugin registers agent/pre-step guard and workspace archive hooks', a
     subagents: { registerProvider: () => () => {} },
     subprocess: { spawn: () => { throw new Error('unused') } },
     tools: { include: () => () => {} },
-    commands: { register: () => () => {} },
     logger: { warn() {}, debug() {} },
     effect: (fn: () => () => void) => { fn() },
     get: () => undefined,

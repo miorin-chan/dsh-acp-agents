@@ -4,7 +4,7 @@
 
 Unifies external [ACP](https://agentclientprotocol.com) agents under two complementary workflows:
 
-1. **One-shot delegation (`ask_acp` tool & `/acp-<profile> <task>`)** with runtime model/effort selection.
+1. **One-shot delegation (`ask_acp` tool)** with runtime model/effort selection.
 2. **Interactive multi-turn ACP sessions** running live inside DSH native sessions (`session-<uuid>`).
    Pick an agent under **ACP agents** right inside DSH's native **New Session** Hero
    and continue inside the native conversation view.
@@ -12,8 +12,6 @@ Unifies external [ACP](https://agentclientprotocol.com) agents under two complem
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
 With a fixed permission policy, pass `wait: true` to receive the final text in the same call.
-You can also delegate directly from the Web composer with a [slash command](#slash-commands) such
-as `/acp-codex <task>`.
 
 Interactive conversations launch directly from DSH's native **New Session** Hero,
 inheriting the blank session's workspace and effective working directory (including Git Worktree checkouts).
@@ -106,7 +104,7 @@ Changes take effect live without interrupting active turns:
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
   or override idle hibernation per agent (including `0` to keep one agent connected while others hibernate).
 - Enable or disable each ACP agent individually with its toggle switch; disabled agents stay saved
-  and keep their historical sessions readable while disappearing from `ask_acp`, slash commands, and the Hero launcher.
+  and keep their historical sessions readable while disappearing from `ask_acp` and the Hero launcher.
 - Add, edit, restore, or delete ACP agents from built-in pure-data templates (Codex,
   Claude Code, Antigravity, OpenCode) or from scratch using either of two synced formats:
   a **stdio command form** (with lossless boolean/string `sessionOptions` and per-agent `mcpServers`)
@@ -156,7 +154,7 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Tool enum value, provider suffix, and slash command suffix (`/acp-<id>`); lowercase letters, digits, hyphens. |
+| `id` | Tool enum value and provider suffix. Use lowercase letters, digits and hyphens. |
 | `command`, `args`, `env` | Exact child process launch. `env` is layered over the scrubbed parent environment. |
 | `permission` | One-shot delegation policy. `reject` (default) denies requests, `ask` lets the parent agent review each request, and `allow` grants requests. Automatic decisions prefer `*_once`, then `*_always`, then cancel the request. |
 | `sessionPermission` | Permission policy for interactive multi-turn ACP sessions: `ask` (default interactive approval cards), `allow`, or `reject`. Auto-policies prefer `*_once` and fall back to `*_always` (or `cancelled` if unmatched). Permission prompts with only `toolCallId` reuse cached `tool_call` context, and `$/cancel_request` cancels pending prompts and questions cleanly with `-32800`. |
@@ -173,7 +171,7 @@ Plugin-wide fields:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `toolName` | `ask_acp` | Model-facing tool name. |
-| `maxDepth` | `1` | Deepest delegation depth allowed to call the tool or slash commands; `0` disables both. |
+| `maxDepth` | `1` | Maximum delegation depth. `0` disables the tool. |
 | `timeoutMs` | None (unlimited) | Optional default cancellation budget in milliseconds for delegation; omit or set `0` for no time limit. |
 | `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the delegation final answer. |
 | `sessions` | `true` | Enable interactive multi-turn ACP session routes and UI panel when `connection` / `layout` services exist. |
@@ -209,7 +207,7 @@ omitting the argument inherits multi-root workspace directories automatically an
 The result is `started` plus the child's name, and the child's answer arrives later as a completion notice.
 With a fixed policy, add `wait: true` to get the final text inline.
 
-With `permission: ask`, `ask_acp` and slash commands always run in the background, even with `wait: true`.
+With `permission: ask`, `ask_acp` always runs in the background, even with `wait: true`.
 When a child requests permission, the activity shows **Waiting for approval from the main agent**.
 The parent can investigate, do other work or ask you before responding, even across turns.
 The temporary `answer_acp_permission` tool lists pending requests with `{}`.
@@ -262,50 +260,6 @@ Before sending the prompt, the plugin checks every effective selection against t
 If an option disappears or changes, startup reports which selection failed.
 `maxDepth` uses the caller's real delegation depth, so a nested subagent only sees the tool when the cap allows it.
 
-### Slash commands
-
-Type `/delegate` or `/acp` at the start of the Web composer to find Codex, Claude Code and Antigravity by default.
-Type `/codex` to find **Delegate to Codex**.
-The gray `acp-codex` next to it gives the command name.
-Select the command, enter the task and press Enter to submit.
-You can also type the full line directly.
-
-```text
-/acp-codex Review this module for race conditions.
-```
-
-Running `/acp-<profile> <task>` starts a background delegation (`delivery: 'parent'`) directly
-against `acp:<profile>` without creating a model message or switching the active session agent.
-It uses the profile's default `model`, `effort`, and `timeoutMs`, appends the same delegation constraints
-as `ask_acp`, and returns a localized UI receipt naming the profile and assigned child agent
-while the final answer arrives later as a completion notice.
-The run appears in the subagent menu's ACP activity card, using the sanitized first line
-of the task (up to 80 characters, falling back to `ACP <label>`) as its title.
-The command also injects a model-facing context notice into the current session:
-it names the profile, command, assigned child agent, and the delegated task.
-The notice does not wake an idle model; it joins the next request, normally the one carrying the completion notice.
-Pending context can be discarded if the session is cancelled or disposed before that step.
-
-Menu titles, descriptions, task hints and receipts follow the Web interface language.
-Custom profile names stay unchanged.
-Search by localized title, but use `/acp-<id>` when typing the whole line.
-Unrecognized text may be sent as a chat message.
-
-- **Defaults only.** A leading `--model`, `--effort`, `--wait` or `--cwd` option prevents launch.
-  You can mention flags in the task, as in `/acp-codex Explain --wait`.
-  Ask the agent to use `ask_acp` for overrides.
-- **Retrying.** The Web composer keeps the draft on attachment refusal, invalid options,
-  depth limits or startup failures.
-  If you get no start confirmation, check activity before delegating again.
-- **Access.** The owner can run Web commands.
-  The composer shows startup feedback and ACP activity tracks progress.
-  Other clients relying solely on the same host's command catalog cannot discover or invoke these Web commands.
-  Without the Web entry point, the plugin uses the host catalog and its receipts follow the explicit language setting,
-  falling back to English for automatic language selection.
-- **Headless and depth limits.** Headless hosts without the `commands` service still mount all providers and `ask_acp`.
-  Setting `maxDepth: 0` or configuring no profiles skips command registration,
-  and nested sessions check `maxDepth` at invocation time.
-
 ### Interactive ACP sessions (native New Session Hero & composer)
 
 Open DSH's native **New Session** page and choose an agent under **ACP agents**
@@ -340,8 +294,8 @@ The row disappears on exit and the sidebar keeps the conversation.
 - **ACP approval & structured questions**. Interactive sessions advertise `clientCapabilities.elicitation.form: {}`
   and `clientCapabilities.session.configOptions.boolean: {}`,
   and parse `agentCapabilities.promptCapabilities` (`image`, `audio`, `embeddedContext`).
-  One-shot delegation (`ask_acp` / `/acp-<profile>`) omits form elicitation and declines incoming elicitations
-  to stay non-blocking, and `sessionPermission` never auto-answers questions.
+  One-shot delegation (`ask_acp`) omits form elicitation and declines incoming elicitations to stay non-blocking,
+  and `sessionPermission` never auto-answers questions.
   Unknown non-empty elicitation property types (and non-choice arrays) decline
   with `unsupported-property`, `empty-confirm` applies only when `properties` is empty,
   and malformed schemas fail with JSON-RPC `-32602` (`bad-schema`).
@@ -438,9 +392,9 @@ and enables syntax/whitespace minification.
 
 ## Limits
 
-- **Delegation vs. interactive sessions.** `ask_acp` and `/acp-<profile>` remain one-shot delegations
-  whose final assistant text returns to the parent model and that decline `elicitation/create` prompts without blocking;
-  multi-turn follow-ups, rich tool diffs/terminals, human permission approval (`sessionPermission: ask`),
+- **Delegation vs. interactive sessions.** `ask_acp` returns the final assistant text
+  to the parent model and declines `elicitation/create` prompts without blocking.
+  Multi-turn follow-ups, rich tool diffs/terminals, human permission approval (`sessionPermission: ask`),
   and interactive structured questions run inside interactive ACP sessions launched
   from the native **New Session** Hero.
 - **Permission scope.** All three policies apply only to incoming `session/request_permission` requests.

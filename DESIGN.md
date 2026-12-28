@@ -44,7 +44,7 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 插件用同一套 ACP v1 协议内核支持**单次子代理委派**与**交互式多轮 ACP 会话**。
 单次委派的任务历史留在父会话的活动区，不另建一条交互式会话。
 
-### 一、单次子代理委派（`ask_acp` 与 `/acp-<profile>`）
+### 一、单次子代理委派（`ask_acp`）
 
 一个 `ask_acp` 工具覆盖所有配置的厂商。调用方选择 `profile`，并可选择 `model` 与 `effort`；
 插件启动对应 profile 的子进程，建 ACP 会话，应用模型与 effort，执行一次任务。
@@ -58,17 +58,7 @@ DSH 已有官方 ACP 子代理后端，但它一次只能启动一个固定命�
 请求撤回、运行结束、超时或插件停用后编号失效。等待时间计入已设置的委派时限。
 工具简述只说明谁在等待以及可延后答复，具体答复方式随请求送达，最后一项结清后撤下答复工具。
 
-每个配置的 profile 对应一条带 `acp-` 前缀的斜杠命令（如 `/acp-codex <任务>`）。
-在 Web 输入框开头键入 `/`，每个目标只占一行。原生智能体图标旁显示当前语言的动作标题，例如「委派给 Codex」，
-灰色别名 `acp-codex` 提示直输写法，右侧说明任务在后台执行、完成后通知当前会话。
-按动作词、目标名称或命令名都能找到同一项。选中后等待用户填写任务，恢复草稿也不触发委派。
-用户可在输入框直接发起后台委派，沿用该 profile 的默认模型、effort 与可选时限，
-立即收到含 profile 名与子 agent 名字的启动回执，无需先经过父会话模型，也不改变当前会话运行的 agent。
-命令启动子 agent 后，还会向父会话注入一条模型可见的 notice，记录命令、profile、子 agent 名和完整任务。
-这条 notice 不唤醒空闲的父 agent；它在下一个请求步进入上下文，通常与子 agent 的完成通知同批到达，
-因此父模型看到完成通知时已经知道交办的是什么。
-用户可为委派提供简短标题，以便同时运行多个任务时在原生子代理菜单认出各自的工作；
-斜杠命令发起的运行自动取任务首行（单行、最多 80 字符，空则回退为 `ACP <label>`）作为标题。
+主智能体可为每次委派提供简短标题，以便用户在原生子代理菜单中辨认并发任务。
 ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPanelActivities`）并在顶栏 Session island 显示进行中计数。
 活动区为根会话直接委派的任务各显示一行活动项，默认收起，由原生 `ActivitySection` 统一处理状态图标、
 实时计时、排序、悬停摘要卡与折叠控制。
@@ -77,7 +67,7 @@ ACP 进度直接接入根会话原生 Session Panel 的活动列表（`sessionPa
 原始任务、配置档、模型、当前工具、调用次数和耗时。
 原始任务保留换行，不包含插件自动附加的委派约束。
 任务结束后可在同一位置回看原文和最终状态，未记录原文的旧记录仍显示其他详情。
-配置集中在插件行的一张 profile 表里，停用插件后工具、命令、provider 和进度视图一起移除。
+配置集中在插件行的一张 profile 表里，停用插件后工具、provider 和进度视图一起移除。
 
 ### 二、交互式多轮 ACP 会话
 
@@ -186,10 +176,9 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   工作区与 Git Worktree 选择器、透明顶栏拖拽区、列宽轴与 Lexical `DraftEditor`。
   `conversation.hero.options` 在 ACP 模式下挂载预加载与「关闭当前客户端」刷新控件（不产生空白对话记录）；
   用户在会话中或 Hero 预加载态切换模型或推理档位时，Host 按配置档记住这两项偏好（不记忆权限模式 `mode` 或其他配置项，
-  也不影响单次委派 `ask_acp` 与斜杠命令；若 agent 广告 `""` 作为有效选项，
-  如 `@deepseek-ai/dsh-acp` 的「Provider default」，交互式推理档位偏好会保留 `""`，
-  而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白），后续新建会话或预加载该配置档时自动沿用，
-  遇旧值失效则记诊断跳过并回落默认值。
+  也不影响单次委派 `ask_acp`；若 agent 广告 `""` 作为有效选项，如 `@deepseek-ai/dsh-acp` 的「Provider default」，
+  交互式推理档位偏好会保留 `""`，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白），
+  后续新建会话或预加载该配置档时自动沿用，遇旧值失效则记诊断跳过并回落默认值。
   默认在发出首条消息时携带当前空白会话编号发起创建：继承其工作区与有效工作目录（含 Git Worktree 检出路径），
   无存活 `Agent` 的空白会话（`agents.get(id) === undefined`）原位接管，已被存活原生 `Agent` 持有的空白会
   话则新建 ACP 归属的原生 V4 `Session` 并平滑切换 `main.conversation`（保留原 `0` 回合空白会话供复用，
@@ -385,8 +374,8 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   非正常结束时保持子进程 `idle` 可继续对话并向客户端广播 `stopReason` 以暂停追问队列自动发送。
   `session_info_update` 在标题未固定时支持 `title: null` 回退至首条用户消息首行（否则回落会话 ID / 配置档名），
   并同步解析合法 ISO 8601 `updatedAt`（忽略 `null` 与非法时间串）。
-- **结构化表单提问（`elicitation/create`）**：仅在交互式会话的 `initialize` 握手中声明
-  `clientCapabilities.elicitation.form: {}`（单次委派 `ask_acp` / `/acp-<profile>` 省略该能力，
+- **结构化表单提问（`elicitation/create`）**：
+  仅在交互式会话的 `initialize` 握手中声明 `clientCapabilities.elicitation.form: {}`（单次委派 `ask_acp` 省略该能力，
   收到 `elicitation/create` 时直接返回 `{ action: 'decline' }` 以保持非阻塞）。
   交互式提问绝不随 `sessionPermission: 'allow' | 'reject'` 自动结案；取消、断开或异常退出时统一以
 `{ action: 'cancel' }` 结案，存在未决提问期间阻止运行中插话（HTTP `409`）并将 `pending-questions` 计入安全接管阻塞项。
@@ -421,9 +410,9 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 
 宿主覆写项持久化于独立 storage domain `acp_settings`（`layout: 'single'`，键 `'overrides'`），
 经同源鉴权路由 `GET`/`POST /api/acp-agents/settings` 读写并即时在内存热生效，无需重启宿主或强杀运行中的 ACP 子进程。
-8 语设置与会话文案统一以 `locale/*.json` 为单一来源；详情页设置面板（`AcpSettingsPanel`、`AcpAgentEditorModal`）及
-8 语 `settings` 词条拆分至包内按需分包 `client.settings.js`（经 `require.async` 在 `view === 'page'` 时加载），
-启动主包 `client.js` 仅保留核心交互与非设置文案，并在构建时裁剪宿主专用 `meta` 与非客户端 `command` 键、
+8 语设置与会话文案统一以 `locale/*.json` 为单一来源；详情页设置面板（`AcpSettingsPanel`、
+`AcpAgentEditorModal`）及 8 语 `settings` 词条拆分至包内按需分包 `client.settings.js`（经 `require.async`
+在 `view === 'page'` 时加载），启动主包 `client.js` 仅保留核心交互与非设置文案，并在构建时裁剪宿主专用 `meta` 键、
 压缩内置 CSS 与 JS（保留标识符以维持可读堆栈与外部依赖 `require`）。
 
 - **可在线调整的运行时开关与策略**：交互式多轮会话总开关（`sessions`，
@@ -443,34 +432,25 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
   **JSON 定义（支持粘贴导入与自动省略 `env` 及 MCP `env`/`headers` 敏感值的可分享复制）**；
   保存前固定展示完整启动命令、参数与附加环境变量键名供所有者确认。
   智能体启停、增删或编辑后由运行时注册表即时同步至 `acp:<id>` provider、
-  `ask_acp` 工具枚举（仅在启用 ID 集合变化时重注册工具以保持单步引用与前缀稳定）、
-  `/acp-<id>` 宿主/Web 斜杠命令及交互式会话入口，不打断运行中任务；停用或删除仍有历史会话引用的智能体时，
-  空闲进程优雅休眠、历史原生会话保持可读且可原位交由 DSH 接管，新任务则明确拒绝。
+  `ask_acp` 工具枚举（仅在启用 ID 集合变化时重注册工具以保持单步引用与前缀稳定）、交互式会话入口，不打断运行中任务。
+  停用或删除仍有历史会话引用的智能体时，空闲进程优雅休眠、历史原生会话保持可读且可原位交由 DSH 接管，新任务则明确拒绝。
   `cordis.patch.yml` 中的 `profiles` 继续作为初始基线配置兼容工作，
   内部配置与 `ask_acp`/伴侣服务沿用 `profile`/`profileId` 字段；
   非法或越界设置提交按原子性拒绝（HTTP `400`）且不污染已保存状态。
 
 ### 共有边界与限制
 
-- 单次委派（`ask_acp` / `/acp-<profile>` / 直接调用 `acp:<profile>`）与交互式多轮 ACP 会
-  话单轮执行默认均不设最长时间限制，任务运行至完成、出错或由调用方/用户主动取消为止。
+- 单次委派（`ask_acp` / 直接调用 `acp:<profile>`）与交互式多轮 ACP 会话单轮执行默认均不设最长时间限制，
+  任务运行至完成、出错或由调用方/用户主动取消为止。
   用户仍可按需通过 `timeoutMs`、`profile.timeoutMs`、
   `sessionTimeoutMs` 或 `ask_acp` 参数 `timeoutMs` 显式设置任意正整数毫秒时限（不再设 24 小时上限）；
   省略或设为 `0` 表示不限时（`0` 可覆盖并关闭继承的时限）。
   启动/配置握手超时（60 秒）与交互式会话空闲自动休眠（`sessionIdleTimeoutMs`，默认 15 分钟，`0` 关闭）保持不变。
-- 一次性委派（`ask_acp` / `/acp-<profile>`）本身不支持追问、续接或同一子 agent 的多次任务。
+- 一次性委派（`ask_acp`）本身不支持追问、续接或同一子 agent 的多次任务。
 - 三家适配器的权限模式交给各自的会话配置项：Claude 与 Antigravity 默认 `auto`，Codex 默认 `agent`（保留沙箱）。
 - 默认后台委派。工具返回 `started` 与子 agent 名字，答案稍后送达。
   询问模式下 `wait: true` 也按后台委派处理。
-  斜杠命令始终走后台委派，不产生模型消息，也不接受 `model`、`effort`、`wait`、`cwd` 参数或附件。
-- 递归由 `maxDepth` 限制，按调用方真实的委派深度判断，`0` 完全禁止（同时跳过工具与命令注册）。
-  嵌套会话中的斜杠命令在执行时同样按当前深度校验 `maxDepth`。
-- Web 界面的所有者可从输入框发起委派。
-  Web 入口启用时，宿主命令目录不重复公布这些命令，仅依赖该目录的其他客户端无法在同一宿主上调用它们。
-  没有 Web 入口时，有命令服务的宿主提供原有的目录和回执。
-  两种入口都不影响 provider 与 `ask_acp` 工具。
-- 斜杠命令文案随 DSH 界面语言切换，且不新增全局配置项。
-- 启动 notice 不唤醒空闲的父 agent；父会话取消或销毁可能丢弃尚未被请求步领取的 notice。
+- `maxDepth` 按调用方真实的委派深度限制递归，设为 `0` 时不注册 `ask_acp`。
 - 父会话收到最终 assistant 文本。询问模式下，父会话还会收到审批所需的操作摘要、命令或差异。
   活动历史只保存原始任务与进度字段。
 - 设置面板和编辑器均按「拒绝 / 询问 / 放行」排列两种权限。
@@ -511,10 +491,6 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | prompt 结束后无法确认托管进程全部退出 | 同步调用报错，后台完成通知的状态为 `error`。两者保留清理原因、已有的 prompt 诊断和答案 |
 | 未登录或命令不存在 | 返回可操作的失败信息，父会话仍可继续使用其他工具 |
 | 启动失败且回滚无法确认进程退出 | 调用方同时收到启动原因和安全的清理诊断。超时保留实际时限，调用方取消保留 `AbortError` |
-| 在输入框执行 `/acp-<profile> <任务>` | 以 `delivery: 'parent'` 启动 `acp:<profile>` 并附带委派约束；回执含 profile 名、子 agent 名字和完成通知提示，不产生模型消息；父会话在下一次请求前获得含命令、profile、子 agent 名和任务的 notice（不唤醒空闲模型）；多智能体菜单展示对应的 ACP 活动卡片，标题取任务首行且不超过 80 字符 |
-| Web 输入 `/委派`、`/codex` 或 `/acp-codex` | 三种搜索都能找到「委派给 Codex」，每个目标只有一行。八语切换时图标、命令名和用户命名保持不变，标题、说明和新输入提示随语言更新 |
-| 命令注册冲突（如已有同名 `/acp-<profile>`） | 跳过已知的同名宿主命令，其余 profile、工具和 provider 正常可用。独立宿主注册失败时记录警告 |
-| 斜杠命令收到空输入、附件、无效选项、超深度调用或启动失败 | 用当前语言说明原因，Web 保留草稿供修改。已停用的委派或失效的命令标记不能把任务误送给聊天模型 |
 | `/events` 订阅、流式输出与 `deleted` 事件 | 初始即推 `state` 与当前对话；`agent_message_chunk` 50ms 合并推送，权限/状态变化即时推送；删除或过期对话清空前端选中态 |
 | 历史 ACP 会话休眠、按需唤醒与严格 `session/load` | 支持 `session/load` 的会话空闲超时后静默休眠（不刷新 `updatedAt`、不写 notice），界面保持可输入并标注休眠态，发送消息、手动唤醒或改其它配置时自动 `session/load` 唤醒、抑制回放重复并按序恢复该会话保存的模型、推理档位与权限模式（`session/load` 返回默认值、回放旧模式或省略 `configOptions` 均不回落默认；已下架旧选项跳过并记诊断；被 agent 静默回退则报错且不留孤立用户消息）；若 `session/load` 被拒或 agent 不支持 `loadSession`，严格报错不静默回退 `session/new`，保留草稿并仅保留「由 DSH 接管」；不支持 `loadSession` 的会话不被自动休眠，离线后诚实展示只读说明与「由 DSH 接管」 |
 | 从工作区找回 ACP 对话 | 同一工作区的普通会话与 ACP 会话一起排序，标题搜索可找到已休眠和已结束的对话。打开历史不启动进程、不改变排序、不丢失其他会话的草稿。旧记录无法唯一匹配工作区时仍可在未分组中找到。 |
@@ -529,7 +505,7 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 在原生 Hero 显式预加载 ACP 客户端并配置模型与权限 | `conversation.hero.options` 在未加载态提供预加载芯片，拉起暂存进程后（不产生空白对话记录）原生 `InputBar` 呈现该 agent 广告的权限/模式、合并模型+推理档位及附加配置选择器并可通过 `stage_config` 实时切换，同时显示刷新图标（「关闭当前客户端」）；点击刷新图标、切换 profile 或切换工作区/Worktree 自动关闭暂存客户端并恢复预加载芯片；在已加载态发送首条消息通过 `stagedId` 直接复用该进程且保留所选配置；过期的 `stagedId` 被严格拒绝不静默回退默认配置 |
 | 嵌入原生 `InputBar`、键盘保护、`conversation.blocks` 与多模态附件 | ACP 托管期间原生 `InputBar` 与 Lexical `DraftEditor` 持续可用，portaled `[data-acp-primary]` 固定在 `.trailing` 最右侧；`Enter` / `Cmd+Enter` 正确避让中文输入法组字（含 10ms `compositionend` 保护）、触发菜单与已认领斜杠命令；`ctx.conversation.{sendSession,send,cancel}` 透明路由外部编程调用并在卸载时还原；`profileMissing`/`noLoadStopped`/`resumeFailed` 写入原生 `conversation.blocks` 只读锁且不误清其他插件的锁；图片附件仅在 `promptCapabilities.image: true` 时经 `admitPromptContent` 写入 V4 图片块，否则明确报错并保留草稿；文件附件在支持 `embeddedContext` 且具备 URI/路径时发 `resource_link`，否则回退文本 |
 | 发送首条消息时的转场（可选 `firstMessageMotion`） | 服务存在时，消息被接受后原生输入框从原位飞向对话中的首条消息，消息落定后保持可见。服务缺失、版本不符、调用抛错或系统减少动态效果时直接打开会话。创建失败时保留草稿且没有动画。会话未能打开时撤销动画。启停插件对下一条消息生效，无需刷新。 |
-| 在 Hero 选择工作区与配置档，并在会话或预加载态切换模型与推理档位后刷新新建会话 | 保留上次执行模式与配置档（列表未就绪时不启动，已移除项回落原生），不改变原生预设选择；新会话或预加载客户端自动沿用该配置档上次选择的模型与推理档位（若 `""` 为 agent 广告选项则保留交互式 `""` 偏好，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白；不记忆权限模式 `mode` 或其他配置项，也不影响 `ask_acp`/斜杠委派）；若记住的模型或档位不再被 agent 广告或被拒绝，则记诊断跳过并清理失效记忆、回落配置或 agent 默认值而不阻断启动；在插件设置显式修改该配置档的默认模型或档位时清理对应记忆 |
+| 在 Hero 选择工作区与配置档，并在会话或预加载态切换模型与推理档位后刷新新建会话 | 保留上次执行模式与配置档（列表未就绪时不启动，已移除项回落原生），不改变原生预设选择；新会话或预加载客户端自动沿用该配置档上次选择的模型与推理档位（若 `""` 为 agent 广告选项则保留交互式 `""` 偏好，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白；不记忆权限模式 `mode` 或其他配置项，也不影响 `ask_acp`）；若记住的模型或档位不再被 agent 广告或被拒绝，则记诊断跳过并清理失效记忆、回落配置或 agent 默认值而不阻断启动；在插件设置显式修改该配置档的默认模型或档位时清理对应记忆 |
 | 交互式权限请求（`ask`/`allow`/`reject`）与提问收起恢复 | `ask` 下两处入口按来源会话和请求标识提交，重复点击只发送一次，撤回后失效，失败可重试。无中控台时仅在待审批或未收起提问期间临时接管 `conversation.composer`：标准 2/4 选项审批走原生 `conversation.approval.card`（携带 `dshCallId`），其余选项回退 `AcpApprovalDock`；`AcpQuestionDock` 收起后恢复原生 `InputBar` 并在 `conversation.input.dock` 显示恢复条。已结算请求在对话流显示可展开回执。`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`（回退 `*_always`），取消或关闭时挂起请求结算为 `cancelled`。 |
 | 计划进度与上下文用量复用 | 计划进度由原生 `TodoPanel` 渲染 `todo/write` 事件（不再渲染 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染，Host 按当轮 `usage_update.used` 拆分多步 `PromptResponse.usage` 并记录 `releasedPressureTokens`，Client 在 ACP 托管及接管后首轮原生结算前同步 `usage_update`（叠加 surface delta 与原生窗口）至 `contextPressure` 投影 |
 | 调整原生会话细节与列宽 | 普通会话与 ACP 实时遵循同一套 `ui-chat` 偏好和列宽。切换展示模式时，分组、实时详情与推理预览同步变化，已手动展开的内容保留。选择下次输入时收起，最新完成轮次保持展开至下一次发送。完全展开模式始终平铺。工具行可见差异统计与非零退出码，轮末可复制回复、查看时间与用量。 |
@@ -539,13 +515,13 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 | 交互式输入栏语音输入（可选 `remote.speech`） | 未挂载 `remote.speech` 时不渲染麦克风。已挂载时在 Hero 与活跃对话输入栏提供麦克风按钮，未就绪可跳转语音 Bundle 详情页。语音控件只在输入卡片内的工具行原位展开，切换时输入框位置保持稳定。已有对话的底栏在请求麦克风、录音、转写和等待确认期间持续显示进程状态，并按会话上报的有效数据更新上下文占用环。转写完成后草稿未变则按智能空格规则直接插入光标处，草稿被编辑则转为手动点击「插入」防覆盖，转写瞬时失败保留内存录音支持一键重试 |
 | 新建页与已有会话的口述润色 | 两处输入框都能润色听写段和选中的文字，润色、原位对照与失效规则见[共享听写设计](https://github.com/miorin-chan/dsh-voice-dictation/blob/main/DESIGN.md)。发送、入队、插话、切换会话或新建页的工作区和配置档后，迟到的结果不改写草稿。发送失败保留待插入的转写和可重试的录音。 |
 | 输入框本地术语校对 | 未启用语音输入时也可在工具栏打开建议，查看来源、逐项处理及批量应用。校对只作用于当前工作区和草稿。输入法组字期间、已切换会话或文字发生变化时，旧建议不能覆盖当前输入。 |
-| 停用插件 | `ask_acp`、斜杠命令、所有 provider、Hero/输入区槽位注册、`ctx.conversation` 包装、本插件写入的 `conversation.blocks` 锁与注入样式一并移除；原生 `AgentPresetSeat` 与 DSH 原有工具不受影响 |
+| 停用插件 | `ask_acp`、所有 provider、Hero/输入区槽位注册、`ctx.conversation` 包装、本插件写入的 `conversation.blocks` 锁与注入样式一并移除；原生 `AgentPresetSeat` 与 DSH 原有工具不受影响 |
 | 独立启用 ACP 或与常驻、归档插件组合使用 | 任意加载顺序下只有一份侧栏会话列表与一个原生「新会话」入口。停用中控台后，用户仍可查找、打开和管理全部 ACP 会话。中控台启用时只将存活的 ACP 进程计入各来源总数，标题栏无多余 ACP 专属控件。 |
 | 协议握手、超时取消与启动期入站请求 | `initialize` 声明 `clientCapabilities.session.configOptions.boolean: {}` 并解析 `agentCapabilities.promptCapabilities`；出站 RPC 超时发出 `$/cancel_request` 并清理 `pending`；`session/resume` 始终发送 `mcpServers`（含 `[]`）；启动期入站 `elicitation/create` 与 `session/request_permission` 直接拒答/取消而非返回 `-32601` |
 | 结构化提问 schema 校验 | 空 `properties` 仍按 `empty-confirm` 渲染；未知非空属性类型或缺少选择项约束的数组以 `unsupported-property` 拒答；畸形 schema 返回 `-32602`（`bad-schema`） |
 | 延迟 `acp_tool` 发布与内容块投影 | 初始参数为空的 `pending` `acp_tool` 推迟至 `tool_call_update`、`elicitation/create` 或回合收尾补齐参数与语义后发布（并识别 SDK 1.4.0 `ToolCall.name`）；`resource`、`resource_link` 与媒体 `ContentBlock` 由 `contentBlockText` 投影为可读文本而非静默丢弃 |
 | 接管与删除的远端会话回收 | 仅在 `canDeleteSession === true` 时回收远端会话（缺失该字段的历史记录不冷启动外部 CLI）；存活空闲会话复用既有管道在拆除前发送 `session/delete`；已休眠或强制停止的会话在后台异步回收而不阻塞界面，`dispose()` 统一等待在途回收完成 |
-| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp`、斜杠命令与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；旧 `acp_settings` 中残留的 `collapsedNewButton` 静默读取并在下次写入时丢弃；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线；8 语词条均以 `locale/*.json` 为单一来源，详情页设置面板与 `settings` 词条通过 `client.settings.js` 按需加载，启动主包 `client.js` 裁剪宿主专用 `meta` 与非客户端 `command` 键并压缩内置 CSS/JS |
+| 插件详情页图形化运行时设置与智能体管理 | 在插件详情页调整交互式会话开关、全局与按智能体的空闲休眠分钟数、委派/交互权限及每个智能体的启用/停用开关，或通过纯数据预设模板、stdio 表单与双向 JSON 定义新增、编辑、恢复默认值和删除 ACP 智能体（保存前展示完整启动命令预览，复制可分享 JSON 自动省略 `env`），保存至 `acp_settings` 并即时热同步至 provider、`ask_acp` 与交互式会话入口（非 ID 改动不重建工具对象；停用/删除后空闲进程休眠、历史会话仍可读并可交由 DSH 接管、新任务被明确拒绝）；旧 `acp_settings` 中残留的 `collapsedNewButton` 静默读取并在下次写入时丢弃；非法值原子拒绝返回 `400`；一键恢复默认清除所有覆写并回到 `cordis.patch.yml` 基线；8 语词条均以 `locale/*.json` 为单一来源，详情页设置面板与 `settings` 词条通过 `client.settings.js` 按需加载，启动主包 `client.js` 裁剪宿主专用 `meta` 键并压缩内置 CSS/JS |
 | 按 profile 保活与 `detach` 收尾 | A profile 设 `idleTimeoutMs: 0`（基线或详情页覆写）时保持常驻不休眠，同进程内未覆写的 B profile 仍按全局超时休眠；`teardownMode: 'detach'` 在正常休眠、`disconnect` 与 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调 `child.terminate()`、不抛 `AcpCleanupError`，而强制停止 `cancel(id, true)` 与单次委派超时仍升级终止失控桥接子进程 |
 | 自主唤醒轮次（`source.acpWake`） | 经 `acpSessions` 发起 `triggerWakePrompt`/流式自治回合，或长连子进程在 `idle` 主动推送输出时，自动写入原生 V4 `user/message`（`source.acpWake`）锚定独立轮次并遵循权限审批、停止按钮与 `AcpQueueDock` 追问自动发出；前端渲染紧凑唤醒头而非 `UserMessageBubble`，`acp_session` `version: 2` 仅保留轻量绑定元数据 |
 | 非标准扩展帧透传与 Host/Client 伴侣服务 | 非 `session/update` 通知及未消费或带 `_meta` 的 `session/update` 仅在内存按 `profileId` 派发给观察者且隔离异常、不写盘；`acpSessions` 提供可选 `isAcpOwned(id)`（与宿主 `agent/pre-step` 拦截一致）、拒绝 `running`/`starting` 并发注入并校验 `turnId`；`acpActiveSession` 报告 `panelActive: false` 并按主视图 `view`（`hero`、`conversation`、`none`）、会话切换与 Hero 上下文变更零轮询同步快照，停用插件时随作用域清理 |
@@ -556,4 +532,3 @@ Host 的 `release` 动作执行同一组前置条件校验，非强制请求在�
 - 在 DSH 全局模型选择器中展示 ACP 模型。
 - 为子进程提供操作系统沙箱。
 - 将多会话内部 token 计费接入 DSH 主账户计费（仅透传 agent 上报的 `usage_update` 只读指标）。
-- 为斜杠命令增加内联 `model`/`effort`/`wait`/`cwd` 参数、附件透传或切换当前会话 agent。

@@ -41,7 +41,6 @@ import type { ActivityRow } from '../lib/activity.js'
 import { ACP_ACTIVE_SESSION_SERVICE } from '../lib/companion.js'
 import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed.js'
 import { AcpActivityItemContent } from './activity-view.js'
-import { registerCommandMenu } from './command-menu.js'
 import { attachUnifiedHeroSeat } from './hero-seat.js'
 import { attachNativeInputIntegration } from './input-integration.js'
 import { bindQuestionLocale, labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
@@ -215,7 +214,6 @@ export const inject = ['locale', 'slots']
 export function apply(ctx: Context): void {
   const feed = createActivityFeed()
   let activeStore: AcpSessionStore | undefined
-  let invalidateCommandCatalog: (() => void) | undefined
   ctx.effect(() => ctx.locale.register(NS, labels), 'acp-agents: activity translations')
   ctx.effect(() => ctx.locale.register(SESSION_NS, sessionLabels), 'acp-agents: session translations')
 
@@ -278,10 +276,7 @@ export function apply(ctx: Context): void {
     if (props.view !== 'page' || mod === undefined) return null
     const panelProps: AcpSettingsPanelProps = {
       ...props,
-      onSettingsSaved: next => {
-        activeStore?.notifySettingsChanged(next.sessions)
-        invalidateCommandCatalog?.()
-      },
+      onSettingsSaved: next => activeStore?.notifySettingsChanged(next.sessions),
     }
     return <mod.AcpSettingsPanel {...panelProps} />
   }
@@ -316,15 +311,6 @@ export function apply(ctx: Context): void {
 
   if (typeof ctx.inject !== 'function') return
 
-  ctx.inject(['inputTriggers', 'sessions'], triggerScope => {
-    registerCommandMenu(triggerScope, invalidate => {
-      invalidateCommandCatalog = invalidate
-      return () => {
-        if (invalidateCommandCatalog === invalidate) invalidateCommandCatalog = undefined
-      }
-    })
-  })
-
   ctx.inject(['sessionPanelActivities'], activityScope => {
     const typed = activityScope as unknown as OptionalServiceScope
     const sessions = readSessionsService(typed)
@@ -354,18 +340,7 @@ export function apply(ctx: Context): void {
       provide.call(scope, ACP_ACTIVE_SESSION_SERVICE, store.activeSessionService)
     }
     const submissionRuntime = createSubmissionRuntime()
-    let lastProfilesKey = ''
-    const offProfileSync = store.subscribe(() => {
-      const profiles = store.getSnapshot().state?.profiles
-      if (profiles === undefined) return
-      const nextKey = profiles.map(item => `${item.id}:${item.label}`).join('\0')
-      if (nextKey !== lastProfilesKey) {
-        lastProfilesKey = nextKey
-        invalidateCommandCatalog?.()
-      }
-    })
     scope.effect(() => () => {
-      offProfileSync()
       sessionDialogs.close()
       if (activeStore === store) activeStore = undefined
       store.dispose()

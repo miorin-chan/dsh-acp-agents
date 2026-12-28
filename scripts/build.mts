@@ -69,8 +69,8 @@ const hostModules: Plugin = {
 
 /**
  * Trim locale JSON files per target artifact:
- * - `'main'`: strip `meta` and `settings`, trim `command` to `{ hint, noAttachments, usage }`.
- * - `'single'`: strip `meta` and trim `command` to `{ hint, noAttachments, usage }`, keeping `settings`.
+ * - `'main'`: strip `meta` and `settings`.
+ * - `'single'`: strip `meta`, keeping `settings`.
  * - `'settings'`: keep only `{ settings }`.
  */
 function clientLocaleTrimPlugin(mode: 'single' | 'main' | 'settings'): Plugin {
@@ -86,14 +86,6 @@ function clientLocaleTrimPlugin(mode: 'single' | 'main' | 'settings'): Plugin {
         const trimmed: Record<string, unknown> = { ...raw }
         delete trimmed.meta
         if (mode === 'main') delete trimmed.settings
-        if (trimmed.command !== null && typeof trimmed.command === 'object' && !Array.isArray(trimmed.command)) {
-          const command = trimmed.command as Record<string, unknown>
-          trimmed.command = {
-            ...(command.hint === undefined ? {} : { hint: command.hint }),
-            ...(command.noAttachments === undefined ? {} : { noAttachments: command.noAttachments }),
-            ...(command.usage === undefined ? {} : { usage: command.usage }),
-          }
-        }
         return { contents: JSON.stringify(trimmed), loader: 'json' }
       })
     },

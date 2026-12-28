@@ -37,6 +37,9 @@ import {
   KnobsPanel,
   knobsFeedbackKey,
   knobsFeedbackTone,
+  type KnobFeedback,
+  useKnobField,
+  useKnobNumberDraft,
   useKnobSave,
 } from '@miorin/dsh-plugin-knobs-ui'
 import type { PermissionPolicy, SessionPermissionPolicy } from '../lib/config.js'
@@ -424,7 +427,7 @@ function SwitchKnobRow({
   readonly ariaBusy: boolean
   readonly showIndicator: boolean
   readonly disabled: boolean
-  readonly feedback: { readonly id: string; readonly text: string; readonly tone: ReturnType<typeof knobsFeedbackTone> } | undefined
+  readonly feedback: KnobFeedback | undefined
   readonly onChange: (next: boolean) => void
 }) {
   return (
@@ -486,8 +489,6 @@ function AcpSettingsPanelBody({
 }: Omit<AcpSettingsPanelProps, 'view'>) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [settings, setSettings] = useState<AcpEffectiveSettingsView>(DEFAULT_SETTINGS)
-  const [idleDraft, setIdleDraft] = useState<string>(() => msToMinutesString(DEFAULT_IDLE_TIMEOUT_MS))
-  const [idleError, setIdleError] = useState<string | undefined>(undefined)
   const [globalMcpDraft, setGlobalMcpDraft] = useState<string>('')
   const [globalMcpError, setGlobalMcpError] = useState<string | undefined>(undefined)
   const [profileIdleDrafts, setProfileIdleDrafts] = useState<Readonly<Record<string, string>>>({})
@@ -511,8 +512,6 @@ function AcpSettingsPanelBody({
       presets: raw.presets ?? ACP_PRESETS,
     }
     setSettings(normalized)
-    setIdleDraft(msToMinutesString(normalized.sessionIdleTimeoutMs))
-    setIdleError(undefined)
     setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
     setGlobalMcpError(undefined)
     setProfileIdleDrafts(buildProfileIdleDrafts(normalized.profiles))
@@ -546,16 +545,34 @@ function AcpSettingsPanelBody({
     }
   }
 
-  const saveSessions = useKnobSave<boolean>(next => persistPatch({ sessions: next }))
-  const saveDeleteRemote = useKnobSave<boolean>(next => persistPatch({ deleteRemoteOnReleaseOrArchive: next }))
   const saveIdleTimeout = useKnobSave<number | null>(next => persistPatch({ sessionIdleTimeoutMs: next }))
   const saveGlobalMcp = useKnobSave<readonly AcpMcpServerConfig[] | null>(next => persistPatch({ mcpServers: next }))
   const saveResetAll = useKnobSave<boolean>(() => persistPatch({ reset: true }))
 
-  const activeSessions = saveSessions.pending ?? settings.sessions
-  const activeDeleteRemote = saveDeleteRemote.pending ?? settings.deleteRemoteOnReleaseOrArchive
   const canEdit = status === 'ready'
   const sourceStatus = status === 'error' ? 'unavailable' : status
+
+  const sessionsField = useKnobField<boolean>({
+    value: settings.sessions,
+    status: sourceStatus,
+    writable: true,
+    save: next => persistPatch({ sessions: next }),
+  })
+  const deleteRemoteField = useKnobField<boolean>({
+    value: settings.deleteRemoteOnReleaseOrArchive,
+    status: sourceStatus,
+    writable: true,
+    save: next => persistPatch({ deleteRemoteOnReleaseOrArchive: next }),
+  })
+  const idleNumber = useKnobNumberDraft({
+    value: settings.sessionIdleTimeoutMs,
+    defaultValue: settings.defaultSessionIdleTimeoutMs,
+    canEdit: canEdit && saveIdleTimeout.pending === undefined,
+    parse: parseIdleMinutes,
+    format: msToMinutesString,
+    onCommitValue: nextMs => { void saveIdleTimeout.commit(nextMs) },
+    onResetValue: () => { void saveIdleTimeout.commit(null) },
+  })
 
   const existingIds = useMemo(
     () => new Set(settings.profiles.map(profile => profile.id)),
@@ -578,8 +595,6 @@ function AcpSettingsPanelBody({
         ? undefined
         : { id, text: t(key), tone: knobsFeedbackTone(key) }
 
-  const sessionsFeedback = feedbackOf(saveSessions.pending !== undefined, saveSessions.failed)
-  const deleteRemoteFeedback = feedbackOf(saveDeleteRemote.pending !== undefined, saveDeleteRemote.failed)
   const idleFeedback = feedbackOf(saveIdleTimeout.pending !== undefined, saveIdleTimeout.failed)
   const globalMcpFeedback = feedbackOf(saveGlobalMcp.pending !== undefined, saveGlobalMcp.failed)
 
@@ -596,17 +611,6 @@ function AcpSettingsPanelBody({
 
   const clearProfileIdleError = (profileId: string): void => {
     setProfileIdleErrors(prev => omitKey(prev, profileId))
-  }
-
-  const commitIdleMinutes = (): void => {
-    const nextMs = parseIdleMinutes(idleDraft)
-    if (nextMs === undefined) {
-      setIdleError(t('idleTimeoutInvalid'))
-      return
-    }
-    setIdleError(undefined)
-    if (!canEdit || nextMs === settings.sessionIdleTimeoutMs) return
-    void saveIdleTimeout.commit(nextMs)
   }
 
   const commitGlobalMcp = (): void => {
@@ -695,7 +699,7 @@ function AcpSettingsPanelBody({
             className={KNOBS_RESET_BUTTON_CLASS}
             disabled={saveResetAll.pending !== undefined}
             onClick={() => {
-              setIdleError(undefined)
+              idleNumber.cancel()
               setGlobalMcpError(undefined)
               setProfileIdleErrors({})
               setFailedProfiles({})
@@ -714,14 +718,15 @@ function AcpSettingsPanelBody({
           icon={<IconWindowOutlineMedium size={16} />}
           title={t('sessionsTitle')}
           description={t('sessionsDesc')}
-          checked={activeSessions}
-          ariaBusy={saveSessions.pending !== undefined || status === 'loading'}
-          showIndicator={saveSessions.pending !== undefined || status === 'loading'}
-          disabled={!canEdit || saveSessions.pending !== undefined}
-          feedback={feedbackView(`${sessionsId}-status`, sessionsFeedback, status === 'error' ? t('loadError') : undefined)}
+          checked={sessionsField.value}
+          ariaBusy={sessionsField.busy}
+          showIndicator={sessionsField.busy}
+          disabled={sessionsField.disabled}
+          feedback={status === 'error'
+            ? { id: `${sessionsId}-status`, text: t('loadError'), tone: 'alert' }
+            : sessionsField.rowFeedback(t, `${sessionsId}-status`)}
           onChange={next => {
-            if (!canEdit || next === settings.sessions) return
-            void saveSessions.commit(next)
+            void sessionsField.commit(next)
           }}
         />
 
@@ -730,14 +735,13 @@ function AcpSettingsPanelBody({
           icon={<IconTrashOutlineRegular size={16} />}
           title={t('deleteRemoteTitle')}
           description={t('deleteRemoteDesc')}
-          checked={activeDeleteRemote}
-          ariaBusy={saveDeleteRemote.pending !== undefined || status === 'loading'}
-          showIndicator={saveDeleteRemote.pending !== undefined}
-          disabled={!canEdit || saveDeleteRemote.pending !== undefined}
-          feedback={feedbackView(`${deleteRemoteId}-status`, deleteRemoteFeedback)}
+          checked={deleteRemoteField.value}
+          ariaBusy={deleteRemoteField.busy}
+          showIndicator={deleteRemoteField.pending !== undefined}
+          disabled={deleteRemoteField.disabled}
+          feedback={deleteRemoteField.rowFeedback(t, `${deleteRemoteId}-status`)}
           onChange={next => {
-            if (!canEdit || next === settings.deleteRemoteOnReleaseOrArchive) return
-            void saveDeleteRemote.commit(next)
+            void deleteRemoteField.commit(next)
           }}
         />
 
@@ -749,27 +753,17 @@ function AcpSettingsPanelBody({
           indicator={saveIdleTimeout.pending !== undefined && <StateDot state="ongoing" size={12} />}
           description={t('idleTimeoutDesc')}
           descriptionId={`${idleId}-help`}
-          feedback={feedbackView(`${idleId}-status`, idleFeedback, idleError)}
+          feedback={feedbackView(`${idleId}-status`, idleFeedback, idleNumber.invalid ? t('idleTimeoutInvalid') : undefined)}
           control={
             <div className={KNOBS_INPUT_GROUP_CLASS}>
               <Input
+                {...idleNumber.fieldProps}
                 id={idleId}
                 className="acp-settings-idle-input"
                 inputMode="numeric"
                 aria-label={t('idleTimeoutTitle')}
-                value={idleDraft}
+                aria-invalid={idleNumber.invalid || undefined}
                 disabled={!canEdit || saveIdleTimeout.pending !== undefined}
-                onChange={event => {
-                  setIdleDraft(event.target.value)
-                  setIdleError(undefined)
-                }}
-                onBlur={commitIdleMinutes}
-                onKeyDown={event => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    commitIdleMinutes()
-                  }
-                }}
               />
               <Button
                 variant="ghost"
@@ -778,13 +772,10 @@ function AcpSettingsPanelBody({
                 disabled={
                   !canEdit
                   || saveIdleTimeout.pending !== undefined
-                  || settings.sessionIdleTimeoutMs === settings.defaultSessionIdleTimeoutMs
+                  || !idleNumber.canReset
                 }
-                onClick={() => {
-                  setIdleError(undefined)
-                  setIdleDraft(msToMinutesString(settings.defaultSessionIdleTimeoutMs))
-                  void saveIdleTimeout.commit(null)
-                }}
+                onPointerDown={idleNumber.preventBlurOnPointerDown}
+                onClick={idleNumber.resetToDefault}
               >
                 {t('idleTimeoutReset')}
               </Button>

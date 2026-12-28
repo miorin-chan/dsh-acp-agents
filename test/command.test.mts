@@ -10,7 +10,7 @@ import {
   createTestSlotRegistry,
 } from '@miorin/dsh-plugin-test-kit'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
-import { createCommandTest } from '../fixtures/command-test.mts'
+import { createCommandTest } from '@miorin/dsh-plugin-test-kit/command-test'
 import { toUrl } from './sse-mock.mts'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'

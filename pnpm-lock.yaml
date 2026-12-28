@@ -115,11 +115,11 @@ importers:
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
       '@miorin/dsh-plugin-knobs-ui':
-        specifier: 0.1.2
-        version: 0.1.2(react@19.3.1)
+        specifier: link:../../packages/dsh-plugin-knobs-ui
+        version: link:../../packages/dsh-plugin-knobs-ui
       '@miorin/dsh-plugin-test-kit':
-        specifier: 0.1.1
-        version: 0.1.1(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: link:../../packages/dsh-plugin-test-kit
+        version: link:../../packages/dsh-plugin-test-kit
       '@miorin/dsh-sidebar-anchors':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
@@ -995,27 +995,6 @@ packages:
     engines: {node: '>=22.18.0'}
     peerDependencies:
       react: ^19.0.0
-
-  '@miorin/dsh-plugin-knobs-ui@0.1.2':
-    resolution: {integrity: sha512-ghisGa5cmpLpTg5So1NgY+fFbb7KWAvzHmlJPlmK3Wv9RoYcUZ3XgemhhcZui115Cn7CD1nzIFkG21TtLN46Bw==}
-    engines: {node: ^22.18.0 || >=24.11.0}
-    peerDependencies:
-      react: ^18.3.0 || ^19.0.0
-
-  '@miorin/dsh-plugin-test-kit@0.1.1':
-    resolution: {integrity: sha512-Z8hPOPGpqEduHSn3h7n851kIoI0dJ/kKlLwrVip0tXayaO5edR/rmcKE1qwt48yhg9zJpQcrj6oYFEgCHxn2JQ==}
-    engines: {node: ^22.18.0 || >=24.11.0}
-    peerDependencies:
-      jsdom: ^25.0.0 || ^26.0.0
-      react: ^18.3.0 || ^19.0.0
-      react-dom: ^18.3.0 || ^19.0.0
-    peerDependenciesMeta:
-      jsdom:
-        optional: true
-      react:
-        optional: true
-      react-dom:
-        optional: true
 
   '@miorin/dsh-sidebar-anchors@0.1.0':
     resolution: {integrity: sha512-T45XZc0ooN5y5KSX6igY7MLyY2UO0wa4uahqcgOBIFkHUCBo1HX0PNgXnwKXYlqPIWREUjnbu0DCatX815r+9w==}
@@ -2157,16 +2136,6 @@ snapshots:
   '@miorin/dsh-interaction-ui@0.1.0(react@19.3.1)':
     dependencies:
       react: 19.3.1
-
-  '@miorin/dsh-plugin-knobs-ui@0.1.2(react@19.3.1)':
-    dependencies:
-      react: 19.3.1
-
-  '@miorin/dsh-plugin-test-kit@0.1.1(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
-    optionalDependencies:
-      jsdom: 26.1.0
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
 
   '@miorin/dsh-sidebar-anchors@0.1.0(react@19.3.1)':
     dependencies:

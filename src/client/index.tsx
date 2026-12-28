@@ -96,6 +96,7 @@ interface ActivityLocaleLike {
 
 function toSessionActivityStatus(state: ActivityRow['state']): SessionPanelActivityItemStatus {
   if (state === 'starting' || state === 'running') return 'running'
+  if (state === 'awaitingApproval') return 'waiting'
   if (state === 'completed') return 'done'
   if (state === 'cancelled') return 'canceled'
   return 'failed'
@@ -122,7 +123,7 @@ function buildActivityDetails(
     : undefined
   return {
     title: baseTitle,
-    statusText: tActivity ? tActivity(row.state) : row.state,
+    statusText: tActivity ? tActivity(row.state) : labels.en[row.state],
     ...(description.length > 0 ? { description } : {}),
     ...(usage !== undefined ? { usage } : {}),
   }
@@ -152,14 +153,15 @@ function observeSessionActivities(
             const unnamedDuplicate = !row.agentName && rows.some(other => other.id !== row.id && other.title === row.title)
             const identity = row.agentName || (unnamedDuplicate ? row.id : undefined)
             const active = isActive(row)
+            const details = buildActivityDetails(row, baseTitle, identity, tActivity)
             return {
               id: row.id,
               status: toSessionActivityStatus(row.state),
-              text: identity ? `${baseTitle} · ${identity}` : baseTitle,
+              text: [row.state === 'awaitingApproval' && details.statusText, baseTitle, identity].filter(Boolean).join(' · '),
               time: row.endedAt ?? row.startedAt,
               ...(active ? {} : { weight: 0 }),
               action: { kind: 'expand' as const },
-              details: buildActivityDetails(row, baseTitle, identity, tActivity),
+              details,
             }
           })
       return cachedActivities

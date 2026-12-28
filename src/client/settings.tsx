@@ -25,7 +25,6 @@ import {
   StateDot,
   Switch,
   Tag,
-  type SegmentedControlOption,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -43,7 +42,7 @@ import {
   useKnobNumberDraft,
   useKnobSave,
 } from '@miorin/dsh-plugin-knobs-ui'
-import type { PermissionPolicy, SessionPermissionPolicy } from '../lib/config.js'
+import type { PermissionPolicy } from '../lib/config.js'
 import { ACP_PRESETS } from '../lib/presets.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -59,7 +58,7 @@ import {
   type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
 import { fetchBridge, type ClientRequestOptions } from '@miorin/dsh-http-bridge/client'
-import { AcpAgentEditorModal, parseMcpServersText } from './agent-editor.js'
+import { AcpAgentEditorModal, parseMcpServersText, usePermissionOptions } from './agent-editor.js'
 import type { SETTINGS_NS } from './settings-locales.js'
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
@@ -280,6 +279,7 @@ const EXTRA_STYLES = `
 .acp-editor-hint {
   margin: 0;
   font-size: 11px;
+  font-weight: 400;
   line-height: 1.45;
   color: var(--dsw-alias-label-tertiary);
 }
@@ -461,7 +461,7 @@ export type AcpSettingsPanelProps = PluginConfigViewProps & PropsLocale<typeof S
 interface ProfilePendingEntry {
   readonly enabled?: boolean
   readonly permission?: PermissionPolicy
-  readonly sessionPermission?: SessionPermissionPolicy
+  readonly sessionPermission?: PermissionPolicy
   readonly idleTimeoutMs?: number | null
 }
 
@@ -599,16 +599,7 @@ function AcpSettingsPanelBody({
   const idleFeedback = feedbackOf(saveIdleTimeout.pending !== undefined, saveIdleTimeout.failed)
   const globalMcpFeedback = feedbackOf(saveGlobalMcp.pending !== undefined, saveGlobalMcp.failed)
 
-  const delegationOptions = useMemo<readonly SegmentedControlOption<PermissionPolicy>[]>(() => [
-    { value: 'reject', label: t('permReject') },
-    { value: 'allow', label: t('permAllow') },
-  ], [t])
-
-  const sessionPermOptions = useMemo<readonly SegmentedControlOption<SessionPermissionPolicy>[]>(() => [
-    { value: 'ask', label: t('permAsk') },
-    { value: 'allow', label: t('permAllow') },
-    { value: 'reject', label: t('permReject') },
-  ], [t])
+  const permissionOptions = usePermissionOptions(t)
 
   const clearProfileIdleError = (profileId: string): void => {
     setProfileIdleErrors(prev => omitKey(prev, profileId))
@@ -832,7 +823,10 @@ function AcpSettingsPanelBody({
         </KnobItem>
 
         <KnobItem className="acp-settings-subhead">
-          <span>{t('profilesHeading')}</span>
+          <div>
+            <span>{t('profilesHeading')}</span>
+            {settings.profiles.length > 0 && <p className="acp-editor-hint">{t('permAskHint')}</p>}
+          </div>
           <Button
             variant="outline"
             size="sm"
@@ -965,7 +959,7 @@ function AcpSettingsPanelBody({
                         id={`${profilesBaseId}-${profile.id}-delegation`}
                         label={`${profile.label} — ${t('delegationPermLabel')}`}
                         value={delegationValue}
-                        options={delegationOptions}
+                        options={permissionOptions}
                         disabled={!canEdit || delegationBusy}
                         onChange={next => {
                           if (!canEdit || next === profile.permission) return
@@ -982,7 +976,7 @@ function AcpSettingsPanelBody({
                         id={`${profilesBaseId}-${profile.id}-session`}
                         label={`${profile.label} — ${t('sessionPermLabel')}`}
                         value={sessionValue}
-                        options={sessionPermOptions}
+                        options={permissionOptions}
                         disabled={!canEdit || sessionBusy}
                         onChange={next => {
                           if (!canEdit || next === profile.sessionPermission) return

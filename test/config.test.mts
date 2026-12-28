@@ -84,6 +84,14 @@ test('rejects duplicate profile ids', () => {
   )
 })
 
+test('accepts ask for delegation independently of the interactive policy', () => {
+  const { profiles } = normalizeConfig({
+    profiles: [{ id: 'x', command: 'x', permission: 'ask', sessionPermission: 'reject' }],
+  })
+  assert.equal(profiles[0]?.permission, 'ask')
+  assert.equal(profiles[0]?.sessionPermission, 'reject')
+})
+
 test('rejects unknown fields and malformed values', () => {
   assert.throws(
     () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', modelName: 'm' }] }),
@@ -94,8 +102,8 @@ test('rejects unknown fields and malformed values', () => {
     /must start with a lowercase letter/u,
   )
   assert.throws(
-    () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', permission: 'ask' }] }),
-    /must be "allow" or "reject"/u,
+    () => normalizeConfig({ profiles: [{ id: 'x', command: 'x', permission: 'sudo' }] }),
+    /\.permission must be "reject", "ask", or "allow"/u,
   )
   assert.throws(
     () => normalizeConfig({ profiles: [{ id: 'x', command: '', }] }),

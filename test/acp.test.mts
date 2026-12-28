@@ -831,6 +831,169 @@ test('prefers allow_once under allow policy', async () => {
   }
 })
 
+const reviewOptions = [
+  { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+  { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+]
+
+test('one-shot ask forwards cached tool details and counts only denied answers', async () => {
+  const outcomes: unknown[] = []
+  let command: string | undefined
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      api.update({
+        sessionUpdate: 'tool_call', toolCallId: 'build', kind: 'execute', title: 'Build',
+        rawInput: { command: 'npm run build' },
+      })
+      for (const toolCallId of ['build', 'write', 'invalid', 'cancel', 'failed']) {
+        outcomes.push(await api.requestPermission({ toolCall: { toolCallId }, options: reviewOptions }))
+      }
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
+    permission: 'ask',
+    async onPermission(entry) {
+      switch (entry.toolCallId) {
+        case 'build':
+          command = entry.command
+          return 'yes'
+        case 'write': return 'no'
+        case 'invalid': return 'unoffered'
+        case 'failed': throw new Error('review unavailable')
+        default: return undefined
+      }
+    },
+  }))
+  try {
+    const result = await run.result
+    assert.equal(command, 'npm run build')
+    assert.deepEqual(outcomes, [
+      { outcome: { outcome: 'selected', optionId: 'yes' } },
+      { outcome: { outcome: 'selected', optionId: 'no' } },
+      ...Array(3).fill({ outcome: { outcome: 'cancelled' } }),
+    ])
+    assert.match(result.diagnostic ?? '', /4 permission request\(s\) denied/u)
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('one-shot ask without a reviewer fails closed even when the peer offers rejection', async () => {
+  let outcome: unknown
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      outcome = await api.requestPermission({ options: reviewOptions })
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, { permission: 'ask' }))
+  try {
+    assert.match((await run.result).diagnostic ?? '', /1 permission request\(s\) denied/u)
+    assert.deepEqual(outcome, { outcome: { outcome: 'cancelled' } })
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('one-shot ask skips ambiguous options and requests outside the live prompt', async () => {
+  let reviews = 0
+  const replies: Promise<unknown>[] = []
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      for (const options of [[], reviewOptions.map(option => ({ ...option, optionId: 'yes' }))]) {
+        const reply = api.requestPermission({ options })
+        replies.push(reply)
+        await reply
+      }
+      return 'end_turn'
+    },
+    afterPromptResponse(api) {
+      replies.push(api.requestPermission({ options: reviewOptions }))
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
+    permission: 'ask',
+    async onPermission() {
+      reviews += 1
+      return 'yes'
+    },
+  }))
+  try {
+    assert.match((await run.result).diagnostic ?? '', /2 permission request\(s\) denied/u)
+    assert.equal(reviews, 0)
+    assert.deepEqual(await Promise.all(replies), Array(3).fill({ outcome: { outcome: 'cancelled' } }))
+  } finally {
+    await run.dispose()
+  }
+})
+
+test('one-shot ask withdraws only the cancelled review and ignores its late answer', async () => {
+  const signals: AbortSignal[] = []
+  const answer = Promise.withResolvers<string>()
+  let outcomes: unknown[] = []
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      const pending = [1, 2].map(id => api.requestPermission({ options: reviewOptions }, id))
+      await nextTurn()
+      api.cancelRequest(1)
+      answer.resolve('yes')
+      outcomes = await Promise.all(pending)
+      return 'end_turn'
+    },
+  })
+  const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
+    permission: 'ask',
+    onPermission(_entry, signal) {
+      signals.push(signal)
+      return answer.promise
+    },
+  }))
+  try {
+    const result = await run.result
+    assert.deepEqual(signals.map(signal => signal.aborted), [true, false])
+    assert.deepEqual(outcomes, [
+      { code: -32800, message: 'Request cancelled' },
+      { outcome: { outcome: 'selected', optionId: 'yes' } },
+    ])
+    assert.equal(result.diagnostic, undefined)
+  } finally {
+    await run.dispose()
+  }
+})
+
+for (const finish of ['abort', 'complete'] as const) {
+  test(`one-shot ask closes unanswered reviews on prompt ${finish}`, async () => {
+    const controller = new AbortController()
+    let signal: AbortSignal | undefined
+    let reply: Promise<unknown> | undefined
+    const fake = createFakeAcp({
+      async onPrompt(_params, api) {
+        reply = api.requestPermission({ options: reviewOptions })
+        await nextTurn()
+        if (finish === 'abort') controller.abort()
+        return 'end_turn'
+      },
+    })
+    const run = await startAcpRun(request(controller.signal), spec(fake, {
+      permission: 'ask',
+      onPermission(_entry, pending) {
+        signal = pending
+        return new Promise(() => {})
+      },
+    }))
+    try {
+      const result = await run.result
+      assert.equal(result.stopReason, finish === 'abort' ? 'aborted' : 'completed')
+      assert.ok(signal?.aborted)
+      assert.deepEqual(await reply, { outcome: { outcome: 'cancelled' } })
+      assert.doesNotMatch(result.diagnostic ?? '', /denied/u)
+    } finally {
+      await run.dispose()
+    }
+  })
+}
+
 for (const [delivery, disposeEofGraceMs] of [
   ['already received', 1], ['already received', 500], ['delayed until after dispose starts', 500],
 ] as const) {

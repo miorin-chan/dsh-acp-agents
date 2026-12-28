@@ -20,7 +20,7 @@ export interface ActivityRow {
   readonly model?: string
   readonly startedAt: number
   readonly endedAt?: number
-  readonly state: 'starting' | 'running' | TerminalState
+  readonly state: 'starting' | 'running' | 'awaitingApproval' | TerminalState
   readonly currentTool?: string
   readonly toolCalls: number
 }
@@ -33,13 +33,13 @@ export function startActivity(initial: Pick<ActivityRow, 'id' | 'title' | 'profi
   publish(row)
   return {
     published(agentName: string) {
-      row = { ...row, state: 'running', agentName }
+      row = { ...row, state: row.state === 'starting' ? 'running' : row.state, agentName }
       publish(row)
     },
     running(update: AcpActivity) {
       if (row.endedAt !== undefined) return
       row = {
-        ...row, state: 'running', model: update.model,
+        ...row, state: update.awaitingApproval ? 'awaitingApproval' : 'running', model: update.model,
         currentTool: update.currentTool, toolCalls: update.toolCalls,
       }
       publish(row)

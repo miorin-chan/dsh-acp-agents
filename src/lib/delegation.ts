@@ -217,6 +217,7 @@ export async function runAcpDelegation(
 
   const prompt: ContentBlock[] = [{ type: 'text', text: `${request.prompt}\n\n${DELEGATION_CONSTRAINTS}` }]
   deps?.overrides?.set(prompt, {
+    delegation: { title: request.title, permission: request.profile.permission },
     ...deadline === undefined ? {} : { deadline },
     deadlineIncludesCleanup: request.wait,
     onActivity: activity.running,

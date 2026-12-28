@@ -4,8 +4,7 @@
  * One tool covers every configured profile. The model chooses a profile and
  * optionally a model or reasoning level. By default the call publishes the
  * child and returns at once, so the answer arrives later as a completion
- * notice; `wait: true` instead keeps the tool call open and returns the
- * child's final text inline.
+ * notice. Fixed policies also support inline completion with `wait: true`.
  *
  * @module @miorin/dsh-acp-agents/tool
  */
@@ -95,7 +94,8 @@ function parseCall(args: unknown, config: AcpAgentsConfig, profiles: readonly Pr
     ...effort === undefined ? {} : { effort },
     ...cwd === undefined ? {} : { cwd },
     ...additionalDirectories === undefined ? {} : { additionalDirectories },
-    wait: optionalBoolean(args.wait, 'wait') ?? false,
+    // The parent needs its next model step to review the child's requests.
+    wait: optionalBoolean(args.wait, 'wait') === true && profile.permission !== 'ask',
     ...timeoutMs === undefined ? {} : { timeoutMs },
   }
 }
@@ -119,14 +119,9 @@ export function createTool(
   const definition = {
     name: config.toolName,
     description: [
-      'Delegate one self-contained task to a configured external ACP agent.',
-      'Give the task a short title in the user’s language so they can identify it in the subagent menu.',
-      'The child has its own tools, model, and context; it does not see this conversation.',
-      'By default the call returns as soon as the child starts, and its answer arrives later as a completion notice;',
-      'pass `wait: true` to hold this call open and get the final answer inline.',
-      'Choose `profile` for the vendor; `model` and `effort` override its defaults only when the agent exposes ACP model or thought-level options.',
-      'The child runs once and cannot be continued.',
-      'Every prompt carries delegation constraints: no unsandboxed bypass for workspace git or build commands, and a written report after a denied permission request.',
+      'Delegate one standalone task to an external ACP agent. Background results arrive by notice.',
+      'Permission requests pause only the child. Investigate or ask the user first, then reply by ID using the tool in the notice.',
+      'The child is instructed to keep workspace git/build commands sandboxed and report denials.',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -167,7 +162,7 @@ export function createTool(
         },
         wait: {
           type: 'boolean',
-          description: 'Wait for the child to finish and return its answer here. Defaults to false: the call returns at once and the answer arrives as a completion notice.',
+          description: 'Return the final answer inline. Defaults to false. Profiles that ask you for permission always run in the background.',
         },
         timeoutMs: {
           type: 'integer',

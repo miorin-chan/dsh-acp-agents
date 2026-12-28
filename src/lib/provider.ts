@@ -17,10 +17,12 @@ import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.
 import { AcpError, safeDiagnostic, startAcpRun, type AcpActivity } from './acp.js'
 import { readWorkspaceAdditionalDirectories, resolveEffectiveMcpServers } from './acp-core.js'
 import { createAcpDeadline, resolveTimeoutMs, type AcpDeadline } from './deadline.js'
+import type { DelegationPermissions } from './delegation-permissions.js'
 import type { AcpMcpServerConfig } from './session-protocol.js'
 
 /** The tool's running deadline and any per-invocation model or effort selection. */
 export interface AcpRunOverride {
+  readonly delegation: { readonly title: string; readonly permission: PermissionPolicy }
   readonly deadline?: AcpDeadline
   readonly deadlineIncludesCleanup: boolean
   readonly onActivity?: (activity: AcpActivity) => void
@@ -85,6 +87,7 @@ export function createProvider(
   resolvePermission?: (profile: ProfileConfig) => PermissionPolicy,
   resolveProfile?: () => ProfileConfig | undefined,
   resolveGlobalMcpServers?: () => readonly AcpMcpServerConfig[],
+  permissions?: DelegationPermissions,
 ): SubagentProvider {
   return {
     name: `acp:${profile.id}`,
@@ -130,7 +133,12 @@ export function createProvider(
         mcpServers,
         additionalDirectories,
         additionalDirectoriesRequired,
-        permission: resolvePermission ? resolvePermission(active) : active.permission,
+        permission: override?.delegation.permission ?? resolvePermission?.(active) ?? active.permission,
+        ...permissions && override ? {
+          onPermission: (entry, signal) => permissions.ask(request.parent, {
+            profile: active.id, title: override.delegation.title, cwd: request.cwd,
+          }, entry, signal),
+        } : {},
         ...model === undefined ? {} : { model },
         ...effort === undefined ? {} : { effort },
         ...active.modelConfigId === undefined ? {} : { modelConfigId: active.modelConfigId },

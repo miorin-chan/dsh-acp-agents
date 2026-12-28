@@ -7,11 +7,11 @@ const MAX_RETRY_MS = 60_000
 const EMPTY: readonly ActivityRow[] = []
 
 const states = new Set<ActivityRow['state']>([
-  'starting', 'running', 'completed', 'cancelled', 'timeout', 'error', 'refusal', 'max-tokens',
+  'starting', 'running', 'awaitingApproval', 'completed', 'cancelled', 'timeout', 'error', 'refusal', 'max-tokens',
 ])
 
 export function isActive(row: ActivityRow): boolean {
-  return row.state === 'starting' || row.state === 'running'
+  return row.state === 'starting' || row.state === 'running' || row.state === 'awaitingApproval'
 }
 
 function timestamp(value: unknown): boolean {

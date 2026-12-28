@@ -17,6 +17,7 @@ import { openActivityStore } from '../lib/activity-store.js'
 import { registerProfileCommands } from '../lib/command.js'
 import { ACP_SESSIONS_SERVICE } from '../lib/companion.js'
 import { normalizeConfig } from '../lib/config.js'
+import { DelegationPermissions } from '../lib/delegation-permissions.js'
 import { createProvider, createRunOverrides } from '../lib/provider.js'
 import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
@@ -107,6 +108,8 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   })
 
   const overrides = createRunOverrides()
+  const permissions = new DelegationPermissions(config.toolName === 'answer_acp_permission'
+    ? 'answer_acp_request' : 'answer_acp_permission')
   const resolvePermission = (profile: (typeof config.profiles)[number]) => settingsStore.delegationPermissionOf(profile)
   const store = config.maxDepth === 0 ? undefined : openActivityStore(ctx, config.toolName)
   const isDelegableAgent = (scope: unknown): boolean =>
@@ -142,6 +145,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
           resolvePermission,
           () => settingsStore.activeProfile(profile.id),
           () => settingsStore.globalMcpServers(),
+          permissions,
         ),
       )
       registeredProviders.set(profile.id, typeof dispose === 'function' ? dispose : () => {})
@@ -175,6 +179,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       disposed = true
+      permissions.dispose()
       unsubscribeDelegation()
       try { disposeTool?.() } catch { /* ignore */ }
       disposeTool = undefined

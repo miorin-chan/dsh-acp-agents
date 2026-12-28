@@ -470,6 +470,33 @@ test('starts a delivery:parent activation with profile defaults, delegation cons
   assert.equal(rows[0]?.state, 'completed')
 })
 
+test('slash delegation wakes an idle parent for review and unloading cancels its pending choice', async () => {
+  const outcome = Promise.withResolvers<unknown>()
+  const fake = createFakeAcp({
+    async onPrompt(_params, api) {
+      outcome.resolve(await api.requestPermission({ options: [{ kind: 'allow_once', optionId: 'once' }] }))
+      return 'end_turn'
+    },
+  })
+  const host = fakeHostContext({ spawn: spec => fake.spawn(spec as never) })
+  apply(host.ctx as never, { profiles: [{ id: 'probe', command: 'fake', permission: 'ask' }] })
+  const invocation = makeInvocation()
+  const notices: unknown[] = []
+  let registered = false
+  Object.assign(invocation.agent, {
+    ctx: { tools: { register() { registered = true; return () => { registered = false } } } },
+    status: 'idle', steer(message: unknown) { notices.push(message) },
+  })
+  const result = await host.commands.get('acp-probe')!.handler(invocation as never)
+  assert.equal(result.kind, 'success')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(registered, true)
+  assert.match(JSON.stringify(notices), /Check module concurrency/)
+  host.disposeEffects()
+  assert.equal(registered, false)
+  assert.deepEqual(await outcome.promise, { outcome: { outcome: 'cancelled' } })
+})
+
 test('derives single-line task titles capped at 80 code points and falls back to ACP <label>', () => {
   assert.equal(commandTaskTitle('First line\nSecond line', 'Codex'), 'First line')
   assert.equal(commandTaskTitle('\u001b[31m\u202e\nSecond line', 'Codex'), 'ACP Codex')

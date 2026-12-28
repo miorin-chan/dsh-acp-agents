@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/presets
  */
 
-import type { PermissionPolicy, SessionPermissionPolicy, TeardownMode } from './config.js'
+import type { PermissionPolicy, TeardownMode } from './config.js'
 import type { AcpConfigValue, AcpMcpServerConfig } from './session-protocol.js'
 
 /** Localization key for a template's short prerequisite/sign-in hint. */
@@ -25,7 +25,7 @@ export interface AcpPresetDefinition {
   readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
   readonly mcpServers?: readonly AcpMcpServerConfig[]
   readonly permission: PermissionPolicy
-  readonly sessionPermission?: SessionPermissionPolicy
+  readonly sessionPermission?: PermissionPolicy
   readonly model?: string
   readonly effort?: string
   readonly modelConfigId?: string

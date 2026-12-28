@@ -3,6 +3,7 @@ import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import type { ActivityRow } from '../src/lib/activity.ts'
+import { startActivity } from '../lib/activity.js'
 import { openActivityStore } from '../lib/activity-store.js'
 import { apply } from '../index.js'
 
@@ -121,6 +122,26 @@ test('publishes all live tasks in their owner session and exposes only display f
   await fixture.dispose()
   assert.equal(fixture.route, undefined)
   assert.equal(fixture.disk.size, 0)
+})
+
+test('an early permission request survives agent publication and stays out of history', async t => {
+  const fixture = host()
+  t.after(() => fixture.dispose())
+  const { publish } = fixture.start()
+  const activity = startActivity({ id: 'task', title: 'Review', profile: 'codex', prompt: 'Review' },
+    entry => publish('A', entry))
+  activity.running({ toolCalls: 1, awaitingApproval: true })
+  activity.published('agent-1')
+  publish('A', row('task', 'starting'))
+  const [waiting] = await fixture.rows('A')
+  assert.equal(waiting.state, 'awaitingApproval')
+  assert.equal(waiting.agentName, 'agent-1')
+  assert.equal(fixture.writes, 0)
+  activity.running({ toolCalls: 1 })
+  assert.equal((await fixture.rows('A'))[0].state, 'running')
+  activity.finish('completed')
+  await nextTurn()
+  assert.deepEqual([...fixture.disk.values()].flat().map(item => item.state), ['completed'])
 })
 
 test('keeps every active run plus the 32 most recently finished and never restores active rows', async () => {

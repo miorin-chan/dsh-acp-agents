@@ -366,7 +366,7 @@ function disposeAll(scope: Context, disposers: readonly (() => void)[]): void {
 }
 
 function commandSignature(profiles: readonly ProfileConfig[]): string {
-  return profiles.map(profile => `${profile.id}:${profile.label}:${String(profile.timeoutMs ?? '')}`).join('\0')
+  return profiles.map(profile => `${profile.id}:${profile.label}:${profile.permission}:${String(profile.timeoutMs ?? '')}`).join('\0')
 }
 
 /**

@@ -9,6 +9,8 @@
  * @module @miorin/dsh-acp-agents/session-protocol
  */
 
+import type { PermissionPolicy } from './config.js'
+
 export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** One selectable ACP session configuration value. */
@@ -439,8 +441,8 @@ export interface AcpProfileDefinitionView {
   readonly env: Readonly<Record<string, string>>
   readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
   readonly mcpServers?: readonly AcpMcpServerConfig[]
-  readonly permission: 'reject' | 'allow'
-  readonly sessionPermission?: 'ask' | 'allow' | 'reject'
+  readonly permission: PermissionPolicy
+  readonly sessionPermission?: PermissionPolicy
   readonly model?: string
   readonly effort?: string
   readonly modelConfigId?: string
@@ -465,10 +467,10 @@ export interface AcpProfileSettingsView {
   readonly edited: boolean
   readonly presetId?: string
   readonly definition: AcpProfileDefinitionView
-  readonly permission: 'reject' | 'allow'
-  readonly defaultPermission: 'reject' | 'allow'
-  readonly sessionPermission: 'ask' | 'allow' | 'reject'
-  readonly defaultSessionPermission: 'ask' | 'allow' | 'reject'
+  readonly permission: PermissionPolicy
+  readonly defaultPermission: PermissionPolicy
+  readonly sessionPermission: PermissionPolicy
+  readonly defaultSessionPermission: PermissionPolicy
   /** Effective per-profile idle hibernation timeout in ms, or `null` when inheriting global `sessionIdleTimeoutMs`. */
   readonly idleTimeoutMs?: number | null
   /** Baseline `profile.idleTimeoutMs` from `cordis.patch.yml`, or `null` when omitted (inherits global). */
@@ -499,8 +501,8 @@ export interface AcpSettingsResponse {
 /** Partial override patch for one profile (`null` clears an override back to baseline). */
 export interface AcpProfileSettingsPatch {
   readonly enabled?: boolean | null
-  readonly permission?: 'reject' | 'allow' | null
-  readonly sessionPermission?: 'ask' | 'allow' | 'reject' | null
+  readonly permission?: PermissionPolicy | null
+  readonly sessionPermission?: PermissionPolicy | null
   readonly idleTimeoutMs?: number | null
 }
 
@@ -513,8 +515,8 @@ export interface AcpProfileDefinitionInput {
   readonly env?: Readonly<Record<string, string>>
   readonly sessionOptions?: Readonly<Record<string, AcpConfigValue>>
   readonly mcpServers?: readonly AcpMcpServerConfig[]
-  readonly permission?: 'reject' | 'allow'
-  readonly sessionPermission?: 'ask' | 'allow' | 'reject'
+  readonly permission?: PermissionPolicy
+  readonly sessionPermission?: PermissionPolicy
   readonly model?: string
   readonly effort?: string
   readonly modelConfigId?: string

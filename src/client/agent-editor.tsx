@@ -22,12 +22,12 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
+  PERMISSION_POLICIES,
   PROFILE_ID_PATTERN,
   PROFILE_KEYS,
   parseMcpServers,
   parseProfileConfig,
   type PermissionPolicy,
-  type SessionPermissionPolicy,
   type TeardownMode,
 } from '../lib/config.js'
 import type { AcpPresetLoginHintKey } from '../lib/presets.js'
@@ -60,7 +60,7 @@ export interface AgentEditorDraft {
   readonly sessionOptionsText: string
   readonly mcpServersText: string
   readonly permission: PermissionPolicy
-  readonly sessionPermission: SessionPermissionPolicy
+  readonly sessionPermission: PermissionPolicy
   readonly model: string
   readonly effort: string
   readonly modelConfigId: string
@@ -72,6 +72,17 @@ export interface AgentEditorDraft {
 }
 
 type SettingsT = PropsLocale<typeof SETTINGS_NS>['t']
+
+export function usePermissionOptions(t: SettingsT): readonly SegmentedControlOption<PermissionPolicy>[] {
+  return useMemo(() => {
+    const labels = { reject: t('permReject'), ask: t('permAsk'), allow: t('permAllow') }
+    return PERMISSION_POLICIES.map(value => ({
+      value,
+      label: labels[value],
+      ...value === 'ask' ? { title: t('permAskHint') } : {},
+    }))
+  }, [t])
+}
 
 function recordToLines(record: Readonly<Record<string, string>>): string {
   return Object.entries(record).map(([key, value]) => `${key}=${value}`).join('\n')
@@ -603,16 +614,7 @@ export function AcpAgentEditorModal({
     { value: 'json', label: t('editorMethodJson') },
   ], [t])
 
-  const delegationOptions = useMemo<readonly SegmentedControlOption<PermissionPolicy>[]>(() => [
-    { value: 'reject', label: t('permReject') },
-    { value: 'allow', label: t('permAllow') },
-  ], [t])
-
-  const sessionPermOptions = useMemo<readonly SegmentedControlOption<SessionPermissionPolicy>[]>(() => [
-    { value: 'ask', label: t('permAsk') },
-    { value: 'allow', label: t('permAllow') },
-    { value: 'reject', label: t('permReject') },
-  ], [t])
+  const permissionOptions = usePermissionOptions(t)
 
   const teardownOptions = useMemo<readonly SegmentedControlOption<TeardownMode>[]>(() => [
     { value: 'kill', label: t('teardownKill') },
@@ -870,7 +872,7 @@ export function AcpAgentEditorModal({
               id={`${baseId}-delegation`}
               label={t('delegationPermLabel')}
               value={draft.permission}
-              options={delegationOptions}
+              options={permissionOptions}
               disabled={saving}
               onChange={next => setDraft(prev => ({ ...prev, permission: next }))}
             />
@@ -879,10 +881,11 @@ export function AcpAgentEditorModal({
               id={`${baseId}-session-perm`}
               label={t('sessionPermLabel')}
               value={draft.sessionPermission}
-              options={sessionPermOptions}
+              options={permissionOptions}
               disabled={saving}
               onChange={next => setDraft(prev => ({ ...prev, sessionPermission: next }))}
             />
+            <p className="acp-editor-hint">{t('permAskHint')}</p>
 
             <button
               type="button"

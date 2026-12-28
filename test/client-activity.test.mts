@@ -306,6 +306,26 @@ test('expanded activity content drawer renders multiline prompt, live timer, exa
   assert.equal(text(panelB()), frozenText, 'terminal elapsed time is frozen')
 })
 
+test('a delegation waiting for its parent stays live in the summary, hover card and drawer', async t => {
+  const p = page(t)
+  const obs = p.observe('parent')
+  const waiting = { ...row('A', 'awaitingApproval'), agentName: 'agent-1' }
+  await p.respond(0, [waiting])
+  const [item] = obs.getSnapshot()
+  assert.equal(item.status, 'waiting')
+  assert.equal(item.weight, undefined)
+  assert.equal(item.text, `等待主智能体审批 · ${waiting.title} · agent-1`)
+  assert.equal(item.details?.statusText, '等待主智能体审批')
+  await p.showDrawer('parent', 'A')
+  assert.match(text(p.tree.root), /等待主智能体审批/u)
+  await p.tick(1000)
+  assert.match(text(p.tree.root), /1:03/u)
+  await p.tick(1500)
+  await p.respond(1, [{ ...waiting, state: 'running' }])
+  assert.equal(obs.getSnapshot()[0].text, `${waiting.title} · agent-1`)
+  assert.match(text(p.tree.root), /进行中/u)
+})
+
 test('stays empty for an idle session without valid activity and does not poll', async t => {
   const p = page(t)
   const obs = p.observe('past')

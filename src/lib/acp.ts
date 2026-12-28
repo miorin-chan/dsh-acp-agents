@@ -4,7 +4,7 @@
  * Delegates subprocess lifecycle, JSON-RPC transport, handshake, option
  * negotiation, prompt execution, cancellation, and EOF-first teardown to
  * {@link AcpSessionProcess}, focusing this module on one-shot subagent output
- * collection, activity reporting, fixed permission policies, and safe failure
+ * collection, activity reporting, permission policies, and safe failure
  * classification.
  *
  * @module @miorin/dsh-acp-agents/acp
@@ -36,7 +36,7 @@ import {
   type AcpFailureStage,
   type AcpUsage,
 } from './acp-core.js'
-import { AcpSessionProcess } from './acp-session.js'
+import { AcpSessionProcess, type AcpPermissionRequest } from './acp-session.js'
 import { singleLineTitle } from './activity.js'
 import type { PermissionPolicy, TeardownMode } from './config.js'
 import { AcpTimeoutError } from './deadline.js'
@@ -64,6 +64,7 @@ export interface AcpActivity {
   readonly model?: string
   readonly currentTool?: string
   readonly toolCalls: number
+  readonly awaitingApproval?: true
 }
 
 /** Everything the provider needs to drive one child agent. */
@@ -80,6 +81,8 @@ export interface AcpRunSpec {
   /** When true, fail startup if `additionalDirectories` are provided but unsupported by the agent. */
   readonly additionalDirectoriesRequired?: boolean
   readonly permission: PermissionPolicy
+  /** Under `ask`, return an offered option id or cancel. The signal withdraws a pending review. */
+  readonly onPermission?: (request: AcpPermissionRequest, signal: AbortSignal) => Promise<string | undefined>
   readonly model?: string
   readonly effort?: string
   readonly modelConfigId?: string
@@ -165,6 +168,34 @@ export async function startAcpRun(
   let settled = false
   let disposal: Promise<void> | undefined
   const cancelController = new AbortController()
+  const reviews = new Map<string, AbortController>()
+
+  function withdrawReviews(): void {
+    for (const controller of reviews.values()) controller.abort()
+    reviews.clear()
+  }
+
+  async function reviewPermission(process: AcpSessionProcess, entry: AcpPermissionRequest): Promise<void> {
+    const { requestId, options } = entry
+    const controller = new AbortController()
+    reviews.set(requestId, controller)
+    let answer: string | undefined
+    try {
+      const review = spec.onPermission?.(entry, controller.signal)
+      if (review) reportActivity()
+      answer = await review
+    } catch {
+      // An unavailable reviewer cannot grant permission.
+    }
+    if (controller.signal.aborted || !process.isPromptPending) return
+    reviews.delete(requestId)
+    reportActivity()
+    const selected = options.find(option => option.optionId === answer)
+    if (process.resolvePermission(requestId, selected?.optionId)
+      && (!selected || selected.kind === 'reject_once' || selected.kind === 'reject_always')) {
+      permissionsDenied += 1
+    }
+  }
 
   function reportModel(): void {
     if (!spec.onActivity || session === undefined) return
@@ -179,11 +210,14 @@ export async function startAcpRun(
   function reportActivity(): void {
     if (!spec.onActivity) return
     const currentTool = toolOrder.at(-1)?.title
-    if (lastActivity?.toolCalls === toolCalls && lastActivity.model === model && lastActivity.currentTool === currentTool) {
+    const awaitingApproval = reviews.size > 0
+    if (lastActivity?.toolCalls === toolCalls && lastActivity.model === model && lastActivity.currentTool === currentTool
+      && Boolean(lastActivity.awaitingApproval) === awaitingApproval) {
       return
     }
     lastActivity = Object.freeze({
       toolCalls,
+      ...awaitingApproval ? { awaitingApproval: true as const } : {},
       ...model === undefined ? {} : { model },
       ...currentTool === undefined ? {} : { currentTool },
     })
@@ -305,6 +339,16 @@ export async function startAcpRun(
         if (cancelled || disposed || request.signal.aborted || session === undefined) {
           return false
         }
+        if (spec.permission === 'ask') {
+          if (!session.isPromptPending) return false
+          const ids = new Set(permRequest.options.map(option => option.optionId))
+          if (ids.size === 0 || ids.size !== permRequest.options.length) {
+            permissionsDenied += 1
+            return false
+          }
+          void reviewPermission(session, permRequest)
+          return true
+        }
         if (spec.permission === 'allow') {
           const allow = findPermissionOption(permRequest.options, 'allow_once', 'allow_always')
           if (allow !== undefined) {
@@ -322,8 +366,12 @@ export async function startAcpRun(
         }
         return false
       },
+      onPermissionCancelled(requestId) {
+        reviews.get(requestId)?.abort()
+        if (reviews.delete(requestId)) reportActivity()
+      },
       onExit() {
-        // Prompt failure and teardown are observed through `promptRaw` and `dispose`.
+        withdrawReviews()
       },
       onUnexpectedProcessExit(info) {
         if (disposed || settled) return
@@ -346,6 +394,7 @@ export async function startAcpRun(
     cancelled = true
     if (reason instanceof AcpTimeoutError) timeoutError = reason
     if (!settled) activeSession.cancel()
+    withdrawReviews()
     cancelController.abort()
   }
 
@@ -417,6 +466,9 @@ export async function startAcpRun(
 
   function settle(reason: SubagentStopReason, detail?: string): SubagentResult {
     settled = true
+    // A peer may finish the prompt before receiving all permission answers.
+    activeSession.cancelPermissions()
+    withdrawReviews()
     toolOrder.length = 0
     reportActivity()
     const finalMessage = currentMessage.empty ? lastNonEmptyMessage : currentMessage

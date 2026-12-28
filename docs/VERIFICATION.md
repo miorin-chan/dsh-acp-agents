@@ -1,5 +1,20 @@
 # 实现与验证
 
+## 2026-12-28 单次委派异步询问主智能体
+
+- 用构建后的 `lib/acp.js` 驱动 `opencode acp`，临时配置档 `opencode` 使用本机模拟模型 `local/probe`。
+  模型请求在空临时目录执行 `pwd`，OpenCode 的 `bash` 策略和插件的 `permission` 均为 `ask`。
+  异步选择 `allow_once` 后收到 `completed` 和 `OK`。
+  选择 `reject_once` 后适配器终止任务，收到 `aborted`，诊断包含一次权限拒绝、一次工具调用。
+  测试未调用云端模型。
+- 通过 DSH `SubagentRuntime` 和进程内 ACP 夹具验证 `wait: true` 转后台、跨回合找回、
+  并发乱序答复、越权与重复答复拒绝及超时失效。
+  斜杠命令测试覆盖通知与插件卸载。
+  界面组件测试覆盖设置、编辑器和活动状态。
+- 用 `gpt-tokenizer` 按单一 `antigravity` 配置档比较序列化工具定义，
+  首次请求从 488 降到 378 词元，其中工具说明从 161 降到 59 词元。
+  答复工具只在有未决请求时注册。实际计数取决于模型。
+
 ## 2026-12-26 修复 ACP 托管会话下 Session Panel 环境状态停止更新（`session/writer-held`）
 
 - **根因与回归来源**：Session Panel 的**环境**区经 `forgePanel.follow(sessionId, signal)` 建立实时状态流，

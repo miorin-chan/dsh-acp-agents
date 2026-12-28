@@ -10,11 +10,9 @@
 
 import type { AcpConfigValue, AcpMcpServerConfig } from './session-protocol.js'
 
-/** How a profile answers ACP permission requests during delegation. */
-export type PermissionPolicy = 'reject' | 'allow'
-
-/** How a profile answers ACP permission requests in interactive sessions (defaults to `ask`). */
-export type SessionPermissionPolicy = 'ask' | 'allow' | 'reject'
+/** Permission policies for both delegation and interactive sessions, in display order. */
+export const PERMISSION_POLICIES = ['reject', 'ask', 'allow'] as const
+export type PermissionPolicy = typeof PERMISSION_POLICIES[number]
 
 /** How a profile's ACP child process is torn down on normal disconnect, hibernation, or dispose. */
 export type TeardownMode = 'kill' | 'detach'
@@ -35,10 +33,10 @@ export interface ProfileConfig {
   readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
   /** Per-profile MCP servers merged over plugin-level `mcpServers` by name. */
   readonly mcpServers?: readonly AcpMcpServerConfig[]
-  /** Fixed answer to the child's permission requests during delegation. */
+  /** Delegation permission policy, defaulting to `reject`. */
   readonly permission: PermissionPolicy
   /** Interactive session permission policy; defaults to `ask` when omitted. */
-  readonly sessionPermission?: SessionPermissionPolicy
+  readonly sessionPermission?: PermissionPolicy
   /** Model applied through an ACP model config option, when the agent offers one. */
   readonly model?: string
   /** Reasoning level applied through an ACP thought-level config option. */
@@ -249,16 +247,9 @@ export function parseMcpServers(value: unknown, path = 'mcpServers'): readonly A
   })
 }
 
-function permission(value: unknown, path: string): PermissionPolicy {
-  if (value === undefined) return 'reject'
-  if (value === 'allow' || value === 'reject') return value
-  invalid(path, 'must be "allow" or "reject"')
-}
-
-function sessionPermission(value: unknown, path: string): SessionPermissionPolicy | undefined {
+function permission(value: unknown, path: string): PermissionPolicy | undefined {
   if (value === undefined) return undefined
-  if (value === 'ask' || value === 'allow' || value === 'reject') return value
-  invalid(path, 'must be "ask", "allow", or "reject"')
+  return PERMISSION_POLICIES.find(policy => policy === value) ?? invalid(path, 'must be "reject", "ask", or "allow"')
 }
 
 function teardownMode(value: unknown, path: string): TeardownMode | undefined {
@@ -284,7 +275,7 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
   const effort = optionalString(raw.effort, `${path}.effort`)
   const modelConfigId = optionalString(raw.modelConfigId, `${path}.modelConfigId`)
   const effortConfigId = optionalString(raw.effortConfigId, `${path}.effortConfigId`)
-  const sessionPerm = sessionPermission(raw.sessionPermission, `${path}.sessionPermission`)
+  const sessionPerm = permission(raw.sessionPermission, `${path}.sessionPermission`)
   const timeoutMs = optionalNonNegativeInteger(raw.timeoutMs, `${path}.timeoutMs`)
   const idleTimeoutMs = optionalNonNegativeInteger(raw.idleTimeoutMs, `${path}.idleTimeoutMs`)
   if (idleTimeoutMs !== undefined && idleTimeoutMs > MAX_TIMER_DELAY_MS) {
@@ -300,7 +291,7 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
     env: stringRecord(raw.env, `${path}.env`),
     sessionOptions: sessionOptionsRecord(raw.sessionOptions, `${path}.sessionOptions`),
     ...mcpServers === undefined ? {} : { mcpServers },
-    permission: permission(raw.permission, `${path}.permission`),
+    permission: permission(raw.permission, `${path}.permission`) ?? 'reject',
     ...sessionPerm === undefined ? {} : { sessionPermission: sessionPerm },
     ...model === undefined ? {} : { model },
     ...effort === undefined ? {} : { effort },

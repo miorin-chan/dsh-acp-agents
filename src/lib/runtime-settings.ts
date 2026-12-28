@@ -17,13 +17,13 @@ import type { Domain, DomainFacility, DomainSpec, DomainTableSpec, KvTable } fro
 import { isRecord } from './acp-core.js'
 import {
   MAX_TIMER_DELAY_MS,
+  PERMISSION_POLICIES,
   PROFILE_ID_PATTERN,
   parseMcpServers,
   parseProfileConfig,
   type AcpAgentsConfig,
   type PermissionPolicy,
   type ProfileConfig,
-  type SessionPermissionPolicy,
 } from './config.js'
 import { ACP_PRESETS } from './presets.js'
 import {
@@ -71,10 +71,12 @@ const storedMcpServerSchema = z.discriminatedUnion('type', [
   remoteMcpServerSchema('sse'),
 ])
 
+const permissionSchema = z.enum(PERMISSION_POLICIES)
+
 const storedProfileOverridesSchema = z.object({
   enabled: z.boolean().optional(),
-  permission: z.enum(['reject', 'allow']).optional(),
-  sessionPermission: z.enum(['ask', 'allow', 'reject']).optional(),
+  permission: permissionSchema.optional(),
+  sessionPermission: permissionSchema.optional(),
   idleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
 })
 
@@ -86,8 +88,8 @@ const storedProfileDefinitionSchema = z.object({
   env: z.record(z.string(), z.string()),
   sessionOptions: z.record(z.string(), storedConfigValueSchema),
   mcpServers: z.array(storedMcpServerSchema).optional(),
-  permission: z.enum(['reject', 'allow']),
-  sessionPermission: z.enum(['ask', 'allow', 'reject']).optional(),
+  permission: permissionSchema,
+  sessionPermission: permissionSchema.optional(),
   model: z.string().min(1).optional(),
   effort: z.string().min(1).optional(),
   modelConfigId: z.string().min(1).optional(),
@@ -301,13 +303,13 @@ function foldBaselineProfileOverrides(
   candidate: {
     readonly enabled?: boolean
     readonly permission?: PermissionPolicy
-    readonly sessionPermission?: SessionPermissionPolicy
+    readonly sessionPermission?: PermissionPolicy
     readonly idleTimeoutMs?: number
   },
 ): StoredProfileOverrides | undefined {
   const enabled = candidate.enabled === false ? false : undefined
   const permission = candidate.permission === baseline.permission ? undefined : candidate.permission
-  const baselineSessionPerm: SessionPermissionPolicy = baseline.sessionPermission ?? 'ask'
+  const baselineSessionPerm = baseline.sessionPermission ?? 'ask'
   const sessionPermission = candidate.sessionPermission === baselineSessionPerm ? undefined : candidate.sessionPermission
   const idleTimeoutMs = candidate.idleTimeoutMs === baseline.idleTimeoutMs ? undefined : candidate.idleTimeoutMs
   const folded: StoredProfileOverrides = {
@@ -337,24 +339,30 @@ function requireProfileId(raw: Record<string, unknown>, key: string): string {
   return value
 }
 
+function readPermissionOverride(value: unknown, label: string): PermissionPolicy {
+  const result = permissionSchema.safeParse(value)
+  if (result.success) return result.data
+  throw new AcpSettingsValidationError(`${label} must be "reject", "ask", "allow", or null`)
+}
+
 function applyProfileOverridePatch(
   profileId: string,
   rawPatch: Record<string, unknown>,
   base: {
     readonly enabled: boolean
     readonly permission: PermissionPolicy
-    readonly sessionPermission: SessionPermissionPolicy | undefined
+    readonly sessionPermission: PermissionPolicy | undefined
     readonly idleTimeoutMs: number | undefined
   },
   resetDefaults: {
     readonly permission: PermissionPolicy
-    readonly sessionPermission: SessionPermissionPolicy | undefined
+    readonly sessionPermission: PermissionPolicy | undefined
     readonly idleTimeoutMs: number | undefined
   },
 ): {
   readonly enabled: boolean
   readonly permission: PermissionPolicy
-  readonly sessionPermission: SessionPermissionPolicy | undefined
+  readonly sessionPermission: PermissionPolicy | undefined
   readonly idleTimeoutMs: number | undefined
 } {
   let enabled = base.enabled
@@ -369,20 +377,14 @@ function applyProfileOverridePatch(
     else throw new AcpSettingsValidationError(`profiles.${profileId}.enabled must be a boolean or null`)
   }
   if ('permission' in rawPatch) {
-    const val = rawPatch.permission
-    if (val === null) permission = resetDefaults.permission
-    else if (val === 'reject' || val === 'allow') permission = val
-    else throw new AcpSettingsValidationError(`profiles.${profileId}.permission must be "reject", "allow", or null`)
+    permission = rawPatch.permission === null
+      ? resetDefaults.permission
+      : readPermissionOverride(rawPatch.permission, `profiles.${profileId}.permission`)
   }
   if ('sessionPermission' in rawPatch) {
-    const val = rawPatch.sessionPermission
-    if (val === null) sessionPermission = resetDefaults.sessionPermission
-    else if (val === 'ask' || val === 'allow' || val === 'reject') sessionPermission = val
-    else {
-      throw new AcpSettingsValidationError(
-        `profiles.${profileId}.sessionPermission must be "ask", "allow", "reject", or null`,
-      )
-    }
+    sessionPermission = rawPatch.sessionPermission === null
+      ? resetDefaults.sessionPermission
+      : readPermissionOverride(rawPatch.sessionPermission, `profiles.${profileId}.sessionPermission`)
   }
   if ('idleTimeoutMs' in rawPatch) {
     idleTimeoutMs = readIdleTimeoutOverride(
@@ -412,7 +414,7 @@ function withCustomProfileRuntime(
   resolved: {
     readonly enabled: boolean
     readonly permission: PermissionPolicy
-    readonly sessionPermission: SessionPermissionPolicy | undefined
+    readonly sessionPermission: PermissionPolicy | undefined
     readonly idleTimeoutMs: number | undefined
   },
 ): StoredProfileDefinition {
@@ -520,7 +522,7 @@ export class AcpRuntimeSettingsStore {
   }
 
   /** Effective interactive session permission policy for `profile`. */
-  sessionPermissionOf(profile: ProfileConfig): SessionPermissionPolicy {
+  sessionPermissionOf(profile: ProfileConfig): PermissionPolicy {
     const custom = this.overrides.customProfiles?.[profile.id]
     if (custom !== undefined) return custom.sessionPermission ?? 'ask'
     return this.overrides.profiles?.[profile.id]?.sessionPermission ?? profile.sessionPermission ?? 'ask'
@@ -572,7 +574,7 @@ export class AcpRuntimeSettingsStore {
     const profiles: AcpProfileSettingsView[] = managed.map(entry => {
       const { profile, baseline } = entry
       const defaultPermission: PermissionPolicy = baseline?.permission ?? 'reject'
-      const defaultSessionPermission: SessionPermissionPolicy = baseline?.sessionPermission ?? 'ask'
+      const defaultSessionPermission: PermissionPolicy = baseline?.sessionPermission ?? 'ask'
       const defaultIdleTimeoutMs = baseline?.idleTimeoutMs ?? null
       const idleTimeoutMs = profile.idleTimeoutMs ?? null
       return {

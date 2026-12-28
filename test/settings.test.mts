@@ -184,7 +184,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
         { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer g2' } },
       ],
       profiles: {
-        codex: { permission: 'allow', sessionPermission: 'reject', idleTimeoutMs: 0 },
+        codex: { permission: 'ask', sessionPermission: 'reject', idleTimeoutMs: 0 },
       },
     }),
   })
@@ -195,7 +195,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(patched.settings.mcpServers?.length, 2)
   assert.equal(patched.settings.sessionIdleTimeoutMs, 180_000)
   assert.equal(patched.settings.hasOverrides, true)
-  assert.equal(patched.settings.profiles[0]?.permission, 'allow')
+  assert.equal(patched.settings.profiles[0]?.permission, 'ask')
   assert.equal(patched.settings.profiles[0]?.sessionPermission, 'reject')
   assert.equal(patched.settings.profiles[0]?.idleTimeoutMs, 0)
   assert.equal(first.settingsStore.idleTimeoutMsOf(first.config.profiles[0]!), 0)
@@ -224,7 +224,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     JSON.stringify({ profiles: [] }),
     JSON.stringify({ profiles: { nonexistent: { permission: 'allow' } } }),
     JSON.stringify({ profiles: { codex: { extra: 'bad' } } }),
-    JSON.stringify({ profiles: { codex: { permission: 'ask' } } }),
+    JSON.stringify({ profiles: { codex: { permission: false } } }),
     JSON.stringify({ profiles: { codex: { sessionPermission: 'sudo' } } }),
     JSON.stringify({ profiles: { codex: { idleTimeoutMs: -1 } } }),
     JSON.stringify({ profiles: { codex: { idleTimeoutMs: 1.5 } } }),
@@ -250,7 +250,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(first.settingsStore.deleteRemoteOnReleaseOrArchiveEnabled(), false)
   assert.equal(first.settingsStore.globalMcpServers().length, 2)
   assert.equal(first.settingsStore.sessionIdleTimeoutMs(), 180_000)
-  assert.equal(first.settingsStore.view().profiles[0]?.permission, 'allow')
+  assert.equal(first.settingsStore.view().profiles[0]?.permission, 'ask')
 
   // Reopen a fresh store against a legacy acp_settings record containing collapsedNewButton; it must load cleanly and drop the key on next write.
   const persistedDomains = structuredClone(first.store.domains)
@@ -264,7 +264,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(reloaded.mcpServers?.length, 2)
   assert.equal(reloaded.sessionIdleTimeoutMs, 180_000)
   assert.equal(reloaded.hasOverrides, true)
-  assert.equal(reloaded.profiles[0]?.permission, 'allow')
+  assert.equal(reloaded.profiles[0]?.permission, 'ask')
   assert.equal(reloaded.profiles[0]?.sessionPermission, 'reject')
   assert.equal(reloaded.profiles[0]?.idleTimeoutMs, 0)
 
@@ -763,6 +763,12 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.equal(findInputs()[0]!.props.value, '15')
   assert.equal(findInputs()[1]!.props.value, '')
   assert.equal(findSegments().length, 2)
+  for (const row of findSegments()) {
+    const buttons = row.findAll(n => n.props['data-segment'] !== undefined)
+    assert.deepEqual(buttons.map(n => n.props['data-segment']), ['reject', 'ask', 'allow'])
+    assert.deepEqual(buttons.map(n => n.children.join('')), ['Reject', 'Ask', 'Allow'])
+  }
+  assert.ok(root.find(n => n.type === 'p' && n.children.includes(settingsLabels.en.permAskHint)))
 
   // Toggle deleteRemoteOnReleaseOrArchive switch off.
   await act(async () => {
@@ -829,12 +835,12 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   })
   assert.deepEqual(postedPatches.at(-1), { sessionIdleTimeoutMs: 30 * 60_000 })
 
-  // Change per-profile delegation permission to 'allow'.
-  const delegationAllowBtn = findSegments()[0]!.find(n => n.props['data-segment'] === 'allow')
+  // The middle choice edits the delegation policy only.
+  const delegationAskBtn = findSegments()[0]!.find(n => n.props['data-segment'] === 'ask')
   await act(async () => {
-    ;(delegationAllowBtn.props.onClick as () => void)()
+    ;(delegationAskBtn.props.onClick as () => void)()
   })
-  assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { permission: 'allow' } } })
+  assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { permission: 'ask' } } })
 
   // Per-profile idle minutes input rejects invalid value without posting, commits 0 for keep-alive, and clears back to null.
   const patchesBeforeProfileIdleError = postedPatches.length
@@ -1004,13 +1010,13 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      profiles: { opencode: { permission: 'allow', sessionPermission: 'reject', idleTimeoutMs: 0 } },
+      profiles: { opencode: { permission: 'ask', sessionPermission: 'reject', idleTimeoutMs: 0 } },
     }),
   })
   assert.equal(customOverrideRes.status, 200)
   const customOverridden = (await customOverrideRes.json()) as AcpSettingsResponse
   const opencodeAfter = customOverridden.settings.profiles.find(p => p.id === 'opencode')
-  assert.equal(opencodeAfter?.permission, 'allow')
+  assert.equal(opencodeAfter?.permission, 'ask')
   assert.equal(opencodeAfter?.sessionPermission, 'reject')
   assert.equal(opencodeAfter?.idleTimeoutMs, 0)
 
@@ -1061,7 +1067,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
   assert.deepEqual(reloadedView.profiles.map(p => p.id), ['claude', 'opencode'])
   assert.equal(reloadedView.profiles[0]?.edited, true)
   assert.equal(reloadedView.profiles[1]?.source, 'custom')
-  assert.equal(reloadedView.profiles[1]?.permission, 'allow')
+  assert.equal(reloadedView.profiles[1]?.permission, 'ask')
   assert.equal(reloadedView.profiles[1]?.idleTimeoutMs, 0)
 
   // Restore baseline claude and codex cleanly.
@@ -1157,6 +1163,12 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   const modal = root.find(n => n.props['data-primitive'] === 'Modal')
   const preview = modal.find(n => n.props['data-primitive'] === 'CommandText')
   assert.equal(preview.children.join(''), 'opencode acp')
+  assert.ok(modal.find(n => n.type === 'p' && n.children.includes(settingsLabels.en.permAskHint)))
+  const askButtons = modal.findAll(n => n.props['data-segment'] === 'ask')
+  assert.deepEqual(askButtons.map(n => n.props['data-selected']), [false, true])
+  await act(async () => {
+    ;(askButtons[0]!.props.onClick as () => void)()
+  })
 
   // Switch to JSON tab, verify serialized JSON, edit with secret env, copy shareable JSON (omits env!).
   const methodSeg = modal.find(n => n.props['data-primitive'] === 'SegmentedControl' && n.props['data-value'] === 'form')
@@ -1166,6 +1178,7 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   })
   const jsonArea = modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel)
   assert.match(String(jsonArea.props.value), /"command": "opencode"/u)
+  assert.match(String(jsonArea.props.value), /"permission": "ask"/u)
 
   // Invalid JSON blocks switching back to Form and shows alert.
   await act(async () => {
@@ -1189,7 +1202,7 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
       { type: 'stdio', name: 'fs', command: 'node', args: ['fs.js'], env: { MCP_SECRET: 'mcp-env-secret' } },
       { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer mcp-hdr-secret' } },
     ],
-    permission: 'reject',
+    permission: 'ask',
   }, null, 2)
   await act(async () => {
     ;(jsonArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: validJson } })
@@ -1216,9 +1229,11 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
     ;(jsonTabBtn.props.onClick as () => void)()
   })
   const roundTripped = JSON.parse(String(modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel).props.value)) as {
+    permission: string
     sessionOptions: Record<string, unknown>
     mcpServers: { name: string }[]
   }
+  assert.equal(roundTripped.permission, 'ask')
   assert.deepEqual(roundTripped.sessionOptions, { fast: true, literal: 'true' })
   assert.deepEqual(roundTripped.mcpServers.map(s => s.name), ['fs', 'docs'])
 

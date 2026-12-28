@@ -61,6 +61,41 @@ test('reports the peer default, legacy model or unknown without a requested mode
   assert.deepEqual(invalid.snapshots, [{ toolCalls: 0 }])
 })
 
+test('publishes only a waiting flag until the last permission is answered, withdrawn or abandoned', async () => {
+  const options = [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }]
+  const answer = Promise.withResolvers<string>()
+  const { snapshots } = await observe({ async onPrompt(_params, api) {
+    const first = api.requestPermission({ options, title: 'private details' }, 1)
+    const second = api.requestPermission({ options, title: 'review' }, 2)
+    await Promise.resolve()
+    api.cancelRequest(1)
+    await first
+    api.update({ sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Building' })
+    answer.resolve('allow')
+    await second
+    const third = api.requestPermission({ options }, 3)
+    await Promise.resolve()
+    api.cancelRequest(3)
+    await third
+    void api.requestPermission({ options }, 4)
+    await Promise.resolve()
+    return 'end_turn'
+  } }, {
+    permission: 'ask',
+    onPermission: entry => entry.title === 'review' ? answer.promise : new Promise(() => {}),
+  })
+  assert.deepEqual(snapshots, [
+    { toolCalls: 0 },
+    { toolCalls: 0, awaitingApproval: true },
+    { toolCalls: 1, currentTool: 'Building', awaitingApproval: true },
+    { toolCalls: 1, currentTool: 'Building' },
+    { toolCalls: 1, currentTool: 'Building', awaitingApproval: true },
+    { toolCalls: 1, currentTool: 'Building' },
+    { toolCalls: 1, currentTool: 'Building', awaitingApproval: true },
+    { toolCalls: 1 },
+  ])
+})
+
 test('counts tool IDs once and falls back to the latest unfinished call after partial updates', async () => {
   const { snapshots, result } = await observe({ onPrompt(_params, api) {
     const update = (toolCallId: string, fields: Record<string, unknown>) => {

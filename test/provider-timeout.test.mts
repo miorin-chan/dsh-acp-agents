@@ -6,6 +6,7 @@ import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import type { ActivityRow } from '../src/lib/activity.ts'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
+import { assertSupportedJsonSchema, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { apply } from '../index.js'
@@ -29,15 +30,22 @@ type Ask = (args: unknown, exec: unknown) => Promise<{ state: string, text?: str
 async function host(t: TestContext, acp: FakeAgentOptions, options: {
   globalMs?: number, profileMs?: number, disposeEofGraceMs?: number, ensureDirectory?: () => Promise<string>,
   sessionOptions?: Record<string, string>
+  permission?: 'ask'
 } = {}) {
   const ctx = new Context()
   const fake = createFakeAcp(acp)
   const notice = Promise.withResolvers<UserMessage>()
+  const reviews: UserMessage[] = []
+  let reply: ToolDefinition | undefined
   const eof = Promise.withResolvers<void>()
   const caller = new AbortController()
   const cwd = process.cwd()
   const parent = {
-    ctx, id: 'parent', status: 'running', session: { id: 'parent', header: {}, append() {} }, steer: notice.resolve,
+    ctx, id: 'parent', status: 'running', session: { id: 'parent', header: {}, append() {} },
+    steer(message: UserMessage) {
+      if (message.source.kind === 'acp-permission') reviews.push(message)
+      else notice.resolve(message)
+    },
   }
   let child: SubprocessHandle | undefined
   let execute: Ask | undefined
@@ -57,6 +65,12 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
     },
   })
   ctx.provide('tools', {
+    register(tool: ToolDefinition) {
+      assertSupportedJsonSchema(tool.output.schema)
+      assert.ok(!reply)
+      reply = tool
+      return () => { reply = undefined }
+    },
     include: (registry: { getAll(): readonly { execute: Ask }[] }) => {
       execute = registry.getAll()[0]?.execute
       return () => {}
@@ -82,7 +96,8 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   apply(ctx, {
     timeoutMs: options.globalMs,
     disposeEofGraceMs: options.disposeEofGraceMs,
-    profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs, sessionOptions: options.sessionOptions }],
+    profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs, sessionOptions: options.sessionOptions,
+      permission: options.permission }],
   })
   const provider = ctx.subagents.getProvider('acp:probe')
   assert.ok(provider?.start)
@@ -91,6 +106,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   const ask = execute
 
   return {
+    parent, reviews, reply: () => reply,
     fake,
     bounded,
     cancel: () => caller.abort(),
@@ -116,6 +132,79 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
     },
   }
 }
+
+test('ask uses parent delivery even with wait, accepts deferred decisions by id and removes the scoped tool', async t => {
+  const outcomes: unknown[] = []
+  const h = await host(t, {
+    async onPrompt(_params, api) {
+      await Promise.all(['first', 'second'].map(async title => {
+        const answer = await api.requestPermission({ toolCall: { title }, options: [
+          { optionId: 'always', kind: 'allow_always' },
+          { optionId: `yes-${title}`, kind: 'allow_once' },
+          { optionId: `no-${title}`, kind: 'reject_once' },
+        ] })
+        outcomes.push(answer)
+      }))
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'both answered' } })
+      return 'end_turn'
+    },
+  }, { permission: 'ask' })
+  assert.equal(h.reply(), undefined)
+  assert.equal((await h.ask({ title: 'Review files', wait: true })).state, 'started')
+  await nextTurn()
+  const tool = h.reply()
+  assert.ok(tool)
+  assert.equal(tool.name, 'answer_acp_permission')
+  assert.equal(h.reviews.length, 2)
+  const ids = h.reviews.map(message => {
+    const text = (message.content[0] as { text: string }).text
+    const { requestId } = message.source as { requestId: string }
+    assert.ok(text.includes(requestId) && text.includes(tool.name) && text.includes('Review files'))
+    return requestId
+  })
+  const exec = { agent: h.parent, signal: new AbortController().signal }
+  const call = (args: unknown) => tool.execute(args, exec as never)
+  h.parent.status = 'idle'
+  await nextTurn()
+  const permit = { requestId: ids[1], decision: 'allow_once' }
+  await assert.rejects(tool.execute(permit, { ...exec, agent: { ...h.parent } } as never), /unavailable/)
+  await assert.rejects(call({ requestId: ids[0] }), /Expected/)
+  await assert.rejects(call({ ...permit, decision: 'allow_always' }), /Expected/)
+  assert.deepEqual((await call({}) as { requestId: string }[]).map(item => item.requestId), ids)
+  assert.deepEqual(outcomes, [])
+  h.parent.status = 'running'
+  await call(permit)
+  await assert.rejects(call(permit), /No such pending/)
+  assert.equal((await call({}) as unknown[]).length, 1)
+  await call({ requestId: ids[0], decision: 'reject' })
+  assert.equal(h.reply(), undefined)
+  assert.match(JSON.stringify((await h.notice()).content), /both answered/)
+  assert.deepEqual(outcomes, [
+    { outcome: { outcome: 'selected', optionId: 'yes-second' } },
+    { outcome: { outcome: 'selected', optionId: 'no-first' } },
+  ])
+})
+
+test('a delegation deadline withdraws the pending decision and rejects late grants', async t => {
+  const h = await host(t, {
+    async onPrompt(_params, api) {
+      await api.requestPermission({ options: [{ kind: 'allow_once', optionId: 'yes' }] })
+      return 'end_turn'
+    },
+  }, { permission: 'ask' })
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  await h.ask({ timeoutMs: 1000 })
+  await nextTurn()
+  const tool = h.reply()
+  assert.ok(tool)
+  const { requestId } = h.reviews[0]!.source as { requestId: string }
+  t.mock.timers.tick(1000)
+  await h.notice()
+  assert.equal(h.reply(), undefined)
+  await assert.rejects(tool.execute({ requestId, decision: 'allow_once' }, {
+    agent: h.parent, signal: new AbortController().signal,
+  } as never), /No such pending/)
+})
 
 for (const [source, options] of [
   ['profile', { profileMs: 40, globalMs: 10_000 }],

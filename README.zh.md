@@ -7,7 +7,8 @@
 1. **单次委派（`ask_acp` 工具与 `/acp-<profile> <任务>` 斜杠命令）**，支持按 profile 与运行时配置模型及推理等级。
 2. **交互式多轮 ACP 会话**，直接在 DSH 原生「新会话」Hero 与原生会话（`session-<uuid>`）内运行。
 
-委派模式下，调用默认在子 agent 启动后立即返回，答案稍后以完成通知到达；需要同一次调用拿到最终文本时传 `wait: true`。
+单次委派默认在子 agent 启动后立即返回，答案稍后以完成通知到达。
+权限策略为「拒绝」或「放行」时，可用 `wait: true` 同步获取答案。
 也可以直接在 Web 输入框用[斜杠命令](#斜杠命令)发起后台委派，例如 `/acp-codex <任务>`。
 
 交互式对话直接从 DSH 原生「新会话」Hero 发起，继承空白会话的工作区与有效工作目录（含 Git Worktree 检出路径）：
@@ -96,7 +97,8 @@ profiles:
   或通过**表单（stdio 命令，含无损布尔/字符串 `sessionOptions` 与单智能体 `mcpServers`）**与**JSON 定义**两种
   通用形式新增、编辑、恢复默认或删除 ACP 智能体；保存前展示完整启动命令与 MCP 摘要预览，
   复制可分享 JSON 时自动省略 `env` 与所有 MCP `env`/`headers` 值。
-- 按智能体调整单次委派权限策略（`reject` / `allow`）与交互式会话权限策略（`ask` / `allow` / `reject`）。
+- 分别设置单次委派与交互式会话的权限，选项均为「拒绝 / 询问 / 放行」。
+  单次委派询问主智能体，交互式会话询问你。
 - 单独或一键重置宿主覆写项，回到 `cordis.patch.yml` 基线配置。
 
 宿主覆写与自定义智能体定义持久化在独立 `acp_settings` storage domain 中，
@@ -140,7 +142,7 @@ profiles:
 | --- | --- |
 | `id` | 工具枚举值、provider 后缀与斜杠命令后缀（`/acp-<id>`）；小写字母、数字、连字符。 |
 | `command`、`args`、`env` | 子进程的精确启动方式；`env` 叠加在已清洗的父进程环境上。 |
-| `permission` | 仅处理单次委派（`ask_acp` / 斜杠命令）中收到的 `session/request_permission` 请求。`reject`（默认）优先选择 `reject_once`/`reject_always`（无拒绝项时回退 `cancelled`）；`allow` 优先选择 `allow_once`/`allow_always`。两者都不是沙箱，也不约束自治模式。 |
+| `permission` | 单次委派的权限策略。`reject`（默认）自动拒绝，`ask` 交给发起委派的主智能体逐次判断，`allow` 自动放行。自动策略优先选择 `*_once`，其次为 `*_always`，均无则取消请求。 |
 | `sessionPermission` | 交互式多轮 ACP 会话的权限策略：`ask`（默认，渲染交互式权限卡片人工审批）、`allow` 或 `reject`。自动策略优先 `*_once` 并回退 `*_always`（均无时返回 `cancelled`）；仅传 `toolCallId` 的权限请求会自动复用缓存的 `tool_call` 上下文，并支持 `$/cancel_request` 以 `-32800` 撤回在途审批或提问。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
 | `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，支持非空字符串或布尔值（例如 `{ mode: auto, fast: true }`；布尔值会携带 `type: 'boolean'`，并兼容顶层 `modes` 与 `session/set_mode`）；静态 `sessionOptions` 拒绝空字符串或纯空白，agent 没有广告该 id 时启动失败并列出可用 id。 |
@@ -188,7 +190,15 @@ ask_acp({
 显式传入非空目录但 agent 不支持时明确报错；省略时自动继承多根工作区附加目录，遇不支持静默跳过。
 
 结果是 `started` 与子 agent 的名字，答案稍后以完成通知到达。
-需要同一次调用拿到最终文本时加 `wait: true`。
+使用固定策略时，加 `wait: true` 可在同一次调用中拿到最终文本。
+
+选择 `permission: ask` 后，`ask_acp` 和斜杠命令始终在后台运行，即使传了 `wait: true`。
+子智能体申请权限时，活动区显示「等待主智能体审批」。
+主智能体可先核实情况、处理其他任务或直接问你，跨回合答复也可以。
+临时工具 `answer_acp_permission` 用 `{}` 列出待办，用 `requestId` 和 `decision`（`reject` 或 `allow_once`）答复一项。
+只有明确提供唯一一次性放行选项时才可授权。
+请求撤回、子任务结束或插件卸载后，旧编号失效。等待计入已设置的 `timeoutMs`。
+直接调用 provider 没有委派工具的答复通道，`ask` 请求会取消。
 
 `title` 可用用户的语言简述任务，最多 80 个字符。
 子代理菜单在分配的名字旁显示标题，省略时沿用 `ACP <profile 标签>`。
@@ -211,7 +221,7 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 两种入口都优先使用 profile 配置，缺省时采用插件配置（`0` 表示关闭继承时限）。
 单次工具调用可按需设置、延长、缩短或传 `0` 取消超时预算。
 后台 prompt 超时后，父会话的通知会列出实际时限，并附上已收到的文本。
-`wait: true` 的预算也包括等待子进程退出的时间。
+同步等待的预算也包括等待子进程退出的时间。
 答案已到达时，若收尾期间先发生超时或调用方取消，工具在清理完成后报告相应错误，并附上答案。
 若无法确认托管的子进程已全部退出，同步调用报错，后台通知标记为 `error`。
 两种方式都附上清理诊断和已收到的答案。
@@ -357,12 +367,12 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 ## 限制
 
 - **单次委派与多轮会话分工。** `ask_acp` 与 `/acp-<profile>` 仍然是一次性子代理委派，
-  父会话只收最终助手文本，并直接拒绝 `elicitation/create` 以保持非阻塞；多轮追问、完整工具 diff/终端流、
+  父会话接收最终助手文本和按需发送的权限通知。
+  单次委派直接拒绝 `elicitation/create`。多轮追问、完整工具 diff/终端流、
   逐条人工权限审批（`sessionPermission: ask`）与交互式结构化提问均在原生「新会话」Hero 发起的交互式 ACP 会话中使用。
-- **没有人工审批。** `permission: reject` 只回答子 agent 发来的 `session/request_permission` 请求，
-  可能让需要向客户端申请权限的任务失败；`permission: allow` 会批准所有收到的请求。
-  两者都不是沙箱，`permission: reject` 也不会约束 `mode: auto` 或 Codex `mode: agent` 等在自身策略内放行的自治模式。
-  被拒后如果子 agent 以空文本结束，结果会带被拒次数诊断。
+- **权限范围。** 三种策略只处理子 agent 发来的 `session/request_permission` 请求。
+  `mode: auto` 或 Codex `mode: agent` 等模式可自行执行操作。
+  插件不提供额外沙箱。被拒后如果子 agent 以空文本结束，结果会带被拒次数诊断。
 - **默认后台执行。** 启动阶段取消工具调用会停止启动。
   发布后子 agent 脱离调用方信号独立运行，仍受父会话生命周期约束。
   插件检查进程清理结果后，DSH 发送完成通知。

@@ -15,7 +15,7 @@ const rowSchema = z.object({
   id: z.string().min(1), title: z.string(), profile: z.string(), agentName: z.string().optional(),
   prompt: z.string().optional(), model: z.string().optional(),
   startedAt: z.number().int().nonnegative(), endedAt: z.number().int().nonnegative().optional(),
-  state: z.enum(['starting', 'running', ...terminalStates]), currentTool: z.string().optional(),
+  state: z.enum(['starting', 'running', 'awaitingApproval', ...terminalStates]), currentTool: z.string().optional(),
   toolCalls: z.number().int().nonnegative(),
 })
 const terminalSchema = rowSchema.extend({ state: z.enum(terminalStates) })
@@ -214,9 +214,10 @@ export function openActivityStore(ctx: Context, toolName?: string): { publish: P
     const row = parsed.data
     const key = sessionKey(sessionId)
     const running = active.get(key)
-    if (row.state === 'starting' || row.state === 'running') {
-      if (running?.get(row.id)?.state === 'running' && row.state === 'starting') return
-      if (!running?.has(row.id) && history(key).some(previous => previous.id === row.id)) return
+    if (row.state === 'starting' || row.state === 'running' || row.state === 'awaitingApproval') {
+      const current = running?.get(row.id)
+      if (row.state === 'starting' && current && current.state !== 'starting') return
+      if (!current && history(key).some(previous => previous.id === row.id)) return
       if (running) running.set(row.id, row)
       else active.set(key, new Map([[row.id, row]]))
       return

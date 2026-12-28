@@ -22,6 +22,7 @@ const CSS = `
 
 function activityDotState(state: ActivityRow['state']): StateDotState {
   if (state === 'starting' || state === 'running') return 'ongoing'
+  if (state === 'awaitingApproval') return 'idle'
   if (state === 'completed') return 'done'
   if (state === 'cancelled') return 'idle'
   return 'error'

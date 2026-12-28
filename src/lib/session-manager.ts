@@ -48,7 +48,7 @@ import type {
   AcpExtensionEvent,
   AcpSessionsService,
 } from './companion.js'
-import type { AcpAgentsConfig, ProfileConfig, SessionPermissionPolicy } from './config.js'
+import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
 import { NativeSessionBridge, type NativeTurnEndReason } from './native-session-bridge.js'
@@ -995,7 +995,7 @@ export class AcpSessionManager {
     return profile?.idleTimeoutMs ?? this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
   }
 
-  private sessionPermissionOf(profile: ProfileConfig): SessionPermissionPolicy {
+  private sessionPermissionOf(profile: ProfileConfig): PermissionPolicy {
     return this.runtimeSettings
       ? this.runtimeSettings.sessionPermissionOf(profile)
       : (profile.sessionPermission ?? 'ask')
@@ -2927,7 +2927,7 @@ export class AcpSessionManager {
     record: ConversationRecord,
     process: AcpSessionProcess,
     request: AcpPermissionRequest,
-    policy: SessionPermissionPolicy,
+    policy: PermissionPolicy,
   ): void {
     if (policy !== 'ask') {
       const optionId = policy === 'allow'

@@ -11,7 +11,7 @@ Unifies external [ACP](https://agentclientprotocol.com) agents under two complem
 
 In delegation mode, calls start the child and return at once by default;
 the answer arrives later as a completion notice.
-Pass `wait: true` when you want the final text in the same call.
+With a fixed permission policy, pass `wait: true` to receive the final text in the same call.
 You can also delegate directly from the Web composer with a [slash command](#slash-commands) such
 as `/acp-codex <task>`.
 
@@ -112,8 +112,9 @@ Changes take effect live without interrupting active turns:
   a **stdio command form** (with lossless boolean/string `sessionOptions` and per-agent `mcpServers`)
   or a **JSON definition editor** (with a launch-command and MCP summary preview before saving,
   and automatic `env` plus MCP `env`/`headers` redaction when copying shareable JSON).
-- Adjust per-agent delegation permission (`reject` / `allow`)
-  and interactive session permission (`ask` / `allow` / `reject`).
+- Set delegation and interactive permissions separately.
+  Both offer **Reject / Ask / Allow**.
+  **Ask** sends delegation requests to the parent agent and interactive requests to you.
 - Reset individual or all host overrides to the `cordis.patch.yml` baseline.
 
 Host overrides and custom agent definitions persist in the `acp_settings` storage domain and are served
@@ -157,7 +158,7 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | --- | --- |
 | `id` | Tool enum value, provider suffix, and slash command suffix (`/acp-<id>`); lowercase letters, digits, hyphens. |
 | `command`, `args`, `env` | Exact child process launch. `env` is layered over the scrubbed parent environment. |
-| `permission` | Answers incoming `session/request_permission` requests in one-shot delegation (`ask_acp` / slash commands). `reject` (default) selects `reject_once`/`reject_always` (falling back to `cancelled`); `allow` selects `allow_once`/`allow_always`. Neither option is a sandbox or constrains autonomous modes. |
+| `permission` | One-shot delegation policy. `reject` (default) denies requests, `ask` lets the parent agent review each request, and `allow` grants requests. Automatic decisions prefer `*_once`, then `*_always`, then cancel the request. |
 | `sessionPermission` | Permission policy for interactive multi-turn ACP sessions: `ask` (default interactive approval cards), `allow`, or `reject`. Auto-policies prefer `*_once` and fall back to `*_always` (or `cancelled` if unmatched). Permission prompts with only `toolCallId` reuse cached `tool_call` context, and `$/cancel_request` cancels pending prompts and questions cleanly with `-32800`. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
 | `sessionOptions` | Other ACP config options applied by exact id, accepting non-empty strings or booleans (for example `{ mode: auto, fast: true }`; booleans send `type: 'boolean'`, and top-level `modes` are also supported via `session/set_mode`). Static `sessionOptions` rejects empty or whitespace-only strings. An id the agent does not advertise fails startup with the available ids. |
@@ -206,7 +207,17 @@ Explicit non-empty entries fail clearly if the agent lacks support;
 omitting the argument inherits multi-root workspace directories automatically and skips them silently when unsupported.
 
 The result is `started` plus the child's name, and the child's answer arrives later as a completion notice.
-Add `wait: true` to hold the call open and get the final text inline instead.
+With a fixed policy, add `wait: true` to get the final text inline.
+
+With `permission: ask`, `ask_acp` and slash commands always run in the background, even with `wait: true`.
+When a child requests permission, the activity shows **Waiting for approval from the main agent**.
+The parent can investigate, do other work or ask you before responding, even across turns.
+The temporary `answer_acp_permission` tool lists pending requests with `{}`.
+Pass `requestId` and `decision` (`reject` or `allow_once`) to answer one.
+Approval requires a single unambiguous one-time grant option.
+Withdrawal, task completion and plugin unload invalidate the request ID.
+Any configured timeout keeps running.
+Direct provider calls lack the delegation reply channel and cancel `ask` requests.
 
 Give `title` a short description in the user's language (up to 80 characters).
 The subagent menu shows it next to the assigned name.
@@ -238,7 +249,7 @@ Direct `acp:<profile>` calls start the clock when the provider is invoked.
 Both use the profile timeout or the plugin configuration (`0` disables an inherited timeout).
 A tool call can set, extend, shorten, or pass `0` to disable an inherited budget.
 If a background prompt times out, the parent notice includes the effective time limit and any partial text.
-With `wait: true`, the budget also covers the wait for the child to exit.
+For inline calls, the budget also covers the wait for the child to exit.
 If the deadline expires or the caller cancels after the answer arrives,
 the tool finishes cleanup and returns the error with the answer attached.
 If the plugin cannot confirm that the child processes have exited, the inline call fails
@@ -432,10 +443,9 @@ and enables syntax/whitespace minification.
   multi-turn follow-ups, rich tool diffs/terminals, human permission approval (`sessionPermission: ask`),
   and interactive structured questions run inside interactive ACP sessions launched
   from the native **New Session** Hero.
-- **No human approval.** `permission: reject` only answers incoming `session/request_permission` requests
-  and can block tasks that ask the client for approval; `permission: allow` grants every incoming request.
-  Neither is a sandbox, and `permission: reject` does not constrain autonomous session modes (such as `mode: auto`
-  or Codex's `mode: agent`) when the child acts without requesting permission.
+- **Permission scope.** All three policies apply only to incoming `session/request_permission` requests.
+  Autonomous modes such as `mode: auto` or Codex's `mode: agent` can act without asking.
+  This plugin provides no additional sandbox.
   A denied request followed by empty text now leaves a denial diagnostic on the result.
 - **No global model picker.** Profiles and their models appear in this tool, not in DSH's model selector.
   ACP agents are not LLM routes.

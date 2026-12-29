@@ -3,9 +3,30 @@
   "owner": "@miorin/dsh-acp-agents",
   "items": [
     {
-      "id": "detail",
-      "control": "detail",
-      "group": "@miorin/dsh-atlas-profile#assistant",
+      "id": "enabled",
+      "control": "switch",
+      "group": "@miorin/dsh-atlas-profile#agents",
+      "surface": [
+        "composer",
+        "chat"
+      ],
+      "keywords": {
+        "en": [
+          "codex",
+          "claude",
+          "antigravity",
+          "opencode",
+          "acp",
+          "external agent"
+        ],
+        "zh": [
+          "外部智能体",
+          "Codex",
+          "Claude",
+          "委派",
+          "多智能体"
+        ]
+      },
       "title": {
         "de": "ACP-Agent-Profile",
         "en": "ACP agent profiles",
@@ -15,7 +36,41 @@
         "pt": "Perfis de agentes ACP",
         "ru": "Профили ACP-агентов",
         "zh": "ACP 外部智能体"
-      }
+      },
+      "options": [
+        {
+          "id": "on",
+          "label": {
+            "de": "Ein",
+            "en": "On",
+            "es": "Activado",
+            "fr": "Activé",
+            "ja": "オン",
+            "pt": "Ativado",
+            "ru": "Вкл.",
+            "zh": "开启"
+          },
+          "target": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "off",
+          "label": {
+            "de": "Aus",
+            "en": "Off",
+            "es": "Desactivado",
+            "fr": "Désactivé",
+            "ja": "オフ",
+            "pt": "Desativado",
+            "ru": "Выкл.",
+            "zh": "关闭"
+          },
+          "target": {
+            "enabled": false
+          }
+        }
+      ]
     }
   ]
 }

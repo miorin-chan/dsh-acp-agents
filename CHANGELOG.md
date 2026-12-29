@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.7 — 2026-12-29
+
+- Repaint the turning page in the promo score scene.
+- Expose switch control in atlas settings.
+- Tighten the promo film to 105 seconds with plain feature cards.
+- Choose the default acp agent globally or per workspace.
+- Keep preset choices local to the new session picker.
+- Restore the last dsh preset and acp agent when switching tabs.
+- Separate dsh presets and acp agents into tabs in the new session picker.
+- Gate acp releases on both disposable browser regressions.
+- Add promo film source and render pipeline.
+- Verify acp closing notes, archive undo and takeover in disposable web profiles.
+- Reopen the local acp session on archive undo to preserve turn order.
+- Route card sends when the acp conversation controller mounts.
+- Persist acp follow-ups and drain them from the host.
+- Expose the selected acp recipient for new session drafts.
+- Commit acp handoffs before switching ownership and deleting remote sessions.
+- Preserve acp sessions on archive and restrict deletion to confirmed handoff.
+- Highlight remote deletion in the acp handoff dialog.
+- Reuse portal, keyboard, and style helpers from dsh-client-micro-ui.
+- Wrap question hover styles and drop local corner-shape test.
+- Independent ask_acp toggle disabled by default.
+
 ## 0.2.6 — 2026-12-28
 
 - Add **Ask** for one-shot delegation.

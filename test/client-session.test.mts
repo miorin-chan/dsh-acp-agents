@@ -1159,6 +1159,26 @@ test('a delayed enqueue receipt preserves a newer composer draft and only releas
   assert.deepEqual(f.actions.map(a => a.action), ['enqueue'])
 })
 
+test('a late conversation controller rejects card sends until ownership is known, then routes by session', async t => {
+  const id = CREATED_ID
+  const conv = { id, profileId: 'codex', acpSessionId: 'original', status: 'idle', live: true, revision: 1 }
+  const { scope, actions } = mountClient(t, { revision: 1, profiles: [{ id: 'codex' }], conversations: [conv], processes: [] })
+  const native = t.mock.fn(() => ({ kind: 'success' }))
+  const service = { sendSession: native }
+  const send = sessionId => scope.get('conversation').sendSession({ sessionId }, 'Note', [], 'queue')
+  scope.removeService('conversation')
+  plugin.apply(scope)
+  scope.setService('conversation', service)
+  assert.equal((await send(id)).kind, 'error') // The first catalog request is still pending.
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await send(id)).kind, 'success')
+  assert.deepEqual(actions, [{ action: 'prompt', id, text: 'Note' }])
+  await send(HERO_BLANK_ID)
+  assert.deepEqual(native.mock.calls.map(call => call.arguments[0].sessionId), [HERO_BLANK_ID])
+  scope.removeService('conversation')
+  assert.equal(service.sendSession, native)
+})
+
 test('programmatic follow-ups require all attachments, a live request, and a saved receipt before acceptance', async t => {
   let accepted = 0
   const receipt = Promise.withResolvers()

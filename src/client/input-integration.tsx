@@ -1332,13 +1332,13 @@ export function attachNativeInputIntegration(
     }
   }
 
-  // Thin wrapper over `ctx.conversation.{sendSession, send, cancel}` restored cleanly on dispose.
-  const restoreConversationWrapper = ((): (() => void) => {
-    const { conversation, sessions } = readScopeServices(scope)
-    if (conversation === undefined || typeof conversation !== 'object') return () => {}
-    if (!Object.isExtensible(conversation)) return () => {}
+  // Layout can mount before the conversation controller. Route calls for each controller's lifetime.
+  scope.inject(['conversation', 'sessions'], ctx => {
+    const { conversation, sessions } = readScopeServices(ctx)
+    if (!conversation || !Object.isExtensible(conversation)) return
 
     const restores: (() => void)[] = []
+    let detached = false
     const patchMethod = (
       key: 'sendSession' | 'send' | 'cancel',
       create: (original: (...args: never[]) => unknown) => unknown,
@@ -1372,13 +1372,16 @@ export function attachNativeInputIntegration(
       accept?: () => void,
     ) {
       const sessionId = session.sessionId
-      if (!store.isAcpOwned(sessionId)) {
+      const snapshot = store.getSnapshot()
+      const initial = readConversationState(snapshot, sessionId)
+      if (!initial) {
+        // An outstanding or failed initial lookup cannot authorize a native send.
+        if (!snapshot.state && !snapshot.unavailable) return { kind: 'error' as const }
         return original.call(this, session as never, text as never, attachmentIds as never, mode as never, signal as never, accept as never)
       }
-      const initial = readConversationState(store.getSnapshot(), sessionId)
       const reason = readOnlyMessage(initial, t)
       if (reason !== undefined) return { kind: 'error' as const, text: reason }
-      if (!initial || signal?.aborted) return { kind: 'error' as const }
+      if (signal?.aborted) return { kind: 'error' as const }
       const attachmentsMeta = this.resolveDraftAttachments?.(attachmentIds) ?? []
       if (!sameAttachments(attachmentIds, attachmentsMeta)) return { kind: 'error' as const, text: t('attachmentMissing') }
       const uploads = this.fileUploads?.getSnapshot?.() ?? {}
@@ -1387,7 +1390,7 @@ export function attachNativeInputIntegration(
         return { kind: 'error' as const, text: pendingMessage }
       }
       const encoded = await encodeAttachments(attachmentsMeta, uploads, t)
-      if (disposed || signal?.aborted) return { kind: 'error' as const }
+      if (detached || disposed || signal?.aborted) return { kind: 'error' as const }
       const latest = readConversationState(store.getSnapshot(), sessionId)
       if (!sameBinding(initial.view, latest?.view) || latest?.readOnlyHint !== undefined) {
         return { kind: 'error' as const, text: t('queueChanged') }
@@ -1433,10 +1436,11 @@ export function attachNativeInputIntegration(
       await store.cancel(sessionId, false)
     })
 
-    return () => {
+    ctx.effect(() => () => {
+      detached = true
       for (const restore of restores.splice(0).reverse()) restore()
-    }
-  })()
+    }, 'acp-agents: conversation routing')
+  })
 
   const stopPlaceholderSlot = slots.inject('conversation.input.placeholder', () => {
     placeholderSlotReady = true
@@ -1476,7 +1480,6 @@ export function attachNativeInputIntegration(
     if (disposed) return
     disposed = true
     offStore()
-    restoreConversationWrapper()
     const { conversation } = readScopeServices(scope)
     for (const id of [...ownedBlocks.keys()]) clearOwnedBlock(conversation?.blocks, id)
     stopFrameSlot()

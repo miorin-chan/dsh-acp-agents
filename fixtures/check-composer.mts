@@ -34,16 +34,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     ], { timeout: 45000, cwd: workspace })
     await withEnvironment({ home, workspace }, {
       async seed() {
+        const profiles = Array.from({ length: 24 }, (_, i) => ({
+          id: i ? `extra-${i}` : 'fixture', label: i ? `Agent ${i}` : 'ACP Fixture',
+          command: process.execPath, args: [agent], permission: 'reject',
+        }))
         await appendFile(join(home, 'profiles/web/cordis.patch.yml'), `
 - id: dsh-acp-agents
   config:
     defaultCwd: ${JSON.stringify(workspace)}
-    profiles:
-      - id: fixture
-        label: ACP Fixture
-        command: ${JSON.stringify(process.execPath)}
-        args: [${JSON.stringify(agent)}]
-        permission: reject
+    profiles: ${JSON.stringify(profiles)}
 `)
       },
     }, scheme, 'zh', async url => {
@@ -57,17 +56,29 @@ createInterface({ input: process.stdin }).on('line', line => {
         const proceed = byText('继续', '[role="dialog"] button')
         if (await page.eval(`Boolean(${proceed})`)) await page.click(proceed)
         await sleep(300)
-        await click('[data-acp-hero-seat]')
-        await wait('[data-acp-menu-group="dsh"]')
-        await wait('[data-acp-menu-group="acp"]')
-        await page.click(byText('ACP Fixture', '[role="menuitem"], .acp-hero-menu button'))
-        await wait('[data-acp-hero-seat="acp"]')
-        await page.waitFor(`Boolean(document.querySelector('[data-acp-composer="hero"]'))`, 10000)
         if (scheme === 'dark') {
           await page.session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
           await sleep(250)
         }
         const shots = process.argv[2]
+        await click('[data-acp-hero-seat]')
+        const tab = '[data-acp-hero-menu] [role="tab"][id$="-acp-tab"]'
+        await wait(tab)
+        const top = () => page.eval(`(${bySel(tab)}).getBoundingClientRect().top`)
+        const before = await top()
+        await click(tab)
+        const list = '[data-acp-hero-menu] [role="tabpanel"]:not([hidden])'
+        await page.waitFor(`(${bySel(list)})?.querySelectorAll('[role="menuitem"]').length === 24`)
+        await page.key('ArrowDown')
+        await page.key('End')
+        await page.waitFor(`(${bySel(list)}).scrollTop > 0`)
+        assert.equal(await top(), before)
+        assert.ok(await page.eval(`(${bySel(list)}).scrollWidth <= (${bySel(list)}).clientWidth`))
+        await page.key('Home')
+        await page.waitFor(`(${bySel(list)}).scrollTop === 0`)
+        await page.click(byText('ACP Fixture', '[data-acp-hero-menu] [role="menuitem"]'))
+        await wait('[data-acp-hero-seat="acp"]')
+        await page.waitFor(`Boolean(document.querySelector('[data-acp-composer="hero"]'))`, 10000)
         const heroInput = '[data-composer-card]:has([data-acp-composer="hero"]) [data-composer-input][contenteditable="true"]'
         await click(heroInput)
         await page.session.send('Input.insertText', { text: '你好，检查嵌入式输入栏' })

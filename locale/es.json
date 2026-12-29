@@ -26,7 +26,7 @@
   "session": {
     "navLabel": "ACP",
     "title": "Sesiones ACP",
-    "dshPresetsGroup": "Ajustes preestablecidos de DSH",
+    "dshPresetsGroup": "Preajustes DSH",
     "acpAgentsGroup": "Agentes ACP",
     "newConversation": "Nueva conversación ACP",
     "noProfiles": "No hay perfiles ACP configurados. Añada uno en los ajustes del complemento.",

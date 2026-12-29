@@ -150,6 +150,15 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     })
   }
 
+  const SegmentedTabs: ComponentType<AnyProps> = props => {
+    const items = props.items as { id: string; panelId: string; value: string; label: ReactNode }[]
+    return createElement('div', { role: 'tablist' }, items.map(item => createElement('button', {
+      key: item.value, role: 'tab', id: item.id, 'aria-controls': item.panelId,
+      'aria-selected': item.value === props.value,
+      onClick: () => (props.onChange as (value: string) => void)(item.value),
+    }, item.label)))
+  }
+
   const SegmentedControl: ComponentType<AnyProps> = props => {
     const options = Array.isArray(props.options)
       ? props.options as { value: string; label: string }[]
@@ -443,6 +452,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     writeClipboard: async () => false,
     Input,
     Switch,
+    SegmentedTabs,
     SegmentedControl,
     DisclosureRow,
     DiffBlock,

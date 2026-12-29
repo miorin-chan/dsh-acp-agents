@@ -3,7 +3,7 @@
  * (`conversation.hero.agentPreset`) at `priority: -1` while interactive ACP
  * sessions are enabled and at least one ACP profile exists.
  *
- * Groups DSH native presets and enabled ACP profiles in a single native-styled
+ * Shows DSH native presets and enabled ACP profiles in separate tabs of one
  * dropdown menu, and exposes the compact preload refresh/close button in
  * `conversation.hero.options` when the current blank session has a ready staged
  * ACP client.
@@ -11,7 +11,7 @@
  * @module @miorin/dsh-acp-agents/client/hero-seat
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import {
@@ -22,12 +22,13 @@ import {
   IconWarningOutlineRegular,
   Menu,
   MenuItemButton,
+  SegmentedTabs,
   Toast,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SESSION_NS, type SessionT } from './locale.js'
-import { effectiveHeroMode, type AcpSessionStore } from './session-store.js'
+import { effectiveHeroMode, type AcpSessionStore, type HeroExecutorMode } from './session-store.js'
 
 interface PresetRow {
   readonly id: string
@@ -199,10 +200,50 @@ export interface UnifiedHeroSeatProps {
   readonly t: SessionT
 }
 
-/**
- * Unified Hero chip letting users pick either a DSH native preset or an enabled
- * ACP profile from one grouped dropdown.
- */
+// Menu walks every button, including inactive tabs. Keep only the selected tab
+// in the vertical walk, leaving horizontal navigation to SegmentedTabs.
+function navigatePicker(event: KeyboardEvent, menu: HTMLDivElement | null) {
+  if (!menu || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey
+    || event.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Tab', 'Home'].includes(event.key)) return
+  const tab = menu.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+  if (!tab) return
+  const rows = menu.querySelectorAll<HTMLElement>('[role="menuitem"]:enabled')
+  const first = rows[0]
+  const last = rows[rows.length - 1]
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return
+  let next: HTMLElement | undefined
+  if (!menu.contains(target)) next = event.key === 'ArrowUp' ? last : tab
+  else if (target === tab) next = event.key === 'ArrowUp' ? last : first
+  else if ((target === first && event.key === 'ArrowUp') || (target === last && event.key === 'ArrowDown')) next = tab
+  else if (event.key === 'Home') next = first
+  if (next) {
+    event.preventDefault()
+    next.focus()
+  }
+}
+
+function PickerItem({ name, description, selected, disabled, onSelect }: {
+  name: string
+  description?: string
+  selected: boolean
+  disabled: boolean
+  onSelect: () => void
+}) {
+  return (
+    <MenuItemButton current={selected} disabled={disabled} onSelect={onSelect}>
+      <span className="acp-hero-menu-item">
+        <span className="acp-hero-menu-item-body">
+          <span className="acp-hero-menu-item-name">{name}</span>
+          {description && <span className="acp-hero-menu-item-desc">{description}</span>}
+        </span>
+        {selected && <IconCheckOutlineRegular size={14} className="acp-hero-menu-check" />}
+      </span>
+    </MenuItemButton>
+  )
+}
+
+/** Unified Hero chip for choosing a native preset or an enabled ACP profile. */
 export function AcpUnifiedHeroAgentSeat({
   scope,
   store,
@@ -247,7 +288,10 @@ export function AcpUnifiedHeroAgentSeat({
 
   const [presets, setPresets] = useState<readonly PresetRow[]>([])
   const [composedPresetId, setComposedPresetId] = useState<string | undefined>(undefined)
-  const [open, setOpen] = useState(false)
+  // Null closes the picker. Browsing never writes the persisted execution mode.
+  const [tab, setTab] = useState<HeroExecutorMode['kind'] | null>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const id = useId()
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<{ readonly seq: number; readonly text: string } | null>(null)
   const toastSeq = useRef(0)
@@ -310,15 +354,21 @@ export function AcpUnifiedHeroAgentSeat({
     ? `${t('navLabel')} · ${selectedProfile.label}`
     : currentPresetLabel
 
-  const closeMenu = useCallback((): void => { setOpen(false) }, [])
+  const closeMenu = useCallback((): void => { setTab(null) }, [])
 
   const selectNativePreset = useCallback(async (preset: PresetRow): Promise<void> => {
     closeMenu()
-    store.setHeroMode({ kind: 'native' })
-    if (sessionId === undefined || typeof agentPresets?.select !== 'function') return
+    if (sessionId === undefined || typeof agentPresets?.select !== 'function') {
+      store.setHeroMode({ kind: 'native' })
+      return
+    }
+    const before = store.getSnapshot()
     setBusy(true)
     try {
       const result = await agentPresets.select(sessionId as SessionId, preset.id)
+      const current = store.getSnapshot()
+      if (store.getMainSessionContext().sessionId !== sessionId || current.heroMode !== before.heroMode
+        || current.stagedFocus !== before.stagedFocus) return
       if (!result.ok) {
         const reason = result.error?.details?.reason ?? result.error?.message ?? 'Failed to switch preset'
         const name = presetDisplayText(preset, tPreset).name
@@ -329,6 +379,8 @@ export function AcpUnifiedHeroAgentSeat({
         )
         return
       }
+      // Committing native mode also unloads any staged ACP client.
+      store.setHeroMode({ kind: 'native' })
       setComposedPresetId(typeof result.value === 'string' ? result.value : preset.id)
     } catch (error) {
       showToast(error instanceof Error ? error.message : String(error))
@@ -342,10 +394,16 @@ export function AcpUnifiedHeroAgentSeat({
     store.setHeroMode({ kind: 'acp', profileId })
   }, [closeMenu, store])
 
-  if (!isMain || snapshot.unavailable || profiles.length === 0) return null
-
-  const menuOpen = open && (visiblePresets.length > 0 || profiles.length > 0)
+  const menuOpen = tab !== null
+  const hasPresets = visiblePresets.length > 0
+  const showingNative = hasPresets && tab === 'native'
   const noDescription = translatePresetKey(tPreset, 'noDescription', '')
+
+  useLayoutEffect(() => {
+    if (menuOpen) menu.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+  }, [menuOpen, showingNative])
+
+  if (!isMain || snapshot.unavailable || profiles.length === 0) return null
 
   return (
     <>
@@ -367,7 +425,8 @@ export function AcpUnifiedHeroAgentSeat({
             aria-expanded={menuOpen}
             aria-label={triggerLabel}
             title={triggerLabel}
-            onClick={() => setOpen(prev => !prev)}
+            onKeyDown={event => navigatePicker(event, menu.current)}
+            onClick={() => setTab(menuOpen ? null : activeMode.kind)}
           >
             <IconAgentPresetOutlineRegular className="acp-hero-seat-icon" size={16} />
             <span className="acp-hero-seat-label">{triggerLabel}</span>
@@ -375,63 +434,52 @@ export function AcpUnifiedHeroAgentSeat({
           </button>
         )}
       >
-        <div data-acp-hero-menu="">
-          {visiblePresets.length > 0 ? (
+        <div data-acp-hero-menu="" ref={menu} onKeyDown={event => navigatePicker(event, menu.current)}>
+          {hasPresets && tab !== null && (
             <>
-              <div className="acp-hero-menu-group" data-acp-menu-group="dsh">
-                {t('dshPresetsGroup')}
+              <SegmentedTabs<HeroExecutorMode['kind']>
+                label={t('profile')}
+                items={[
+                  { value: 'native', label: t('dshPresetsGroup'), id: `${id}-dsh-tab`, panelId: `${id}-dsh` },
+                  { value: 'acp', label: t('acpAgentsGroup'), id: `${id}-acp-tab`, panelId: `${id}-acp` },
+                ]}
+                value={tab}
+                onChange={setTab}
+              />
+              <div role="tabpanel" id={`${id}-dsh`} aria-labelledby={`${id}-dsh-tab`} hidden={!showingNative}>
+                {showingNative && visiblePresets.map(preset => {
+                  const text = presetDisplayText(preset, tPreset)
+                  return (
+                    <PickerItem
+                      key={preset.id}
+                      name={text.name}
+                      description={text.description ?? noDescription}
+                      selected={activeMode.kind === 'native' && preset.id === currentPresetId}
+                      disabled={busy || snapshot.heroBusy}
+                      onSelect={() => { void selectNativePreset(preset) }}
+                    />
+                  )
+                })}
               </div>
-              {visiblePresets.map(preset => {
-                const text = presetDisplayText(preset, tPreset)
-                const selected = activeMode.kind === 'native' && preset.id === currentPresetId
-                const description = text.description ?? noDescription
-                return (
-                  <MenuItemButton
-                    key={`dsh:${preset.id}`}
-                    current={selected}
-                    disabled={busy}
-                    onSelect={() => { void selectNativePreset(preset) }}
-                  >
-                    <span className="acp-hero-menu-item">
-                      <span className="acp-hero-menu-item-body">
-                        <span className="acp-hero-menu-item-name">{text.name}</span>
-                        {description !== '' ? (
-                          <span className="acp-hero-menu-item-desc">{description}</span>
-                        ) : null}
-                      </span>
-                      {selected ? (
-                        <IconCheckOutlineRegular size={14} className="acp-hero-menu-check" />
-                      ) : null}
-                    </span>
-                  </MenuItemButton>
-                )
-              })}
             </>
-          ) : null}
-
-          <div className="acp-hero-menu-group" data-acp-menu-group="acp">
-            {t('acpAgentsGroup')}
-          </div>
-          {profiles.map(profile => {
-            const selected = activeMode.kind === 'acp' && selectedProfile?.id === profile.id
-            return (
-              <MenuItemButton
-                key={`acp:${profile.id}`}
-                current={selected}
+          )}
+          <div
+            role={hasPresets ? 'tabpanel' : 'group'}
+            id={`${id}-acp`}
+            hidden={showingNative}
+            aria-labelledby={hasPresets ? `${id}-acp-tab` : undefined}
+            aria-label={hasPresets ? undefined : t('acpAgentsGroup')}
+          >
+            {!showingNative && profiles.map(profile => (
+              <PickerItem
+                key={profile.id}
+                name={profile.label}
+                selected={activeMode.kind === 'acp' && selectedProfile?.id === profile.id}
                 disabled={busy || snapshot.heroBusy}
                 onSelect={() => selectAcpProfile(profile.id)}
-              >
-                <span className="acp-hero-menu-item">
-                  <span className="acp-hero-menu-item-body">
-                    <span className="acp-hero-menu-item-name">{profile.label}</span>
-                  </span>
-                  {selected ? (
-                    <IconCheckOutlineRegular size={14} className="acp-hero-menu-check" />
-                  ) : null}
-                </span>
-              </MenuItemButton>
-            )
-          })}
+              />
+            ))}
+          </div>
         </div>
       </Menu>
 

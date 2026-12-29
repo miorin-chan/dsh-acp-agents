@@ -202,7 +202,8 @@ async function assertForgeEnvironmentLive(page: Page, label: string): Promise<vo
 
 async function startAcpConversationAndOpenRelease(page: Page, label: string): Promise<void> {
   await click(page, bySel(HERO_SEAT), `${label}: open unified Hero executor menu`)
-  await click(page, byText('Codex', '[role="menuitem"], .acp-hero-menu button'), `${label}: select Codex`)
+  await click(page, bySel('[data-acp-hero-menu] [role="tab"][id$="-acp-tab"]'), `${label}: show ACP agents`)
+  await click(page, byText('Codex', '[data-acp-hero-menu] [role="menuitem"]'), `${label}: select Codex`)
   await page.waitFor(`Boolean(${q(HERO_INPUT)})`, 10_000)
   await pause(150)
 

@@ -1359,7 +1359,7 @@ test('refuses an oversized image before reading it, keeps the draft, and sends o
   assert.equal(input.getDraft(), '')
 })
 
-test('unified Hero seat groups DSH presets and ACP profiles, persists mode/profile, stages preload, and falls back when removed', async t => {
+test('Hero tabs preview lists without changing the recipient or unloading a staged client', async t => {
   const failedId = 'session-abababab-abab-4bab-8bab-abababababab'
   const stoppedId = 'session-cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
   const state = {
@@ -1399,13 +1399,24 @@ test('unified Hero seat groups DSH presets and ACP profiles, persists mode/profi
   const seat = () => document.querySelector('[data-acp-hero-seat]')
   assert.equal(seat()?.getAttribute('data-acp-hero-seat'), 'native')
 
-  // Open grouped menu and select Claude Code -> persists mode & profile.
+  const tabs = () => document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')
+  const items = () => [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
+  const click = async el => act(async () => { el.click() })
   await act(async () => { seat().click() })
-  assert.ok(document.querySelector('[data-acp-menu-group="dsh"]'))
-  assert.ok(document.querySelector('[data-acp-menu-group="acp"]'))
-  const claudeItem = [...document.querySelectorAll('.acp-hero-menu-item-name')].find(el => el.textContent === 'Claude Code')
-  assert.ok(claudeItem)
-  await act(async () => { claudeItem.closest('button').click() })
+  assert.equal(tabs().length, 2)
+  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true')
+  assert.equal(items().length, 2)
+  assert.ok(items().every(item => !/Claude Code|Codex/.test(item.textContent)))
+  await click(tabs()[1])
+  assert.deepEqual(items().map(item => item.textContent), ['Codex', 'Claude Code'])
+  assert.equal(seat().getAttribute('data-acp-hero-seat'), 'native')
+  assert.equal(localStorage.getItem('dsh-acp-agents.session.last-profile'), null)
+  await click(seat())
+  await click(seat())
+  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true')
+  await click(tabs()[1])
+  await click(items()[1])
+  assert.equal(seat().getAttribute('aria-expanded'), 'false')
   await act(async () => { f1.root.render(f1.renderHero(HERO_BLANK_ID)) })
 
   assert.equal(seat()?.getAttribute('data-acp-hero-seat'), 'acp')
@@ -1438,6 +1449,22 @@ test('unified Hero seat groups DSH presets and ACP profiles, persists mode/profi
   assert.ok(!document.querySelector('[data-slot="conversation.input.left"] [data-acp-hero-stage]'))
   assert.ok(document.querySelector('[data-acp-hero-stage="loaded"]'))
   assert.ok(document.querySelector('[data-slot="conversation.input.right"] [data-acp-model-trigger]'))
+  await click(seat())
+  assert.equal(tabs()[1].getAttribute('aria-selected'), 'true')
+  assert.equal(items()[1].getAttribute('data-current'), 'true')
+  await click(tabs()[0])
+  await click(seat())
+  assert.equal(localStorage.getItem('dsh-acp-agents.hero.mode'), 'acp')
+  assert.equal(f1.actions.at(-1)?.action, 'stage')
+  // A rejected preset switch must not silently drop the loaded ACP client.
+  f1.scope.get('remote').agentPresets.select = async () => ({ ok: false, error: { message: 'preset locked' } })
+  await click(seat())
+  await click(tabs()[0])
+  await click(items()[1])
+  assert.match(document.querySelector('[data-primitive="Toast"]').textContent, /preset locked/)
+  assert.equal(seat().getAttribute('data-acp-hero-seat'), 'acp')
+  assert.equal(localStorage.getItem('dsh-acp-agents.hero.mode'), 'acp')
+  assert.equal(f1.actions.at(-1)?.action, 'stage')
   await act(async () => { document.querySelector('[data-acp-hero-stage="loaded"]').click() })
   assert.equal(f1.actions.at(-1)?.action, 'unstage')
 

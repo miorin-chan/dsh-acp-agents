@@ -121,10 +121,32 @@ for (const combined of [false, true]) {
         await click(welcome)
         await page.waitFor(`!(${welcome})`)
       }
-      await click(bySel('[data-acp-hero-seat]'))
-      await click(byText('Local ACP', '[role="menuitem"], .acp-hero-menu button'))
+      const seat = bySel('[data-acp-hero-seat]')
+      const tabs = '[data-acp-hero-menu] [role="tab"]'
+      const agent = byText('Local ACP', '[data-acp-hero-menu] [role="menuitem"]')
+      await click(seat)
+      if (combined) {
+        await click(byText('ACP 智能体', tabs))
+        await click(agent)
+      } else {
+        await page.waitFor(`Boolean(${byText('DSH 预设', `${tabs}[aria-selected="true"]`)})`)
+        await page.key('ArrowDown')
+        await page.key('ArrowRight')
+        await page.waitFor(`Boolean(${agent})`)
+        await page.key('ArrowDown')
+        assert.equal(await page.eval(`document.activeElement === (${agent})`), true)
+        await page.key('Enter')
+      }
       await page.waitFor(`!!${q('[data-acp-composer="hero"]')}`)
       await typeDraft(page, '首轮')
+      if (!combined) {
+        await click(seat)
+        await click(byText('DSH 预设', tabs))
+        await page.key('Escape')
+        await page.waitFor(`!${q('[data-acp-hero-menu]')}`)
+        assert.equal(await page.eval(`document.activeElement === (${seat})`), true)
+        assert.equal(existsSync(join(home, 'requests.jsonl')), false)
+      }
       await click(primary)
       await received('首轮')
       const key = String(await page.waitFor(`${q('[data-row-key^="session:"][aria-selected="true"]')}?.dataset.rowKey`))

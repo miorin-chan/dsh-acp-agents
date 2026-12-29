@@ -1,5 +1,23 @@
 # 实现与验证
 
+## 2026-12-29 新会话预设选择面板
+
+新建页复用 DSH 的 `Menu`、`SegmentedTabs` 和 `MenuItemButton`。
+在临时配置中使用本机模拟代理及 `mock/fixture` 回环模型，验证以下行为。
+
+- [组件测试](../test/client-session.test.mts)覆盖浏览另一页后取消、重新打开及预加载时原生预设切换被拒绝。
+  旧菜单没有两个标签，旧切换逻辑在拒绝时仍会退出 ACP。
+  修复后 387 项单测通过。
+- [浏览器回归](../scripts/verify-web.mts)中，单插件用方向键和 Enter 选择 ACP，
+  切回原生列表后按 Esc 取消，焦点回到入口，草稿仍发给原智能体。
+  五插件组合用鼠标选择。两组均通过。
+- [长列表检查](../fixtures/check-composer.mts)在浅色桌面和深色窄屏中加载 24 个模拟智能体。
+  切换标签、滚到末尾和返回首行时，标签位置保持不变，无横向溢出。
+  另在一次性环境选中倒数第二行后重新打开，已选行可见。
+  选择原生预设后回环模型收到草稿，模拟代理没有启动。
+- [首条消息动画](../fixtures/check-message-motion.mts)和[接管预设](../fixtures/check-takeover-preset.mts)均通过。
+  macOS 下外层沙箱会阻止 Forge 创建子沙箱读取临时 Git 仓库，后者在外层沙箱外复验通过。
+
 ## 2026-12-29 结语直发、撤销归档与接管
 
 发版前在 DSH 终端进入 ACP 仓库，运行 `npm run check:release`。

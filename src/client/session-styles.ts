@@ -174,30 +174,33 @@ button[data-acp-hero-seat]:disabled,
 
 /* Doubled class outranks DSH Menu card defaults on body-portaled menus. */
 .acp-hero-menu.acp-hero-menu {
-  min-width: min(260px, calc(100vw - 24px));
-  max-width: min(320px, calc(100vw - 24px));
+  width: min(320px, calc(100vw - 24px));
 }
 
 [data-acp-hero-menu] {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   min-width: 0;
+  min-height: 0;
+  /* Leave room below the centered Hero so a longer tab does not flip the menu. */
+  max-height: min(420px, 45dvh);
 }
 
-.acp-hero-menu-group,
-[data-acp-menu-group] {
-  padding: 6px 8px 2px;
-  color: var(--dsw-alias-label-caption);
-  font-size: 11px;
+[data-acp-hero-menu] [role='tablist'] {
+  flex: none;
+}
+
+[data-acp-hero-menu] [role='tab'] {
+  min-width: 0;
+  padding-inline: 4px;
+  white-space: normal;
   line-height: 16px;
-  font-weight: 500;
-  user-select: none;
 }
 
-[data-acp-menu-group] ~ [data-acp-menu-group] {
-  margin-top: 4px;
-  padding-top: 8px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+[data-acp-hero-menu] > :is([role='tabpanel'], [role='group']) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .acp-hero-menu-item {
@@ -231,7 +234,7 @@ button[data-acp-hero-seat]:disabled,
 .acp-hero-menu-item-desc {
   font-size: 12px;
   line-height: 16px;
-  color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-secondary);
   white-space: normal;
   overflow-wrap: anywhere;
 }

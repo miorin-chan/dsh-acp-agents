@@ -26,7 +26,7 @@
   "session": {
     "navLabel": "ACP",
     "title": "ACP-Sitzungen",
-    "dshPresetsGroup": "DSH-Voreinstellungen",
+    "dshPresetsGroup": "DSH-Vorlagen",
     "acpAgentsGroup": "ACP-Agenten",
     "newConversation": "Neue ACP-Unterhaltung",
     "noProfiles": "Keine ACP-Profile konfiguriert. Fügen Sie eines in den Plugin-Einstellungen hinzu.",

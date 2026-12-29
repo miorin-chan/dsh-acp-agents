@@ -105,7 +105,8 @@ async function openHome(page: Page): Promise<void> {
   const mode = await page.eval(`document.querySelector('[data-acp-hero-seat]')?.getAttribute('data-acp-hero-seat')`)
   if (mode !== 'acp') {
     await click(page, bySel('[data-acp-hero-seat]'), 'open unified Hero executor menu')
-    await click(page, byText('Fake ACP', '[role="menuitem"], .acp-hero-menu button'), 'select Fake ACP')
+    await click(page, bySel('[data-acp-hero-menu] [role="tab"][id$="-acp-tab"]'), 'show ACP agents')
+    await click(page, byText('Fake ACP', '[data-acp-hero-menu] [role="menuitem"]'), 'select Fake ACP')
   }
   await page.waitFor(`Boolean(document.querySelector(${JSON.stringify(HOME)}))`, 10_000)
   await pause(250)

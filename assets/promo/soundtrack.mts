@@ -8,14 +8,13 @@
 // 合成原语与母带沿用 dsh-next-actions 的 assets/promo/soundtrack.mts，本片新增吉他、钢琴、弦乐、人声与风声。
 //
 // 80 BPM，一小节 3 s。同一段旋律从练习走到合奏，揭晓后换成 lo-fi 编曲：
-//   0–9      风声；吉他独自练习，在同一个地方弹错
-//   9–24     隔着墙的钢琴跟上来，替它弹对那几个音；切到隔壁后两边远近对调
-//   24–57    钢琴为主，敲门、来电
-//   57–69    祭典之后，钢琴很慢；她醒来，吉他从弹错的地方接着弹
-//   69–87    机场：两件乐器和弦乐；她走后只剩吉他，这一次弹对了
-//   87–99    先安静，只有鼠标和键盘；DSH 接手后吉他轻轻接着弹
-//   99–126   lo-fi 鼓组与电钢琴，落在 D 大九和弦
-//   126–141  天台：两个声部的哼唱
+//   0–6      吉他独自练习，在同一个地方弹错，底下是风声
+//   6–21     隔着墙的钢琴跟上来，替它弹对那几个音；切到隔壁后两边远近对调
+//   21–39    钢琴为主：敲门，夜里一起合那一段
+//   39–57    机场：两件乐器和弦乐；她走后只剩吉他，这一次弹对了
+//   57–69    先安静，只有鼠标和键盘；DSH 接手后吉他轻轻接着弹
+//   69–90    lo-fi 鼓组与电钢琴，落在 D 大九和弦
+//   90–105   天台：两个声部的哼唱
 
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -30,7 +29,7 @@ if (!block) {
   process.exit(1);
 }
 type CueRange = [number, number];
-type Scene = 'campus' | 'ensemble' | 'score' | 'door' | 'phone' | 'sleep' | 'airport' | 'folder' | 'reveal' | 'recap' | 'end' | 'roof';
+type Scene = 'campus' | 'ensemble' | 'door' | 'score' | 'airport' | 'folder' | 'reveal' | 'recap' | 'end' | 'roof';
 interface CueSheet {
   duration: number;
   bpm: number;
@@ -40,9 +39,6 @@ interface CueSheet {
   choice1: number;
   choose1: number;
   enter: CueRange;
-  ring: CueRange;
-  window: CueRange;
-  wake: CueRange;
   choice2: number;
   choose2: number;
   takeover: number;
@@ -386,7 +382,6 @@ const MOTIF: Record<string, Note[]> = {
   b: [[0, 71, 10], [10, 74, 2], [12, 81, 4]],
   c: [[0, 79, 4], [4, 78, 8], [12, 74, 4]],
   d: [[0, 76, 12], [12, 73, 4]],
-  e: [[0, 71, 6], [6, 79, 6], [12, 78, 4]],
 };
 
 /** One bar of fingerpicking: thumb on the beat, fingers between. `until` stops the hand early. */
@@ -407,7 +402,7 @@ const start = (scene: Scene) => bar(C.scenes[scene][0]);
 
 // Alone: a phrase, the same stumble twice.
 wind(0, C.scenes.ensemble[0] + 1, 0.075);
-pick(1, D9, 0.62); pick(2, G7, 0.62, { until: 8 }); wrong(2, 0.62);
+pick(0, D9, 0.62); pick(1, G7, 0.62, { until: 8 }); wrong(1, 0.62);
 // From the other side of the wall somebody plays it right; then the film moves next door and the guitar is the far one.
 {
   const b = start('ensemble');
@@ -418,9 +413,8 @@ pick(1, D9, 0.62); pick(2, G7, 0.62, { until: 8 }); wrong(2, 0.62);
 }
 // The piano leads; the tune only comes forward where nobody speaks.
 const story: [Scene, Chord[], (keyof typeof MOTIF | '')[], number, number[]][] = [
-  ['score', [EM9, A4, D9], ['', '', 'c'], 0.46, PEDAL],
   ['door', [G7, A4, D9], ['', '', 'a'], 0.4, SPARSE],
-  ['sleep', [G7, BM9], ['', ''], 0.34, SPARSE],
+  ['score', [EM9, A4, D9], ['', '', 'c'], 0.46, PEDAL],
   ['airport', [G7, D9, EM9, A4], ['c', '', '', 'd'], 0.5, PEDAL],
 ];
 for (const [scene, chords, tunes, vel, steps] of story) chords.forEach((chord, i) => {
@@ -430,19 +424,6 @@ for (const [scene, chords, tunes, vel, steps] of story) chords.forEach((chord, i
   pad(chord.slice(1), at(b, 0), at(b + 1, 0), { attack: 0.8, gain: 0.013 });
   if (scene === 'airport') { chord.slice(1).forEach((m) => strings(m, at(b, 0), at(b + 1, 0), 0.012, { bright: 1300, attack: 0.9 })); pick(b, chord, 0.36); }
 });
-// The phone: low notes until it is answered, then a few chords under the talk, with the snow outside.
-{
-  const b = start('phone');
-  piano(43, at(b, 0), 3, 0.4);
-  [D9, G7, D9, A4].forEach((chord, i) => arp(b + 1 + i, chord, 0.36, { steps: SPARSE }));
-  wind(C.window[0], C.scenes.phone[1] + 0.4, 0.05);
-}
-// She says "go on", and the guitar goes on from the place where it always stopped.
-{
-  const b = start('sleep') + 2;
-  arp(b, G7, 0.34, { steps: SPARSE }); pick(b, G7, 0.44, { until: 8 });
-  pick(b + 1, A4, 0.54); sing(b + 1, MOTIF.d, 0.4);
-}
 // She has gone. The passage, alone, and right this time; the last chord rings into the white.
 {
   const b = start('folder');
@@ -459,7 +440,7 @@ for (const [scene, chords, tunes, vel, steps] of story) chords.forEach((chord, i
 
 level = 0.56;
 const recap = bar(C.scenes.recap[0]), last = bar(C.icon);
-const LOFI: [number, number[], string][] = [[38, [54, 57, 61, 66], 'c'], [33, [52, 57, 61, 64], 'd'], [35, [54, 57, 62, 66], 'a'], [31, [54, 59, 62, 66], 'b'], [40, [55, 59, 62, 66], 'e'], [33, [52, 55, 59, 64], 'd']];
+const LOFI: [number, number[], string][] = [[38, [54, 57, 61, 66], 'c'], [35, [54, 57, 62, 66], 'a'], [31, [54, 59, 62, 66], 'b'], [33, [52, 55, 59, 64], 'd']];
 snare(at(recap, -4), 0.06); snare(at(recap, -2), 0.08); snare(at(recap, -1), 0.1);
 LOFI.forEach(([root, notes, tune], i) => {
   const b = recap + i;
@@ -492,12 +473,7 @@ click(C.takeover, 0.3);
 click(C.confirm, 0.3);
 for (let i = 0; i < 7; i++) tap(C.typing[0] + (i + 0.5) * (C.typing[1] - C.typing[0]) / 7, 0.05 + 0.02 * rand(), { f: 2300 + 500 * rand(), pan: 0.1 });  // 打字
 tap(C.send, 0.09, { f: 1900, pan: 0.1 });
-for (let t = C.ring[0]; t < C.ring[1] - 0.2; t += 1) {                                              // 手机在琴盖上震动
-  const lp = biquad('lp', 620), len = Math.min(0.6, C.ring[1] - t);
-  place(render(len, (tt) => run(lp, Math.tanh(3 * Math.sin(TAU * 148 * tt)) * (0.7 + 0.3 * Math.sin(TAU * 27 * tt)) + noise() * 0.12) * Math.min(1, tt / 0.02, (len - tt) / 0.03)), t, { gain: 0.1, pan: -0.05, verb: 0.15 });
-}
-tap(C.ring[1], 0.06, { f: 1800 });
-for (let i = 0; i < 6; i++) { tap(C.scenes.recap[0] + i * C.recapStep + 0.05, 0.05, { f: 2200, pan: -0.3 }); tap(C.scenes.recap[0] + i * C.recapStep + 0.65, 0.05, { f: 2700, pan: 0.3 }); }
+LOFI.forEach((_, i) => tap(C.scenes.recap[0] + i * C.recapStep + 0.05, 0.05, { f: 2400 }));             // 功能卡片换到下一张
 
 // The roof: the tune hummed in two parts, until somebody at the door has a word to say.
 {

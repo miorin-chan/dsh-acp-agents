@@ -28,7 +28,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install locked dependencies as in the release workflow
+        run: pnpm install --frozen-lockfile
       - name: Build and verify local npm launchers and ACP process lifecycle
         run: npm run test:native

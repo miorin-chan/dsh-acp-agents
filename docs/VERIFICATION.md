@@ -4,8 +4,8 @@
 
 [Native ACP 工作流](../.github/workflows/native.yml)在推送、
 拉取请求和手动触发时分别使用 `windows-latest` 和 `ubuntu-latest`。
-本地复现使用 Node.js 24 和 pnpm 11，
-在插件根目录执行 `pnpm install --frozen-lockfile --ignore-scripts` 和 `npm run test:native`。
+本地复现使用 Node.js 24 和 pnpm 11，在插件根目录执行 `pnpm install --frozen-lockfile` 和 `npm run test:native`。
+原生 CI 与发布流程使用相同的安装命令，以便在发布前发现缺少构建脚本策略的依赖。
 [原生验证脚本](../scripts/verify-native.mts)先构建插件，
 通过 `lib/acp.js` 和 DSH 的本地进程服务启动[测试智能体](../fixtures/native-agent/agent.mjs)。
 测试只使用临时用户目录、独立 npm 缓存和离线安装的本地包，审批策略为 `reject`，不登录账号、不配置模型或 MCP 服务。

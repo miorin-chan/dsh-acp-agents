@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.2.8 — 2026-12-29
+## 0.2.9 — 2026-12-29
+
+This release includes the changes tagged as `0.2.8`.
+The earlier tag did not reach npm.
 
 - Launch `npm`, `npx`, and standard npm `.cmd` launchers directly on Windows.
   Preserve argument boundaries and stop startup if cancellation arrives during command lookup.

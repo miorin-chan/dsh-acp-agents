@@ -96,6 +96,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       }
       const offWorkspaceStop = on.call(scope, 'workspace/session-stop', stopSession)
       const offWorkspaceArchived = on.call(scope, 'workspace/session-archived', archiveSession)
+      scope.on('workspace/session-unarchiving', async ({ sessionId }) => {
+        await ready
+        await manager.restoreAfterArchive(sessionId)
+      })
       scope.effect(() => () => {
         offPreStep?.()
         offSessionEvent?.()

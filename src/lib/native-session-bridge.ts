@@ -1394,6 +1394,7 @@ export class NativeSessionBridge {
 
   /** Settle all active turns and close all owned native handles on plugin dispose. */
   async dispose(): Promise<void> {
+    await Promise.allSettled(this.opening.values())
     const ids = new Set([...this.turns.keys(), ...this.handles.keys()])
     await Promise.allSettled([...ids].map(id => this.hibernate(id)))
   }

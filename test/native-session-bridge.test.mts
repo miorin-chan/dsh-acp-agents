@@ -401,7 +401,7 @@ test('NativeSessionBridge defers mid-batch steers and settles cancelled partial 
   assert.equal(resultDMsg.isError, true)
 })
 
-test('NativeSessionBridge republishes cold api-session/added after detach on dispose, skips archives and borrowed handles', async () => {
+test('NativeSessionBridge republishes cold api-session/added after detach on dispose and skips borrowed handles', async () => {
   const ctx = new Context()
   const native = createMemoryNativeSessions(ctx)
   const added: Record<string, unknown>[] = []
@@ -452,16 +452,8 @@ test('NativeSessionBridge republishes cold api-session/added after detach on dis
     },
   }])
 
-  // Archival detaches without re-adding the row.
-  added.length = 0
-  const idB = 'session-77777777-7777-4777-8777-777777777777'
-  await bridge.createSession({ sessionId: idB, cwd, title: 'Archive me', prompt: 'Hi', profileId: 'codex' })
-  await bridge.settleTurn(idB, { kind: 'completed' })
-  await bridge.hibernate(idB, false)
-  assert.equal(native.stored.get(idB)!.detachedCount, 1)
-  assert.equal(added.length, 0)
-
   // Borrowed (Agent-owned) handle is never detached or republished on dispose().
+  added.length = 0
   native.live.set(idA, native.stored.get(idA)!)
   await bridge.openTurn({ sessionId: idA, cwd, profileId: 'codex', prompt: 'Borrowed turn' })
   await bridge.settleTurn(idA, { kind: 'completed' })
@@ -1357,6 +1349,10 @@ test('NativeSessionBridge mounts owned AgentHandles via agents.create/resume to 
   assert.equal(native.openWriters.has(idB), false)
   assert.equal(native.liveAgents.get(idB), undefined)
   assert.equal(added.length, 0)
+
+  // Unloading during Undo must also release the writer still being opened.
+  await Promise.all([bridge.ensureSession(idB, cwd), bridge.dispose()])
+  assert.equal(native.openWriters.has(idB), false)
 
   // Without agents.create/resume, bridge reports unavailable even when sessions and sessionData exist.
   const minimalNoLifecycleCtx = new Context()

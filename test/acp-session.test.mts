@@ -494,6 +494,8 @@ for (const method of ['session/resume', 'session/load']) {
     assert.equal(saved.acpSessionId, 'original')
     assert.equal(saved.canLoadSession, true)
     assert.equal(saved.canDeleteSession, true)
+    await h.manager.restoreAfterArchive(id)
+    await h.ctx.sessionController.resolveAgent(id) // The Web client opens the restored row before continuing.
     assert.equal(h.acps.length, 1)
     if (method === 'session/resume') await h.manager.act({ action: 'restart', id })
     await h.manager.act({ action: 'prompt', id, text: 'After' })
@@ -505,6 +507,8 @@ for (const method of ['session/resume', 'session/load']) {
     ])
     assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['Before', 'After'])
     assert.deepEqual(assistantTexts(h.native.stored.get(id)!.events), ['Reply to Before', 'Reply to After'])
+    await h.manager.act({ action: 'release', id, confirmedDeleteId: 'original' })
+    assert.equal(h.native.liveAgents.get(id)?.cachedLastTurn, 2)
   })
 }
 

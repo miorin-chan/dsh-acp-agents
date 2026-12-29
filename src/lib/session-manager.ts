@@ -483,6 +483,17 @@ export class AcpSessionManager {
     return task
   }
 
+  /**
+   * Reopen only the local writer. Its announcement restores the row, and owning it lets
+   * takeover replace the Agent whose cached turn predates subsequent ACP messages.
+   */
+  async restoreAfterArchive(id: string): Promise<void> {
+    await this.archiveStops.get(id)
+    const record = this.records.get(id)
+    if (!record || record.released || this.disposal) return
+    await this.bridge.ensureSession(id, record.cwd)
+  }
+
   /** Mirror an external native `session/title` rename into the thin binding record. */
   syncExternalTitle(sessionId: string, title: string): void {
     if (this.writingTitles.has(sessionId)) return

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.8 — 2026-12-29
+
+- Launch `npm`, `npx`, and standard npm `.cmd` launchers directly on Windows.
+  Preserve argument boundaries and stop startup if cancellation arrives during command lookup.
+- Keep empty, multiline, and whitespace-sensitive arguments intact when editing other profile settings.
+- Choose a supported fallback when an agent lacks the preset mode and report the change in chat and `ask_acp`.
+  Explicit `sessionOptions.mode` values remain mandatory.
+- Verify npm launchers, ACP negotiation, cancellation, and process cleanup on Windows and Linux in CI.
+
 ## 0.2.7 — 2026-12-29
 
 - Repaint the turning page in the promo score scene.

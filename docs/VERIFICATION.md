@@ -18,7 +18,9 @@
 
 macOS arm64、Node.js 24.15.0、npm 11.12.1 的全新临时检出通过 3 项原生测试。
 临时副本分别模拟丢弃空参数、忽略显式模式和遗留进程，三项均按预期失败。
-`actionlint` 1.7.12 通过。Windows 与 Linux 的实测结果以对应 Actions 任务为准，本地未执行这两个系统的任务。
+`actionlint` 1.7.12 通过。
+[首次原生 CI](https://github.com/miorin-chan/dsh-acp-agents/actions/runs/52623378806)在提交 `eb5e2b6` 上通过，
+Windows 用时 61 秒，Ubuntu 用时 20 秒。
 
 ## 2026-12-29 Windows npm 启动与预设模式协商
 

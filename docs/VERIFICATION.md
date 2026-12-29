@@ -1,5 +1,18 @@
 # 实现与验证
 
+## 2026-12-29 结语直发、撤销归档与接管
+
+构建 ACP、休止符、会话回退、常用附言和会话声音后，
+在工作区根目录运行 `node --test plugins/dsh-acp-agents/scripts/verify-web.mts`。
+[两个浏览器用例](../scripts/verify-web.mts)各用一个临时 DSH 配置档，
+`local` 指向[本机模拟代理](../fixtures/web-agent.mts)，接管后使用回环模型 `mock/fixture`。
+
+- 单独启用 ACP 和五插件组合均通过。撤销归档后无需刷新即可打开原行和历史。
+  只有手动续聊才按原编号恢复 ACP，未补发或删除。
+- 组合用例中，文字结语和带 PNG、TXT 的结语各送达一次。
+  阻断提交后刷新仍可读取草稿和附件，重试后 PNG 字节一致，TXT 按文件名引用。
+  确认接管后模拟代理收到一次删除请求，原会话日志的回合编号从 1 连续到 5。
+
 ## 2026-12-28 独立开关 `ask_acp` 并默认关闭
 
 - 用构建后的 `index.js` 挂载临时宿主并驱动真实 `opencode acp`（OpenCode 2.5.1），

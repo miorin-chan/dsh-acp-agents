@@ -89,6 +89,10 @@ interface WorkspaceItemLike {
   readonly sessionIds?: readonly string[]
 }
 
+interface WorkspacePresetDefaults {
+  getAcpProfileId(workspaceId: string): Promise<string | null>
+}
+
 const BUILT_IN_PRESET_KEYS: Readonly<Record<string, { readonly name: string; readonly description: string }>> = {
   standard: { name: 'presetStandardName', description: 'presetStandardDescription' },
   chat: { name: 'presetChatName', description: 'presetChatDescription' },
@@ -174,19 +178,15 @@ function disposeInjectHandle(handle: unknown): void {
   }
 }
 
-function resolveSessionCwd(
+function resolveSessionLocation(
   session: SessionSummaryLike | undefined,
   workspaces: readonly WorkspaceItemLike[],
   sessionId: string | undefined,
-): string | undefined {
+) {
   const sessionCwd = session?.cwd?.trim()
-  if (sessionCwd !== undefined && sessionCwd !== '') return sessionCwd
-  if (sessionId !== undefined) {
-    const workspace = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
-    const workspacePath = workspace?.path?.trim()
-    if (workspacePath !== undefined && workspacePath !== '') return workspacePath
-  }
-  return undefined
+  const workspace = workspaces.find(item => sessionId && item.sessionIds?.includes(sessionId))
+    ?? workspaces.find(item => sessionCwd && item.path === sessionCwd)
+  return { cwd: sessionCwd || workspace?.path?.trim() || undefined, workspaceId: workspace?.workspaceId }
 }
 
 export interface UnifiedHeroSeatProps {
@@ -271,7 +271,7 @@ export function AcpUnifiedHeroAgentSeat({
     ? useSessionRetainInfo(info => sessionId === undefined || (info?.retainedBy?.mainView ?? 0) > 0)
     : true
 
-  const effectiveCwd = resolveSessionCwd(session, workspaces, sessionId)
+  const { cwd: effectiveCwd, workspaceId } = resolveSessionLocation(session, workspaces, sessionId)
   const isBlank = sessionId === undefined ? true : (session?.blank ?? true)
 
   useEffect(() => {
@@ -381,11 +381,19 @@ export function AcpUnifiedHeroAgentSeat({
     }
   }, [agentPresets, closeMenu, sessionId, showToast, tPreset])
 
-  function switchTab(next: HeroExecutorMode['kind']) {
+  async function switchTab(next: HeroExecutorMode['kind']) {
     if (next === tab) return
-    store.setHeroMode(next === 'native' ? { kind: 'native' } : {
-      kind: 'acp', profileId: (profiles.find(p => p.id === snapshot.heroProfileId) ?? profiles[0]).id,
-    })
+    if (next === 'native') return store.setHeroMode({ kind: 'native' })
+    const current = profiles.find(p => p.id === snapshot.heroProfileId)
+    if (current) return store.setHeroMode({ kind: 'acp', profileId: current.id })
+
+    const defaults = scope.get('workspacePresetDefaults') as WorkspacePresetDefaults | undefined
+    const override = defaults && workspaceId ? await defaults.getAcpProfileId(workspaceId) : null
+    if (store.getMainSessionContext().sessionId !== sessionId) return
+    const profile = profiles.find(p => p.id === override)
+      ?? profiles.find(p => p.id === snapshot.state?.defaultProfileId)
+      ?? profiles[0]
+    store.setHeroMode({ kind: 'acp', profileId: profile.id })
   }
 
   const hasPresets = visiblePresets.length > 0
@@ -521,7 +529,7 @@ export function AcpHeroOptions({
   if (!profiles.some(profile => profile.id === mode.profileId)) return null
 
   const cwd = snapshot.stagedFocus?.cwd
-    ?? resolveSessionCwd(session, workspaces, sessionId)
+    ?? resolveSessionLocation(session, workspaces, sessionId).cwd
     ?? snapshot.state?.defaultCwd?.trim()
   const staged = snapshot.state?.staged
   const activeStaged = staged !== undefined

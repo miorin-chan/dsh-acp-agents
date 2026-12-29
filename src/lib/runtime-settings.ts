@@ -41,6 +41,7 @@ const ALLOWED_TOP_KEYS = new Set([
   'reset',
   'delegation',
   'sessions',
+  'defaultProfileId',
   'sessionIdleTimeoutMs',
   'mcpServers',
   'profiles',
@@ -104,6 +105,7 @@ const storedProfileDefinitionSchema = z.object({
 const storedOverridesSchema = z.object({
   delegation: z.boolean().optional(),
   sessions: z.boolean().optional(),
+  defaultProfileId: z.string().regex(PROFILE_ID_PATTERN).optional(),
   sessionIdleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
   mcpServers: z.array(storedMcpServerSchema).optional(),
   profiles: z.record(z.string(), storedProfileOverridesSchema).optional(),
@@ -283,6 +285,7 @@ function cloneOverrides(source: StoredSettingsOverrides): StoredSettingsOverride
   return {
     ...source.delegation === undefined ? {} : { delegation: source.delegation },
     ...source.sessions === undefined ? {} : { sessions: source.sessions },
+    ...source.defaultProfileId === undefined ? {} : { defaultProfileId: source.defaultProfileId },
     ...source.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: source.sessionIdleTimeoutMs },
     ...source.mcpServers === undefined ? {} : { mcpServers: source.mcpServers.map(cloneMcpServer) },
     ...Object.keys(profiles).length === 0 ? {} : { profiles },
@@ -433,6 +436,7 @@ function withCustomProfileRuntime(
 function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
   if (overrides.delegation !== undefined) return true
   if (overrides.sessions !== undefined) return true
+  if (overrides.defaultProfileId !== undefined) return true
   if (overrides.sessionIdleTimeoutMs !== undefined) return true
   if (overrides.mcpServers !== undefined) return true
   if (overrides.customProfiles !== undefined && Object.keys(overrides.customProfiles).length > 0) return true
@@ -502,6 +506,11 @@ export class AcpRuntimeSettingsStore {
   /** Whether interactive multi-turn sessions are currently enabled. */
   sessionsEnabled(): boolean {
     return this.overrides.sessions ?? this.defaultSessions
+  }
+
+  /** Unset means the first enabled profile in catalog order. */
+  get defaultProfileId(): string | undefined {
+    return this.overrides.defaultProfileId
   }
 
   /** Effective plugin-level MCP servers forwarded to external ACP agents. */
@@ -599,6 +608,7 @@ export class AcpRuntimeSettingsStore {
       defaultDelegation: this.defaultDelegation,
       sessions: this.sessionsEnabled(),
       defaultSessions: this.defaultSessions,
+      defaultProfileId: this.defaultProfileId,
       sessionIdleTimeoutMs: this.sessionIdleTimeoutMs(),
       defaultSessionIdleTimeoutMs: this.defaultSessionIdleTimeoutMs,
       mcpServers: this.globalMcpServers().map(cloneMcpServer),
@@ -813,12 +823,18 @@ export class AcpRuntimeSettingsStore {
     const next = this.pruneOverrides({
       ...nextDelegation === undefined ? {} : { delegation: nextDelegation },
       ...nextSessions === undefined ? {} : { sessions: nextSessions },
+      defaultProfileId: 'defaultProfileId' in raw
+        ? raw.defaultProfileId === null ? undefined : requireProfileId(raw, 'defaultProfileId')
+        : base.defaultProfileId,
       ...nextIdleMs === undefined ? {} : { sessionIdleTimeoutMs: nextIdleMs },
       ...nextMcpServers === undefined ? {} : { mcpServers: nextMcpServers },
       ...Object.keys(nextProfiles).length === 0 ? {} : { profiles: nextProfiles },
       ...Object.keys(nextCustom).length === 0 ? {} : { customProfiles: nextCustom },
       ...nextRemoved.size === 0 ? {} : { removedProfiles: [...nextRemoved] },
     })
+    if (raw.defaultProfileId != null && next.defaultProfileId === undefined) {
+      throw new AcpSettingsValidationError('defaultProfileId must reference an enabled ACP profile')
+    }
 
     const beforeJson = JSON.stringify(this.overrides)
     const afterJson = JSON.stringify(next)
@@ -986,9 +1002,13 @@ export class AcpRuntimeSettingsStore {
     }
 
     const removedProfiles = [...removed].sort()
+    const { defaultProfileId } = candidate
+    const validDefault = defaultProfileId !== undefined && this.resolveManagedProfiles(candidate)
+      .some(entry => entry.enabled && entry.profile.id === defaultProfileId)
     return {
       ...delegation === undefined ? {} : { delegation },
       ...sessions === undefined ? {} : { sessions },
+      ...validDefault ? { defaultProfileId } : {},
       ...sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs },
       ...mcpServers === undefined ? {} : { mcpServers },
       ...Object.keys(profiles).length === 0 ? {} : { profiles },

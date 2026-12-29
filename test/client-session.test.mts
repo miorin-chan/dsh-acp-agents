@@ -1360,6 +1360,38 @@ test('refuses an oversized image before reading it, keeps the draft, and sends o
   assert.equal(input.getDraft(), '')
 })
 
+test('Hero resolves the workspace, global and first enabled ACP agent only on first entry', async t => {
+  const profiles = ['first', 'global', 'project'].map(id => ({ id, label: id }))
+  const state = { revision: 1, defaultCwd: '/work', profiles, defaultProfileId: 'global', conversations: [], processes: [] }
+  const f = mountClient(t, state, {
+    byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work/tree' } },
+    workspaces: [{ workspaceId: 'other', path: '/work/tree' }, { workspaceId: 'project', path: '/work', sessionIds: [HERO_BLANK_ID] }],
+  })
+  f.ensureSessionInput(HERO_BLANK_ID, '')
+  await act(async () => { plugin.apply(f.scope) })
+  await f.pushState(state)
+  const companion = f.scope.get('acpActiveSession')
+  const open = async expected => {
+    await act(async () => { f.root.render(f.renderHero()) })
+    assert.deepEqual(companion.getHeroTarget(), { kind: 'native' })
+    await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
+    await act(async () => { document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1].click() })
+    assert.deepEqual(companion.getHeroTarget(), { kind: 'acp', profileId: expected })
+    assert.equal(document.querySelector('[data-acp-hero-menu] [data-current="true"]').textContent, expected)
+    await act(async () => { f.root.render(null) })
+  }
+  await open('global')
+  assert.deepEqual(companion.getAgentRoster(), { profiles, defaultProfileId: 'global' })
+  let override = 'project'
+  f.scope.provide('workspacePresetDefaults', { getAcpProfileId: async id => id === 'project' ? override : null })
+  await open('project')
+  override = 'missing'
+  await open('global')
+  await f.pushState({ ...state, revision: 2, profiles: profiles.slice(0, 1) })
+  await open('first')
+  assert.deepEqual(f.actions, [])
+})
+
 test('Hero keeps both choices within one blank session and starts the next with defaults', async t => {
   const failedId = 'session-abababab-abab-4bab-8bab-abababababab'
   const stoppedId = 'session-cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'

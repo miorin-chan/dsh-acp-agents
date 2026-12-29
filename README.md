@@ -269,7 +269,11 @@ If an option disappears or changes, startup reports which selection failed.
 ### Interactive ACP sessions (native New Session Hero & composer)
 
 New sessions start with the default DSH preset.
-Switching to **ACP agents** initially selects the first agent.
+Choose a **Default agent** in the ACP plugin settings.
+With `@miorin/dsh-workspace-default-preset` installed, right-click a workspace
+and choose an agent in the **ACP agents** group under **Default**.
+The first switch to ACP uses the workspace choice, then the global choice,
+then the first enabled agent, skipping unavailable entries.
 Switching between **DSH presets** and **ACP agents** keeps both choices and your draft on that New Session page.
 There is no separate ACP panel, sidebar launcher, collapsed-sidebar quick button, or `acp.session.new` shortcut;
 when interactive sessions are disabled or no ACP profile is enabled, the native preset picker takes over cleanly.
@@ -423,6 +427,7 @@ The row disappears on exit and the sidebar keeps the conversation.
   `view: 'hero' | 'conversation' | 'none'`, conversation switches, and Hero profile/workspace picks).
 `getHeroTarget()` reports the current selection for new chats.
 The choice at send time determines the recipient.
+`getAgentRoster()` returns the enabled agents and the global default selection.
 All 8 UI locales live in `locale/*.json` as a single source of truth; the browser bundle trims host-only keys
 and enables syntax/whitespace minification.
 

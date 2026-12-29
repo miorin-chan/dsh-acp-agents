@@ -171,6 +171,36 @@ test('settings rejects the retired remote deletion switch without applying other
   }
 })
 
+test('the default agent persists and updates the live catalog without reordering or launching profiles', async t => {
+  const first = makeHarness(t)
+  await first.ready
+  const revision = first.manager.stateRevision
+  const selected = await first.settingsStore.applyPatch({ defaultProfileId: 'claude' })
+  assert.equal(selected.defaultProfileId, 'claude')
+  assert.equal(selected.hasOverrides, true)
+  assert.ok(first.manager.stateRevision > revision)
+  const state = first.manager.state()
+  assert.equal(state.defaultProfileId, 'claude')
+  assert.deepEqual(state.profiles.map(profile => profile.id), ['codex', 'claude'])
+  assert.deepEqual(state.processes, [])
+
+  const restored = makeHarness(t, { existingStorage: first.store.domains })
+  await restored.ready
+  assert.equal(restored.manager.state().defaultProfileId, 'claude')
+  assert.equal((await restored.settingsStore.applyPatch({ defaultProfileId: null })).hasOverrides, false)
+  assert.equal(restored.manager.state().defaultProfileId, undefined)
+
+  const { settingsStore, manager } = first
+  await settingsStore.applyPatch({ profiles: { codex: { enabled: false } } })
+  for (const defaultProfileId of ['codex', 'missing']) {
+    await assert.rejects(settingsStore.applyPatch({ defaultProfileId, sessions: false }), /enabled ACP profile/)
+    assert.equal(manager.state().defaultProfileId, 'claude')
+    assert.equal(settingsStore.sessionsEnabled(), true)
+  }
+  await settingsStore.applyPatch({ deleteProfile: 'claude' })
+  assert.equal(manager.state().defaultProfileId, undefined)
+})
+
 test('GET/POST /api/acp-agents/settings persists overrides, clears with null/reset, and rejects invalid patches atomically', async t => {
   const first = makeHarness(t)
   await first.ready
@@ -713,6 +743,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
               ? patch.delegation
               : currentSettings.delegation,
           sessions: typeof patch.sessions === 'boolean' ? patch.sessions : currentSettings.sessions,
+          defaultProfileId: patch.defaultProfileId === null ? undefined
+            : typeof patch.defaultProfileId === 'string' ? patch.defaultProfileId : currentSettings.defaultProfileId,
           mcpServers: patch.mcpServers === null
             ? currentSettings.defaultMcpServers
             : Array.isArray(patch.mcpServers)
@@ -810,6 +842,16 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     assert.deepEqual(buttons.map(n => n.children.join('')), ['Reject', 'Ask', 'Allow'])
   }
   assert.ok(root.find(n => n.type === 'p' && n.children.includes(settingsLabels.en.permAskHint)))
+
+  const defaultAgent = () => root.find(n =>
+    n.props['data-primitive'] === 'Button' && n.props['aria-label'] === settingsLabels.en.defaultProfileTitle,
+  )
+  for (const id of ['codex', '']) {
+    await act(async () => { defaultAgent().props.onClick() })
+    await act(async () => { root.findByProps({ 'data-menu-item': id }).props.onClick() })
+    assert.deepEqual(postedPatches.at(-1), { defaultProfileId: id || null })
+    assert.equal(defaultAgent().props.title, id ? 'Codex' : settingsLabels.en.defaultProfileFirst)
+  }
 
   // Toggle delegation (ask_acp) switch on.
   await act(async () => {

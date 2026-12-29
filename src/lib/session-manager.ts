@@ -686,6 +686,7 @@ export class AcpSessionManager {
     return {
       revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
+      defaultProfileId: this.runtimeSettings?.defaultProfileId,
       profiles: this.activeProfiles().map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
       processes: [...this.children.values()].map(child => this.processView(child)),

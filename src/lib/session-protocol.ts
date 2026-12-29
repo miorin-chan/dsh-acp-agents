@@ -353,6 +353,7 @@ export interface AcpProcessView {
 export interface AcpStateView {
   readonly revision: number
   readonly defaultCwd: string
+  readonly defaultProfileId?: string | undefined
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
   readonly processes: readonly AcpProcessView[]
@@ -513,6 +514,7 @@ export interface AcpEffectiveSettingsView {
   readonly defaultDelegation: boolean
   readonly sessions: boolean
   readonly defaultSessions: boolean
+  readonly defaultProfileId?: string | undefined
   readonly sessionIdleTimeoutMs: number
   readonly defaultSessionIdleTimeoutMs: number
   readonly mcpServers: readonly AcpMcpServerConfig[]
@@ -563,6 +565,7 @@ export interface AcpSettingsPatch {
   readonly reset?: boolean
   readonly delegation?: boolean | null
   readonly sessions?: boolean | null
+  readonly defaultProfileId?: string | null
   readonly sessionIdleTimeoutMs?: number | null
   readonly mcpServers?: readonly AcpMcpServerConfig[] | null
   readonly profiles?: Readonly<Record<string, AcpProfileSettingsPatch | null>>

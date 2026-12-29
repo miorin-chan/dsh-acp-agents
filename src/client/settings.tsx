@@ -15,12 +15,14 @@ import {
   IconAgentPresetOutlineRegular,
   IconAgentsOutlineMedium,
   IconAlarmClockOutlineMedium,
+  IconChevronDownOutlineRegular,
   IconEditOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
   IconWindowOutlineMedium,
   Input,
+  Menu,
   Modal,
   SegmentedControl,
   StateDot,
@@ -105,6 +107,13 @@ const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
 }
 
 const EXTRA_STYLES = `
+.acp-settings-default-label {
+  display: inline-block;
+  max-width: min(200px, 40vw);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .acp-settings-idle-input.acp-settings-idle-input {
   width: 96px;
 }
@@ -491,6 +500,7 @@ function AcpSettingsPanelBody({
 }: Omit<AcpSettingsPanelProps, 'view'>) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [settings, setSettings] = useState<AcpEffectiveSettingsView>(DEFAULT_SETTINGS)
+  const [defaultProfileOpen, setDefaultProfileOpen] = useState(false)
   const [globalMcpDraft, setGlobalMcpDraft] = useState<string>('')
   const [globalMcpError, setGlobalMcpError] = useState<string | undefined>(undefined)
   const [profileIdleDrafts, setProfileIdleDrafts] = useState<Readonly<Record<string, string>>>({})
@@ -504,6 +514,7 @@ function AcpSettingsPanelBody({
 
   const delegationId = useId()
   const sessionsId = useId()
+  const defaultProfileControlId = useId()
   const idleId = useId()
   const globalMcpId = useId()
   const profilesBaseId = useId()
@@ -566,6 +577,14 @@ function AcpSettingsPanelBody({
     writable: true,
     save: next => persistPatch({ sessions: next }),
   })
+  const defaultProfile = useKnobField({
+    value: settings.defaultProfileId ?? '',
+    status: sourceStatus,
+    writable: true,
+    save: id => persistPatch({ defaultProfileId: id || null }),
+  })
+  const enabledProfiles = settings.profiles.filter(profile => profile.enabled)
+  const defaultLabel = enabledProfiles.find(profile => profile.id === defaultProfile.value)?.label ?? t('defaultProfileFirst')
   const idleNumber = useKnobNumberDraft({
     value: settings.sessionIdleTimeoutMs,
     defaultValue: settings.defaultSessionIdleTimeoutMs,
@@ -720,6 +739,34 @@ function AcpSettingsPanelBody({
           onChange={next => {
             void sessionsField.commit(next)
           }}
+        />
+
+        <KnobRow
+          icon={<IconAgentPresetOutlineRegular size={16} />}
+          title={t('defaultProfileTitle')}
+          titleFor={defaultProfileControlId}
+          description={t('defaultProfileDesc')}
+          aria-busy={defaultProfile.busy}
+          feedback={defaultProfile.rowFeedback(t, `${defaultProfileControlId}-status`)}
+          control={
+            <Menu
+              portal align="end" open={defaultProfileOpen} onClose={() => setDefaultProfileOpen(false)}
+              items={[{ id: '', label: t('defaultProfileFirst') }, ...enabledProfiles]}
+              selectedId={defaultProfile.value}
+              onSelect={id => { setDefaultProfileOpen(false); void defaultProfile.commit(id) }}
+              anchor={
+                <Button
+                  id={defaultProfileControlId} variant="outline" size="sm" title={defaultLabel}
+                  aria-label={t('defaultProfileTitle')} aria-haspopup="menu" aria-expanded={defaultProfileOpen}
+                  disabled={defaultProfile.disabled || enabledProfiles.length === 0}
+                  onClick={() => setDefaultProfileOpen(open => !open)}
+                >
+                  <span className="acp-settings-default-label">{defaultLabel}</span>
+                  <IconChevronDownOutlineRegular size={12} />
+                </Button>
+              }
+            />
+          }
         />
 
         <SwitchKnobRow

@@ -280,6 +280,10 @@ export class AcpSessionStore {
   /** Reactive companion service exposing the currently focused ACP view snapshot. */
   readonly activeSessionService: AcpActiveSessionService = {
     getSnapshot: () => this.activeSessionSnapshot,
+    getAgentRoster: () => {
+      const { profiles = [], defaultProfileId } = this.snapshot.state ?? {}
+      return { profiles, defaultProfileId }
+    },
     getHeroTarget: () => {
       const mode = effectiveHeroMode(this.snapshot)
       if (!this.disposed && !this.snapshot.unavailable && mode.kind === 'acp'

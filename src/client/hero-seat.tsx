@@ -288,8 +288,9 @@ export function AcpUnifiedHeroAgentSeat({
 
   const [presets, setPresets] = useState<readonly PresetRow[]>([])
   const [composedPresetId, setComposedPresetId] = useState<string | undefined>(undefined)
-  // Null closes the picker. Browsing never writes the persisted execution mode.
+  // A tab can have no selection yet, e.g. the first visit to ACP.
   const [tab, setTab] = useState<HeroExecutorMode['kind'] | null>(null)
+  const wantsNative = useRef(false)
   const menu = useRef<HTMLDivElement>(null)
   const id = useId()
   const [busy, setBusy] = useState(false)
@@ -320,14 +321,16 @@ export function AcpUnifiedHeroAgentSeat({
     : undefined
 
   useEffect(() => {
+    setComposedPresetId(undefined)
     if (sessionId === undefined || recordedPresetId !== undefined || typeof agentPresets?.composed !== 'function') {
-      setComposedPresetId(undefined)
       return undefined
     }
     let active = true
     void agentPresets.composed(sessionId as SessionId).then(result => {
-      if (!active || !result.ok) return
-      setComposedPresetId(typeof result.value === 'string' ? result.value : undefined)
+      const initial = result.value
+      if (!active || !result.ok || typeof initial !== 'string') return
+      // A selection confirmed while the initial read was pending wins.
+      setComposedPresetId(current => current ?? initial)
     }, () => undefined)
     return () => { active = false }
   }, [agentPresets, recordedPresetId, sessionId])
@@ -357,12 +360,12 @@ export function AcpUnifiedHeroAgentSeat({
   const closeMenu = useCallback((): void => { setTab(null) }, [])
 
   const selectNativePreset = useCallback(async (preset: PresetRow): Promise<void> => {
-    closeMenu()
     if (sessionId === undefined || typeof agentPresets?.select !== 'function') {
       store.setHeroMode({ kind: 'native' })
       return
     }
     const before = store.getSnapshot()
+    wantsNative.current = true
     setBusy(true)
     try {
       const result = await agentPresets.select(sessionId as SessionId, preset.id)
@@ -370,6 +373,7 @@ export function AcpUnifiedHeroAgentSeat({
       if (store.getMainSessionContext().sessionId !== sessionId || current.heroMode !== before.heroMode
         || current.stagedFocus !== before.stagedFocus) return
       if (!result.ok) {
+        if (!wantsNative.current) return
         const reason = result.error?.details?.reason ?? result.error?.message ?? 'Failed to switch preset'
         const name = presetDisplayText(preset, tPreset).name
         showToast(
@@ -379,20 +383,41 @@ export function AcpUnifiedHeroAgentSeat({
         )
         return
       }
-      // Committing native mode also unloads any staged ACP client.
-      store.setHeroMode({ kind: 'native' })
-      setComposedPresetId(typeof result.value === 'string' ? result.value : preset.id)
+      const applied = result.value ?? preset.id
+      setComposedPresetId(applied)
+      // Keep the actual DSH composition, even if the user already returned to ACP.
+      if (wantsNative.current) store.setHeroMode({ kind: 'native' }, applied)
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error))
+      if (wantsNative.current) showToast(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
     }
-  }, [agentPresets, closeMenu, sessionId, showToast, store, tPreset])
+  }, [agentPresets, sessionId, showToast, store, tPreset])
 
-  const selectAcpProfile = useCallback((profileId: string): void => {
-    closeMenu()
-    store.setHeroMode({ kind: 'acp', profileId })
-  }, [closeMenu, store])
+  function selectAcpProfile(profileId: string) {
+    store.setHeroMode({ kind: 'acp', profileId }, activeMode.kind === 'native' ? currentPresetRow?.id : undefined)
+  }
+
+  function switchTab(next: HeroExecutorMode['kind']) {
+    if (snapshot.heroBusy || next === tab) return
+    setTab(next)
+    // A slow DSH selection may finish after the user has already switched back.
+    wantsNative.current = next === 'native'
+    if (busy || next === activeMode.kind) return
+    if (next === 'acp') {
+      const profile = profiles.find(item => item.id === snapshot.heroProfileId)
+      if (profile) selectAcpProfile(profile.id)
+      return
+    }
+    const preset = visiblePresets.find(item => item.id === (snapshot.heroPresetId ?? currentPresetId))
+    if (!preset) return
+    // ACP leaves the blank session's native composition intact in the usual round trip.
+    if (preset.id === (recordedPresetId ?? composedPresetId)) {
+      store.setHeroMode({ kind: 'native' }, preset.id)
+    } else if (sessionId !== undefined && agentPresets?.select) {
+      void selectNativePreset(preset)
+    }
+  }
 
   const menuOpen = tab !== null
   const hasPresets = visiblePresets.length > 0
@@ -401,7 +426,7 @@ export function AcpUnifiedHeroAgentSeat({
 
   useLayoutEffect(() => {
     if (menuOpen) menu.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
-  }, [menuOpen, showingNative])
+  }, [menuOpen, showingNative, currentPresetId, selectedProfile?.id])
 
   if (!isMain || snapshot.unavailable || profiles.length === 0) return null
 
@@ -444,7 +469,7 @@ export function AcpUnifiedHeroAgentSeat({
                   { value: 'acp', label: t('acpAgentsGroup'), id: `${id}-acp-tab`, panelId: `${id}-acp` },
                 ]}
                 value={tab}
-                onChange={setTab}
+                onChange={switchTab}
               />
               <div role="tabpanel" id={`${id}-dsh`} aria-labelledby={`${id}-dsh-tab`} hidden={!showingNative}>
                 {showingNative && visiblePresets.map(preset => {
@@ -456,7 +481,7 @@ export function AcpUnifiedHeroAgentSeat({
                       description={text.description ?? noDescription}
                       selected={activeMode.kind === 'native' && preset.id === currentPresetId}
                       disabled={busy || snapshot.heroBusy}
-                      onSelect={() => { void selectNativePreset(preset) }}
+                      onSelect={() => { closeMenu(); void selectNativePreset(preset) }}
                     />
                   )
                 })}
@@ -476,7 +501,7 @@ export function AcpUnifiedHeroAgentSeat({
                 name={profile.label}
                 selected={activeMode.kind === 'acp' && selectedProfile?.id === profile.id}
                 disabled={busy || snapshot.heroBusy}
-                onSelect={() => selectAcpProfile(profile.id)}
+                onSelect={() => { closeMenu(); selectAcpProfile(profile.id) }}
               />
             ))}
           </div>

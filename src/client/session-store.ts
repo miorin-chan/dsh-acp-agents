@@ -41,6 +41,7 @@ import {
 
 const HERO_MODE_KEY = 'dsh-acp-agents.hero.mode'
 const PROFILE_KEY = 'dsh-acp-agents.session.last-profile'
+const PRESET_KEY = 'dsh-acp-agents.session.last-preset'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
 
@@ -76,6 +77,7 @@ export interface SessionStoreSnapshot {
   readonly drafts: Readonly<Record<string, string>>
   readonly heroMode: HeroExecutorMode
   readonly heroProfileId: string | undefined
+  readonly heroPresetId: string | undefined
   readonly stagedFocus: { readonly profileId: string; readonly cwd: string } | undefined
   readonly heroBusy: boolean
   readonly creatingSessionId: string | undefined
@@ -103,6 +105,7 @@ const EMPTY: SessionStoreSnapshot = {
   drafts: {},
   heroMode: NATIVE_HERO_MODE,
   heroProfileId: undefined,
+  heroPresetId: undefined,
   stagedFocus: undefined,
   heroBusy: false,
   creatingSessionId: undefined,
@@ -299,6 +302,7 @@ export class AcpSessionStore {
       ...EMPTY,
       heroMode: readStoredHeroMode(profileId),
       heroProfileId: profileId,
+      heroPresetId: readStoredString(PRESET_KEY),
     }
   }
 
@@ -477,16 +481,18 @@ export class AcpSessionStore {
     if (syncNative) this.syncNativeDraft?.(id, text)
   }
 
-  /** Switch the Hero executor between native DSH presets and an ACP profile. */
-  setHeroMode(mode: HeroExecutorMode): void {
+  /** Remember the native preset when leaving DSH or after DSH confirms a selection. */
+  setHeroMode(mode: HeroExecutorMode, heroPresetId = this.snapshot.heroPresetId): void {
     const staged = this.snapshot.state?.staged
+    const presetChanged = heroPresetId !== this.snapshot.heroPresetId
+    if (presetChanged && heroPresetId) writeStoredString(PRESET_KEY, heroPresetId)
     if (mode.kind === 'native') {
       writeStoredString(HERO_MODE_KEY, 'native')
       if (staged !== undefined) {
         void this.unstageHero(staged.id)
       }
-      if (this.snapshot.heroMode.kind === 'native' && this.snapshot.stagedFocus === undefined) return
-      this.update({ heroMode: NATIVE_HERO_MODE, stagedFocus: undefined })
+      if (!presetChanged && this.snapshot.heroMode.kind === 'native' && this.snapshot.stagedFocus === undefined) return
+      this.update({ heroMode: NATIVE_HERO_MODE, heroPresetId, stagedFocus: undefined })
       return
     }
 
@@ -508,6 +514,7 @@ export class AcpSessionStore {
       this.snapshot.heroMode.kind === 'acp'
       && this.snapshot.heroMode.profileId === cleanProfile
       && this.snapshot.heroProfileId === cleanProfile
+      && !presetChanged
       && this.snapshot.stagedFocus === undefined
     ) {
       return
@@ -515,6 +522,7 @@ export class AcpSessionStore {
     this.update({
       heroMode: { kind: 'acp', profileId: cleanProfile },
       heroProfileId: cleanProfile,
+      heroPresetId,
       stagedFocus: undefined,
     })
   }

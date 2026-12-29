@@ -268,10 +268,12 @@ If an option disappears or changes, startup reports which selection failed.
 
 ### Interactive ACP sessions (native New Session Hero & composer)
 
-On **New Session**, open the preset picker, select the **ACP agents** tab and choose an agent.
-To switch back, choose a preset under **DSH presets**.
-Browsing the tabs keeps your draft and current recipient.
-The picker reopens on the current recipient's tab.
+On **New Session**, open the preset picker and choose an agent under **ACP agents** the first time.
+After that, switching between **DSH presets** and **ACP agents** restores your last choice
+in each tab and keeps your draft.
+The picker stays open so you can choose another entry.
+Pressing Esc or clicking outside closes it and keeps the recipient shown on the button.
+If a saved choice is unavailable, the recipient stays unchanged until you pick a new entry.
 There is no separate ACP panel, sidebar launcher, collapsed-sidebar quick button, or `acp.session.new` shortcut;
 when interactive sessions are disabled or no ACP profile is enabled, the native preset picker takes over cleanly.
 Interactive conversations are real DSH native sessions (`session-<uuid>`), so sidebar search, pinning, watching,

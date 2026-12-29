@@ -74,6 +74,20 @@ createInterface({ input: process.stdin }).on('line', line => {
         await page.waitFor(`(${bySel(list)}).scrollTop > 0`)
         assert.equal(await top(), before)
         assert.ok(await page.eval(`(${bySel(list)}).scrollWidth <= (${bySel(list)}).clientWidth`))
+        await page.key('Enter')
+        await click('[data-acp-hero-seat="acp"]')
+        await click('[data-acp-hero-menu] [role="tab"][id$="-dsh-tab"]')
+        await wait('[data-acp-hero-seat="native"]')
+        await click(tab)
+        await wait('[data-acp-hero-seat="acp"]')
+        await page.waitFor(`(() => {
+          const panel = ${bySel(list)}
+          const current = panel?.querySelector('[aria-current="page"]')
+          if (current?.innerText.trim() !== 'Agent 23') return false
+          const row = current.getBoundingClientRect(), bounds = panel.getBoundingClientRect()
+          return row.top >= bounds.top - 1 && row.bottom <= bounds.bottom + 1
+        })()`)
+        await page.key('ArrowDown')
         await page.key('Home')
         await page.waitFor(`(${bySel(list)}).scrollTop === 0`)
         await page.click(byText('ACP Fixture', '[data-acp-hero-menu] [role="menuitem"]'))

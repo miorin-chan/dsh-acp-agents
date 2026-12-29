@@ -130,6 +130,9 @@ for (const combined of [false, true]) {
         await click(agent)
       } else {
         await page.waitFor(`Boolean(${byText('DSH 预设', `${tabs}[aria-selected="true"]`)})`)
+        await click(byText('聊天模式', '[data-acp-hero-menu] .acp-hero-menu-item-name'))
+        await page.waitFor(`(${seat})?.innerText.includes('聊天模式') && !(${seat}).disabled`)
+        await click(seat)
         await page.key('ArrowDown')
         await page.key('ArrowRight')
         await page.waitFor(`Boolean(${agent})`)
@@ -138,10 +141,21 @@ for (const combined of [false, true]) {
         await page.key('Enter')
       }
       await page.waitFor(`!!${q('[data-acp-composer="hero"]')}`)
+      if (!combined) {
+        const origin = await page.eval('performance.timeOrigin')
+        await page.reload()
+        await page.waitFor(`performance.timeOrigin !== ${origin} && !!${q('[data-acp-composer="hero"]')}`)
+      }
       await typeDraft(page, '首轮')
       if (!combined) {
         await click(seat)
         await click(byText('DSH 预设', tabs))
+        const checked = q('[data-acp-hero-menu] [aria-current="page"] .acp-hero-menu-item-name')
+        await page.waitFor(`${checked}?.innerText === '聊天模式' && (${seat})?.dataset.acpHeroSeat === 'native'
+          && !${q('[data-acp-composer="hero"]')}`)
+        await page.key('ArrowRight')
+        await page.waitFor(`${checked}?.innerText === 'Local ACP' && (${seat})?.dataset.acpHeroSeat === 'acp'
+          && !!${q('[data-acp-composer="hero"]')}`)
         await page.key('Escape')
         await page.waitFor(`!${q('[data-acp-hero-menu]')}`)
         assert.equal(await page.eval(`document.activeElement === (${seat})`), true)

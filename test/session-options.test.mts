@@ -6,7 +6,7 @@ import { startAcpRun, type AcpRunSpec } from '../lib/acp.js'
 const mode = { id: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default' }, { value: 'auto' }] }
 const format = { id: 'format', type: 'select', currentValue: 'text', options: [{ value: 'text' }, { value: 'json' }] }
 
-type Selections = Pick<AcpRunSpec, 'sessionOptions' | 'model' | 'effort'>
+type Selections = Pick<AcpRunSpec, 'sessionOptions' | 'model' | 'effort' | 'presetMode'>
 
 async function start(t: TestContext, fake: FakeAcp, selections: Selections) {
   const run = await startAcpRun({
@@ -18,6 +18,30 @@ async function start(t: TestContext, fake: FakeAcp, selections: Selections) {
   })
   t.after(() => run.dispose())
   return run
+}
+
+test('selects the preset after other options change the advertised modes', async t => {
+  const fake = createFakeAcp({
+    configOptions: [format, { ...mode, options: [{ value: 'default' }] }],
+    onSetConfig: ({ configId }, applied) => configId === 'format' ? [applied[0], mode] : applied,
+  })
+  const run = await start(t, fake, { presetMode: 'auto', sessionOptions: { format: 'json' } })
+  assert.equal((await run.result).stopReason, 'completed')
+  assert.deepEqual(fake.recorded.filter(call => call.method === 'session/set_config_option').map(call => call.params.value), ['json', 'auto'])
+})
+
+for (const [name, agent, sessionOptions, error] of [
+  ['no mode selector', { configOptions: [] }, {}, /auto.*sessionOptions.mode/u],
+  ['only unrestricted choices', { configOptions: [{ ...mode, options: [{ value: 'bypassPermissions' }] }] }, {}, /auto.*sessionOptions.mode/u],
+  ['explicit mode even when equal to the preset', { configOptions: [{ ...mode, options: [{ value: 'default' }] }] }, { mode: 'auto' }, /"auto" is not offered/u],
+  ['wrong fallback receipt', { configOptions: [{ ...mode, currentValue: 'other', options: [{ value: 'default' }] }], onSetConfig: () => [{ ...mode, currentValue: 'other' }] }, {}, /default.*other/u],
+] as const) {
+  test(`stops before prompting for ${name}`, async t => {
+    const fake = createFakeAcp(agent)
+    await assert.rejects(start(t, fake, { presetMode: 'auto', sessionOptions }), { stage: 'configuration', message: error })
+    assert.equal(fake.recorded.some(call => call.method === 'session/prompt'), false)
+    assert.deepEqual(fake.events, ['eof'])
+  })
 }
 
 const failures: {

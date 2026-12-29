@@ -1077,6 +1077,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
         id: 'claude',
         label: 'Claude Custom',
         command: 'fake-claude-v2',
+        presetMode: 'auto',
         args: ['--acp', '--fast'],
         permission: 'allow',
         sessionPermission: 'allow',
@@ -1124,6 +1125,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
     { upsertProfile: { id: 'valid-id', command: 'cmd', args: 'not-array' } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', env: { KEY: 123 } } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', sessionOptions: { mode: '' } } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', presetMode: 'bypassPermissions' } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', teardownMode: 'orphan' } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', timeoutMs: -1 } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', enabled: 'yes' } },
@@ -1151,6 +1153,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
   const reloadedView = reopened.settingsStore.view()
   assert.deepEqual(reloadedView.profiles.map(p => p.id), ['claude', 'opencode'])
   assert.equal(reloadedView.profiles[0]?.edited, true)
+  assert.equal(reloadedView.profiles[0]?.definition.presetMode, 'auto')
   assert.equal(reloadedView.profiles[1]?.source, 'custom')
   assert.equal(reloadedView.profiles[1]?.permission, 'ask')
   assert.equal(reloadedView.profiles[1]?.idleTimeoutMs, 0)
@@ -1229,7 +1232,7 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   assert.ok(configSlot !== undefined, 'plugins.bundle.config slot should be registered')
   assert.equal(configSlot.options.key, '@miorin/dsh-acp-agents')
   const ConfigComponent = configSlot.component as ComponentType<Record<string, unknown>>
-  const tFn = (key: string) => (settingsLabels.en as Record<string, string>)[key] ?? key
+  const tFn = fakeCtx.locale.bind(SETTINGS_NS)
 
   let tree: ReactTestRenderer | undefined
   await act(async () => {
@@ -1383,6 +1386,27 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   await act(async () => {
     ;(codexTplBtn.props.onClick as () => void)()
   })
+  const modeOptions = addModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldSessionOptions)
+  assert.equal(modeOptions.props.value, '', 'the preset does not pin its preferred mode')
+  assert.ok(addModal.find(n => n.type === 'span' && n.children.includes(settingsLabels.en.presetModeHint.replace('{mode}', 'agent'))))
+  await act(async () => {
+    modeOptions.props.onChange({ target: { value: 'mode=read-only' } })
+  })
+  await act(async () => { addModal.find(n => n.props['data-segment'] === 'json').props.onClick() })
+  const modeJson = addModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel)
+  const parsed = JSON.parse(String(modeJson.props.value))
+  assert.equal(parsed.presetMode, 'agent')
+  assert.deepEqual(parsed.sessionOptions, { mode: 'read-only' })
+  const args = ['', ' padded ', 'two\nlines', 'A&B', 'C:\\Program Files\\example']
+  const withArgs = { ...parsed, args }
+  await act(async () => { modeJson.props.onChange({ target: { value: JSON.stringify(withArgs) } }) })
+  await act(async () => {
+    addModal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.jsonCopy)).props.onClick()
+  })
+  assert.deepEqual(JSON.parse(copiedTexts.at(-1)!), withArgs)
+  await act(async () => { addModal.find(n => n.props['data-segment'] === 'form').props.onClick() })
+  const previewArgs = () => addModal.find(n => n.props['data-primitive'] === 'CommandText').children.join('')
+  assert.equal(previewArgs(), 'npx "" " padded " "two\\nlines" A&B "C:\\\\Program Files\\\\example"')
   const idInput = addModal.find(n => n.props['data-primitive'] === 'Input' && n.props['aria-label'] === settingsLabels.en.fieldId)
   assert.equal(idInput.props.value, 'codex-2')
 
@@ -1403,7 +1427,25 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   await act(async () => {
     ;(addSubmitBtn.props.onClick as () => void)()
   })
-  assert.ok(host.settingsStore.view().profiles.some(p => p.id === 'codex-2' && p.source === 'custom'))
+  const saved = host.settingsStore.view().profiles.find(p => p.id === 'codex-2')
+  assert.equal(saved?.source, 'custom')
+  assert.equal(saved.definition.presetMode, 'agent')
+  assert.deepEqual(saved.definition.sessionOptions, { mode: 'read-only' })
+  assert.deepEqual(saved.definition.args, args)
+
+  // Reopening the saved profile keeps argv intact until the user edits the line-based field.
+  const savedCard = root.find(n => n.props['data-acp-profile-settings'] === 'codex-2')
+  await act(async () => {
+    savedCard.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.editAgent)).props.onClick()
+  })
+  const editModal = root.find(n => n.props['data-primitive'] === 'Modal')
+  await act(async () => { editModal.find(n => n.props['data-segment'] === 'json').props.onClick() })
+  const reopened = editModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel)
+  assert.deepEqual(JSON.parse(String(reopened.props.value)).args, args)
+  await act(async () => { editModal.find(n => n.props['data-segment'] === 'form').props.onClick() })
+  const lines = editModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldArgs)
+  await act(async () => { lines.props.onChange({ target: { value: '  -y  \n\n @example/acp ' } }) })
+  assert.equal(editModal.find(n => n.props['data-primitive'] === 'CommandText').children.join(''), 'npx -y @example/acp')
 
   await act(async () => { tree!.unmount() })
 })

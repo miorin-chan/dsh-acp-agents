@@ -9,12 +9,16 @@
  * @module @miorin/dsh-acp-agents/session-protocol
  */
 
-import type { PermissionPolicy } from './config.js'
+import type { PermissionPolicy, PresetMode } from './config.js'
 
 export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** One selectable ACP session configuration value. */
 export type AcpConfigValue = string | boolean
+
+export type AcpModeFallback =
+  | { readonly preferred: 'agent'; readonly selected: 'workspace-write' | 'read-only' }
+  | { readonly preferred: 'auto'; readonly selected: 'default' }
 
 /** One configured MCP server passed to ACP `session/new`, `session/load`, or `session/resume`. */
 export type AcpMcpServerConfig =
@@ -309,6 +313,7 @@ export interface AcpConversationSummary {
 
 /** Full binding metadata for one ACP-backed native conversation. */
 export interface AcpConversationView extends AcpConversationSummary {
+  readonly modeFallback?: AcpModeFallback
   readonly createdAt: number
   readonly queuedPrompts?: readonly AcpQueuedPrompt[]
   readonly lastError?: string
@@ -330,6 +335,7 @@ export type AcpStagedStatus = 'starting' | 'ready'
 
 /** Pre-loaded ACP client staged on the Hero page before the first prompt is sent. */
 export interface AcpStagedSessionView {
+  readonly modeFallback?: AcpModeFallback
   readonly id: string
   readonly profileId: string
   readonly profileLabel: string
@@ -465,6 +471,7 @@ export const MAX_IDLE_TIMEOUT_MS = MAX_IDLE_TIMEOUT_MINUTES * 60_000
 
 /** Editable full ACP agent definition carried over the owner-authenticated settings API. */
 export interface AcpProfileDefinitionView {
+  readonly presetMode?: PresetMode
   readonly id: string
   readonly label: string
   readonly command: string
@@ -540,6 +547,7 @@ export interface AcpProfileSettingsPatch {
 
 /** Full editable agent definition submitted to create or update a profile. */
 export interface AcpProfileDefinitionInput {
+  readonly presetMode?: PresetMode
   readonly id: string
   readonly label?: string
   readonly command: string

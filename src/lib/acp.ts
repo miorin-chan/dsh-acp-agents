@@ -36,9 +36,9 @@ import {
   type AcpFailureStage,
   type AcpUsage,
 } from './acp-core.js'
-import { AcpSessionProcess, type AcpPermissionRequest } from './acp-session.js'
+import { AcpSessionProcess, modeFallbackMessage, type AcpPermissionRequest } from './acp-session.js'
 import { singleLineTitle } from './activity.js'
-import type { PermissionPolicy, TeardownMode } from './config.js'
+import type { PermissionPolicy, PresetMode, TeardownMode } from './config.js'
 import { AcpTimeoutError } from './deadline.js'
 import type { AcpMcpServerConfig } from './session-protocol.js'
 
@@ -74,6 +74,8 @@ export interface AcpRunSpec {
   readonly env: Readonly<Record<string, string>>
   /** Additional options applied by exact id, with model and effort taking precedence. */
   readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
+  readonly presetMode?: PresetMode
+  readonly onModeFallback?: (message: string) => void
   /** Effective MCP servers passed on `session/new`. */
   readonly mcpServers?: readonly AcpMcpServerConfig[]
   /** Additional workspace directory roots passed on `session/new` when supported. */
@@ -244,6 +246,7 @@ export async function startAcpRun(
       ...spec.modelConfigId === undefined ? {} : { modelConfigId: spec.modelConfigId },
       ...spec.effortConfigId === undefined ? {} : { effortConfigId: spec.effortConfigId },
       sessionOptions: spec.sessionOptions,
+      presetMode: spec.presetMode,
       ...spec.mcpServers === undefined ? {} : { mcpServers: spec.mcpServers },
       ...spec.additionalDirectories === undefined ? {} : { additionalDirectories: spec.additionalDirectories },
       ...spec.additionalDirectoriesRequired === undefined ? {} : { additionalDirectoriesRequired: spec.additionalDirectoriesRequired },
@@ -386,6 +389,7 @@ export async function startAcpRun(
   )
 
   sessionModel = session.legacyModelId
+  if (session.modeFallback) spec.onModeFallback?.(modeFallbackMessage(session.modeFallback))
   const activeSession = session
 
   /** Settle local cancellation once and notify the child if a prompt is live. */

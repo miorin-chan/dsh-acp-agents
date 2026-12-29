@@ -704,6 +704,7 @@ export class AcpSessionManager {
       cwd: staged.cwd,
       status: staged.status,
       configOptions: staged.configOptions,
+      ...staged.process?.modeFallback === undefined ? {} : { modeFallback: staged.process.modeFallback },
     }
   }
 
@@ -722,6 +723,7 @@ export class AcpSessionManager {
       ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
       ...record.lastError === undefined ? {} : { lastError: record.lastError },
       configOptions: record.configOptions,
+      ...slot?.runtime?.modeFallback === undefined ? {} : { modeFallback: slot.runtime.modeFallback },
       ...record.usage === undefined ? {} : { usage: record.usage },
       ...record.plan === undefined ? {} : { plan: record.plan },
       pendingPermissionRequests: pendingPermissionRequests.map(item => ({
@@ -1813,6 +1815,7 @@ export class AcpSessionManager {
       ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
       ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
       sessionOptions: profile.sessionOptions,
+      presetMode: profile.presetMode,
     }
     const callbacks: AcpSessionCallbacks = {
       onUpdate: (update, meta) => {

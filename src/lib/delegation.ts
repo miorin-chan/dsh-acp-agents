@@ -68,7 +68,7 @@ interface CompletedAcpDelegation {
   readonly effort?: string
 }
 
-export type AcpDelegationResult = StartedAcpDelegation | CompletedAcpDelegation
+export type AcpDelegationResult = (StartedAcpDelegation | CompletedAcpDelegation) & { readonly modeNotice?: string }
 
 /**
  * Read the caller's delegation depth.
@@ -187,8 +187,10 @@ export async function runAcpDelegation(
   request.signal.addEventListener('abort', onCallerStartupAbort, { once: true })
 
   const prompt: ContentBlock[] = [{ type: 'text', text: `${request.prompt}\n\n${DELEGATION_CONSTRAINTS}` }]
+  let modeNotice: string | undefined
   deps?.overrides?.set(prompt, {
     delegation: { title: request.title, permission: request.profile.permission },
+    onModeFallback: message => { modeNotice = message },
     ...deadline === undefined ? {} : { deadline },
     deadlineIncludesCleanup: request.wait,
     onActivity: activity.running,
@@ -247,6 +249,7 @@ export async function runAcpDelegation(
       profile: request.profile.id,
       state: 'started',
       name: activation.name,
+      ...modeNotice === undefined ? {} : { modeNotice },
       ...model === undefined ? {} : { model },
       ...effort === undefined ? {} : { effort },
     }
@@ -300,6 +303,7 @@ export async function runAcpDelegation(
       profile: request.profile.id,
       state: 'completed',
       name: published.name,
+      ...modeNotice === undefined ? {} : { modeNotice },
       text,
       stopReason: result.stopReason,
       ...model === undefined ? {} : { model },

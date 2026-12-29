@@ -26,6 +26,7 @@ export interface AcpRunOverride {
   readonly deadline?: AcpDeadline
   readonly deadlineIncludesCleanup: boolean
   readonly onActivity?: (activity: AcpActivity) => void
+  readonly onModeFallback?: (message: string) => void
   readonly model?: string
   readonly effort?: string
   readonly additionalDirectories?: readonly string[]
@@ -130,6 +131,8 @@ export function createProvider(
         args: active.args,
         env: active.env,
         sessionOptions: active.sessionOptions,
+        presetMode: active.presetMode,
+        onModeFallback: override?.onModeFallback,
         mcpServers,
         additionalDirectories,
         additionalDirectoriesRequired,

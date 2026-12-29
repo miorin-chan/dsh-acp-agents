@@ -186,6 +186,7 @@ export function createTool(
           },
           name: { type: 'string' },
           text: { type: 'string' },
+          modeNotice: { type: 'string' },
           stopReason: {
             type: 'string',
             enum: ['completed', 'aborted', 'error', 'max-tokens', 'refusal'],
@@ -196,13 +197,14 @@ export function createTool(
       },
       render: (_args: unknown, value: unknown): ContentBlock[] => {
         if (!isRecord(value)) return [{ type: 'text', text: '(The ACP agent returned no text.)' }]
+        const notice = typeof value.modeNotice === 'string' ? `${value.modeNotice}\n\n` : ''
         if (value.state === 'started') {
           const profile = typeof value.profile === 'string' ? value.profile : 'agent'
           const name = typeof value.name === 'string' ? value.name : 'the child'
-          return [{ type: 'text', text: `Started ACP ${profile} as ${name}. Its answer arrives as a completion notice.` }]
+          return [{ type: 'text', text: `${notice}Started ACP ${profile} as ${name}. Its answer arrives as a completion notice.` }]
         }
         const text = typeof value.text === 'string' ? value.text : ''
-        return [{ type: 'text', text: text === '' ? '(The ACP agent returned no text.)' : text }]
+        return [{ type: 'text', text: notice + (text === '' ? '(The ACP agent returned no text.)' : text) }]
       },
     },
     // Every delegation allocates its own prompt, startup controller, timeout,

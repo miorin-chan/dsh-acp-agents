@@ -478,12 +478,14 @@ function readScopeServices(scope: Context) {
 function AcpExtraConfigControls({
   scopeKey,
   configOptions,
+  modeFallback,
   disabled,
   onSelectValue,
   t,
 }: {
   readonly scopeKey: string
   readonly configOptions: readonly AcpConfigOption[]
+  readonly modeFallback: AcpConversationView['modeFallback']
   readonly disabled: boolean
   readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
   readonly t: SessionT
@@ -520,7 +522,14 @@ function AcpExtraConfigControls({
   return (
     <>
       {modeOpt !== undefined ? (
-        <ToolbarSelector option={modeOpt} disabled={disabled} onSelectValue={onSelectValue} t={t} />
+        <ToolbarSelector
+          key={scopeKey}
+          option={modeOpt}
+          modeFallback={modeFallback}
+          disabled={disabled}
+          onSelectValue={onSelectValue}
+          t={t}
+        />
       ) : null}
       {extraItems.length > 0 ? (
         <Menu
@@ -991,6 +1000,7 @@ export function attachNativeInputIntegration(
             <AcpExtraConfigControls
               scopeKey={`staged:${target.staged.id}`}
               configOptions={target.staged.configOptions}
+              modeFallback={target.staged.modeFallback}
               disabled={snapshot.heroBusy || snapshot.heroConfigBusy}
               onSelectValue={(optionId, value) => {
                 if (target.staged !== undefined) void store.setHeroConfig(target.staged.id, optionId, value)
@@ -1019,6 +1029,7 @@ export function attachNativeInputIntegration(
         <AcpExtraConfigControls
           scopeKey={sessionId}
           configOptions={view.configOptions}
+          modeFallback={view.modeFallback}
           disabled={readOnly || running}
           onSelectValue={(optionId, value) => { void store.setConfig(optionId, value, sessionId) }}
           t={t}

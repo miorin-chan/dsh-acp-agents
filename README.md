@@ -75,23 +75,27 @@ profiles:
     command: npx
     args: ['-y', '@agentclientprotocol/codex-acp']
     permission: reject
-    sessionOptions:
-      mode: agent
+    presetMode: agent
   - id: claude
     label: Claude Code
     command: npx
     args: ['-y', '@agentclientprotocol/claude-agent-acp']
     permission: reject
-    sessionOptions:
-      mode: auto
+    presetMode: auto
   - id: antigravity
     label: Antigravity
     command: agy
     args: [acp]
     permission: reject
-    sessionOptions:
-      mode: auto
+    presetMode: auto
 ```
+
+For new sessions, Codex prefers `agent`, then `workspace-write`, then `read-only`.
+Claude Code and Antigravity prefer `auto`, then `default`.
+The plugin uses only advertised choices and reports any fallback in the conversation or `ask_acp` result.
+If no listed choice is available, startup stops before the first prompt.
+An explicit `sessionOptions.mode` always takes precedence and must be supported, including in previously saved profiles.
+To adopt the preset behavior in an existing profile, replace that entry with the corresponding top-level `presetMode`.
 
 `permission: reject` only answers incoming `session/request_permission` requests
 that the child agent sends to this plugin.
@@ -147,22 +151,19 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
         args: ['-y', '@agentclientprotocol/codex-acp']
         permission: reject
         effort: high
-        sessionOptions:
-          mode: agent
+        presetMode: agent
       - id: claude
         label: Claude Code
         command: npx
         args: ['-y', '@agentclientprotocol/claude-agent-acp']
         permission: reject
-        sessionOptions:
-          mode: auto
+        presetMode: auto
       - id: antigravity
         label: Antigravity
         command: agy
         args: [acp]
         permission: reject
-        sessionOptions:
-          mode: auto
+        presetMode: auto
 ```
 
 | Field | Meaning |
@@ -172,6 +173,7 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | `permission` | One-shot delegation policy. `reject` (default) denies requests, `ask` lets the parent agent review each request, and `allow` grants requests. Automatic decisions prefer `*_once`, then `*_always`, then cancel the request. |
 | `sessionPermission` | Permission policy for interactive multi-turn ACP sessions: `ask` (default interactive approval cards), `allow`, or `reject`. Auto-policies prefer `*_once` and fall back to `*_always` (or `cancelled` if unmatched). Permission prompts with only `toolCallId` reuse cached `tool_call` context, and `$/cancel_request` cancels pending prompts and questions cleanly with `-32800`. |
 | `model`, `effort` | Defaults applied through ACP session options when the agent advertises them. |
+| `presetMode` | Optional preference (`agent` or `auto`) for new sessions. Omit both this field and `sessionOptions.mode` to use the agent's own mode. |
 | `sessionOptions` | Other ACP config options applied by exact id, accepting non-empty strings or booleans (for example `{ mode: auto, fast: true }`; booleans send `type: 'boolean'`, and top-level `modes` are also supported via `session/set_mode`). Static `sessionOptions` rejects empty or whitespace-only strings. An id the agent does not advertise fails startup with the available ids. |
 | `mcpServers` | Optional per-profile MCP servers (`stdio`, `http`, or `sse`; `env` and `headers` accept records or `{ name, value }[]`). Merged with global `mcpServers` by `name`, overriding matches in place. Never exposed as an `ask_acp` tool argument. |
 | `modelConfigId`, `effortConfigId` | Exact config option ids when automatic discovery by category/id is wrong for a vendor. |

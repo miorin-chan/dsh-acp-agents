@@ -13,10 +13,12 @@ import { pathToFileURL } from 'node:url'
 import { WindowsLaunchError, windowsAcpArgv } from './windows-launch.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
+import type { PresetMode } from './config.js'
 import type {
   AcpExternalSessionInfo,
   AcpExternalSessionListResult,
   AcpMcpServerConfig,
+  AcpModeFallback,
   AcpPromptAttachment,
 } from './session-protocol.js'
 
@@ -1045,6 +1047,7 @@ export interface NegotiableConfigOption {
 }
 
 export interface NegotiateSessionOptionsSpec<T extends NegotiableConfigOption> {
+  readonly presetMode?: PresetMode
   readonly getOptions: () => readonly T[]
   readonly applyOption: (option: T, value: AcpConfigValue) => Promise<void>
   readonly model?: string
@@ -1076,13 +1079,26 @@ export function validateConfigOptionValue(option: NegotiableConfigOption, value:
   }
 }
 
+/** Never inherit an unknown current mode or select the first advertised permission level. */
+function safeModeFallback(preferred: PresetMode, values: readonly string[]): AcpModeFallback {
+  if (preferred === 'auto') {
+    if (values.includes('default')) return { preferred, selected: 'default' }
+  } else {
+    if (values.includes('workspace-write')) return { preferred, selected: 'workspace-write' }
+    if (values.includes('read-only')) return { preferred, selected: 'read-only' }
+  }
+  const offered = values.length === 0 ? 'none' : truncateSafe(values.slice(0, 20).join(', '), 256)
+  throw new AcpError('configuration', `Preset mode "${preferred}" is unavailable and no safe fallback was offered. `
+    + `Available modes: ${offered}. Review the agent settings and choose an available sessionOptions.mode or remove presetMode.`)
+}
+
 /**
  * Negotiate model, effort, and profile `sessionOptions` in deterministic order
  * and verify every requested option retained its value in the final snapshot.
  */
 export async function negotiateSessionOptions<T extends NegotiableConfigOption>(
   spec: NegotiateSessionOptionsSpec<T>,
-): Promise<void> {
+): Promise<AcpModeFallback | undefined> {
   const selections: { readonly id: string; readonly value: AcpConfigValue }[] = []
   const modelOption = findOption(spec.getOptions(), spec.modelConfigId, 'model', ['model'])
   const effortOption = () => findOption(
@@ -1139,6 +1155,22 @@ export async function negotiateSessionOptions<T extends NegotiableConfigOption>(
     await select(option, value)
   }
 
+  // Read capabilities after the other options have settled. An explicit mode is always strict,
+  // including when the user entered exactly the same string as the preset preference.
+  let fallback: AcpModeFallback | undefined
+  if (spec.presetMode !== undefined && !extraOptions.has('mode')) {
+    const mode = findOption(spec.getOptions(), undefined, 'mode', ['mode'])
+    if (mode === undefined) {
+      throw new AcpError('configuration', `Preset mode "${spec.presetMode}" is unavailable. The agent did not advertise a mode selector. `
+        + 'Review the agent defaults before removing presetMode. Set sessionOptions.mode only for agents offering that option.')
+    }
+    if (!selections.some(selection => selection.id === mode.id)) {
+      const values = optionValues(mode)
+      if (!values.includes(spec.presetMode)) fallback = safeModeFallback(spec.presetMode, values)
+      await select(mode, fallback?.selected ?? spec.presetMode)
+    }
+  }
+
   const finalOptions = spec.getOptions()
   for (const { id, value } of selections) {
     const actual = finalOptions.find(option => option.id === id)
@@ -1150,6 +1182,7 @@ export async function negotiateSessionOptions<T extends NegotiableConfigOption>(
         : 'no select value reported'
     throw new AcpError('configuration', `session option "${id}" requested "${String(value)}", final state: ${reported}`)
   }
+  return fallback
 }
 
 /** Bounded UTF-16 accumulator preserving surrogate pairs at the character limit. */

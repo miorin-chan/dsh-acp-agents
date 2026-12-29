@@ -18,6 +18,7 @@ import { isRecord } from './acp-core.js'
 import {
   MAX_TIMER_DELAY_MS,
   PERMISSION_POLICIES,
+  PRESET_MODES,
   PROFILE_ID_PATTERN,
   parseMcpServers,
   parseProfileConfig,
@@ -88,6 +89,7 @@ const storedProfileDefinitionSchema = z.object({
   args: z.array(z.string()),
   env: z.record(z.string(), z.string()),
   sessionOptions: z.record(z.string(), storedConfigValueSchema),
+  presetMode: z.enum(PRESET_MODES).optional(),
   mcpServers: z.array(storedMcpServerSchema).optional(),
   permission: permissionSchema,
   sessionPermission: permissionSchema.optional(),
@@ -210,6 +212,7 @@ function cloneProfileCore(source: ProfileConfig): MutableProfileCore {
     args: [...source.args],
     env: { ...source.env },
     sessionOptions: { ...source.sessionOptions },
+    ...source.presetMode === undefined ? {} : { presetMode: source.presetMode },
     ...source.mcpServers === undefined ? {} : { mcpServers: source.mcpServers.map(cloneMcpServer) },
     permission: source.permission,
     ...source.sessionPermission === undefined ? {} : { sessionPermission: source.sessionPermission },
@@ -254,6 +257,7 @@ function sameCoreProfileFields(a: ProfileConfig, b: ProfileConfig): boolean {
     && a.args.every((arg, index) => arg === b.args[index])
     && sameRecord(a.env, b.env)
     && sameRecord(a.sessionOptions, b.sessionOptions)
+    && a.presetMode === b.presetMode
     && sameMcpServers(a.mcpServers, b.mcpServers)
     && a.model === b.model
     && a.effort === b.effort

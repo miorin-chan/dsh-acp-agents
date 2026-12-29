@@ -807,6 +807,39 @@ test('embedded input-left mode chip localizes known ACP mode values and keeps ag
   assert.equal(byAttr('data-menu-item', 'sandbox\u0000default').textContent, 'Vendor default')
 })
 
+test('active input announces the selected fallback and clears it when the user changes modes', async t => {
+  const id = 'session-33333333-3333-4333-8333-333333333333'
+  const conv = {
+    id, title: 'Mode', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'idle', live: true, hasSession: true, pendingPermission: false, cancelling: false, updatedAt: 1, revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }], conversations: [conv], processes: [],
+  })
+  const mode = {
+    id: 'mode', name: 'Mode', type: 'select', currentValue: 'workspace-write',
+    options: [{ value: 'workspace-write', name: 'Workspace' }, { value: 'read-only', name: 'Read' }],
+  }
+  f.details[id] = {
+    ...conv, createdAt: 1, configOptions: [mode], pendingPermissionRequests: [], pendingQuestionRequests: [],
+    modeFallback: { preferred: 'agent', selected: 'workspace-write' },
+  }
+  f.ensureSessionInput(id, '')
+  await act(async () => { plugin.apply(f.scope); f.root.render(f.renderInputBar(id)) })
+  await act(async () => { await f.events().dispatchEvent(new Event('open')) })
+  const trigger = document.querySelector('button.acp-chip-btn[aria-haspopup="menu"]')
+  const toast = document.querySelector('[data-primitive="Toast"]')
+  assert.match(toast?.textContent ?? '', /「智能体」不可用.*「工作区内修改」.*切换/u)
+  assert.equal(trigger.getAttribute('title'), toast.textContent)
+  await act(async () => { trigger.click() })
+  await act(async () => { [...document.querySelectorAll('[data-menu-item]')].find(el => el.textContent === '仅可查看').click() })
+  assert.deepEqual(f.actions.at(-1), { action: 'config', id, optionId: 'mode', value: 'read-only' })
+  const conversation = { ...f.details[id], revision: 2, modeFallback: undefined, configOptions: [{ ...mode, currentValue: 'read-only' }] }
+  await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
+  assert.ok(!document.querySelector('[data-primitive="Toast"]'))
+  assert.equal(trigger.getAttribute('title'), '模式: 仅可查看')
+})
+
 test('reconciles active ACP running status across sessions.list refreshes and clears it on idle, release, or dispose', async t => {
   const acpId = 'session-44444444-4444-4444-8444-444444444444'
   const otherId = 'session-55555555-5555-4555-8555-555555555555'
@@ -1470,8 +1503,9 @@ test('Hero keeps both choices within one blank session and starts the next with 
       profileLabel: 'Claude Code',
       cwd: '/work',
       status: 'ready',
+      modeFallback: { preferred: 'auto', selected: 'default' },
       configOptions: [
-        { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }] },
+        { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] },
         { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'claude-4', options: [{ value: 'claude-4', name: 'Claude 4' }] },
       ],
     },
@@ -1480,6 +1514,7 @@ test('Hero keeps both choices within one blank session and starts the next with 
   assert.ok(!document.querySelector('[data-slot="conversation.input.left"] [data-acp-hero-stage]'))
   assert.ok(document.querySelector('[data-acp-hero-stage="loaded"]'))
   assert.ok(document.querySelector('[data-slot="conversation.input.right"] [data-acp-model-trigger]'))
+  assert.match(document.querySelector('[data-primitive="Toast"]')?.textContent ?? '', /「自动」不可用.*「默认」.*切换/u)
   await click(seat())
   assert.equal(tabs()[1].getAttribute('aria-selected'), 'true')
   assert.equal(items()[1].getAttribute('data-current'), 'true')

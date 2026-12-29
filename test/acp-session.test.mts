@@ -760,6 +760,35 @@ test('staged Hero preload promotes seamlessly into the newly created native sess
   assert.ok(assistantTexts(h.native.stored.get(id)!.events).some(text => text.includes('staged:From staged')))
 })
 
+test('does not assume that an unconfirmed interactive fallback has replaced full access', async t => {
+  const h = makeHarness(t, {
+    configOptions: [{ id: 'mode', type: 'select', currentValue: 'agent-full-access',
+      options: [{ value: 'workspace-write' }, { value: 'read-only' }, { value: 'agent-full-access' }] }],
+    setConfigResult: {},
+  }, { presetMode: 'agent' })
+  await assert.rejects(h.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() }), /configOptions/u)
+  assert.equal(h.manager.state().staged, undefined)
+  assert.equal(h.acps[0].recorded.find(call => call.method === 'session/set_config_option')?.params.value, 'workspace-write')
+})
+
+test('shows a safe preset fallback across preload and promotion until the user switches mode', async t => {
+  const h = makeHarness(t, {
+    modes: { currentModeId: 'agent-full-access', availableModes: [
+      { id: 'agent-full-access', name: 'Full' }, { id: 'read-only', name: 'Read' }, { id: 'plan', name: 'Plan' },
+    ] },
+  }, { presetMode: 'agent' })
+  const stagedId = await h.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  assert.ok(stagedId)
+  const notice = { preferred: 'agent', selected: 'read-only' }
+  assert.deepEqual(h.manager.state().staged?.modeFallback, notice)
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'test', stagedId })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.deepEqual(h.manager.conversation(id)?.modeFallback, notice)
+  await h.manager.act({ action: 'config', id, optionId: 'mode', value: 'plan' })
+  assert.equal(h.manager.conversation(id)?.modeFallback, undefined)
+})
+
 test('persists per-profile model and effort across sessions and restarts without persisting mode', async t => {
   const baseOptions = () => ([
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] },

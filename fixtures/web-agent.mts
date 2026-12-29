@@ -6,6 +6,9 @@ const agent = createFakeAcp({
   sessionId: 'fixture-remote',
   sessionCapabilities: { resume: true, close: true, delete: true },
   promptCapabilities: { image: true, embeddedContext: true },
+  configOptions: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'plan', options: [
+    { value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' },
+  ] }],
   onPrompt({ prompt }, api) {
     const text = (prompt as { text?: string }[]).at(-1)?.text
     api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ACP 收到 ${text}` } })

@@ -54,7 +54,7 @@ pnpm install --frozen-lockfile
 然后在 **插件 → 添加插件** 中选择本目录，或把目录交给 `plugin_manager` 的 `install_bundle`。
 插件显示为 **ACP 外部智能体**；在插件列表中停用后，工具与所有 provider 一起移除。
 
-插件在 `cordis.patch.yml` 中默认带三个 profile（Codex、Claude Code、Antigravity）及其默认 `sessionOptions`。
+插件在 `cordis.patch.yml` 中默认带三个 profile（Codex、Claude Code、Antigravity）及其首选模式。
 没有安装对应 CLI 时删除或调整那一项：
 
 ```yaml
@@ -64,23 +64,27 @@ profiles:
     command: npx
     args: ['-y', '@agentclientprotocol/codex-acp']
     permission: reject
-    sessionOptions:
-      mode: agent
+    presetMode: agent
   - id: claude
     label: Claude Code
     command: npx
     args: ['-y', '@agentclientprotocol/claude-agent-acp']
     permission: reject
-    sessionOptions:
-      mode: auto
+    presetMode: auto
   - id: antigravity
     label: Antigravity
     command: agy
     args: [acp]
     permission: reject
-    sessionOptions:
-      mode: auto
+    presetMode: auto
 ```
+
+新建会话时，Codex 按 `agent`、`workspace-write`、`read-only` 的顺序选择智能体提供的模式。
+Claude Code 和 Antigravity 首选 `auto`，不可用时改用 `default`。
+发生切换时，会话或 `ask_acp` 结果会提示实际采用的模式。
+如果这些模式都不可用，插件会在发送首条消息前停止。
+显式填写的 `sessionOptions.mode` 始终优先且必须受支持，已有配置也遵循此规则。
+要让已有配置采用预设策略，请移除 `sessionOptions.mode`，在配置档顶层填写相应的 `presetMode`。
 
 `permission: reject` 只处理子 agent 主动发给本插件的 `session/request_permission` 请求，它不是沙箱，
 也不能约束自治会话模式（例如 Claude Code 与 Antigravity 的 `mode: auto`，或 Codex 在自身沙箱内运行的 `mode: agent`）：
@@ -128,22 +132,19 @@ profiles:
         args: ['-y', '@agentclientprotocol/codex-acp']
         permission: reject
         effort: high
-        sessionOptions:
-          mode: agent
+        presetMode: agent
       - id: claude
         label: Claude Code
         command: npx
         args: ['-y', '@agentclientprotocol/claude-agent-acp']
         permission: reject
-        sessionOptions:
-          mode: auto
+        presetMode: auto
       - id: antigravity
         label: Antigravity
         command: agy
         args: [acp]
         permission: reject
-        sessionOptions:
-          mode: auto
+        presetMode: auto
 ```
 
 | 字段 | 含义 |
@@ -153,6 +154,7 @@ profiles:
 | `permission` | 单次委派的权限策略。`reject`（默认）自动拒绝，`ask` 交给发起委派的主智能体逐次判断，`allow` 自动放行。自动策略优先选择 `*_once`，其次为 `*_always`，均无则取消请求。 |
 | `sessionPermission` | 交互式多轮 ACP 会话的权限策略：`ask`（默认，渲染交互式权限卡片人工审批）、`allow` 或 `reject`。自动策略优先 `*_once` 并回退 `*_always`（均无时返回 `cancelled`）；仅传 `toolCallId` 的权限请求会自动复用缓存的 `tool_call` 上下文，并支持 `$/cancel_request` 以 `-32800` 撤回在途审批或提问。 |
 | `model`、`effort` | 在 agent 暴露 ACP 会话配置项时应用的默认值。 |
+| `presetMode` | 可选，新建会话的首选模式（`agent` 或 `auto`）。同时省略此字段和 `sessionOptions.mode` 时沿用智能体自身模式。 |
 | `sessionOptions` | 按 id 应用的其它 ACP 会话配置项，支持非空字符串或布尔值（例如 `{ mode: auto, fast: true }`；布尔值会携带 `type: 'boolean'`，并兼容顶层 `modes` 与 `session/set_mode`）；静态 `sessionOptions` 拒绝空字符串或纯空白，agent 没有广告该 id 时启动失败并列出可用 id。 |
 | `mcpServers` | 可选，按智能体配置的 MCP 服务器（`stdio`、`http`、`sse`；`env` 与 `headers` 均支持对象或 `{ name, value }[]`）。按 `name` 与全局 `mcpServers` 合并并原位覆盖，不会暴露给 `ask_acp` 模型参数。 |
 | `modelConfigId`、`effortConfigId` | 自动按 category/id 发现不适用时，显式指定的配置项 id。 |

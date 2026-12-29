@@ -143,6 +143,27 @@ test('registers the depth-gated tool when subagents may delegate', () => {
   assert.equal(registry?.get('ask_acp', { session: { header: { delegationDepth: 2 } } }), undefined)
 })
 
+test('reports a preset mode fallback to ask_acp without modifying the child answer', async () => {
+  const fake = createFakeAcp({
+    configOptions: [{ id: 'mode', type: 'select', currentValue: 'plan', options: [{ value: 'default' }, { value: 'plan' }] }],
+    onPrompt(_params, api) {
+      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply' } })
+      return 'end_turn'
+    },
+  })
+  const { ctx, tools } = fakeContext(spec => fake.spawn(spec as never))
+  apply(ctx as never, { delegation: true, profiles: [{ id: 'other', command: 'fake', presetMode: 'auto' }] })
+  const tool = tools[0]?.get('ask_acp') as {
+    execute(args: unknown, exec: unknown): Promise<Record<string, unknown>>
+    output: { render(args: unknown, result: unknown): { text: string }[] }
+  }
+  const result = await tool.execute({ profile: 'other', prompt: 'test', wait: true }, {
+    agent: { session: { header: {} } }, signal: new AbortController().signal,
+  })
+  assert.equal(result.text, 'reply')
+  assert.match(tool.output.render({}, result).map(part => part.text).join(''), /auto.*default.*reply/su)
+})
+
 test('passes concurrent per-call model and effort overrides privately without host agentOptions', async () => {
   const selected: { configId: string, value: string }[] = []
   const fake = createFakeAcp({

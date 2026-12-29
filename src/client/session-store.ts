@@ -185,6 +185,7 @@ function resolveConversationView(summary: AcpConversationSummary, detail: AcpCon
     createdAt: detail.createdAt,
     ...detail.lastError === undefined ? {} : { lastError: detail.lastError },
     configOptions: detail.configOptions,
+    ...summary.live && detail.modeFallback !== undefined ? { modeFallback: detail.modeFallback } : {},
     ...summary.queue && summary.queue.revision === detail.queue?.revision && detail.queuedPrompts
       ? { queuedPrompts: detail.queuedPrompts } : {},
     ...usage === undefined ? {} : { usage },

@@ -53,6 +53,7 @@ import {
   type Respond,
 } from './acp-core.js'
 import { scheduleLongTimeout } from './deadline.js'
+import type { PresetMode } from './config.js'
 import {
   parseFormElicitationRequest,
   type AcpElicitationResponse,
@@ -62,6 +63,7 @@ import type {
   AcpConfigOption,
   AcpConfigValue,
   AcpExternalSessionListResult,
+  AcpModeFallback,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpToolDiff,
@@ -180,6 +182,7 @@ export interface AcpSessionLaunch {
   readonly modelConfigId?: string
   readonly effortConfigId?: string
   readonly sessionOptions?: Readonly<Record<string, AcpConfigValue>>
+  readonly presetMode?: PresetMode
   /** Invoked when a remembered `preferredModel` or `preferredEffort` is absent, unsupported, or rejected on startup. */
   readonly onStalePreference?: (field: 'model' | 'effort', value: string, reason: string) => void
   /** Require `session/set_config_option` to return an explicit `configOptions` snapshot and validate raw options. */
@@ -387,6 +390,10 @@ function toOptionEntry(option: AcpConfigOption): AcpConfigOptionEntry {
   }
 }
 
+export function modeFallbackMessage({ preferred, selected }: AcpModeFallback): string {
+  return `ACP preset mode "${preferred}" is unavailable. Using "${selected}" for this session.`
+}
+
 function isModeConfigOption(option: { readonly id: string; readonly category?: string }): boolean {
   return option.id === 'mode' || option.category === 'mode'
 }
@@ -581,6 +588,7 @@ export class AcpSessionProcess {
     readonly authMethodNames: readonly string[],
     optionEntries: readonly AcpConfigOptionEntry[],
     usingTopLevelModes: boolean,
+    private readonly initialFallback: AcpModeFallback | undefined,
     readonly legacyModelId: string | undefined,
     private readonly disposeEofGraceMs: number,
     private readonly disposeGraceMs: number,
@@ -1095,6 +1103,8 @@ export class AcpSessionProcess {
           return false
         }
         let receivedOptions = false
+        const requireReceipt = strictReceipt || (!resumed && launch.presetMode !== undefined
+          && optionEntries.some(entry => entry.id === configId && isModeConfigOption(entry)))
         await runStartupRpc(
           'configuration',
           rpcSignal => connection.request(
@@ -1102,10 +1112,10 @@ export class AcpSessionProcess {
             buildSetConfigOptionParams(establishedSessionId, configId, value),
             (response) => {
               const nextEntries = isRecord(response) ? parseConfigOptionEntries(response.configOptions) : undefined
-              if (strictReceipt && nextEntries === undefined) {
+              if (requireReceipt && nextEntries === undefined) {
                 throw new AcpError('configuration', `the agent did not return configOptions after setting "${configId}"`)
               }
-              if (nextEntries !== undefined && (nextEntries.length > 0 || strictReceipt)) {
+              if (nextEntries !== undefined && (nextEntries.length > 0 || requireReceipt)) {
                 let merged = nextEntries
                 if (hasModeConfigOption(merged)) {
                   usingTopLevelModes = false
@@ -1127,6 +1137,7 @@ export class AcpSessionProcess {
         return receivedOptions
       }
 
+      let modeFallback: AcpModeFallback | undefined
       if (!resumed) {
         startupStage = 'configuration'
         const currentOptions = () => (strictReceipt ? optionEntries.map(toRawConfigOption) : optionEntries)
@@ -1199,7 +1210,7 @@ export class AcpSessionProcess {
           ? launch.sessionOptions
           : Object.fromEntries(Object.entries(launch.sessionOptions).filter(([id]) => !excluded.has(id)))
 
-        await negotiateSessionOptions({
+        modeFallback = await negotiateSessionOptions({
           getOptions: currentOptions,
           applyOption: async (option, value) => { await applyOptionRpc(option.id, value) },
           model: handledModelId === undefined && staticModelId === undefined ? launch.model : undefined,
@@ -1207,7 +1218,9 @@ export class AcpSessionProcess {
           modelConfigId: launch.modelConfigId,
           effortConfigId: launch.effortConfigId,
           sessionOptions,
+          presetMode: launch.presetMode,
         })
+        if (modeFallback) launch.onDiagnostic?.(modeFallbackMessage(modeFallback))
       } else {
         const saved = launch.restoreConfigOptions ?? []
         let advertisedOnLoad = optionEntries.length > 0
@@ -1289,6 +1302,7 @@ export class AcpSessionProcess {
         authMethodNames,
         optionEntries,
         usingTopLevelModes,
+        modeFallback,
         legacyModelId,
         launch.disposeEofGraceMs,
         launch.disposeGraceMs,
@@ -1348,6 +1362,11 @@ export class AcpSessionProcess {
     } finally {
       signal.removeEventListener('abort', onAbort)
     }
+  }
+
+  get modeFallback(): AcpModeFallback | undefined {
+    const fallback = this.initialFallback
+    return fallback && this.optionEntries.find(isModeConfigOption)?.currentValue === fallback.selected ? fallback : undefined
   }
 
   /** Current configuration options, in agent order. */

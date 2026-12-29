@@ -1,5 +1,20 @@
 # 实现与验证
 
+## 2026-12-29 Windows npm 启动与预设模式协商
+
+- macOS arm64、Node 24.15.0 下 `npm run check:release` 通过 404 项单测和两组一次性 DSH Web 回归。
+  [Windows 启动测试](../test/windows-launch.test.mts)模拟文件系统，检查传给宿主的参数数组、
+  路径优先级、取消和不支持的启动器。
+  另用 npm 11.12.1 自带的 `cmd-shim` 生成 Node 脚本和原生 EXE 的启动器样本，两种都解析成功。
+  尚未在 Windows 或 Linux 上用真实账号执行完整对话。
+- [模式协商](../test/session-options.test.mts)和[交互回归](../test/acp-session.test.mts)覆盖模式缺失、
+  严格指定、错误或缺失回执、预加载转入对话和手动切换。
+  [委派回归](../test/host.test.mts)确认回退提示和智能体原始回答分开返回。
+  [设置测试](../test/settings.test.mts)覆盖表单和 JSON 间的模式与参数往返。
+- [浏览器回归](../scripts/verify-web.mts)用只提供 `default` 和 `plan` 的模拟智能体核对
+  `auto` 回退后的实际 RPC 和输入框提示。
+  另在深色主题 1100 和 390 像素宽度下核对弹出提示、模式按钮可见性和页面宽度，均无水平溢出。
+
 ## 2026-12-29 全局和工作区默认智能体
 
 - [设置测试](../test/settings.test.mts)覆盖保存、重新加载、清除与拒绝不可用项。

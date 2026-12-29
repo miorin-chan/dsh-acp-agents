@@ -18,6 +18,7 @@ import {
   IconChevronRightOutlineRegular,
   IconCloseFillRegular,
   IconDataOutlineRegular,
+  IconInfoOutlineRegular,
   IconPlanOutlineRegular,
   IconShieldOutlineRegular,
   IconSlidersTwoOutlineRegular,
@@ -28,9 +29,10 @@ import {
   PermissionIconFullAccessRegular,
   PermissionIconReadOnlyRegular,
   PermissionIconWorkspaceWriteRegular,
+  Toast,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AcpConfigOption, AcpConfigValue } from '../lib/session-protocol.js'
+import type { AcpConfigOption, AcpConfigValue, AcpModeFallback } from '../lib/session-protocol.js'
 import type { SessionLocaleKey, SessionT } from './locale.js'
 
 export const OPTION_VALUE_SEP = '\u0000'
@@ -160,16 +162,19 @@ export function menuEntriesForOption(option: AcpConfigOption, t: SessionT, withM
 /** Compact chip selector for one ACP `select` or `boolean` config option. */
 export function ToolbarSelector({
   option,
+  modeFallback,
   disabled,
   onSelectValue,
   t,
 }: {
   readonly option: AcpConfigOption
+  readonly modeFallback?: AcpModeFallback | undefined
   readonly disabled: boolean
   readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
   readonly t: SessionT
 }) {
   const [open, setOpen] = useState(false)
+  const [dismissed, setDismissed] = useState<string>()
   const label = optionLabel(option, t)
   const valueText = currentDisplayName(option, t)
   const icon = leadingOptionIcon(option)
@@ -193,8 +198,12 @@ export function ToolbarSelector({
 
   const items = menuEntriesForOption(option, t, isMode)
   const selectedId = `${option.id}${OPTION_VALUE_SEP}${String(option.currentValue)}`
+  const notice = modeFallback !== undefined && modeFallback.selected === option.currentValue
+    ? t('modeFallback', { preferred: t(`modeValue.${modeFallback.preferred}`), selected: valueText })
+    : undefined
+  const description = notice ?? `${label}: ${valueText}`
 
-  return (
+  const selector = (
     <Menu
       open={open}
       onClose={() => setOpen(false)}
@@ -214,13 +223,13 @@ export function ToolbarSelector({
           type="button"
           className="acp-chip-btn"
           disabled={disabled || items.length === 0}
-          aria-label={`${label}: ${valueText}`}
+          aria-label={description}
           aria-haspopup="menu"
           aria-expanded={open}
-          title={`${label}: ${valueText}`}
+          title={description}
           onClick={() => setOpen(prev => !prev)}
         >
-          <span className="acp-chip-icon" aria-hidden="true">{icon}</span>
+          <span className="acp-chip-icon" aria-hidden="true">{notice ? <IconInfoOutlineRegular size={15} /> : icon}</span>
           <span className="acp-chip-label">{valueText}</span>
           <IconChevronDownOutlineRegular
             size={12}
@@ -229,6 +238,14 @@ export function ToolbarSelector({
         </button>
       )}
     />
+  )
+  return (
+    <>
+      {selector}
+      {notice && dismissed !== notice ? (
+        <Toast key={notice} text={notice} holdMs={6000} onDone={() => setDismissed(notice)} />
+      ) : null}
+    </>
   )
 }
 

@@ -14,6 +14,9 @@ import type { AcpConfigValue, AcpMcpServerConfig } from './session-protocol.js'
 export const PERMISSION_POLICIES = ['reject', 'ask', 'allow'] as const
 export type PermissionPolicy = typeof PERMISSION_POLICIES[number]
 
+export const PRESET_MODES = ['agent', 'auto'] as const
+export type PresetMode = typeof PRESET_MODES[number]
+
 /** How a profile's ACP child process is torn down on normal disconnect, hibernation, or dispose. */
 export type TeardownMode = 'kill' | 'detach'
 
@@ -31,6 +34,8 @@ export interface ProfileConfig {
   readonly env: Readonly<Record<string, string>>
   /** ACP session config options applied by exact id, such as `mode`. */
   readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
+  /** Negotiated only when the profile does not explicitly set a mode. */
+  readonly presetMode?: PresetMode
   /** Per-profile MCP servers merged over plugin-level `mcpServers` by name. */
   readonly mcpServers?: readonly AcpMcpServerConfig[]
   /** Delegation permission policy, defaulting to `reject`. */
@@ -78,7 +83,7 @@ export interface AcpAgentsConfig {
 }
 
 export const PROFILE_KEYS: ReadonlySet<string> = new Set([
-  'id', 'label', 'command', 'args', 'env', 'permission', 'sessionPermission', 'sessionOptions',
+  'id', 'label', 'command', 'args', 'env', 'permission', 'sessionPermission', 'sessionOptions', 'presetMode',
   'mcpServers', 'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs', 'idleTimeoutMs', 'teardownMode',
 ])
 const CONFIG_KEYS = new Set([
@@ -276,6 +281,8 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
   const modelConfigId = optionalString(raw.modelConfigId, `${path}.modelConfigId`)
   const effortConfigId = optionalString(raw.effortConfigId, `${path}.effortConfigId`)
   const sessionPerm = permission(raw.sessionPermission, `${path}.sessionPermission`)
+  const presetMode = raw.presetMode === undefined ? undefined
+    : PRESET_MODES.find(mode => mode === raw.presetMode) ?? invalid(`${path}.presetMode`, 'must be "agent" or "auto"')
   const timeoutMs = optionalNonNegativeInteger(raw.timeoutMs, `${path}.timeoutMs`)
   const idleTimeoutMs = optionalNonNegativeInteger(raw.idleTimeoutMs, `${path}.idleTimeoutMs`)
   if (idleTimeoutMs !== undefined && idleTimeoutMs > MAX_TIMER_DELAY_MS) {
@@ -290,6 +297,7 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
     args: stringArray(raw.args, `${path}.args`),
     env: stringRecord(raw.env, `${path}.env`),
     sessionOptions: sessionOptionsRecord(raw.sessionOptions, `${path}.sessionOptions`),
+    ...presetMode === undefined ? {} : { presetMode },
     ...mcpServers === undefined ? {} : { mcpServers },
     permission: permission(raw.permission, `${path}.permission`) ?? 'reject',
     ...sessionPerm === undefined ? {} : { sessionPermission: sessionPerm },

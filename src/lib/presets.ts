@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/presets
  */
 
-import type { PermissionPolicy, TeardownMode } from './config.js'
+import type { PermissionPolicy, PresetMode, TeardownMode } from './config.js'
 import type { AcpConfigValue, AcpMcpServerConfig } from './session-protocol.js'
 
 /** Localization key for a template's short prerequisite/sign-in hint. */
@@ -23,6 +23,7 @@ export interface AcpPresetDefinition {
   readonly args: readonly string[]
   readonly env: Readonly<Record<string, string>>
   readonly sessionOptions: Readonly<Record<string, AcpConfigValue>>
+  readonly presetMode?: PresetMode
   readonly mcpServers?: readonly AcpMcpServerConfig[]
   readonly permission: PermissionPolicy
   readonly sessionPermission?: PermissionPolicy
@@ -44,7 +45,8 @@ export const ACP_PRESETS: readonly AcpPresetDefinition[] = Object.freeze([
     command: 'npx',
     args: Object.freeze(['-y', '@agentclientprotocol/codex-acp']),
     env: Object.freeze({}),
-    sessionOptions: Object.freeze({ mode: 'agent' }),
+    sessionOptions: Object.freeze({}),
+    presetMode: 'agent',
     permission: 'reject' as const,
     loginHintKey: 'codex' as const,
   }),
@@ -54,7 +56,8 @@ export const ACP_PRESETS: readonly AcpPresetDefinition[] = Object.freeze([
     command: 'npx',
     args: Object.freeze(['-y', '@agentclientprotocol/claude-agent-acp']),
     env: Object.freeze({}),
-    sessionOptions: Object.freeze({ mode: 'auto' }),
+    sessionOptions: Object.freeze({}),
+    presetMode: 'auto',
     permission: 'reject' as const,
     loginHintKey: 'claude' as const,
   }),
@@ -64,7 +67,8 @@ export const ACP_PRESETS: readonly AcpPresetDefinition[] = Object.freeze([
     command: 'agy',
     args: Object.freeze(['acp']),
     env: Object.freeze({}),
-    sessionOptions: Object.freeze({ mode: 'auto' }),
+    sessionOptions: Object.freeze({}),
+    presetMode: 'auto',
     permission: 'reject' as const,
     loginHintKey: 'antigravity' as const,
   }),

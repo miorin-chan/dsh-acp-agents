@@ -28,6 +28,7 @@ import {
   parseMcpServers,
   parseProfileConfig,
   type PermissionPolicy,
+  type PresetMode,
   type TeardownMode,
 } from '../lib/config.js'
 import type { AcpPresetLoginHintKey } from '../lib/presets.js'
@@ -55,9 +56,11 @@ export interface AgentEditorDraft {
   readonly id: string
   readonly label: string
   readonly command: string
-  readonly argsText: string
+  /** Keep imported argv intact until the user edits the line-based field. */
+  readonly args: readonly string[] | string
   readonly envText: string
   readonly sessionOptionsText: string
+  readonly presetMode?: PresetMode
   readonly mcpServersText: string
   readonly permission: PermissionPolicy
   readonly sessionPermission: PermissionPolicy
@@ -171,8 +174,9 @@ function summarizeMcpServers(servers: readonly AcpMcpServerConfig[]): readonly s
   )
 }
 
-function parseLinesArray(text: string): string[] {
-  return text
+function draftArgs({ args }: AgentEditorDraft): readonly string[] {
+  if (typeof args !== 'string') return args
+  return args
     .split(/\r?\n/u)
     .map(line => line.trim())
     .filter(line => line !== '')
@@ -213,7 +217,7 @@ export function emptyAgentDraft(): AgentEditorDraft {
     id: '',
     label: '',
     command: '',
-    argsText: '',
+    args: '',
     envText: '',
     sessionOptionsText: '',
     mcpServersText: '',
@@ -238,9 +242,10 @@ function definitionToDraft(
     id,
     label,
     command: definition.command,
-    argsText: definition.args.join('\n'),
+    args: definition.args,
     envText: recordToLines(definition.env),
     sessionOptionsText: sessionOptionsToLines(definition.sessionOptions),
+    ...definition.presetMode === undefined ? {} : { presetMode: definition.presetMode },
     mcpServersText: mcpServersToText(definition.mcpServers),
     permission: definition.permission,
     sessionPermission: definition.sessionPermission ?? 'ask',
@@ -278,7 +283,7 @@ export function draftFromDefinition(
 
 /** Build a clean JSON string representing the draft (optionally omitting `env` and MCP secrets for safe sharing). */
 export function draftToJson(draft: AgentEditorDraft, options?: { readonly omitEnv?: boolean }): string {
-  const args = parseLinesArray(draft.argsText)
+  const args = draftArgs(draft)
   const envParsed = parseKvLines(draft.envText, false)
   const optParsed = parseSessionOptionsLines(draft.sessionOptionsText)
   const mcpParsed = parseMcpServersText(draft.mcpServersText)
@@ -290,6 +295,7 @@ export function draftToJson(draft: AgentEditorDraft, options?: { readonly omitEn
     permission: draft.permission,
   }
   if (draft.sessionPermission !== 'ask') obj.sessionPermission = draft.sessionPermission
+  if (draft.presetMode !== undefined) obj.presetMode = draft.presetMode
   if (optParsed.ok && Object.keys(optParsed.record).length > 0) obj.sessionOptions = optParsed.record
   if (mcpParsed.ok && mcpParsed.value.length > 0) {
     obj.mcpServers = options?.omitEnv === true
@@ -378,7 +384,7 @@ export function validateFormDraft(
   }
 
   const label = draft.label.trim() || id
-  const args = parseLinesArray(draft.argsText)
+  const args = draftArgs(draft)
   const model = draft.model.trim()
   const effort = draft.effort.trim()
   const modelConfigId = draft.modelConfigId.trim()
@@ -393,6 +399,7 @@ export function validateFormDraft(
       args,
       env: envParsed.record,
       sessionOptions: optParsed.record,
+      ...draft.presetMode === undefined ? {} : { presetMode: draft.presetMode },
       ...mcpParsed.value.length === 0 ? {} : { mcpServers: mcpParsed.value },
       permission: draft.permission,
       ...draft.sessionPermission === 'ask' ? {} : { sessionPermission: draft.sessionPermission },
@@ -419,6 +426,7 @@ function mapProfileConfigError(error: unknown, t: SettingsT): string {
   if (detail.startsWith('profile.args')) return `${t('errJsonInvalid')} (args)`
   if (detail.startsWith('profile.permission ')) return `${t('errJsonInvalid')} (permission)`
   if (detail.startsWith('profile.sessionPermission ')) return `${t('errJsonInvalid')} (sessionPermission)`
+  if (detail.startsWith('profile.presetMode ')) return `${t('errJsonInvalid')} (presetMode)`
   if (detail.startsWith('profile.teardownMode ')) return `${t('errJsonInvalid')} (teardownMode)`
   const fieldMatch = /^profile\.((?:env|sessionOptions)(?:\.[^\s]+)?)\s/u.exec(detail)
   if (fieldMatch !== null) return `${t('errJsonInvalid')} (${fieldMatch[1]})`
@@ -479,6 +487,7 @@ export function parseJsonDefinition(
     args: profile.args,
     env: profile.env,
     sessionOptions: profile.sessionOptions,
+    ...profile.presetMode === undefined ? {} : { presetMode: profile.presetMode },
     ...profile.mcpServers === undefined || profile.mcpServers.length === 0 ? {} : { mcpServers: profile.mcpServers },
     permission: profile.permission,
     ...profile.sessionPermission === undefined ? {} : { sessionPermission: profile.sessionPermission },
@@ -606,7 +615,7 @@ export function AcpAgentEditorModal({
       || nextDraft.effortConfigId !== ''
       || nextDraft.timeoutMsText !== ''
       || nextDraft.teardownMode !== 'kill'
-    setShowAdvanced(mode === 'edit' && hasAdvanced)
+    setShowAdvanced(nextDraft.presetMode !== undefined || (mode === 'edit' && hasAdvanced))
   }, [open, mode, editingProfile, initialPreset, existingIds])
 
   const methodOptions = useMemo<readonly SegmentedControlOption<EditorMethod>[]>(() => [
@@ -633,7 +642,7 @@ export function AcpAgentEditorModal({
     setDraft(next)
     setJsonText(draftToJson(next))
     setError(undefined)
-    if (preset !== undefined && Object.keys(preset.sessionOptions).length > 0) {
+    if (preset !== undefined && (preset.presetMode !== undefined || Object.keys(preset.sessionOptions).length > 0)) {
       setShowAdvanced(true)
     }
   }
@@ -672,7 +681,7 @@ export function AcpAgentEditorModal({
     const mcpParsed = parseMcpServersText(draft.mcpServersText)
     return {
       command: draft.command,
-      args: parseLinesArray(draft.argsText),
+      args: draftArgs(draft),
       envKeys: envParsed.ok ? Object.keys(envParsed.record) : [],
       mcpSummary: mcpParsed.ok ? summarizeMcpServers(mcpParsed.value) : [],
     }
@@ -858,11 +867,11 @@ export function AcpAgentEditorModal({
                 className="acp-editor-textarea"
                 rows={2}
                 aria-label={t('fieldArgs')}
-                value={draft.argsText}
+                value={typeof draft.args === 'string' ? draft.args : draft.args.join('\n')}
                 placeholder={'-y\n@agentclientprotocol/codex-acp'}
                 disabled={saving}
                 onChange={event => {
-                  setDraft(prev => ({ ...prev, argsText: event.target.value }))
+                  setDraft(prev => ({ ...prev, args: event.target.value }))
                   setError(undefined)
                 }}
               />
@@ -902,14 +911,18 @@ export function AcpAgentEditorModal({
 
             {showAdvanced && (
               <div className="acp-editor-advanced">
-                <EditorField id={`${baseId}-opts`} label={t('fieldSessionOptions')}>
+                <EditorField
+                  id={`${baseId}-opts`}
+                  label={t('fieldSessionOptions')}
+                  {...draft.presetMode === undefined ? {} : { hint: t('presetModeHint', { mode: draft.presetMode }) }}
+                >
                   <textarea
                     id={`${baseId}-opts`}
                     className="acp-editor-textarea"
                     rows={2}
                     aria-label={t('fieldSessionOptions')}
                     value={draft.sessionOptionsText}
-                    placeholder="mode=auto"
+                    placeholder={`mode=${draft.presetMode ?? 'auto'}`}
                     disabled={saving}
                     onChange={event => {
                       setDraft(prev => ({ ...prev, sessionOptionsText: event.target.value }))

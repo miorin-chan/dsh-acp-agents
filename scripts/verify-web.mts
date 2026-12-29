@@ -29,7 +29,7 @@ interface Profile {
 }
 
 async function seed({ home }: { home: string }) {
-  const profile = { id: 'local', label: 'Local ACP', command: process.execPath,
+  const profile = { id: 'local', label: 'Local ACP', command: process.execPath, presetMode: 'auto',
     args: [join(acp, 'fixtures/web-agent.mts'), join(home, 'requests.jsonl')] }
   appendFileSync(join(home, 'profiles/web/cordis.patch.yml'),
     `- id: dsh-acp-agents\n  config:\n    profiles: ${JSON.stringify([profile])}\n`)
@@ -158,6 +158,8 @@ for (const combined of [false, true]) {
       }
       await click(primary)
       await received('首轮')
+      await page.waitFor(`Boolean(${q('.acp-chip-btn[title*="不可用"][title*="默认"]')})`)
+      assert.equal(requests('set_config_option')[0]?.value, 'default')
       const key = String(await page.waitFor(`${q('[data-row-key^="session:"][aria-selected="true"]')}?.dataset.rowKey`))
       const row = bySel(`[data-row-key="${key}"]`)
       const id = key.slice('session:'.length)

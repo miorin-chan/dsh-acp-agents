@@ -1,28 +1,93 @@
-// Optional workspace test. Run with node --test after building the five local plugins.
+// Both the workspace verifier and the standalone release check run these scenarios.
 import assert from 'node:assert/strict'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { zstdDecompressSync } from 'node:zlib'
 import {
-  clickControl, fixtureReply, openSessionMenu, q, sendDraft, sessionProjectKey, typeDraft,
-} from '../../../packages/dsh-plugin-shots/dist/index.js'
-import { runDisposableWebProfile } from '../../../tools/dsh-web-drive/lib/harness.mts'
-import { bySel, byText, dismissWelcomeNotice, type Page } from '../../../tools/dsh-web-drive/lib/page.mts'
+  addLocalPlugin, bySel, byText, clickControl, fixtureReply, fixtureText, open, openSessionMenu,
+  prepare, q, sendDraft, sessionProjectKey, typeDraft, withEnvironment, type Page,
+} from '@miorin/dsh-plugin-shots'
 
 const acp = resolve(import.meta.dirname, '..')
+const workspaceDriver = new URL('../../../tools/dsh-web-drive/lib/harness.mts', import.meta.url)
+const inWorkspace = existsSync(workspaceDriver)
+const prefix = 'dsh-acp-verify-'
 const companions = ['session-rewind', 'session-caesura', 'quick-phrases', 'session-sounds']
 const card = '[data-dsh-session-caesura]'
 const arrow = bySel(`${card} button[aria-label="发送"]:not([data-unavailable])`)
 const takeover = '[data-acp-release="composer"]'
 const primary = bySel('[data-acp-primary]:not(:disabled)')
 
+interface Profile {
+  page: Page
+  workspace: string
+  home: string
+  temp: string
+}
+
+async function seed({ home }: { home: string }) {
+  const profile = { id: 'local', label: 'Local ACP', command: process.execPath,
+    args: [join(acp, 'fixtures/web-agent.mts'), join(home, 'requests.jsonl')] }
+  appendFileSync(join(home, 'profiles/web/cordis.patch.yml'),
+    `- id: dsh-acp-agents\n  config:\n    profiles: ${JSON.stringify([profile])}\n`)
+}
+
+async function withProfile(combined: boolean, run: (ctx: Profile) => Promise<void>) {
+  const peers = combined ? companions.map(name => `dsh-${name}`) : []
+  if (inWorkspace) {
+    const { runDisposableWebProfile } = await import(workspaceDriver.href)
+    const plugins = peers.map(name => resolve(acp, '..', name))
+    for (const cwd of plugins) execFileSync(process.execPath, ['scripts/build.mjs', '--check'], { cwd })
+    return runDisposableWebProfile({ plugins: [acp, ...plugins], prefix, environment: { seed } }, run)
+  }
+
+  // The publish job checks out ACP alone. Link the locked packages into a fresh profile.
+  const temp = mkdtempSync(join(realpathSync(tmpdir()), prefix))
+  const home = join(temp, 'home')
+  const workspace = join(temp, 'workspace')
+  try {
+    delete process.env.DSH_PROFILE
+    delete process.env.DSH_PROFILE_DIR
+    await prepare(home, workspace, acp, false)
+    for (const name of peers) await addLocalPlugin(home, join(acp, 'node_modules/@miorin', name))
+    await withEnvironment({ home, workspace }, { seed }, 'light', 'zh', async url => {
+      const page = await open(url, { scheme: 'light', viewport: { width: 1200, height: 860, deviceScaleFactor: 1 } })
+      try {
+        await run({ page, workspace, home, temp })
+        assert.deepEqual(page.errors(), { consoleErrors: [], exceptions: [], logErrors: [] })
+      } finally {
+        await page.close()
+      }
+    })
+  } finally {
+    assert.equal(realpathSync(temp), temp)
+    rmSync(temp, { recursive: true, maxRetries: 3 })
+  }
+}
+
 async function saveNote(page: Page, text: string) {
   await typeDraft(page, text)
-  const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
-    modifiers: await page.eval('/mac/i.test(navigator.platform)') ? 4 : 2 }
-  await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'rawKeyDown' })
-  await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' })
+  const modifiers = await page.eval('/mac/i.test(navigator.platform)') ? 4 : 2
+  if (inWorkspace) {
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers }
+    await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'rawKeyDown' })
+    await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' })
+  } else {
+    // The released Caesura predates shortcut priority over ACP. Use its Mod+click save control.
+    const key = modifiers === 4 ? 'Meta' : 'Control'
+    const save = bySel('[data-dsh-session-caesura-save]:enabled')
+    await page.session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, modifiers })
+    await page.waitFor(`Boolean(${save})`)
+    const point = await page.center(save)
+    assert.ok(point)
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.session.send('Input.dispatchMouseEvent', { ...point, type, modifiers, button: 'left', clickCount: 1 })
+    }
+    await page.session.send('Input.dispatchKeyEvent', { type: 'keyUp', key })
+  }
   await page.waitFor(`(${arrow}) && ${q(card)}.innerText.includes(${JSON.stringify(text)})`)
 }
 
@@ -45,20 +110,17 @@ function turns(path: string) {
 
 for (const combined of [false, true]) {
   test(combined ? 'closing notes, failed admission, archive undo and takeover' : 'ACP alone restores the archived row', async () => {
-    const plugins = combined ? [acp, ...companions.map(id => resolve(acp, `../dsh-${id}`))] : [acp]
-    await runDisposableWebProfile({ plugins, prefix: 'dsh-acp-verify-', environment: {
-      async seed({ home }) {
-        const profile = { id: 'local', label: 'Local ACP', command: process.execPath,
-          args: [join(acp, 'fixtures/web-agent.mts'), join(home, 'requests.jsonl')] }
-        appendFileSync(join(home, 'profiles/web/cordis.patch.yml'),
-          `- id: dsh-acp-agents\n  config:\n    profiles: ${JSON.stringify([profile])}\n`)
-      },
-    } }, async ({ page, workspace, home, temp }) => {
+    await withProfile(combined, async ({ page, workspace, home, temp }) => {
       const requests = (method: string) => readFileSync(join(home, 'requests.jsonl'), 'utf8').trim().split('\n')
         .map(line => JSON.parse(line)).filter(call => call.method === `session/${method}`).map(call => call.params)
       const click = (finder: string) => clickControl(page, finder, finder)
       const received = (text: string) => page.waitFor(`document.body.innerText.includes('ACP 收到 ${text}') && !!${q(takeover)}`)
-      await dismissWelcomeNotice(page)
+      const welcome = byText(fixtureText('zh').welcome, '[role="dialog"] button')
+      await page.waitFor(`Boolean((${welcome}) || ${q('[contenteditable="true"]')})`)
+      if (await page.eval(`Boolean(${welcome})`)) {
+        await click(welcome)
+        await page.waitFor(`!(${welcome})`)
+      }
       await click(bySel('[data-acp-hero-seat]'))
       await click(byText('Local ACP', '[role="menuitem"], .acp-hero-menu button'))
       await page.waitFor(`!!${q('[data-acp-composer="hero"]')}`)
@@ -71,9 +133,17 @@ for (const combined of [false, true]) {
       const log = join(home, 'sessions', sessionProjectKey(workspace), id, 'session.v4.jsonl.zstd')
 
       if (combined) {
+        const sendNote = async (text: string) => {
+          await click(arrow)
+          await received(text)
+          const retired = `localStorage.getItem('dsh.closing-note.${id}') === null`
+          // Released Caesura retires the saved copy after the card's exit animation.
+          if (inWorkspace) assert.equal(await page.eval(retired), true)
+          else await page.waitFor(retired)
+        }
         await saveNote(page, '文字结语')
-        await click(arrow)
-        await received('文字结语')
+        assert.equal(requests('prompt').length, 1)
+        await sendNote('文字结语')
         const image = String(await page.eval(`document.createElement('canvas').toDataURL().split(',')[1]`))
         const files = [join(temp, 'note.png'), join(temp, 'note.txt')]
         writeFileSync(files[0], Buffer.from(image, 'base64'))
@@ -95,13 +165,11 @@ for (const combined of [false, true]) {
         await page.waitFor(`performance.timeOrigin !== ${beforeReload} && !!${q(takeover)}
           && ${q(card)}?.innerText.includes('附件结语') && !!${q('a.dsh-cn-file[href]')}`)
         assert.equal(await page.eval(`fetch(${q('a.dsh-cn-file')}.href).then(r => r.text())`), 'sample')
-        await click(arrow)
-        await received('附件结语')
+        await sendNote('附件结语')
         assert.deepEqual(requests('prompt')[2].prompt, [
           { type: 'image', mimeType: 'image/png', data: image }, { type: 'text', text: '[File: note.txt]' },
           { type: 'text', text: '附件结语' },
         ])
-        assert.equal(await page.eval(`localStorage.getItem('dsh.closing-note.${id}')`), null)
       }
 
       const count = combined ? 3 : 1

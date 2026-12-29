@@ -94,8 +94,8 @@ importers:
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
       '@miorin/dsh-client-micro-ui':
-        specifier: link:../../packages/dsh-client-micro-ui
-        version: link:../../packages/dsh-client-micro-ui
+        specifier: 0.1.1
+        version: 0.1.1(react@19.3.1)
       '@miorin/dsh-http-bridge':
         specifier: 0.1.0
         version: 0.1.0
@@ -105,9 +105,24 @@ importers:
       '@miorin/dsh-plugin-knobs-ui':
         specifier: 0.1.5
         version: 0.1.5(react@19.3.1)
+      '@miorin/dsh-plugin-shots':
+        specifier: 0.1.5
+        version: 0.1.5
       '@miorin/dsh-plugin-test-kit':
         specifier: 0.1.2
         version: 0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@miorin/dsh-quick-phrases':
+        specifier: 0.1.2
+        version: 0.1.2
+      '@miorin/dsh-session-caesura':
+        specifier: 0.1.8
+        version: 0.1.8
+      '@miorin/dsh-session-rewind':
+        specifier: 0.1.6
+        version: 0.1.6
+      '@miorin/dsh-session-sounds':
+        specifier: 0.1.8
+        version: 0.1.8
       '@miorin/dsh-sidebar-anchors':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
@@ -959,6 +974,15 @@ packages:
       react:
         optional: true
 
+  '@miorin/dsh-client-micro-ui@0.1.1':
+    resolution: {integrity: sha512-QTQ+diCc4jdCDvvss5VgQOmVTHCIAqOoNCAFStqMCiou7gQCS1EabPEvRFSGKJHeRWilrJ+AKMJAFKwpvdGnqw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
+    peerDependencies:
+      react: ^18.3.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
+
   '@miorin/dsh-http-bridge@0.1.0':
     resolution: {integrity: sha512-02V5r4sP9oNd2WmQR5/uyxKd7ELdz9Uxl+L5OWKJ/TNdgC2UanCP/M84tb4YtSypHdslyPAENYVCMyljLRbv0g==}
     engines: {node: ^22.18.0 || >=24.11.0}
@@ -975,6 +999,11 @@ packages:
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
 
+  '@miorin/dsh-plugin-shots@0.1.5':
+    resolution: {integrity: sha512-x8BhdxnCVugJjEycvusTrSon2htaegZBdzGctVpDMGkIJ9fx2D919Dvv7EoGj0v1NuYg0/CM+q6o2oJHYR57Jg==}
+    engines: {node: ^22.18.0 || >=24.11.0}
+    hasBin: true
+
   '@miorin/dsh-plugin-test-kit@0.1.2':
     resolution: {integrity: sha512-g9KBVjw54ppF9/PXczx5VCHbjtqmPsdOHKbuaClNubcSYQAZtoBrxRnfE8j/XLAdg/dH5QFCXvFHc/NWdCEzkA==}
     engines: {node: ^22.18.0 || >=24.11.0}
@@ -990,11 +1019,31 @@ packages:
       react-dom:
         optional: true
 
+  '@miorin/dsh-quick-phrases@0.1.2':
+    resolution: {integrity: sha512-uWQTWX0vBJ0149Ml6l43rX/Z+Ro9iLluwuyRmZImnY8y1yexcLpETge0aFnb3mdmHf7R8W9AQS83KNHv10ZvSQ==}
+    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+
+  '@miorin/dsh-session-caesura@0.1.8':
+    resolution: {integrity: sha512-HKDWT0P0AI8ksTHL67g4G+DXqWN/PmJ0VPFeBX76dIfK+Yxo3ZySCvwqI9YbUGiGNiPyIP/LvwBmH5Tq3CWH+A==}
+    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+
+  '@miorin/dsh-session-rewind@0.1.6':
+    resolution: {integrity: sha512-AvECeHVtGIiVdBZrToocHfZWeG4rIrZaN0bVcvXKz/wRMiDzXShGlerc5w4ddY0qf3Mg3M4eyb9krgslWv0tzw==}
+    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+
+  '@miorin/dsh-session-sounds@0.1.8':
+    resolution: {integrity: sha512-2CPMIkCld96UQwGBM0CI/h5TqQhNgF0fUxJQ4VeakXPpY82mIXCVrIxCQ37eyKEnU04yR9VkUykmvzcjz3+F6w==}
+    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+
   '@miorin/dsh-sidebar-anchors@0.1.0':
     resolution: {integrity: sha512-T45XZc0ooN5y5KSX6igY7MLyY2UO0wa4uahqcgOBIFkHUCBo1HX0PNgXnwKXYlqPIWREUjnbu0DCatX815r+9w==}
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
+
+  '@miorin/vitrine-shots@0.1.0':
+    resolution: {integrity: sha512-DRm2NtggxWmy9OhUyF30p4dKk1dnL8W9BiEaCQP6Eye+JOZBESWrNQmeLJIAdIZJdxC1cAucgbZ7xJSBZ5A2Xw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -2113,6 +2162,10 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
+  '@miorin/dsh-client-micro-ui@0.1.1(react@19.3.1)':
+    optionalDependencies:
+      react: 19.3.1
+
   '@miorin/dsh-http-bridge@0.1.0': {}
 
   '@miorin/dsh-interaction-ui@0.1.0(react@19.3.1)':
@@ -2123,15 +2176,29 @@ snapshots:
     dependencies:
       react: 19.3.1
 
+  '@miorin/dsh-plugin-shots@0.1.5':
+    dependencies:
+      '@miorin/vitrine-shots': 0.1.0
+
   '@miorin/dsh-plugin-test-kit@0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     optionalDependencies:
       jsdom: 26.1.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
+  '@miorin/dsh-quick-phrases@0.1.2': {}
+
+  '@miorin/dsh-session-caesura@0.1.8': {}
+
+  '@miorin/dsh-session-rewind@0.1.6': {}
+
+  '@miorin/dsh-session-sounds@0.1.8': {}
+
   '@miorin/dsh-sidebar-anchors@0.1.0(react@19.3.1)':
     dependencies:
       react: 19.3.1
+
+  '@miorin/vitrine-shots@0.1.0': {}
 
   '@standard-schema/spec@1.1.0': {}
 

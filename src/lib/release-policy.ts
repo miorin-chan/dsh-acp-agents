@@ -11,12 +11,12 @@
 
 import type { AcpConversationStatus } from './session-protocol.js'
 
-/** The confirmation and the Host must agree on when to attempt remote deletion. */
-export function shouldAutoDeleteRemote(
+/** The dialog and the Host must agree on the exact remote session being handed off. */
+export function remoteDeleteTarget(
   session: { readonly acpSessionId?: string | undefined; readonly canDeleteSession?: boolean | undefined },
-  enabled: boolean,
-): boolean {
-  return enabled && session.acpSessionId !== undefined && session.canDeleteSession === true
+): string | null {
+  const id = session.acpSessionId
+  return session.canDeleteSession === true && id !== undefined && id.trim() !== '' ? id : null
 }
 
 /** Reasons that make a direct (non-forced) handoff unsafe. */

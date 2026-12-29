@@ -3,7 +3,7 @@
  * session dialogs for interactive ACP sessions and managed processes.
  *
  * Registers ACP actions into DSH's native `contextMenus` service:
- * - `sessionHeader` (`order: 350`): takeover, wake/disconnect, rename, delete
+ * - `sessionHeader` (`order: 350`): takeover, wake/disconnect, rename
  * - `session` (`order: 350`): ACP-only lifecycle actions (takeover, wake/disconnect)
  *   without duplicating native Pin/Rename/Fork/Archive entries
  * - `acpProcess` (`order: 100`): Activity Hub process rows (conversation-bound
@@ -20,24 +20,23 @@ import {
   IconEditOutlineRegular,
   IconRefreshOutlineRegular,
   IconSendOutlineRegular,
-  IconTrashOutlineRegular,
   Input,
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
-import { shouldAutoDeleteRemote } from '../lib/release-policy.js'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { ReleaseDialog } from './release-dialog.js'
-import { currentConversation, type AcpSessionStore } from './session-store.js'
+import { canWakeConversation, currentConversation, type AcpSessionStore } from './session-store.js'
 
 export function runtimeSummaryText(conv: AcpConversationSummary, t: SessionT): string {
   if (conv.released) return t('takeover.complete')
   if (conv.status === 'starting') return conv.hasSession ? t('resuming') : t('creating')
   if (conv.live) return conv.canLoadSession === false ? t('runtimeLiveMemoryOnly') : t('runtimeLive')
-  if (conv.hasSession) return conv.canLoadSession === false ? t('runtimeEnded') : t('runtimeSleeping')
-  return t('runtimeUnstarted')
+  if (!conv.hasSession) return t('runtimeMissingSession')
+  if (conv.canLoadSession === false) return t('runtimeEnded')
+  return conv.status === 'error' ? t('runtimeResumeFailed') : t('runtimeSleeping')
 }
 
 export function processStatusText(process: AcpProcessView, t: SessionT): string {
@@ -50,7 +49,7 @@ export function processStatusText(process: AcpProcessView, t: SessionT): string 
 }
 
 export interface SessionDialogRequest {
-  readonly kind: 'release' | 'rename' | 'delete'
+  readonly kind: 'release' | 'rename'
   readonly sessionId: string
 }
 
@@ -89,7 +88,6 @@ interface ContextMenuAction {
   readonly label: string
   readonly icon?: { readonly key: string }
   readonly disabled?: boolean
-  readonly danger?: boolean
   readonly separatorBefore?: boolean
   readonly run?: () => void | Promise<void>
 }
@@ -121,7 +119,6 @@ const MENU_ICONS = {
   'acp.wake': () => <IconRefreshOutlineRegular size={14} />,
   'acp.disconnect': () => <IconCloseOutlineRegular size={14} />,
   'acp.rename': () => <IconEditOutlineRegular size={14} />,
-  'acp.delete': () => <IconTrashOutlineRegular size={14} />,
   'acp.open': () => <IconAgentPresetOutlineRegular size={14} />,
 } as const
 
@@ -168,17 +165,14 @@ export function registerSessionContextMenus({
     opts: {
       readonly busy: boolean
       readonly sending: boolean
-      readonly profileMissing: boolean
-      readonly includeRenameDelete: boolean
+      readonly includeRename: boolean
       readonly leadingSeparator: boolean
       readonly disconnectProcessId?: string
     },
   ): readonly ContextMenuAction[] => {
     if (conversation.released) return []
-    const starting = conversation.status === 'starting'
-    const canWake = !process && !conversation.live && !starting && !opts.profileMissing
-      && conversation.hasSession && conversation.canLoadSession !== false
-    const canDisconnect = !!process || conversation.live || starting
+    const canDisconnect = !!process || conversation.live || conversation.status === 'starting'
+    const canWake = !canDisconnect && canWakeConversation(store.getSnapshot(), conversation)
 
     const actions: ContextMenuAction[] = []
     let needsSep = opts.leadingSeparator
@@ -208,7 +202,7 @@ export function registerSessionContextMenus({
         label: t('wakeProcess'),
         icon: { key: 'acp.wake' },
         disabled: opts.busy || opts.sending,
-        run: () => { void store.restart(false, conversation.id) },
+        run: () => { void store.restart(conversation.id) },
       })
     }
     if (canDisconnect) {
@@ -223,40 +217,29 @@ export function registerSessionContextMenus({
         },
       })
     }
-    if (opts.includeRenameDelete) {
-      actions.push(
-        {
-          id: 'rename',
-          label: t('rename'),
-          icon: { key: 'acp.rename' },
-          separatorBefore: true,
-          run: () => { dialogs.open({ kind: 'rename', sessionId: conversation.id }) },
-        },
-        {
-          id: 'delete',
-          label: t('deleteConversation'),
-          icon: { key: 'acp.delete' },
-          danger: true,
-          run: () => { dialogs.open({ kind: 'delete', sessionId: conversation.id }) },
-        },
-      )
+    if (opts.includeRename) {
+      actions.push({
+        id: 'rename',
+        label: t('rename'),
+        icon: { key: 'acp.rename' },
+        separatorBefore: true,
+        run: () => { dialogs.open({ kind: 'rename', sessionId: conversation.id }) },
+      })
     }
     return actions
   }
 
-  const resolveForSession = (sessionId: string, includeRenameDelete: boolean): readonly ContextMenuAction[] => {
+  const resolveForSession = (sessionId: string, includeRename: boolean): readonly ContextMenuAction[] => {
     const snapshot = store.getSnapshot()
-    const conversation = snapshot.state?.conversations.find(item => item.id === sessionId)
+    const conversation = currentConversation(snapshot, sessionId)
     if (conversation === undefined || conversation.released) return []
-    const profiles = snapshot.state?.profiles ?? []
     return buildActions(
       conversation,
       snapshot.state?.processes.find(item => item.conversationId === sessionId),
       {
-        profileMissing: snapshot.state !== undefined && !profiles.some(profile => profile.id === conversation.profileId),
         busy: snapshot.busyIds.includes(sessionId),
         sending: snapshot.sendingIds.includes(sessionId),
-        includeRenameDelete,
+        includeRename,
         leadingSeparator: true,
       },
     )
@@ -288,7 +271,7 @@ export function registerSessionContextMenus({
         if (process === undefined) return []
         const conversation = process.conversationId === undefined
           ? undefined
-          : snapshot.state?.conversations.find(item => item.id === process.conversationId)
+          : currentConversation(snapshot, process.conversationId)
         const processBusy = snapshot.busyIds.includes(processId)
         if (conversation === undefined) {
           return [{
@@ -299,12 +282,10 @@ export function registerSessionContextMenus({
             run: () => { void store.stopProcess(processId) },
           }]
         }
-        const profiles = snapshot.state?.profiles ?? []
         return buildActions(conversation, process, {
-          profileMissing: profiles.length > 0 && !profiles.some(profile => profile.id === conversation.profileId),
           busy: processBusy || snapshot.busyIds.includes(conversation.id),
           sending: snapshot.sendingIds.includes(conversation.id),
-          includeRenameDelete: true,
+          includeRename: true,
           leadingSeparator: false,
           disconnectProcessId: processId,
         })
@@ -317,8 +298,7 @@ export function registerSessionContextMenus({
   }
 }
 
-function SessionRenameDeleteModal({
-  kind,
+function SessionRenameModal({
   sessionId,
   initialTitle,
   store,
@@ -326,7 +306,6 @@ function SessionRenameDeleteModal({
   t,
   tConv,
 }: {
-  readonly kind: 'rename' | 'delete'
   readonly sessionId: string
   readonly initialTitle: string
   readonly store: AcpSessionStore
@@ -334,65 +313,52 @@ function SessionRenameDeleteModal({
   readonly t: SessionT
   readonly tConv: ConversationT
 }) {
-  const deleting = kind === 'delete'
   const [draft, setDraft] = useState(initialTitle)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (!deleting) inputRef.current?.select()
-  }, [deleting])
+    inputRef.current?.select()
+  }, [])
 
   const commit = (): void => {
     const trimmed = draft.trim()
-    if (!deleting && trimmed === '') return
-    const latest = store.getSnapshot().state?.conversations.find(item => item.id === sessionId)
+    if (trimmed === '') return
+    const latest = currentConversation(store.getSnapshot(), sessionId)
     onClose()
     if (latest === undefined || latest.released) return
-    if (deleting) void store.remove(sessionId)
-    else if (trimmed !== latest.title.trim()) void store.rename(trimmed, sessionId)
+    if (trimmed !== latest.title.trim()) void store.rename(trimmed, sessionId)
   }
 
   return (
     <Modal
       open
       onClose={onClose}
-      title={deleting ? t('deleteConversation') : t('rename')}
+      title={t('rename')}
       closeLabel={tConv('close')}
-      tone={deleting ? 'warning' : undefined}
       footer={(
         <div className="acp-modal-footer">
           <Button variant="outline" size="sm" onClick={onClose}>{tConv('cancel')}</Button>
-          <Button
-            variant={deleting ? 'outline' : 'primary'}
-            size="sm"
-            className={deleting ? 'acp-danger' : undefined}
-            disabled={!deleting && draft.trim() === ''}
-            onClick={commit}
-          >
-            {deleting ? t('deleteConversation') : tConv('save')}
+          <Button variant="primary" size="sm" disabled={draft.trim() === ''} onClick={commit}>
+            {tConv('save')}
           </Button>
         </div>
       )}
     >
-      {deleting ? (
-        <div>{t('deleteConfirm')} <bdi>{initialTitle}</bdi></div>
-      ) : (
-        <div className="acp-rename-form">
-          <Input
-            ref={inputRef}
-            data-modal-autofocus=""
-            value={draft}
-            maxLength={200}
-            aria-label={t('rename')}
-            onChange={event => setDraft(event.target.value)}
-            onKeyDown={event => {
-              if (isComposingEvent(event)) return
-              if (event.key === 'Enter') { event.preventDefault(); commit() }
-              if (event.key === 'Escape') { event.preventDefault(); onClose() }
-            }}
-          />
-        </div>
-      )}
+      <div className="acp-rename-form">
+        <Input
+          ref={inputRef}
+          data-modal-autofocus=""
+          value={draft}
+          maxLength={200}
+          aria-label={t('rename')}
+          onChange={event => setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (isComposingEvent(event)) return
+            if (event.key === 'Enter') { event.preventDefault(); commit() }
+            if (event.key === 'Escape') { event.preventDefault(); onClose() }
+          }}
+        />
+      </div>
     </Modal>
   )
 }
@@ -400,7 +366,7 @@ function SessionRenameDeleteModal({
 function SessionReleaseModal({
   sessionId,
   conversation,
-  warnRemoteDelete,
+  showTitle,
   queuedPrompts,
   busy,
   sending,
@@ -413,7 +379,7 @@ function SessionReleaseModal({
 }: {
   readonly sessionId: string
   readonly conversation: AcpConversationSummary
-  readonly warnRemoteDelete: boolean
+  readonly showTitle: boolean
   readonly queuedPrompts: number
   readonly busy: boolean
   readonly sending: boolean
@@ -436,18 +402,18 @@ function SessionReleaseModal({
   return (
     <ReleaseDialog
       conversation={conversation}
-      warnRemoteDelete={warnRemoteDelete}
+      showTitle={showTitle}
       queuedPrompts={queuedPrompts}
       submitting={submitting}
       requestInFlight={(!submitting && busy) || sending || steering}
       error={releaseError}
       onClose={onClose}
-      onConfirm={force => {
+      onConfirm={(confirmedDeleteId, force) => {
         if (submitting) return
         setSubmitting(true)
         setReleaseError(undefined)
         let failureMessage: string | undefined
-        void store.release(sessionId, force, { onError: message => { failureMessage = message } }).then(ok => {
+        void store.release(sessionId, confirmedDeleteId, force, { onError: message => { failureMessage = message } }).then(ok => {
           const live = dialogs.getSnapshot()
           if (!activeRef.current || live?.kind !== 'release' || live.sessionId !== sessionId) return
           if (ok) {
@@ -464,7 +430,7 @@ function SessionReleaseModal({
   )
 }
 
-/** Single shared dialog host for ACP takeover confirmation, rename, and delete. */
+/** Shared dialog host for ACP takeover confirmation and rename. */
 export function AcpSessionDialogs({
   store,
   dialogs,
@@ -500,7 +466,7 @@ export function AcpSessionDialogs({
         key={`release:${sessionId}`}
         sessionId={sessionId}
         conversation={conversation}
-        warnRemoteDelete={shouldAutoDeleteRemote(conversation, snapshot.state?.deleteRemoteOnReleaseOrArchive !== false)}
+        showTitle={snapshot.activeId !== sessionId}
         queuedPrompts={snapshot.queues[sessionId]?.length ?? 0}
         busy={snapshot.busyIds.includes(sessionId)}
         sending={snapshot.sendingIds.includes(sessionId)}
@@ -515,9 +481,8 @@ export function AcpSessionDialogs({
   }
 
   return (
-    <SessionRenameDeleteModal
-      key={`${request.kind}:${sessionId}`}
-      kind={request.kind}
+    <SessionRenameModal
+      key={sessionId}
       sessionId={sessionId}
       initialTitle={conversation.title}
       store={store}

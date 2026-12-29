@@ -109,8 +109,14 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     if (!props.open) return null
     return createElement(
       'div',
-      { 'data-primitive': 'Modal', role: 'dialog', 'aria-label': typeof props.title === 'string' ? props.title : undefined },
+      {
+        'data-primitive': 'Modal', role: 'dialog', 'aria-label': typeof props.title === 'string' ? props.title : undefined,
+        onKeyDown: (event: { key: string }) => {
+          if (event.key === 'Escape' && typeof props.onClose === 'function') props.onClose()
+        },
+      },
       createElement('div', { 'data-modal-title': 'true' }, props.title as ReactNode),
+      typeof props.description === 'string' ? createElement('div', { 'data-modal-description': '' }, props.description) : null,
       props.children,
       props.footer as ReactNode,
     )

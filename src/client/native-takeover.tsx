@@ -37,7 +37,6 @@ import {
 import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {
-  AcpConversationSummary,
   AcpConversationView,
   AcpPendingPermission,
   AcpPermissionOption,
@@ -50,7 +49,7 @@ import { PermissionNotice } from './permission-review.js'
 import { AcpQuestionDock, QuestionNotice } from './question-review.js'
 import { runtimeSummaryText, type SessionDialogRequest } from './session-actions.js'
 import { AcpApprovalDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
-import { currentConversation, type AcpSessionStore } from './session-store.js'
+import { currentConversation, readConversationState, type AcpSessionStore } from './session-store.js'
 
 /**
  * Write `text` into the retained native `SessionInput` for `id`, or drop the
@@ -94,33 +93,6 @@ export interface NativeTakeoverOptions {
   readonly tConv: ConversationT
   readonly tQuestion?: QuestionT | undefined
   readonly openDialog: (request: SessionDialogRequest) => void
-}
-
-function resolveConversationView(
-  summary: AcpConversationSummary,
-  detail: AcpConversationView | undefined,
-): AcpConversationView {
-  if (detail === undefined) {
-    return {
-      ...summary,
-      createdAt: summary.updatedAt,
-      configOptions: [],
-      pendingPermissionRequests: [],
-      pendingQuestionRequests: [],
-    }
-  }
-  if (summary.revision <= detail.revision) return detail
-  const usage = summary.usage ?? detail.usage
-  return {
-    ...summary,
-    createdAt: detail.createdAt,
-    ...detail.lastError === undefined ? {} : { lastError: detail.lastError },
-    configOptions: detail.configOptions,
-    ...usage === undefined ? {} : { usage },
-    ...detail.plan === undefined ? {} : { plan: detail.plan },
-    pendingPermissionRequests: summary.pendingPermission ? detail.pendingPermissionRequests : [],
-    pendingQuestionRequests: summary.pendingQuestion ? detail.pendingQuestionRequests : [],
-  }
 }
 
 function isWakeMeta(value: unknown): value is AcpWakeMeta {
@@ -288,19 +260,6 @@ interface DynamicSlotHost {
   ): () => void
 }
 
-function readConversationState(snapshot: ReturnType<AcpSessionStore['getSnapshot']>, sessionId: string) {
-  const summary = currentConversation(snapshot, sessionId)
-  if (summary === undefined || summary.released) return undefined
-  const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
-  const view = resolveConversationView(summary, detail)
-  const profiles = snapshot.state?.profiles ?? []
-  const profileMissing = snapshot.state !== undefined && !profiles.some(profile => profile.id === view.profileId)
-  const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
-  const readOnly = profileMissing || noLoadStopped
-  const resumeFailed = !readOnly && !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
-  return { view, profileMissing, readOnly, resumeFailed }
-}
-
 /**
  * Attach native-conversation docks, notices, temporary interaction takeovers,
  * header badges, wake banners, and status/interaction sync for ACP sessions.
@@ -372,7 +331,7 @@ export function attachNativeTakeover(
     useEffect(() => (acpOwned ? store.watchConversation(sessionId) : undefined), [acpOwned, sessionId])
 
     if (state === undefined) return null
-    const { view, profileMissing, readOnly, resumeFailed } = state
+    const { view, readOnlyHint } = state
     const pending = view.pendingPermissionRequests
     const pendingQuestions = view.pendingQuestionRequests
     const topQuestion = pendingQuestions[0]
@@ -381,19 +340,20 @@ export function attachNativeTakeover(
     const sending = snapshot.sendingIds.includes(sessionId)
     const steering = snapshot.steeringIds.includes(sessionId)
     const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
-    const canSteerNow = view.live
+    const canSteerNow = readOnlyHint === undefined
+      && view.live
       && view.canSteer === true
       && view.status === 'running'
       && !cancelling
       && pending.length === 0
       && pendingQuestions.length === 0
-    const showQueue = queuedItems.length > 0 && !readOnly
+    const showQueue = queuedItems.length > 0
     const showReopen = !snapshot.activityHub
       && !cancelling
       && pending.length === 0
       && topQuestion !== undefined
       && isQuestionMinimized(sessionId, topQuestion.requestId)
-    if (!showQueue && !showReopen && !resumeFailed && !readOnly) return null
+    if (!showQueue && !showReopen && readOnlyHint === undefined) return null
 
     const openRelease = (): void => { openDialog({ kind: 'release', sessionId }) }
 
@@ -403,7 +363,8 @@ export function attachNativeTakeover(
           <AcpQueueDock
             items={queuedItems}
             canSendNow={
-              view.status !== 'running'
+              readOnlyHint === undefined
+              && view.status !== 'running'
               && view.status !== 'starting'
               && pending.length === 0
               && pendingQuestions.length === 0
@@ -453,7 +414,7 @@ export function attachNativeTakeover(
           )
         })() : null}
 
-        {resumeFailed ? (
+        {readOnlyHint === 'resumeFailedHint' ? (
           <div className="acp-readonly-wrap">
             <div className="acp-resume-error-strip" role="status">
               <span className="acp-readonly-lead">
@@ -467,18 +428,12 @@ export function attachNativeTakeover(
               </div>
             </div>
           </div>
-        ) : null}
-
-        {readOnly ? (
+        ) : readOnlyHint !== undefined ? (
           <div className="acp-readonly-wrap">
             <div className="acp-readonly-banner">
               <span className="acp-readonly-lead">
                 <IconInfoOutlineRegular size={15} />
-                <span>
-                  {profileMissing
-                    ? t('profileMissingHint', { profile: view.profileLabel })
-                    : t('noLoadSessionHint')}
-                </span>
+                <span>{t(readOnlyHint, { profile: view.profileLabel })}</span>
               </span>
               <div className="acp-readonly-actions">
                 <Button variant="primary" size="sm" data-acp-release="" disabled={convBusy} onClick={openRelease}>

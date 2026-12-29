@@ -50,7 +50,6 @@ async function fixture(t: TestContext, onAction?: () => Promise<Response>) {
   const other = conversation('b', 1)
   const catalog = (a: AcpConversationView, revision: number): AcpStateView => ({
     defaultCwd: '/work', profiles: [{ id: 'test', label: 'Test' }], processes: [], conversations: [a, other], revision,
-    deleteRemoteOnReleaseOrArchive: true,
   })
   const actions: unknown[] = []
   let latest = catalog(original, 11)
@@ -132,7 +131,37 @@ test('non-normal ACP stop reasons pause queued follow-ups until a normal end_tur
   assert.equal(store.getSnapshot().queues.a, undefined)
 })
 
-test('releasing a session locks ACP mutations, clears companion focus, and drops pending queues', async t => {
+test('archiving during a wake keeps queued prompts paused when the original binding goes idle', async t => {
+  const { store, detail, actions } = await fixture(t)
+  await detail({ ...conversation('a', 11, 'starting'), live: false })
+  assert.ok(store.enqueue('After wake', 'a'))
+  await detail({ ...conversation('a', 12), live: false, stopReason: 'cancelled' })
+  assert.deepEqual(actions, [])
+  assert.equal(store.getSnapshot().queues.a?.[0]?.text, 'After wake')
+})
+
+test('a missing remote binding after startup preserves drafts and queued prompts without waking a new session', async t => {
+  const { store, detail, actions } = await fixture(t)
+  await detail({ ...conversation('a', 11, 'starting'), live: false, hasSession: false })
+  assert.ok(store.enqueue('While starting', 'a'))
+  const queue = store.getSnapshot().queues.a!
+  store.setDraft('a', 'Keep this draft')
+
+  await detail({ ...conversation('a', 12), live: false, hasSession: false })
+  assert.equal(store.isAcpOwned('a'), true)
+  assert.equal(await store.create('test', '/work', 'Stale Hero draft', { sessionId: 'a' }), undefined)
+  assert.equal(await store.sendQueuedNow(queue[0]!.id, 'a'), false)
+  assert.equal(await store.send('Keep this draft', 'a'), false)
+  assert.equal(await store.steer('Steer', 'a'), false)
+  assert.equal(store.enqueue('Another follow-up', 'a'), false)
+  await store.setConfig('mode', 'accept', 'a')
+  await store.restart('a')
+  assert.deepEqual(actions, [])
+  assert.deepEqual(store.getSnapshot().queues.a, queue)
+  assert.equal(store.getSnapshot().drafts.a, 'Keep this draft')
+})
+
+test('releasing a session locks ACP mutations and clears companion focus', async t => {
   const { store, state, detail, actions } = await fixture(t)
   assert.ok(store.enqueue('Pending item', 'a'))
   store.setDraft('a', 'Typed draft')
@@ -147,27 +176,24 @@ test('releasing a session locks ACP mutations, clears companion focus, and drops
   await store.cancel('a')
   await store.setConfig('mode', 'accept', 'a')
   await store.disconnect('a')
-  await store.restart(false, 'a')
+  await store.restart('a')
   assert.deepEqual(actions, [])
-
-  // Explicit delete remains allowed on released bindings.
-  await store.remove('a')
-  assert.deepEqual(actions, [{ action: 'delete', id: 'a' }])
 })
 
 test('explicit release dispatches release action and clears the queue on success', async t => {
   const { store, actions } = await fixture(t)
   assert.ok(store.enqueue('Queued before release', 'a'))
-  assert.equal(await store.release('a'), true)
+  assert.equal(await store.release('a', null), true)
   assert.equal(actions.length, 1)
-  assert.deepEqual(actions[0], { action: 'release', id: 'a' })
+  assert.deepEqual(actions[0], { action: 'release', id: 'a', confirmedDeleteId: null })
   assert.equal(store.getSnapshot().queues.a, undefined)
 })
 
-test('forced release forwards the explicit force flag', async t => {
-  const { store, actions } = await fixture(t)
-  assert.equal(await store.release('a', true), true)
-  assert.deepEqual(actions, [{ action: 'release', id: 'a', force: true }])
+test('forced release sends the confirmed target even when a newer snapshot has a different binding', async t => {
+  const { store, detail, actions } = await fixture(t)
+  await detail({ ...conversation('a', 11, 'running'), acpSessionId: 'newer', canDeleteSession: true })
+  assert.equal(await store.release('a', 'confirmed', true), true)
+  assert.deepEqual(actions, [{ action: 'release', id: 'a', confirmedDeleteId: 'confirmed', force: true }])
 })
 
 test('release with onError isolates failure from store error state while still refreshing released conflicts', async t => {
@@ -183,7 +209,7 @@ test('release with onError isolates failure from store error state while still r
   })
   const before = store.getSnapshot()
   const seen: string[] = []
-  assert.equal(await store.release('a', false, { onError: message => seen.push(message) }), false)
+  assert.equal(await store.release('a', null, false, { onError: message => seen.push(message) }), false)
   assert.deepEqual(seen, ['already released'])
   assert.equal(store.getSnapshot().error, before.error)
   assert.equal(store.getSnapshot().errorSeq, before.errorSeq)

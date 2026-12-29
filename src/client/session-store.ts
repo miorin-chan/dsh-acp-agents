@@ -142,6 +142,58 @@ export function currentConversation(snapshot: SessionStoreSnapshot, id: string):
   return active
 }
 
+/** A first start can still establish a binding. An existing stopped conversation must already have one. */
+function readOnlyHint(
+  snapshot: SessionStoreSnapshot,
+  conversation: AcpConversationSummary,
+): 'missingSessionHint' | 'profileMissingHint' | 'noLoadSessionHint' | 'resumeFailedHint' | undefined {
+  const stopped = !conversation.live && conversation.status !== 'starting'
+  if (stopped && !conversation.hasSession) return 'missingSessionHint'
+  if (snapshot.state && !snapshot.state.profiles.some(profile => profile.id === conversation.profileId)) return 'profileMissingHint'
+  if (stopped && conversation.canLoadSession === false) return 'noLoadSessionHint'
+  if (stopped && conversation.status === 'error') return 'resumeFailedHint'
+  return undefined
+}
+
+/** A failed wake requires an explicit retry before messages can be sent. */
+export function canWakeConversation(snapshot: SessionStoreSnapshot, conversation: AcpConversationSummary): boolean {
+  const hint = readOnlyHint(snapshot, conversation)
+  return hint === undefined || hint === 'resumeFailedHint'
+}
+
+function resolveConversationView(summary: AcpConversationSummary, detail: AcpConversationView | undefined): AcpConversationView {
+  if (detail === undefined) {
+    return {
+      ...summary,
+      createdAt: summary.updatedAt,
+      configOptions: [],
+      pendingPermissionRequests: [],
+      pendingQuestionRequests: [],
+    }
+  }
+  if (summary.revision <= detail.revision) return detail
+  const usage = summary.usage ?? detail.usage
+  return {
+    ...summary,
+    createdAt: detail.createdAt,
+    ...detail.lastError === undefined ? {} : { lastError: detail.lastError },
+    configOptions: detail.configOptions,
+    ...usage === undefined ? {} : { usage },
+    ...detail.plan === undefined ? {} : { plan: detail.plan },
+    pendingPermissionRequests: summary.pendingPermission ? detail.pendingPermissionRequests : [],
+    pendingQuestionRequests: summary.pendingQuestion ? detail.pendingQuestionRequests : [],
+  }
+}
+
+/** Keep the editor, its native input lock and the recovery banner on the same revision. */
+export function readConversationState(snapshot: SessionStoreSnapshot, session: string | AcpConversationSummary) {
+  const summary = typeof session === 'string' ? currentConversation(snapshot, session) : session
+  if (!summary || summary.released) return undefined
+  const view = resolveConversationView(summary, snapshot.active?.id === summary.id ? snapshot.active : undefined)
+  if (view.released) return undefined
+  return { view, readOnlyHint: readOnlyHint(snapshot, view) }
+}
+
 /** Resolve the effective Hero executor mode, honoring a temporary staged-client focus. */
 export function effectiveHeroMode(snapshot: SessionStoreSnapshot): HeroExecutorMode {
   if (snapshot.stagedFocus !== undefined && snapshot.stagedFocus.profileId !== '') {
@@ -716,6 +768,8 @@ export class AcpSessionStore {
     initialPrompt: string,
     options?: AcpCreateOptions,
   ): Promise<string | undefined> {
+    // The binding can arrive while the Hero is still encoding the opening draft.
+    if (this.isAcpOwned(options?.sessionId)) return undefined
     const cleanPrompt = initialPrompt.trim()
     const hasAttachments = options?.attachments !== undefined && options.attachments.length > 0
     if (cleanPrompt === '' && !hasAttachments) return undefined
@@ -760,14 +814,15 @@ export class AcpSessionStore {
 
   /** Hand ownership of an ACP session back to DSH in place with zero copy. */
   async release(
-    id = this.snapshot.activeId,
+    id: string,
+    confirmedDeleteId: string | null,
     force = false,
     options?: { readonly onError?: (message: string) => void },
   ): Promise<boolean> {
     if (!id || !this.canMutate(id)) return false
     this.suppressedAutoFlush.add(id)
     return this.withBusyId('busyIds', id, async () => {
-      const ok = await this.act({ action: 'release', id, ...force ? { force: true } : {} }, options)
+      const ok = await this.act({ action: 'release', id, confirmedDeleteId, ...force ? { force: true } : {} }, options)
       if (ok && !this.disposed) {
         this.update({ queues: omitRecordKey(this.snapshot.queues, id) })
         await this.refresh()
@@ -802,9 +857,11 @@ export class AcpSessionStore {
     await this.withBusyId('busyIds', id, () => this.act({ action: 'disconnect', id }))
   }
 
-  async restart(fresh = false, id = this.snapshot.activeId): Promise<void> {
+  async restart(id = this.snapshot.activeId): Promise<void> {
     if (!id || !this.canMutate(id)) return
-    await this.withBusyId('busyIds', id, () => this.act({ action: 'restart', id, ...fresh ? { fresh: true } : {} }))
+    const source = currentConversation(this.snapshot, id)
+    if (!source || source.released || !canWakeConversation(this.snapshot, source)) return
+    await this.withBusyId('busyIds', id, () => this.act({ action: 'restart', id }))
   }
 
   async rename(title: string, id = this.snapshot.activeId): Promise<boolean> {
@@ -812,22 +869,8 @@ export class AcpSessionStore {
     return this.act({ action: 'rename', id, title: title.trim() })
   }
 
-  async remove(id = this.snapshot.activeId): Promise<void> {
-    if (!id || this.disposed || this.snapshot.unavailable) return
-    if (!await this.act({ action: 'delete', id })) return
-    this.suppressedAutoFlush.delete(id)
-    this.lastStatuses.delete(id)
-    this.update({
-      drafts: omitRecordKey(this.snapshot.drafts, id),
-      queues: omitRecordKey(this.snapshot.queues, id),
-      ...this.snapshot.activeId === id ? { active: undefined } : {},
-    })
-    this.syncNativeDraft?.(id, '')
-    if (!this.hasLiveStream) await this.refreshState(true)
-  }
-
   async setConfig(optionId: string, value: AcpConfigValue, id = this.snapshot.activeId): Promise<void> {
-    if (!id || !this.canMutate(id)) return
+    if (!id || !this.canPrompt(id)) return
     await this.withBusyId('busyIds', id, () => this.act({ action: 'config', id, optionId, value }))
   }
 
@@ -936,8 +979,7 @@ export class AcpSessionStore {
 
   private canPrompt(id: string): boolean {
     const source = currentConversation(this.snapshot, id)
-    return !!source && this.canMutate(id) && !!this.snapshot.state?.profiles.some(p => p.id === source.profileId)
-      && (source.live || source.status === 'starting' || !source.hasSession || source.canLoadSession !== false)
+    return !!source && !source.released && this.canMutate(id) && readOnlyHint(this.snapshot, source) === undefined
   }
 
   private handleFailure(error: unknown, onError?: (message: string) => void): void {

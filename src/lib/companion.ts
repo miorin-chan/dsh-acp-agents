@@ -28,7 +28,6 @@ export const ACP_ACTIVE_SESSION_SERVICE = 'acpActiveSession' as const
 export type AcpSessionChangeEvent =
   | { readonly kind: 'state'; readonly immediate: boolean }
   | { readonly kind: 'conversation'; readonly id: string; readonly immediate: boolean }
-  | { readonly kind: 'deleted'; readonly id: string; readonly immediate: boolean }
 
 /**
  * In-memory read-only extension frame forwarded to per-profile observers.

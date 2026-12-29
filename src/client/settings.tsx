@@ -95,8 +95,6 @@ const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
   defaultDelegation: false,
   sessions: true,
   defaultSessions: true,
-  deleteRemoteOnReleaseOrArchive: true,
-  defaultDeleteRemoteOnReleaseOrArchive: true,
   sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   defaultSessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   mcpServers: [],
@@ -506,7 +504,6 @@ function AcpSettingsPanelBody({
 
   const delegationId = useId()
   const sessionsId = useId()
-  const deleteRemoteId = useId()
   const idleId = useId()
   const globalMcpId = useId()
   const profilesBaseId = useId()
@@ -568,12 +565,6 @@ function AcpSettingsPanelBody({
     status: sourceStatus,
     writable: true,
     save: next => persistPatch({ sessions: next }),
-  })
-  const deleteRemoteField = useKnobField<boolean>({
-    value: settings.deleteRemoteOnReleaseOrArchive,
-    status: sourceStatus,
-    writable: true,
-    save: next => persistPatch({ deleteRemoteOnReleaseOrArchive: next }),
   })
   const idleNumber = useKnobNumberDraft({
     value: settings.sessionIdleTimeoutMs,
@@ -743,21 +734,6 @@ function AcpSettingsPanelBody({
           feedback={delegationField.rowFeedback(t, `${delegationId}-status`)}
           onChange={next => {
             void delegationField.commit(next)
-          }}
-        />
-
-        <SwitchKnobRow
-          id={deleteRemoteId}
-          icon={<IconTrashOutlineRegular size={16} />}
-          title={t('deleteRemoteTitle')}
-          description={t('deleteRemoteDesc')}
-          checked={deleteRemoteField.value}
-          ariaBusy={deleteRemoteField.busy}
-          showIndicator={deleteRemoteField.pending !== undefined}
-          disabled={deleteRemoteField.disabled}
-          feedback={deleteRemoteField.rowFeedback(t, `${deleteRemoteId}-status`)}
-          onChange={next => {
-            void deleteRemoteField.commit(next)
           }}
         />
 

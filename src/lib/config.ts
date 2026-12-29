@@ -67,8 +67,6 @@ export interface AcpAgentsConfig {
   readonly delegation?: boolean
   /** Enable interactive multi-turn sessions in the Web UI (defaults to true). */
   readonly sessions?: boolean
-  /** Delete remote ACP sessions via `session/delete` after successful DSH takeover or archive (defaults to true). */
-  readonly deleteRemoteOnReleaseOrArchive?: boolean
   /** Plugin-level MCP servers forwarded to external ACP agents (overridden per profile by name). */
   readonly mcpServers: readonly AcpMcpServerConfig[]
   /** Default working directory for new interactive sessions. */
@@ -85,7 +83,7 @@ export const PROFILE_KEYS: ReadonlySet<string> = new Set([
 ])
 const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
-  'disposeEofGraceMs', 'disposeGraceMs', 'delegation', 'sessions', 'deleteRemoteOnReleaseOrArchive',
+  'disposeEofGraceMs', 'disposeGraceMs', 'delegation', 'sessions',
   'mcpServers', 'defaultCwd', 'sessionTimeoutMs', 'sessionIdleTimeoutMs',
 ])
 const MCP_STDIO_KEYS = new Set(['type', 'name', 'command', 'args', 'env'])
@@ -328,10 +326,6 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
 
   const delegation = optionalBoolean(source.delegation, 'config.delegation')
   const sessions = optionalBoolean(source.sessions, 'config.sessions')
-  const deleteRemoteOnReleaseOrArchive = optionalBoolean(
-    source.deleteRemoteOnReleaseOrArchive,
-    'config.deleteRemoteOnReleaseOrArchive',
-  )
   const mcpServers = parseMcpServers(source.mcpServers, 'config.mcpServers')
   const defaultCwd = optionalString(source.defaultCwd, 'config.defaultCwd')
   const timeoutMs = optionalNonNegativeInteger(source.timeoutMs, 'config.timeoutMs')
@@ -351,7 +345,6 @@ export function normalizeConfig(raw: unknown): AcpAgentsConfig {
     disposeGraceMs: positiveInteger(source.disposeGraceMs, 'config.disposeGraceMs', DEFAULT_DISPOSE_GRACE_MS, MAX_TIMER_DELAY_MS),
     ...delegation === undefined ? {} : { delegation },
     ...sessions === undefined ? {} : { sessions },
-    ...deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive },
     mcpServers,
     ...defaultCwd === undefined ? {} : { defaultCwd },
     ...sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs },

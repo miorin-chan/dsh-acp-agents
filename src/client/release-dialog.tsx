@@ -4,7 +4,7 @@ import {
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConversationSummary } from '../lib/session-protocol.js'
-import { releaseBlockers, type AcpReleaseBlocker } from '../lib/release-policy.js'
+import { releaseBlockers, remoteDeleteTarget, type AcpReleaseBlocker } from '../lib/release-policy.js'
 import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
 
 const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {
@@ -19,13 +19,13 @@ const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {
 
 export interface ReleaseDialogProps {
   readonly conversation: AcpConversationSummary
-  readonly warnRemoteDelete: boolean
+  readonly showTitle: boolean
   readonly queuedPrompts?: number
   readonly requestInFlight?: boolean
   readonly submitting?: boolean | undefined
   readonly error?: string | undefined
   readonly onClose: () => void
-  readonly onConfirm: (force: boolean) => void
+  readonly onConfirm: (confirmedDeleteId: string | null, force: boolean) => void
   readonly t: SessionT
   readonly tConv: ConversationT
 }
@@ -48,7 +48,7 @@ export function releaseBlockersForConversation(
 /** Confirmation surface shared by the header menu, hub menu, and read-only banners. */
 export function ReleaseDialog({
   conversation,
-  warnRemoteDelete,
+  showTitle,
   queuedPrompts = 0,
   requestInFlight = false,
   submitting = false,
@@ -58,6 +58,7 @@ export function ReleaseDialog({
   t,
   tConv,
 }: ReleaseDialogProps) {
+  const confirmedDeleteId = remoteDeleteTarget(conversation)
   const blockers = releaseBlockersForConversation(conversation, { queuedPrompts, requestInFlight })
   const unsafe = blockers.length > 0
   const actionsDisabled = requestInFlight || submitting
@@ -65,21 +66,22 @@ export function ReleaseDialog({
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={() => { if (!submitting) onClose() }}
       title={t('takeover.confirmTitle')}
+      {...showTitle ? { description: conversation.title } : {}}
       closeLabel={tConv('close')}
       footer={(
         <div className="acp-modal-footer">
-          <Button variant="outline" size="sm" onClick={onClose}>{tConv('cancel')}</Button>
+          <Button variant="outline" size="sm" disabled={submitting} onClick={onClose}>{tConv('cancel')}</Button>
           {unsafe ? (
             <Button
               variant="outline"
               size="sm"
               data-acp-release-force=""
               disabled={actionsDisabled}
-              onClick={() => onConfirm(true)}
+              onClick={() => onConfirm(confirmedDeleteId, true)}
             >
-              {t('takeover.forceAction')}
+              {submitting ? t('working') : t('takeover.forceAction')}
             </Button>
           ) : (
             <Button
@@ -87,9 +89,9 @@ export function ReleaseDialog({
               size="sm"
               data-acp-release-confirm=""
               disabled={actionsDisabled}
-              onClick={() => onConfirm(false)}
+              onClick={() => onConfirm(confirmedDeleteId, false)}
             >
-              {t('takeover.confirmAction')}
+              {submitting ? t('working') : t('takeover.confirmAction')}
             </Button>
           )}
         </div>
@@ -97,7 +99,7 @@ export function ReleaseDialog({
     >
       <div className="acp-release-dialog">
         <p>{t('takeover.confirmBody')}</p>
-        {warnRemoteDelete ? (
+        {confirmedDeleteId !== null ? (
           <p className="acp-release-delete">
             <IconTrashOutlineRegular size={14} />
             <span>{t('takeover.deleteRemote')}</span>

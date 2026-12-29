@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
-import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
+import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import { normalizeConfig } from '../lib/config.js'
 import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
@@ -187,6 +187,12 @@ test('host plugin registers agent/pre-step guard and workspace archive hooks', a
   resolveStop()
   await stopPromise
   assert.equal(stopSettled, true)
+
+  // Passive archives have no stop request. Register the same shutdown work without holding the workspace queue.
+  const archiveHook = listeners.get('workspace/session-archived')![0]!
+  assert.equal(archiveHook({ sessionId: 'other-unknown' }), undefined)
+  assert.equal(archiveHook({ sessionId: 'acp-owned-1' }), undefined)
+  assert.deepEqual(stopped, ['acp-owned-1', 'acp-owned-1'])
 })
 
 test('lists and attaches external ACP sessions via HTTP and companion service (replay, resume-only, duplicate guard)', async t => {
@@ -264,128 +270,43 @@ test('lists and attaches external ACP sessions via HTTP and companion service (r
   assert.equal(service.getConversation(resumeId)?.acpSessionId, 'ext-resume')
 })
 
-test('remote session/delete honors stop vs archive, release ordering, explicit delete, and staged global MCP invalidation', async t => {
-  const createManagedHarness = (
-    fakeOptions: FakeAgentOptions | ((count: number) => FakeAgentOptions),
-    deleteRemoteOnReleaseOrArchive: boolean,
-  ) => {
-    const ctx = new Context()
-    const routes = new Map<string, { path: string; fetch: (req: Request) => Promise<Response> }>()
-    ctx.provide('connection', {
-      fetch: {
-        register(route: { path: string; fetch: (req: Request) => Promise<Response> }) {
-          routes.set(route.path, route)
-          return () => { routes.delete(route.path) }
-        },
+test('changing global mcpServers invalidates an idle staged Hero runtime', async t => {
+  const ctx = new Context()
+  const routes = new Map<string, { fetch: (req: Request) => Promise<Response> }>()
+  ctx.provide('connection', {
+    fetch: {
+      register(route: { path: string; fetch: (req: Request) => Promise<Response> }) {
+        routes.set(route.path, route)
+        return () => { routes.delete(route.path) }
       },
-    })
-    ctx.provide('workingDirectory', { defaultDirectory: process.cwd() })
-    createMemoryStorage(ctx)
-    const native = createMemoryNativeSessions(ctx)
-    const acps: ReturnType<typeof createFakeAcp>[] = []
-    let count = 0
-    const spawn = (spec: Parameters<ReturnType<typeof createFakeAcp>['spawn']>[0]) => {
-      const opts = typeof fakeOptions === 'function' ? fakeOptions(count) : fakeOptions
-      count += 1
-      const fake = createFakeAcp(opts)
-      acps.push(fake)
-      return fake.spawn(spec)
-    }
-    const config = normalizeConfig({
-      deleteRemoteOnReleaseOrArchive,
-      profiles: [{ id: 'codex', label: 'Codex', command: 'fake-codex', args: ['acp'] }],
-      disposeEofGraceMs: 40,
-      disposeGraceMs: 25,
-    })
-    const settingsStore = new AcpRuntimeSettingsStore(ctx, config)
-    const manager = new AcpSessionManager(ctx, config, spawn, settingsStore)
-    const ready = Promise.all([manager.open(), settingsStore.open()]).then(() => undefined)
-    registerSessionRoutes(ctx, manager, ready, settingsStore)
-    t.after(async () => {
-      await manager.dispose()
-      await settingsStore.dispose()
-      await ctx.fiber.dispose()
-    })
-    return { ctx, manager, settingsStore, native, acps, ready, routes }
-  }
-
-  // Case 1: toggle=true -> stopForArchive does NOT delete; handleArchived deletes & clears flags;
-  // failed release does NOT delete; successful release deletes & sets canDeleteSession=false (no double delete).
-  const on = createManagedHarness({
-    sessionCapabilities: { resume: true, delete: true, close: true },
-    onPrompt: (_params, api) => {
-      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
-      return 'end_turn'
     },
-  }, true)
-  await on.ready
+  })
+  ctx.provide('workingDirectory', { defaultDirectory: process.cwd() })
+  createMemoryStorage(ctx)
+  createMemoryNativeSessions(ctx)
+  const config = normalizeConfig({
+    profiles: [{ id: 'codex', label: 'Codex', command: 'fake-codex', args: ['acp'] }],
+    disposeEofGraceMs: 40,
+    disposeGraceMs: 25,
+  })
+  const settingsStore = new AcpRuntimeSettingsStore(ctx, config)
+  const manager = new AcpSessionManager(ctx, config, createFakeAcp({}).spawn, settingsStore)
+  const ready = Promise.all([manager.open(), settingsStore.open()]).then(() => undefined)
+  registerSessionRoutes(ctx, manager, ready, settingsStore)
+  t.after(async () => {
+    await manager.dispose()
+    await settingsStore.dispose()
+    await ctx.fiber.dispose()
+  })
+  await ready
 
-  const archiveId = await on.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'archive me' })
-  assert.ok(archiveId !== undefined)
-  await waitUntil(() => on.manager.conversation(archiveId)?.status === 'idle')
-  await on.manager.stopForArchive(archiveId)
-  assert.equal(on.manager.conversation(archiveId)?.live, false)
-  assert.equal(on.acps[0]!.recorded.some(r => r.method === 'session/delete'), false)
-
-  await on.manager.handleArchived(archiveId)
-  assert.ok(on.acps.some(fake => fake.recorded.some(r => r.method === 'session/delete')))
-  assert.equal(on.manager.conversation(archiveId)?.acpSessionId, undefined)
-  assert.equal(on.manager.conversation(archiveId)?.canLoadSession, false)
-  assert.equal(on.manager.conversation(archiveId)?.canDeleteSession, false)
-
-  const deleteCountBeforeRelease = on.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0)
-  const releaseId = await on.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'release me' })
-  assert.ok(releaseId !== undefined)
-  await waitUntil(() => on.manager.conversation(releaseId)?.status === 'idle')
-
-  on.native.hooks.resolveAgent = async () => { throw new Error('takeover failed') }
-  await assert.rejects(() => on.manager.act({ action: 'release', id: releaseId }), /takeover failed/u)
-  assert.equal(
-    on.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0),
-    deleteCountBeforeRelease,
-  )
-
-  const releaseService = on.manager.createCompanionService(on.ready)
-  assert.equal(releaseService.isAcpOwned?.(releaseId), true)
-  on.native.hooks.resolveAgent = undefined
-  await on.manager.act({ action: 'release', id: releaseId })
-  assert.equal(releaseService.isAcpOwned?.(releaseId), false)
-  const deleteCountAfterRelease = on.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0)
-  assert.equal(deleteCountAfterRelease, deleteCountBeforeRelease + 1)
-  assert.equal(on.manager.conversation(releaseId)?.canDeleteSession, false)
-  await on.manager.handleArchived(releaseId)
-  assert.equal(
-    on.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0),
-    deleteCountAfterRelease,
-  )
-
-  // Changing global mcpServers invalidates an idle staged Hero runtime.
-  await on.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
-  assert.ok(on.manager.state().staged !== undefined)
-  const settingsRes = await on.routes.get(SETTINGS_API_PATH)!.fetch(new Request(`http://dsh.local${SETTINGS_API_PATH}`, {
+  await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
+  assert.ok(manager.state().staged !== undefined)
+  const settingsRes = await routes.get(SETTINGS_API_PATH)!.fetch(new Request(`http://dsh.local${SETTINGS_API_PATH}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mcpServers: [{ type: 'stdio', name: 'new-srv', command: 'node', args: [] }] }),
   }))
   assert.equal(settingsRes.status, 200)
-  await waitUntil(() => on.manager.state().staged === undefined)
-
-  // Case 2: toggle=false -> handleArchived and release skip session/delete, explicit delete still calls it.
-  const off = createManagedHarness({
-    sessionCapabilities: { resume: true, delete: true },
-    onPrompt: (_params, api) => {
-      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
-      return 'end_turn'
-    },
-  }, false)
-  await off.ready
-
-  const keepId = await off.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'keep remote' })
-  assert.ok(keepId !== undefined)
-  await waitUntil(() => off.manager.conversation(keepId)?.status === 'idle')
-  await off.manager.handleArchived(keepId)
-  assert.equal(off.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0), 0)
-
-  await off.manager.act({ action: 'delete', id: keepId })
-  await waitUntil(() => off.acps.reduce((n, fake) => n + fake.recorded.filter(r => r.method === 'session/delete').length, 0) === 1)
+  await waitUntil(() => manager.state().staged === undefined)
 })

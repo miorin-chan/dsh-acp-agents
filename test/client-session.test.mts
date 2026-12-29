@@ -63,6 +63,7 @@ function mountClient(t, initialState, opts = {}) {
     scope(sessionId) {
       return sessionInputs.has(sessionId) ? { sessionId } : undefined
     },
+    scopeOf: ctx => ctx.sessionId,
     binding(sessionId) {
       if (!sessionInputs.has(sessionId)) return undefined
       const projections = opts.sessionProjections?.get(sessionId)
@@ -222,6 +223,7 @@ function mountClient(t, initialState, opts = {}) {
       },
       sessions: sessionsService,
       conversation: {
+        ...opts.conversation,
         input: {
           for(actx) {
             return sessionInputs.get(actx.sessionId)
@@ -530,20 +532,23 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
 
   assert.deepEqual(
     f.resolveMenu('sessionHeader', { sessionId: id }).map(item => item.id),
-    ['release', 'disconnect', 'rename', 'delete'],
+    ['release', 'disconnect', 'rename'],
   )
   assert.deepEqual(
     f.resolveMenu('session', { sessionId: id, displayTitle: 'Active ACP' }).map(item => item.id),
     ['release', 'disconnect'],
   )
+  assert.equal(restoredRelease.getAttribute('aria-label'), '由 DSH 接管')
+  assert.equal(restoredRelease.title, '由 DSH 接管')
   await act(async () => { restoredRelease.click() })
   assert.ok(document.querySelector('[data-primitive="Modal"]'))
+  assert.ok(!document.querySelector('[data-modal-description]'))
   assert.ok(document.querySelector('[data-acp-release-confirm]'))
   assert.ok(!document.querySelector('[data-acp-release-force]'))
   await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
 
-  assert.equal(f.actions.at(-1).action, 'release')
+  assert.deepEqual(f.actions.at(-1), { action: 'release', id, confirmedDeleteId: null })
   assert.equal(f.composerCount(), 0)
   assert.ok(!document.querySelector('[data-acp-composer="active"]'))
   assert.equal(flaggedHosts(), 0, 'the native controls return after release')
@@ -561,7 +566,7 @@ test('release confirmation only warns when the remote session is eligible for de
   }
   const state = {
     revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
-    conversations: [conv], processes: [], deleteRemoteOnReleaseOrArchive: true,
+    conversations: [conv], processes: [],
   }
   const f = mountClient(t, state)
   await act(async () => { plugin.apply(f.scope); f.root.render(f.renderOverlay()) })
@@ -571,19 +576,25 @@ test('release confirmation only warns when the remote session is eligible for de
   const warning = () => document.querySelector('.acp-release-delete')
   assert.ok(warning()?.querySelector('[data-primitive="IconTrashOutlineRegular"]'))
   assert.equal(warning().textContent, '接管成功后将尝试删除远端会话。')
-  await f.pushState({ ...state, revision: 2, deleteRemoteOnReleaseOrArchive: false })
-  assert.ok(!warning())
+  await act(async () => { document.querySelector('.acp-modal-footer button').click() })
+  assert.ok(!document.querySelector('.acp-release-dialog'))
+  assert.deepEqual(f.actions, [])
+
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
   assert.match(document.querySelector('.acp-release-dialog').textContent, /保留.*历史.*无法切回 ACP/)
   for (const change of [
-    { revision: 3, canDeleteSession: false },
-    { revision: 4, canDeleteSession: undefined },
-    { revision: 5, hasSession: false, acpSessionId: undefined },
+    { revision: 2, canDeleteSession: false },
+    { revision: 3, canDeleteSession: undefined },
+    { revision: 4, hasSession: false, acpSessionId: undefined },
   ]) {
     await f.pushState({ ...state, revision: change.revision, conversations: [{ ...conv, ...change }] })
     assert.ok(!warning())
   }
-  assert.ok(document.querySelector('[data-acp-release-confirm]'))
+  await f.pushState({ ...state, revision: 5, conversations: [{ ...conv, revision: 5, acpSessionId: 'restored' }] })
+  assert.ok(warning())
   assert.deepEqual(f.actions, [])
+  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: 'restored' }])
 })
 
 test('release confirmation reports blockers and requires an explicit force while work is pending', async t => {
@@ -611,7 +622,6 @@ test('release confirmation reports blockers and requires an explicit force while
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [conv],
     processes: [],
-    deleteRemoteOnReleaseOrArchive: true,
   })
   f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
   const input = f.ensureSessionInput(id, '')
@@ -637,12 +647,18 @@ test('release confirmation reports blockers and requires an explicit force while
   assert.ok(document.querySelector('.acp-release-delete'))
   assert.match(blockers.textContent, /当前回合尚未结束/)
   assert.match(blockers.textContent, /仍有待发送的追问/)
+  assert.match(blockers.textContent, /待审批请求、待回答的问题和排队追问/)
   assert.ok(!document.querySelector('[data-acp-release-confirm]'))
+  await act(async () => { document.querySelector('.acp-modal-footer button').click() })
+  assert.ok(!document.querySelector('.acp-release-dialog'))
+  assert.deepEqual(f.actions, [])
+  assert.equal(document.querySelector('.acp-queue-preview')?.textContent, 'Queued follow-up')
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
   const force = document.querySelector('[data-acp-release-force]')
   assert.ok(force)
 
   await act(async () => { force.click() })
-  assert.deepEqual(f.actions, [{ action: 'release', id, force: true }])
+  assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: 'remote', force: true }])
 })
 
 test('header badge tooltip matches runtime summary while native contextMenus offers disconnect', async t => {
@@ -681,7 +697,7 @@ test('header badge tooltip matches runtime summary while native contextMenus off
   assert.equal(tooltip?.getAttribute('data-tooltip-label'), '/work · 进程运行中')
   assert.notEqual(badge?.getAttribute('data-acp-runtime-summary'), '空闲保活')
   assert.ok(f.resolveMenu('sessionHeader', { sessionId: id }).some(item => item.id === 'disconnect'))
-  assert.ok(f.resolveMenu('acpProcess', { processId: 'proc-1' }).some(item => item.id === 'disconnect'))
+  assert.deepEqual(f.resolveMenu('acpProcess', { processId: 'proc-1' }).map(item => item.id), ['release', 'disconnect', 'rename'])
 })
 
 test('embedded input-left mode chip localizes known ACP mode values and keeps agent names otherwise', async t => {
@@ -919,7 +935,7 @@ test('publishes pending ACP approvals to uiSession and registers temporary compo
   assert.equal(f.publishedInteractions.size, 0)
 })
 
-test('preserves native SessionInput draft across send failure, clears on success/enqueue, survives release, and clears localStorage on delete', async t => {
+test('preserves native SessionInput draft across send failure and release, and clears it on success or enqueue', async t => {
   const id = 'session-77777777-7777-4777-8777-777777777777'
   const conv = {
     id, title: 'Draft ACP', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
@@ -976,23 +992,94 @@ test('preserves native SessionInput draft across send failure, clears on success
   await act(async () => { rerender() })
   assert.equal(input.getDraft(), 'Carry to DSH')
   assert.ok(!document.querySelector('[data-acp-composer="active"]'))
+})
 
-  // Deleting an unretained conversation clears its persisted localStorage key.
-  const orphanId = 'session-88888888-8888-4888-8888-888888888888'
-  const orphanConv = { ...conv, id: orphanId, revision: 4 }
-  const f2 = mountClient(t, {
-    revision: 4, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
-    conversations: [orphanConv], processes: [],
+test('a failed resume locks sending while keeping an explicit wake available for retry', async t => {
+  const id = 'session-42424242-4242-4242-8242-424242424242'
+  const conv = {
+    id, title: 'Failed wake', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'error', live: false, hasSession: true, acpSessionId: 'original', canLoadSession: true,
+    pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }], conversations: [conv], processes: [],
+  }, { conversation: { ctx: { sessionId: id }, sendSession: async () => assert.fail('sent via DSH') } })
+  f.details[id] = { ...conv, lastError: 'session/resume failed', createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
+  const input = f.ensureSessionInput(id, 'Keep my draft')
+  await act(async () => { plugin.apply(f.scope); f.root.render(h('div', {}, f.renderHeader(id), f.renderInputBar(id))) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+  assert.equal(document.querySelector('[data-acp-header-badge]')?.getAttribute('data-acp-runtime-summary'), '恢复原 ACP 会话失败')
+  assert.equal(document.querySelector('[data-acp-primary]')?.disabled, true)
+  const response = await f.scope.get('conversation').sendSession({ sessionId: id }, 'Follow-up', [], 'queue')
+  assert.deepEqual(response, { kind: 'error', text: 'session/resume failed' })
+  assert.equal(input.getDraft(), 'Keep my draft')
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'wake')
+  assert.deepEqual(f.actions, [{ action: 'restart', id }])
+})
+
+test('missing remote session keeps history read-only and blocks native and ACP sends until takeover', async t => {
+  const id = 'session-88888888-8888-4888-8888-888888888888'
+  const conv = {
+    id, title: 'Archived ACP', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'starting', live: false, hasSession: false,
+    pendingPermission: false, pendingQuestion: false, cancelling: false, updatedAt: 10, revision: 1,
+  }
+  const native = []
+  const state = {
+    revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv], processes: [],
+  }
+  const f = mountClient(t, state, {
+    conversation: {
+      ctx: { sessionId: id },
+      send: async text => { native.push(text) },
+      sendSession: async (_, text) => { native.push(text); return { kind: 'success' } },
+    },
   })
-  f2.details[orphanId] = { ...orphanConv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
-  localStorage.setItem(`dsh.conversation.${orphanId}`, JSON.stringify({ draft: 'stale' }))
-  await act(async () => { plugin.apply(f2.scope); f2.root.render(f2.renderOverlay()) })
-  await act(async () => { f2.events().dispatchEvent(new Event('open')) })
-  await f2.runMenuAction('sessionHeader', { sessionId: orphanId }, 'delete')
-  const confirmBtn = document.querySelectorAll('[data-primitive="Modal"] .acp-modal-footer button')[1]
-  assert.ok(confirmBtn)
-  await act(async () => { confirmBtn.click() })
-  assert.equal(localStorage.getItem(`dsh.conversation.${orphanId}`), null)
+  const input = f.ensureSessionInput(id, 'Keep my draft')
+  const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderInputBar(id), f.renderOverlay()))
+  await act(async () => { plugin.apply(f.scope); rerender() })
+  await act(async () => { await f.events().dispatchEvent(new Event('open')); rerender() })
+
+  const conversation = f.scope.get('conversation')
+  assert.equal(f.blockMap.has(id), false)
+  await act(async () => {
+    const queued = await conversation.sendSession({ sessionId: id }, 'While starting', [], 'queue')
+    assert.deepEqual(queued, { kind: 'success' })
+  })
+  await f.pushState({ ...state, revision: 2, conversations: [{ ...conv, status: 'idle', canLoadSession: false, revision: 2 }] })
+  const reason = '无法恢复原远端会话。对话历史已保留，可由 DSH 接管。'
+  assert.equal(f.blockMap.get(id)?.reason, reason)
+  assert.equal(document.querySelector('.acp-readonly-banner .acp-readonly-lead')?.textContent, reason)
+  assert.equal(document.querySelector('[data-acp-header-badge]')?.getAttribute('data-acp-runtime-summary'), '无法恢复原远端会话')
+  assert.equal(document.querySelector('[data-acp-primary]')?.disabled, true)
+  assert.deepEqual(f.resolveMenu('sessionHeader', { sessionId: id }).map(action => action.id), ['release', 'rename'])
+  const editor = document.querySelector('[data-composer-input]')
+  editor.focus()
+  const enter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  await act(async () => { editor.dispatchEvent(enter) })
+  assert.ok(enter.defaultPrevented)
+
+  for (const mode of ['queue', 'steer']) {
+    const result = await conversation.sendSession({ sessionId: id }, 'Follow-up', [], mode, undefined, () => assert.fail('accepted'))
+    assert.deepEqual(result, { kind: 'error', text: reason })
+  }
+  await assert.rejects(conversation.send('Follow-up'), { message: reason })
+  assert.deepEqual(native, [])
+  assert.deepEqual(f.actions, [])
+  assert.equal(input.getDraft(), 'Keep my draft')
+
+  assert.equal(document.querySelector('.acp-queue-preview')?.textContent, 'While starting')
+  assert.ok(!document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]'))
+  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').click() })
+  await act(async () => { document.querySelector('.acp-readonly-banner [data-acp-release]').click() })
+  assert.ok(!document.querySelector('.acp-release-delete'))
+  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: null }])
+  assert.equal(f.blockMap.has(id), false)
+  assert.equal(input.getDraft(), 'Keep my draft')
+  await conversation.send('Continue with DSH')
+  assert.deepEqual(native, ['Continue with DSH'])
 })
 
 test('refuses an oversized image before reading it, keeps the draft, and sends one that fits', async t => {
@@ -1183,16 +1270,17 @@ test('native contextMenus registers icons, header/sidebar/process actions, and s
 
   assert.deepEqual(
     f.iconKeys().sort(),
-    ['acp.delete', 'acp.disconnect', 'acp.open', 'acp.release', 'acp.rename', 'acp.wake'],
+    ['acp.disconnect', 'acp.open', 'acp.release', 'acp.rename', 'acp.wake'],
   )
 
   const headerActions = f.resolveMenu('sessionHeader', { sessionId: id })
-  assert.deepEqual(headerActions.map(item => item.id), ['release', 'wake', 'rename', 'delete'])
+  assert.deepEqual(headerActions.map(item => item.id), ['release', 'wake', 'rename'])
   assert.equal(headerActions[0].separatorBefore, true)
   assert.equal(headerActions[2].separatorBefore, true)
-  assert.equal(headerActions[3].danger, true)
   assert.deepEqual(f.resolveMenu('session', { sessionId: id, displayTitle: 'Header menu ACP' }).map(item => item.id), ['release', 'wake'])
   assert.deepEqual(f.resolveMenu('sessionHeader', { sessionId: 'session-non-acp' }), [])
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'wake')
+  assert.deepEqual(f.actions.at(-1), { action: 'restart', id })
 
   const stagedActions = f.resolveMenu('acpProcess', { processId: 'staged-proc' })
   assert.deepEqual(stagedActions.map(item => item.id), ['disconnect'])
@@ -1376,11 +1464,21 @@ test('ReleaseDialog stays safe while submitting and ignores stale settlements af
   const confirmA = document.querySelector('[data-acp-release-confirm]')
   assert.ok(confirmA)
   assert.equal(confirmA.disabled, true)
-  assert.equal(document.querySelector('[data-primitive="Modal"] .acp-modal-footer button').disabled, false)
+  assert.equal(confirmA.textContent, '正在处理…')
+  const cancel = document.querySelector('[data-primitive="Modal"] .acp-modal-footer button')
+  assert.equal(cancel.disabled, true)
+  await act(async () => {
+    cancel.click()
+    confirmA.click()
+    confirmA.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  assert.ok(document.querySelector('.acp-release-dialog'))
+  assert.equal(f.actions.length, 1)
   assert.ok(!document.querySelector('.acp-release-blockers'))
   assert.ok(!document.querySelector('[data-acp-release-force]'))
 
-  await f.runMenuAction('sessionHeader', { sessionId: idB }, 'release')
+  await f.runMenuAction('session', { sessionId: idB }, 'release')
+  assert.equal(document.querySelector('[data-modal-description]')?.textContent, 'Session B')
   await act(async () => {
     pendingReleases.get(idA).resolve(Response.json(
       { ok: false, error: { code: 'session', message: 'stale error from A' } },

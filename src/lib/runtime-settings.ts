@@ -41,7 +41,6 @@ const ALLOWED_TOP_KEYS = new Set([
   'reset',
   'delegation',
   'sessions',
-  'deleteRemoteOnReleaseOrArchive',
   'sessionIdleTimeoutMs',
   'mcpServers',
   'profiles',
@@ -105,7 +104,6 @@ const storedProfileDefinitionSchema = z.object({
 const storedOverridesSchema = z.object({
   delegation: z.boolean().optional(),
   sessions: z.boolean().optional(),
-  deleteRemoteOnReleaseOrArchive: z.boolean().optional(),
   sessionIdleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
   mcpServers: z.array(storedMcpServerSchema).optional(),
   profiles: z.record(z.string(), storedProfileOverridesSchema).optional(),
@@ -285,7 +283,6 @@ function cloneOverrides(source: StoredSettingsOverrides): StoredSettingsOverride
   return {
     ...source.delegation === undefined ? {} : { delegation: source.delegation },
     ...source.sessions === undefined ? {} : { sessions: source.sessions },
-    ...source.deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive: source.deleteRemoteOnReleaseOrArchive },
     ...source.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: source.sessionIdleTimeoutMs },
     ...source.mcpServers === undefined ? {} : { mcpServers: source.mcpServers.map(cloneMcpServer) },
     ...Object.keys(profiles).length === 0 ? {} : { profiles },
@@ -436,7 +433,6 @@ function withCustomProfileRuntime(
 function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
   if (overrides.delegation !== undefined) return true
   if (overrides.sessions !== undefined) return true
-  if (overrides.deleteRemoteOnReleaseOrArchive !== undefined) return true
   if (overrides.sessionIdleTimeoutMs !== undefined) return true
   if (overrides.mcpServers !== undefined) return true
   if (overrides.customProfiles !== undefined && Object.keys(overrides.customProfiles).length > 0) return true
@@ -490,10 +486,6 @@ export class AcpRuntimeSettingsStore {
     return this.config.sessions !== false
   }
 
-  private get defaultDeleteRemoteOnReleaseOrArchive(): boolean {
-    return this.config.deleteRemoteOnReleaseOrArchive !== false
-  }
-
   private get defaultSessionIdleTimeoutMs(): number {
     return this.config.sessionIdleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
   }
@@ -510,11 +502,6 @@ export class AcpRuntimeSettingsStore {
   /** Whether interactive multi-turn sessions are currently enabled. */
   sessionsEnabled(): boolean {
     return this.overrides.sessions ?? this.defaultSessions
-  }
-
-  /** Whether remote ACP sessions should be deleted via `session/delete` after DSH takeover or archive. */
-  deleteRemoteOnReleaseOrArchiveEnabled(): boolean {
-    return this.overrides.deleteRemoteOnReleaseOrArchive ?? this.defaultDeleteRemoteOnReleaseOrArchive
   }
 
   /** Effective plugin-level MCP servers forwarded to external ACP agents. */
@@ -612,8 +599,6 @@ export class AcpRuntimeSettingsStore {
       defaultDelegation: this.defaultDelegation,
       sessions: this.sessionsEnabled(),
       defaultSessions: this.defaultSessions,
-      deleteRemoteOnReleaseOrArchive: this.deleteRemoteOnReleaseOrArchiveEnabled(),
-      defaultDeleteRemoteOnReleaseOrArchive: this.defaultDeleteRemoteOnReleaseOrArchive,
       sessionIdleTimeoutMs: this.sessionIdleTimeoutMs(),
       defaultSessionIdleTimeoutMs: this.defaultSessionIdleTimeoutMs,
       mcpServers: this.globalMcpServers().map(cloneMcpServer),
@@ -690,12 +675,6 @@ export class AcpRuntimeSettingsStore {
     const base = raw.reset === true ? {} : cloneOverrides(this.overrides)
     const nextDelegation = readBooleanOverride(raw, 'delegation', base.delegation, this.defaultDelegation)
     const nextSessions = readBooleanOverride(raw, 'sessions', base.sessions, this.defaultSessions)
-    const nextDeleteRemote = readBooleanOverride(
-      raw,
-      'deleteRemoteOnReleaseOrArchive',
-      base.deleteRemoteOnReleaseOrArchive,
-      this.defaultDeleteRemoteOnReleaseOrArchive,
-    )
     let nextIdleMs = base.sessionIdleTimeoutMs
     let nextMcpServers = base.mcpServers
     const nextProfiles: Record<string, StoredProfileOverrides> = base.profiles ?? {}
@@ -834,7 +813,6 @@ export class AcpRuntimeSettingsStore {
     const next = this.pruneOverrides({
       ...nextDelegation === undefined ? {} : { delegation: nextDelegation },
       ...nextSessions === undefined ? {} : { sessions: nextSessions },
-      ...nextDeleteRemote === undefined ? {} : { deleteRemoteOnReleaseOrArchive: nextDeleteRemote },
       ...nextIdleMs === undefined ? {} : { sessionIdleTimeoutMs: nextIdleMs },
       ...nextMcpServers === undefined ? {} : { mcpServers: nextMcpServers },
       ...Object.keys(nextProfiles).length === 0 ? {} : { profiles: nextProfiles },
@@ -957,9 +935,6 @@ export class AcpRuntimeSettingsStore {
   private pruneOverrides(candidate: StoredSettingsOverrides): StoredSettingsOverrides {
     const delegation = candidate.delegation === this.defaultDelegation ? undefined : candidate.delegation
     const sessions = candidate.sessions === this.defaultSessions ? undefined : candidate.sessions
-    const deleteRemoteOnReleaseOrArchive = candidate.deleteRemoteOnReleaseOrArchive === this.defaultDeleteRemoteOnReleaseOrArchive
-      ? undefined
-      : candidate.deleteRemoteOnReleaseOrArchive
     const sessionIdleTimeoutMs = candidate.sessionIdleTimeoutMs === this.defaultSessionIdleTimeoutMs
       ? undefined
       : candidate.sessionIdleTimeoutMs
@@ -1014,7 +989,6 @@ export class AcpRuntimeSettingsStore {
     return {
       ...delegation === undefined ? {} : { delegation },
       ...sessions === undefined ? {} : { sessions },
-      ...deleteRemoteOnReleaseOrArchive === undefined ? {} : { deleteRemoteOnReleaseOrArchive },
       ...sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs },
       ...mcpServers === undefined ? {} : { mcpServers },
       ...Object.keys(profiles).length === 0 ? {} : { profiles },

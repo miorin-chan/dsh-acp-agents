@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { createFakeAcp } from '../fixtures/fake-agent.mts'
+import { createFakeAcp, type FakeAgentApi } from '../fixtures/fake-agent.mts'
 import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { normalizeConfig } from '../lib/config.js'
 import { AcpError } from '../lib/acp-core.js'
@@ -238,7 +238,7 @@ test('splits cumulative multi-step PromptResponse.usage against in-turn usage_up
   assert.equal(finalUsage.totalTokens, 383_000)
 
   // Releasing to DSH records releasedPressureTokens on the persisted summary.
-  await h.manager.act({ action: 'release', id })
+  await h.manager.act({ action: 'release', id, confirmedDeleteId: null })
   const releasedSummary = h.manager.state().conversations.find(item => item.id === id)
   assert.equal(releasedSummary?.released, true)
   assert.equal(releasedSummary?.releasedPressureTokens, 358_000)
@@ -386,7 +386,7 @@ test('zero-copy release hands session to DSH, persists released state, and block
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
   assert.equal(h.manager.isAcpOwned(id), true)
 
-  await h.manager.act({ action: 'release', id })
+  await h.manager.act({ action: 'release', id, confirmedDeleteId: null })
   assert.equal(h.manager.isAcpOwned(id), false)
   assert.equal(h.manager.conversation(id)?.released, true)
   assert.equal(h.manager.conversation(id)?.status, 'released')
@@ -430,12 +430,12 @@ test('release refuses active or pending work until an explicit force', async t =
   await waitUntil(() => h.manager.conversation(id)?.pendingPermission === true)
 
   await assert.rejects(
-    h.manager.act({ action: 'release', id }),
+    h.manager.act({ action: 'release', id, confirmedDeleteId: null }),
     /cannot hand this ACP session back to DSH while .*running.*pending-permissions/,
   )
   assert.equal(h.manager.conversation(id)?.released, undefined)
 
-  await h.manager.act({ action: 'release', id, force: true })
+  await h.manager.act({ action: 'release', id, confirmedDeleteId: null, force: true })
   assert.equal(h.manager.conversation(id)?.released, true)
   assert.equal(h.manager.conversation(id)?.status, 'released')
   assert.deepEqual(h.native.resolvedAgents, [id])
@@ -469,7 +469,151 @@ test('rename syncs session/title and external title updates mirror without loops
   assert.equal(h.manager.conversation(id)?.title, 'Renamed in DSH sidebar')
 })
 
-test('HTTP routes validate action payloads and recover interrupted active bindings on reopen', async t => {
+for (const method of ['session/resume', 'session/load']) {
+  test(`archive keeps the binding, closes the local writer and continues the same history via ${method}`, async t => {
+    const h = makeHarness(t, count => ({
+      sessionId: count === 0 ? 'original' : 'wrong-session',
+      loadSession: method === 'session/load',
+      sessionCapabilities: { resume: method === 'session/resume', delete: true, close: true },
+      onPrompt: (params, api) => {
+        api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Reply to ${promptTextOf(params)}` } })
+        return 'end_turn'
+      },
+    }))
+    const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Before' })
+    assert.ok(id)
+    await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+    await h.manager.stopForArchive(id)
+    const archived = h.manager.conversation(id)!
+    assert.equal(archived.live, false)
+    assert.equal(archived.acpSessionId, 'original')
+    assert.equal(archived.canDeleteSession, true)
+    assert.equal(archived.canLoadSession, true)
+    assert.equal(h.native.openWriters.has(id), false)
+    const saved = h.domains.get(conversationDomain.name)!.tables.conversations![id] as Record<string, unknown>
+    assert.equal(saved.acpSessionId, 'original')
+    assert.equal(saved.canLoadSession, true)
+    assert.equal(saved.canDeleteSession, true)
+    assert.equal(h.acps.length, 1)
+    if (method === 'session/resume') await h.manager.act({ action: 'restart', id })
+    await h.manager.act({ action: 'prompt', id, text: 'After' })
+    await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+    const requests = h.acps.flatMap(fake => fake.recorded)
+    assert.deepEqual(requests.filter(r => r.method === 'session/new' || r.method === 'session/delete').map(r => r.method), ['session/new'])
+    assert.deepEqual(h.acps[1]!.recorded.filter(r => [method, 'session/prompt'].includes(r.method)).map(r => [r.method, r.params.sessionId]), [
+      [method, 'original'], ['session/prompt', 'original'],
+    ])
+    assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['Before', 'After'])
+    assert.deepEqual(assistantTexts(h.native.stored.get(id)!.events), ['Reply to Before', 'Reply to After'])
+  })
+}
+
+test('an immediate companion wake waits for archive shutdown before reconnecting to the original session', async t => {
+  const h = makeHarness(t, { sessionId: 'original', sessionCapabilities: { resume: true, delete: true } })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  const shutdown = h.manager.stopForArchive(id)
+  const wake = h.manager.triggerWakePrompt(id, 'After', { source: 'bot', summary: 'Ready' })
+  await Promise.all([shutdown, wake])
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.equal(h.manager.conversation(id)?.live, true)
+  assert.equal(h.acps.length, 2)
+  assert.deepEqual(h.acps[1]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, r.params.sessionId]), [
+    ['session/resume', 'original'], ['session/prompt', 'original'],
+  ])
+})
+
+test('archive during a pending resume marks the wake cancelled even without an open turn', async t => {
+  const h = makeHarness(t, {
+    sessionId: 'original', sessionCapabilities: { resume: true, delete: true }, silentResumeSession: true,
+  })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  await h.manager.act({ action: 'disconnect', id })
+  const wake = assert.rejects(h.manager.act({ action: 'restart', id }), /cancelled/)
+  await waitUntil(() => h.acps[1]?.recorded.some(r => r.method === 'session/resume') === true)
+  await h.manager.stopForArchive(id)
+  await wake
+  const view = h.manager.conversation(id)
+  assert.equal(view?.status, 'idle')
+  assert.equal(view.stopReason, 'cancelled')
+  assert.equal(view.acpSessionId, 'original')
+  assert.equal(view.live, false)
+  assert.deepEqual(h.acps[1]!.recorded.filter(r => r.method.startsWith('session/')).map(r => r.method), ['session/resume'])
+  assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['First'])
+})
+
+test('archive of a running turn settles it once and never creates a replacement for an expired or memory-only session', async t => {
+  for (const resumable of [true, false]) {
+    const h = makeHarness(t, {
+      sessionId: 'original',
+      sessionCapabilities: { resume: resumable, delete: true },
+      resumeSessionError: { code: -32602, message: 'expired' },
+      onPrompt: async () => new Promise(() => {}),
+    })
+    const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+    assert.ok(id)
+    await waitUntil(() => h.acps[0]?.recorded.some(r => r.method === 'session/prompt') === true)
+    await Promise.all([h.manager.stopForArchive(id), h.manager.stopForArchive(id)])
+    assert.equal(h.manager.conversation(id)?.live, false)
+    assert.equal(h.native.openWriters.has(id), false)
+    await assert.rejects(h.manager.act({ action: 'prompt', id, text: 'After' }), resumable ? /expired/ : /does not support/)
+    assert.equal(h.manager.conversation(id)?.acpSessionId, 'original')
+    assert.equal(h.acps.length, resumable ? 2 : 1)
+    const methods = h.acps.flatMap(fake => fake.recorded.map(r => r.method))
+    assert.deepEqual(methods.filter(m => ['session/new', 'session/delete', 'session/prompt'].includes(m)), ['session/new', 'session/prompt'])
+    assert.equal(h.native.stored.get(id)!.events.filter(e => e.type === 'turn/end').length, 1)
+    assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['First'])
+  }
+})
+
+test('a persisted conversation missing its remote ID stays read-only until DSH takes over', async t => {
+  const original = makeHarness(t, { loadSession: true })
+  const id = await original.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'History' })
+  assert.ok(id)
+  await waitUntil(() => original.manager.conversation(id)?.status === 'idle')
+  await original.manager.dispose()
+  const binding = original.domains.get(conversationDomain.name)!.tables.conversations![id] as Record<string, unknown>
+  for (const acpSessionId of [undefined, '  ']) {
+    // The former archive cleanup cleared both capabilities and the ID. Also cover malformed stored IDs.
+    Object.assign(binding, { acpSessionId, canLoadSession: false, canDeleteSession: acpSessionId !== undefined })
+    const h = makeHarness(t, { sessionId: 'replacement', loadSession: true }, {}, {}, original.domains)
+    h.native.stored.set(id, original.native.stored.get(id)!)
+    await h.ready
+    const service = h.manager.createCompanionService(h.ready)
+    assert.equal(h.manager.conversation(id)?.hasSession, false)
+    const missingId = /remote session ID/i
+    await assert.rejects(h.manager.act({ action: 'prompt', id, text: 'Do not send' }), missingId)
+    await assert.rejects(h.manager.act({ action: 'restart', id }), missingId)
+    await assert.rejects(h.manager.act({ action: 'config', id, optionId: 'mode', value: 'plan' }), missingId)
+    const wake = { source: 'bot', summary: 'CI ready' }
+    await assert.rejects(service.triggerWakePrompt(id, 'Check CI', wake), missingId)
+    assert.throws(() => h.manager.beginAutonomousTurn(id, wake), missingId)
+    assert.equal(service.isAcpOwned(id), true)
+    assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['History'])
+    await h.manager.act({ action: 'release', id, confirmedDeleteId: null })
+    assert.equal(service.isAcpOwned(id), false)
+    assert.deepEqual(h.native.resolvedAgents, [id])
+    assert.equal(h.acps.length, 0)
+    await h.manager.dispose()
+  }
+})
+
+test('an invalid initial session ID never receives a prompt and cannot trigger another session/new', async t => {
+  const h = makeHarness(t, { sessionId: '   ', sessionCapabilities: { delete: true } })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status !== 'starting')
+  assert.equal(h.manager.conversation(id)?.status, 'error')
+  assert.match(h.manager.conversation(id)?.lastError ?? '', /did not return a session id/)
+  await assert.rejects(h.manager.act({ action: 'prompt', id, text: 'Again' }), /remote session ID/i)
+  assert.equal(h.acps.length, 1)
+  assert.deepEqual(h.acps[0]!.recorded.filter(r => r.method.startsWith('session/')).map(r => r.method), ['session/new'])
+})
+
+test('recovers interrupted active bindings on reopen', async t => {
   const h = makeHarness(t, {
     loadSession: true,
     onPrompt: async () => new Promise(() => {}),
@@ -499,11 +643,41 @@ test('HTTP routes validate action payloads and recover interrupted active bindin
   const recovered = manager2.conversation(id)
   assert.equal(recovered?.status, 'error')
   assert.equal(recovered?.stopReason, 'interrupted')
+})
 
-  assert.equal(actionSchema.safeParse({ action: 'release', id }).success, true)
-  assert.equal(actionSchema.safeParse({ action: 'release', id, force: true }).success, true)
-  assert.equal(actionSchema.safeParse({ action: 'release', id, force: 'yes' }).success, false)
-  assert.equal(actionSchema.safeParse({ action: 'invalid' }).success, false)
+test('action route rejects standalone deletion, fresh restart and handoff without a reviewed target', async t => {
+  const h = makeHarness(t, { sessionId: 'remote', sessionCapabilities: { resume: true, delete: true } })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Keep me' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  const path = `${SESSION_API_PREFIX}/action`
+  const post = (action: Record<string, unknown>) => h.routes.get(path)!.fetch(new Request(`http://dsh.local${path}`, {
+    method: 'POST', body: JSON.stringify({ ...action, id }), headers: { 'Content-Type': 'application/json' },
+  }))
+  for (const action of [
+    { action: 'delete' },
+    { action: 'restart', fresh: true },
+    { action: 'release' },
+    { action: 'release', force: true },
+    { action: 'release', confirmedDeleteId: '  ' },
+    { action: 'release', confirmedDeleteId: 'remote', force: 'yes' },
+  ]) {
+    const res = await post(action)
+    assert.equal(res.status, 400, JSON.stringify(action))
+    assert.equal((await res.json()).error.code, 'invalid-action')
+  }
+  for (const confirmedDeleteId of [null, 'other-remote']) {
+    const res = await post({ action: 'release', confirmedDeleteId, force: true })
+    assert.equal(res.status, 409)
+    assert.match((await res.json()).error.message, /confirm/i)
+  }
+  assert.equal(h.manager.conversation(id)?.live, true)
+  assert.equal(h.manager.conversation(id)?.acpSessionId, 'remote')
+  assert.deepEqual(h.native.resolvedAgents, [])
+  assert.equal(h.acps.length, 1)
+  assert.equal(h.acps[0]!.recorded.some(r => r.method === 'session/delete'), false)
+  assert.equal((await post({ action: 'release', confirmedDeleteId: 'remote' })).status, 200)
+  assert.equal(h.manager.conversation(id)?.released, true)
 })
 
 test('action route takes a full screenshot and refuses an oversized body with 413 before the manager sees it', async t => {
@@ -644,7 +818,7 @@ test('persists per-profile model and effort across sessions and restarts without
   assert.equal(opts3.find(o => o.id === 'mode')?.currentValue, 'agent')
 
   // Resuming Session 1 via session/load still restores Session 1's own saved config (high + plan), not Session 3's.
-  await h2.manager.act({ action: 'restart', id: id1, fresh: false })
+  await h2.manager.act({ action: 'restart', id: id1 })
   const resumed1 = h2.manager.conversation(id1)!.configOptions
   assert.equal(resumed1.find(o => o.id === 'model')?.currentValue, 'm2')
   assert.equal(resumed1.find(o => o.id === 'thought_level')?.currentValue, 'high')
@@ -792,7 +966,7 @@ test('release preflights agentPresets before stopping a live ACP process and rec
 
   // Broken preset fails preflight before stopping the live process or clearing pending permission.
   await assert.rejects(
-    h.manager.act({ action: 'release', id, force: true }),
+    h.manager.act({ action: 'release', id, confirmedDeleteId: null, force: true }),
     /Agent preset "broken-preset" failed to load: missing tool/,
   )
   assert.equal(h.manager.conversation(id)?.live, true)
@@ -803,7 +977,7 @@ test('release preflights agentPresets before stopping a live ACP process and rec
 
   // Once healthy, release stops the process, activates DSH agent, and records composed preset.
   mode = 'healthy'
-  await h.manager.act({ action: 'release', id, force: true })
+  await h.manager.act({ action: 'release', id, confirmedDeleteId: null, force: true })
   assert.equal(h.manager.conversation(id)?.released, true)
   assert.equal(h.manager.conversation(id)?.status, 'released')
   assert.equal(h.manager.isAcpOwned(id), false)
@@ -816,6 +990,8 @@ test('release preflights agentPresets before stopping a live ACP process and rec
 
 test('release keeps session un-released and clears isRunning when resolveAgent returns an error', async t => {
   const h = makeHarness(t, {
+    sessionId: 'running-remote',
+    sessionCapabilities: { delete: true },
     loadSession: true,
     onPrompt: async () => new Promise(() => {}),
   })
@@ -835,7 +1011,7 @@ test('release keeps session un-released and clears isRunning when resolveAgent r
   }
 
   await assert.rejects(
-    h.manager.act({ action: 'release', id, force: true }),
+    h.manager.act({ action: 'release', id, confirmedDeleteId: 'running-remote', force: true }),
     /activation failed/,
   )
   assert.equal(runningDuringResolve, false)
@@ -844,6 +1020,8 @@ test('release keeps session un-released and clears isRunning when resolveAgent r
   assert.equal(h.manager.conversation(id)?.released, undefined)
   assert.equal(h.manager.conversation(id)?.status, 'idle')
   assert.equal(h.manager.conversation(id)?.lastError, 'activation failed')
+  assert.equal(h.acps.length, 1)
+  assert.equal(h.acps[0]!.recorded.some(r => r.method === 'session/delete'), false)
 })
 
 test('interactive sessions advertise elicitation.form, never auto-resolve it under allow policy, and validate HTTP question actions', async t => {
@@ -909,7 +1087,7 @@ test('interactive sessions advertise elicitation.form, never auto-resolve it und
     body: JSON.stringify({ action: 'steer', id, text: 'ignore question' }),
   }))
   assert.equal(steerRes.status, 409)
-  await assert.rejects(h.manager.act({ action: 'release', id }), /pending-questions/)
+  await assert.rejects(h.manager.act({ action: 'release', id, confirmedDeleteId: null }), /pending-questions/)
 
   // Invalid answer returns 400 and leaves the question pending for retry.
   const badRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
@@ -1612,9 +1790,115 @@ test('handles session_info_update title:null reset and ISO updatedAt without ove
   assert.equal(h.manager.conversation(id)?.title, 'Pinned Title')
 })
 
+test('a turn arriving during preflight blocks ordinary handoff until the user confirms a forced takeover', async t => {
+  let peer: FakeAgentApi | undefined
+  const h = makeHarness(t, {
+    sessionId: 'original', sessionCapabilities: { delete: true }, onSessionReady(api) { peer = api },
+  })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  h.ctx.provide('agentPresets', {
+    resolve: async () => {
+      if (!h.manager.isRunning(id)) {
+        assert.ok(peer)
+        peer.update({ sessionUpdate: 'autonomous_turn_start', summary: 'Background work' })
+        await waitUntil(() => h.manager.isRunning(id))
+      }
+      return { id: 'default' }
+    },
+  })
+  const request = { action: 'release', id, confirmedDeleteId: 'original' } as const
+  await assert.rejects(h.manager.act(request), /cannot hand .*running/)
+  assert.deepEqual(h.native.resolvedAgents, [])
+  assert.equal(h.manager.isRunning(id), true)
+  assert.equal(h.acps[0]!.recorded.some(r => r.method === 'session/delete'), false)
+  await h.manager.act({ ...request, force: true })
+  await h.manager.dispose()
+  assert.deepEqual(h.native.resolvedAgents, [id])
+  assert.equal(h.acps.length, 2)
+  assert.deepEqual(h.acps[1]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, r.params.sessionId]), [
+    ['session/delete', 'original'],
+  ])
+})
+
+test('handoff needs the correct native Agent and failed remote cleanup leaves DSH in charge without retries', async t => {
+  const h = makeHarness(t, {
+    sessionId: 'original', sessionCapabilities: { delete: true, resume: true },
+    deleteSessionError: { code: -32603, message: 'deletion refused' },
+  })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'History' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  const release = () => h.manager.act({ action: 'release', id, confirmedDeleteId: 'original' })
+  const deletions = () => h.acps.flatMap(fake => fake.recorded.filter(r => r.method === 'session/delete'))
+  const service = h.manager.createCompanionService(h.ready)
+  for (const reply of [undefined, {}, { agent: { id: 'another-session' } }]) {
+    h.native.hooks.resolveAgent = async () => reply
+    await assert.rejects(release(), /Could not activate native DSH agent/)
+    assert.equal(service.isAcpOwned(id), true)
+    assert.equal(deletions().length, 0)
+  }
+  h.native.hooks.resolveAgent = undefined
+  await release()
+  assert.equal(service.isAcpOwned(id), false)
+  assert.equal(h.manager.conversation(id)?.status, 'released')
+  assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['History'])
+  await release()
+  await h.manager.stopForArchive(id)
+  await h.manager.dispose()
+  assert.deepEqual(deletions().map(r => r.params), [{ sessionId: 'original' }])
+})
+
+test('a lost delete connection cannot change native ownership or append a late ACP turn', async t => {
+  let peer: FakeAgentApi | undefined
+  const h = makeHarness(t, {
+    sessionId: 'original', sessionCapabilities: { delete: true }, silentDeleteSession: true,
+    onSessionReady(api) { peer = api },
+  })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  h.native.hooks.resolveAgent = async sessionId => {
+    assert.ok(peer)
+    peer.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'During activation' } })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    return { agent: { id: sessionId } }
+  }
+  const release = h.manager.act({ action: 'release', id, confirmedDeleteId: 'original' })
+  await waitUntil(() => h.acps[0]!.recorded.some(r => r.method === 'session/delete'))
+  const saved = h.domains.get(conversationDomain.name)!.tables.conversations![id] as Record<string, unknown>
+  assert.equal(saved.released, true)
+  assert.deepEqual(h.native.resolvedAgents, [id])
+  assert.ok(peer)
+  peer.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Late ACP output' } })
+  peer.closeOutput()
+  await release
+  assert.equal(h.manager.conversation(id)?.status, 'released')
+  assert.equal(h.manager.conversation(id)?.lastError, undefined)
+  assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['First'])
+  assert.equal(h.native.stored.get(id)!.events.filter(event => event.type === 'turn/start').length, 1)
+})
+
+test('a failed handoff binding write preserves the remote session even after native activation', async t => {
+  const h = makeHarness(t, { sessionId: 'remote', sessionCapabilities: { delete: true, resume: true } })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'History' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  await h.manager.act({ action: 'disconnect', id })
+  h.faults.refusePut = true
+  await h.manager.act({ action: 'release', id, confirmedDeleteId: 'remote' })
+  assert.deepEqual(h.native.resolvedAgents, [id])
+  assert.equal(h.manager.isAcpOwned(id), false)
+  await h.manager.dispose()
+  assert.equal(h.acps.length, 1)
+  assert.equal(h.acps[0]!.recorded.some(r => r.method === 'session/delete'), false)
+})
+
 test('release reuses live idle connection, backgrounds cold-spawn delete drained by dispose, and skips legacy undefined canDeleteSession', async t => {
   // 1. Live idle release reuses the existing ACP connection for session/delete (0 extra spawns).
   const liveHarness = makeHarness(t, {
+    sessionId: 'live-remote',
     sessionCapabilities: { resume: true, delete: true, close: true },
     onPrompt: async (_params, api) => {
       api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
@@ -1629,9 +1913,9 @@ test('release reuses live idle connection, backgrounds cold-spawn delete drained
   })
   assert.ok(liveId !== undefined)
   await waitUntil(() => liveHarness.manager.conversation(liveId)?.status === 'idle')
-  await liveHarness.manager.act({ action: 'release', id: liveId })
+  await liveHarness.manager.act({ action: 'release', id: liveId, confirmedDeleteId: 'live-remote' })
   assert.equal(liveHarness.acps.length, 1)
-  assert.equal(liveHarness.acps[0]!.recorded.filter(r => r.method === 'session/delete').length, 1)
+  assert.deepEqual(liveHarness.acps[0]!.recorded.filter(r => r.method === 'session/delete').map(r => r.params), [{ sessionId: 'live-remote' }])
   assert.equal(liveHarness.manager.conversation(liveId)?.canDeleteSession, false)
 
   // 2. Hibernated release returns immediately without waiting on slow cold-spawn delete; dispose() drains it.
@@ -1640,6 +1924,7 @@ test('release reuses live idle connection, backgrounds cold-spawn delete drained
   let resolveAllowDelete!: () => void
   const allowDelete = new Promise<void>(resolve => { resolveAllowDelete = resolve })
   const bgHarness = makeHarness(t, count => ({
+    sessionId: count === 0 ? 'cold-remote' : 'unrelated',
     sessionCapabilities: { resume: true, delete: true, close: true },
     ...count === 1 ? {
       onInitialize: async () => {
@@ -1663,7 +1948,7 @@ test('release reuses live idle connection, backgrounds cold-spawn delete drained
   await bgHarness.manager.act({ action: 'disconnect', id: bgId })
   assert.equal(bgHarness.manager.conversation(bgId)?.live, false)
 
-  await bgHarness.manager.act({ action: 'release', id: bgId })
+  await bgHarness.manager.act({ action: 'release', id: bgId, confirmedDeleteId: 'cold-remote' })
   assert.equal(bgHarness.manager.conversation(bgId)?.released, true)
   assert.equal(bgHarness.manager.conversation(bgId)?.status, 'released')
   assert.equal(bgHarness.manager.conversation(bgId)?.canDeleteSession, false)
@@ -1676,7 +1961,8 @@ test('release reuses live idle connection, backgrounds cold-spawn delete drained
   resolveAllowDelete()
   await disposing
   assert.equal(bgHarness.acps.length, 2)
-  assert.equal(bgHarness.acps[1]!.recorded.filter(r => r.method === 'session/delete').length, 1)
+  assert.deepEqual(bgHarness.acps[1]!.recorded.filter(r => r.method === 'session/delete').map(r => r.params), [{ sessionId: 'cold-remote' }])
+  assert.equal(bgHarness.acps[1]!.recorded.some(r => r.method === 'session/new'), false)
 
   // 3. Legacy record with canDeleteSession: undefined never cold-spawns a delete process.
   const ctx = new Context()
@@ -1706,7 +1992,6 @@ test('release reuses live idle connection, backgrounds cold-spawn delete drained
   })
   let legacySpawns = 0
   const legacyCfg = normalizeConfig({
-    deleteRemoteOnReleaseOrArchive: true,
     profiles: [{ id: 'codex', label: 'Codex', command: 'fake-codex', args: ['acp'] }],
   })
   const legacyManager = new AcpSessionManager(ctx, legacyCfg, () => {
@@ -1718,9 +2003,7 @@ test('release reuses live idle connection, backgrounds cold-spawn delete drained
     await ctx.fiber.dispose()
   })
   await legacyManager.open()
-  await legacyManager.handleArchived(legacyId)
-  await legacyManager.act({ action: 'release', id: legacyId })
-  await legacyManager.act({ action: 'delete', id: legacyId })
+  await legacyManager.act({ action: 'release', id: legacyId, confirmedDeleteId: null })
   assert.equal(legacySpawns, 0)
 })
 
@@ -1951,7 +2234,7 @@ test('blank-session handling adopts agentless blank sessions, mints fresh ids fo
   assert.equal(mintedSessionNew.cwd, worktreeCwd)
   await h.manager.act({ action: 'prompt', id: mintedFromAgent, text: 'Turn 2' })
   await waitUntil(() => h.manager.conversation(mintedFromAgent)?.status === 'idle' && userTexts(h.native.stored.get(mintedFromAgent)!.events).length === 2)
-  await h.manager.act({ action: 'release', id: mintedFromAgent })
+  await h.manager.act({ action: 'release', id: mintedFromAgent, confirmedDeleteId: null })
   assert.equal(turnBoundaryOf(h.native.stored.get(mintedFromAgent)!).lastTurn, 2)
   assert.equal(agentBlankSession.events.length, 0)
 
@@ -1976,7 +2259,7 @@ test('blank-session handling adopts agentless blank sessions, mints fresh ids fo
   assert.ok(fallbackFromDuplicate !== undefined && fallbackFromDuplicate !== blankId && NATIVE_TARGET_ID.test(fallbackFromDuplicate))
 
   // Releasing adopted agentless blank session keeps borrowed handle untouched.
-  await h.manager.act({ action: 'release', id: blankId })
+  await h.manager.act({ action: 'release', id: blankId, confirmedDeleteId: null })
   assert.equal(blankSession.closedCount, 0)
   assert.equal(blankSession.detachedCount, 0)
 })

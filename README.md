@@ -21,8 +21,8 @@ and **Let DSH take over** starts a fresh native `Agent` at `lastTurn === N` with
 They write lossless V4-valid structured events and reuse DSH's native **New Session** Hero, Lexical `InputBar`,
 `TodoPanel`, `ContextMeter`, tool cards, file previews, search, pinning, and archiving.
 The plugin stores only thin binding metadata (`acp_session` v2), manages permissions
-and subprocesses in the Activity Hub, and embeds controls inside the native composer
-until you click **Let DSH take over** to release ownership in place with zero copy.
+and subprocesses in the Activity Hub, and embeds controls inside the native composer.
+Confirm **Let DSH take over** to continue in DSH without moving or copying your history.
 If the plugin is disabled, the native history and provenance remain readable in DSH.
 
 DSH already provides an official one-shot ACP subagent backend (`@deepseek-ai/dsh-subagent-acp`).
@@ -99,15 +99,13 @@ Changes take effect live without interrupting active turns:
 - Toggle interactive multi-turn sessions (`sessions`, on by default)
   and the one-shot `ask_acp` delegation tool (`delegation`, off by default; turning it off hides the tool
   without interrupting running tasks or pending approvals) live.
-- Toggle automatic remote `session/delete` after a successful DSH takeover or archive (`deleteRemoteOnReleaseOrArchive`,
-  defaults to `true`; explicit ACP deletion always attempts remote deletion).
 - Configure global `mcpServers` (`stdio`, `http`, or `sse` JSON array) forwarded to every external ACP agent;
   per-agent entries override matching names in place.
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
   or override idle hibernation per agent (including `0` to keep one agent connected while others hibernate).
 - Enable or disable each ACP agent individually with its toggle switch; disabled agents stay saved
   and keep their historical sessions readable while disappearing from `ask_acp` and the Hero launcher.
-- Add, edit, restore, or delete ACP agents from built-in pure-data templates (Codex,
+- Add, edit, restore, or delete ACP agent definitions from built-in pure-data templates (Codex,
   Claude Code, Antigravity, OpenCode) or from scratch using either of two synced formats:
   a **stdio command form** (with lossless boolean/string `sessionOptions` and per-agent `mcpServers`)
   or a **JSON definition editor** (with a launch-command and MCP summary preview before saving,
@@ -119,6 +117,9 @@ Changes take effect live without interrupting active turns:
 
 Host overrides and custom agent definitions persist in the `acp_settings` storage domain and are served
 over authenticated `GET` / `POST /api/acp-agents/settings`; `cordis.patch.yml` remains supported as the baseline config.
+
+When upgrading, remove `deleteRemoteOnReleaseOrArchive` from `cordis.patch.yml` if you set it manually.
+The plugin rejects that key in the configuration and ignores it in saved settings, keeping other valid overrides.
 
 ## Configure profiles
 
@@ -178,7 +179,6 @@ Plugin-wide fields:
 | `maxOutputChars` | 100000 | Maximum number of Unicode code points retained from the delegation final answer. |
 | `delegation` | `false` | Register the model-facing `ask_acp` delegation tool. Turning it off keeps `acp:<id>` providers registered and does not interrupt running tasks or pending approvals. |
 | `sessions` | `true` | Enable interactive multi-turn ACP session routes and UI panel when `connection` / `layout` services exist. |
-| `deleteRemoteOnReleaseOrArchive` | `true` | Call remote `session/delete` after a successful DSH takeover or when DSH archives the session (`workspace/session-archived`); `workspace/session-stop` only disconnects. Explicit ACP delete always attempts remote deletion. |
 | `mcpServers` | `[]` | Optional global MCP server definitions (`stdio`, `http`, or `sse`) forwarded to every ACP agent and overridable per profile by `name`. Fails clearly if an agent lacks `mcpCapabilities.http` or `mcpCapabilities.sse`. |
 | `defaultCwd` | workspace default | Optional default working directory pre-filled when creating interactive ACP sessions. |
 | `sessionTimeoutMs` | `profile.timeoutMs` or none (unlimited) | Optional per-turn prompt cancellation timeout in milliseconds for interactive ACP sessions; omit or set `0` for no time limit (`0` overrides `profile.timeoutMs`). |
@@ -327,8 +327,8 @@ The row disappears on exit and the sidebar keeps the conversation.
   as native V4 image blocks when the agent advertises `promptCapabilities.image`,
   and rejected with a localized error while preserving the draft when unsupported or larger than 22 MB each;
   file attachments send `resource_link` when `embeddedContext` is advertised, or a text summary.
-  `conversation.blocks` enforces read-only locks for missing profiles,
-  non-resumable exited sessions, and failed resumes,
+  `conversation.blocks` enforces read-only locks for missing profiles
+  or remote session IDs, non-resumable exited sessions, and failed resumes,
   and a thin `ctx.conversation.{sendSession,send,cancel}` wrapper routes programmatic callers cleanly
   and restores on unload.
   Native `TodoPanel` renders `todo/write` plan updates directly (no separate `AcpPlanDock`),
@@ -362,28 +362,44 @@ The row disappears on exit and the sidebar keeps the conversation.
   in FIFO order on empty-draft `Cmd/Ctrl+Enter`.
   Requests opt into `idleBehavior: 'promptRequired'` so an idle race falls back cleanly
   to a Host-owned `session/prompt`, while agents without steering capability or turns awaiting approval stay queue-only.
-- **Resume, close, delete, and external sessions**.
-  Reconnecting prefers `session/resume` when advertised (always sending `mcpServers`, including `[]`;
-  otherwise falling back to `session/load` with duplicate replay suppressed).
+- **Archive and resume**. Use DSH's sidebar to archive a conversation.
+  The plugin has no separate delete action.
+  Archiving disconnects the local process and keeps the chat history, remote session ID, and known agent capabilities.
+  It never requests remote deletion.
+  If archiving interrupts a turn or a wake, queued prompts stay paused.
+  Unarchiving makes the history visible without starting the agent.
+  Sending a message, waking the agent, or changing a session option reconnects using the original ID.
+  The plugin uses `session/resume` when advertised and otherwise uses `session/load` if supported.
+  It suppresses duplicate history and includes `mcpServers` even when the list is empty.
+  Recovery can fail if the ID is missing, the context was lost when the process exited, or the remote session expired.
+  If recovery fails, the conversation becomes read-only.
+  The plugin explains why and keeps your draft.
+  It never calls `session/new` to continue an existing conversation.
+  If the session menu still offers **Wake process**, use it to retry.
+  Choose **Let DSH take over** or start a new conversation.
+- **Disconnect and attach external sessions**.
   Outbound RPC timeouts emit `$/cancel_request` and remove pending entries.
-  Graceful non-forced teardown sends a bounded `session/close` when advertised,
-  and a rejected resume reports an error without falling back to `session/new`.
+  A graceful disconnect or hibernation sends a bounded `session/close` when supported.
   `GET /api/acp-agents/sessions/external`
   and the `acpSessions` companion service expose `listExternalSessions` (`session/list`)
-  and `attachExternalSession` (`attach_external`, preferring `session/load` replay or creating an empty session
-  on `session/resume`-only agents); there is no standalone plugin UI list because DSH's sidebar owns session lists.
+  and `attachExternalSession` (`attach_external`, preferring `session/load` replay
+  or creating an empty local session on `session/resume`-only agents).
+  DSH's sidebar handles session lists.
   Authentication RPCs (`authenticate`, `logout`) are intentionally excluded because external CLIs own their login state.
 - **Let DSH take over**. Finish active work and resolve approvals and pending questions,
-  then click **Let DSH take over** in the composer footer or **Let DSH take over…**
-  in the session header menu; read-only recovery banners keep the button.
-  The confirmation dialog lists any remaining blockers and only offers **Force takeover**
-  when you explicitly choose to cancel the current turn and discard pending approvals, questions, and queued prompts.
-  Takeover preflights the default DSH agent preset, records the composed preset,
-  flips binding ownership to `released: true` in place with zero copy, and restores the native DSH composer;
-  use DSH's native session fork afterward if you want a branch.
-  Remote `session/delete` runs only when `canDeleteSession === true`: live idle sessions reuse the open pipe
-  before teardown, while hibernated or force-stopped sessions recycle remotely in the background
-  without blocking the UI.
+  then click **Let DSH take over** in the composer footer or **Let DSH take over…** in the session header menu.
+  The button is also available in the read-only banner.
+  The confirmation dialog lists any remaining blockers.
+  Choosing **Force takeover** cancels the current turn and discards pending approvals,
+  unanswered questions, and queued prompts.
+  DSH checks the default agent preset first.
+  Once it takes over, you keep your history and continue in the same chat.
+  You can fork the session in DSH, but you can't switch it back to ACP.
+  With a valid remote session ID and explicit support for deletion, the dialog shows a red warning and a trash icon.
+  The plugin tries `session/delete` for that ID only after you confirm, DSH takes over,
+  and the plugin saves the handoff.
+  It reuses an idle connection or makes the attempt in the background.
+  Even if remote deletion fails, DSH keeps control of the conversation.
 - **Autonomous wake turns & companion plugin seams**: Proactive turns are anchored directly
   by native V4 `user/message` events carrying `source.acpWake` (rendered as a compact autonomous header rather
   than a user bubble), while `acp_session` v2 stores only thin binding metadata.

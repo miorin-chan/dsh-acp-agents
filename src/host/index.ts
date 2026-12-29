@@ -88,7 +88,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       const archiveSession = (request: unknown): void => {
         const sessionId = (request as { sessionId?: string })?.sessionId
         if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
-          void manager.handleArchived(sessionId)
+          // Passive archives skip session-stop. Register the work and return to the workspace write queue.
+          void manager.stopForArchive(sessionId).catch(error => {
+            scope.logger.warn(`acp-agents: could not stop archived session: ${error instanceof Error ? error.message : String(error)}`)
+          })
         }
       }
       const offWorkspaceStop = on.call(scope, 'workspace/session-stop', stopSession)

@@ -177,10 +177,14 @@ test('rejects empty sessionOptions keys or values while allowing empty env value
   )
 })
 
-test('rejects the superseded rootOnly key', () => {
+test('rejects retired configuration keys', () => {
   assert.throws(
     () => normalizeConfig({ rootOnly: true }),
     /rootOnly is not a recognized field/u,
+  )
+  assert.throws(
+    () => normalizeConfig({ deleteRemoteOnReleaseOrArchive: false }),
+    /config\.deleteRemoteOnReleaseOrArchive is not a recognized field/u,
   )
 })
 
@@ -257,9 +261,8 @@ test('accepts boolean sessionOptions values while rejecting other non-string val
   }
 })
 
-test('validates top-level and per-profile mcpServers and deleteRemoteOnReleaseOrArchive', () => {
+test('validates top-level and per-profile mcpServers', () => {
   const valid = normalizeConfig({
-    deleteRemoteOnReleaseOrArchive: false,
     mcpServers: [
       {
         name: 'local-fs',
@@ -294,7 +297,6 @@ test('validates top-level and per-profile mcpServers and deleteRemoteOnReleaseOr
       ],
     }],
   })
-  assert.equal(valid.deleteRemoteOnReleaseOrArchive, false)
   assert.equal(valid.mcpServers?.length, 2)
   assert.equal(valid.mcpServers?.[0]?.type, 'stdio')
   assert.deepEqual(valid.mcpServers?.[1], {
@@ -331,11 +333,6 @@ test('validates top-level and per-profile mcpServers and deleteRemoteOnReleaseOr
       pattern,
     )
   }
-
-  assert.throws(
-    () => normalizeConfig({ deleteRemoteOnReleaseOrArchive: 'true', profiles: [] }),
-    /boolean/iu,
-  )
 })
 
 test('validates delegation as an optional boolean', () => {

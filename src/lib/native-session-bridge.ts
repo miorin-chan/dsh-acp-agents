@@ -120,7 +120,7 @@ interface NativeWorkspaceRegistryService {
 }
 
 interface NativeSessionControllerService {
-  resolveAgent?(sessionId: string): Promise<unknown>
+  resolveAgent(sessionId: string): Promise<unknown>
 }
 
 interface NativeAgentLike {
@@ -1276,11 +1276,17 @@ export class NativeSessionBridge {
     await work
   }
 
-  /**
-   * Validate that the default Agent preset can be resolved before stopping the
-   * ACP subprocess for takeover. Missing `agentPresets` service is ignored.
-   */
+  private requireSessionController(): NativeSessionControllerService {
+    const controller = getService<NativeSessionControllerService>(this.ctx, 'sessionController')
+    if (typeof controller?.resolveAgent !== 'function') {
+      throw new AcpError('session', 'The DSH session controller is unavailable')
+    }
+    return controller
+  }
+
+  /** Check that DSH can take over before interrupting ACP work. Presets are optional. */
   async preflightRelease(): Promise<void> {
+    this.requireSessionController()
     const presets = getService<NativeAgentPresetsService>(this.ctx, 'agentPresets')
     if (typeof presets?.resolve !== 'function') return
     let resolved: { readonly id: string; readonly broken?: string }
@@ -1347,19 +1353,14 @@ export class NativeSessionBridge {
     }
     const releasedPressureTokens = this.lastLoggedPressureTokens(sessionId)
     await this.hibernate(sessionId)
-    const controller = getService<NativeSessionControllerService>(this.ctx, 'sessionController')
-    if (typeof controller?.resolveAgent !== 'function') return releasedPressureTokens
-    const resolved = await controller.resolveAgent(sessionId)
-    if (!isRecord(resolved)) return releasedPressureTokens
-    if ('error' in resolved && resolved.error !== undefined) {
-      const detail = isRecord(resolved.error)
-        && typeof resolved.error.message === 'string'
-        && resolved.error.message.trim() !== ''
-        ? resolved.error.message
+    const resolved = await this.requireSessionController().resolveAgent(sessionId)
+    if (!isRecord(resolved) || resolved.error !== undefined || !isRecord(resolved.agent) || resolved.agent.id !== sessionId) {
+      const error = isRecord(resolved) ? resolved.error : undefined
+      const detail = isRecord(error) && typeof error.message === 'string' && error.message.trim() !== ''
+        ? error.message
         : 'Could not activate native DSH agent'
       throw new AcpError('session', detail)
     }
-    if (!('agent' in resolved) || !isRecord(resolved.agent)) return releasedPressureTokens
     const agent = resolved.agent as unknown as NativeAgentLike
     const presets = getService<NativeAgentPresetsService>(this.ctx, 'agentPresets')
     if (
@@ -1382,11 +1383,6 @@ export class NativeSessionBridge {
       throw new AcpError('session', error instanceof Error ? error.message : String(error))
     }
     return releasedPressureTokens
-  }
-
-  /** Forget a deleted session's handle cleanly without re-adding its list row. */
-  async forget(sessionId: string): Promise<void> {
-    await this.hibernate(sessionId, false)
   }
 
   /** Settle all active turns and close all owned native handles on plugin dispose. */

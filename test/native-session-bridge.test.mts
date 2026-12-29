@@ -401,7 +401,7 @@ test('NativeSessionBridge defers mid-batch steers and settles cancelled partial 
   assert.equal(resultDMsg.isError, true)
 })
 
-test('NativeSessionBridge republishes cold api-session/added after detach on dispose, skips forget and borrowed handles', async () => {
+test('NativeSessionBridge republishes cold api-session/added after detach on dispose, skips archives and borrowed handles', async () => {
   const ctx = new Context()
   const native = createMemoryNativeSessions(ctx)
   const added: Record<string, unknown>[] = []
@@ -452,12 +452,12 @@ test('NativeSessionBridge republishes cold api-session/added after detach on dis
     },
   }])
 
-  // forget() (deleted conversation) detaches without re-adding the row.
+  // Archival detaches without re-adding the row.
   added.length = 0
   const idB = 'session-77777777-7777-4777-8777-777777777777'
-  await bridge.createSession({ sessionId: idB, cwd, title: 'Delete me', prompt: 'Hi', profileId: 'codex' })
+  await bridge.createSession({ sessionId: idB, cwd, title: 'Archive me', prompt: 'Hi', profileId: 'codex' })
   await bridge.settleTurn(idB, { kind: 'completed' })
-  await bridge.forget(idB)
+  await bridge.hibernate(idB, false)
   assert.equal(native.stored.get(idB)!.detachedCount, 1)
   assert.equal(added.length, 0)
 
@@ -722,7 +722,11 @@ test('NativeSessionBridge splits cumulative turn usage across assistant/attempt 
   assert.deepEqual(splitTurnUsageForContext(turnUsage, undefined), { finalUsage: turnUsage })
 })
 
-test('NativeSessionBridge preflightRelease validates default preset health', async () => {
+test('NativeSessionBridge preflightRelease requires a session controller and validates default preset health', async () => {
+  const unavailable = new NativeSessionBridge(new Context())
+  await assert.rejects(unavailable.preflightRelease(), /session controller/i)
+  await assert.rejects(unavailable.releaseToDsh('missing'), /session controller/i)
+
   // Missing agentPresets service is ignored.
   const ctxMissing = new Context()
   createMemoryNativeSessions(ctxMissing)
@@ -1347,9 +1351,9 @@ test('NativeSessionBridge mounts owned AgentHandles via agents.create/resume to 
   assert.equal((resumed.agent as { cachedLastTurn: number }).cachedLastTurn, 1)
   await bridge.settleTurn(idB, { kind: 'completed' })
 
-  // forget() disposes AgentHandle and frees writer without emitting api-session/added.
+  // Archival disposes AgentHandle and frees writer without emitting api-session/added.
   added.length = 0
-  await bridge.forget(idB)
+  await bridge.hibernate(idB, false)
   assert.equal(native.openWriters.has(idB), false)
   assert.equal(native.liveAgents.get(idB), undefined)
   assert.equal(added.length, 0)

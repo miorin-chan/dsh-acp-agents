@@ -39,6 +39,8 @@ export interface FakeAgentOptions {
   readonly silentInitialize?: boolean
   /** Never answer `session/new`, simulating a child stuck during session setup. */
   readonly silentSessionNew?: boolean
+  /** Keep the requested session suspended until the client aborts startup. */
+  readonly silentResumeSession?: boolean
   /** Never answer `session/set_config_option`, simulating a hung config RPC. */
   readonly silentSetConfig?: boolean
   /** Never answer `session/set_mode`, simulating a hung mode RPC. */
@@ -385,6 +387,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               return
             }
             case 'session/resume': {
+              if (options.silentResumeSession === true) return
               const req = (params !== null && typeof params === 'object' ? params : {}) as Message
               const targetSessionId = typeof req.sessionId === 'string' && req.sessionId !== '' ? req.sessionId : sessionId
               if (options.resumeSessionError !== undefined) {

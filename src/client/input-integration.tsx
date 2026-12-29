@@ -21,9 +21,8 @@
  * 5. Thin `ctx.conversation` wrapper routing programmatic `sendSession`,
  *    `send`, and `cancel` targeting ACP-owned sessions through `AcpSessionStore`
  *    (restored cleanly on disposal).
- * 6. Native `conversation.blocks` lock sync for `profileMissing`,
- *    `noLoadStopped`, and `resumeFailed` states (never overwriting blocks owned
- *    by other plugins).
+ * 6. Native `conversation.blocks` lock sync for read-only and failed resume
+ *    states without overwriting blocks owned by other plugins.
  *
  * @module @miorin/dsh-acp-agents/client/input-integration
  */
@@ -69,7 +68,6 @@ import {
   MAX_IMAGE_BASE64_LENGTH,
   type AcpConfigOption,
   type AcpConfigValue,
-  type AcpConversationSummary,
   type AcpConversationView,
   type AcpPromptAttachment,
 } from '../lib/session-protocol.js'
@@ -102,6 +100,7 @@ import {
 import {
   currentConversation,
   effectiveHeroMode,
+  readConversationState,
   type AcpSessionStore,
   type SessionStoreSnapshot,
 } from './session-store.js'
@@ -283,48 +282,9 @@ function usePrimaryModifier(): boolean {
   return held
 }
 
-function resolveConversationView(
-  summary: AcpConversationSummary,
-  detail: AcpConversationView | undefined,
-): AcpConversationView {
-  if (detail === undefined) {
-    return {
-      ...summary,
-      createdAt: summary.updatedAt,
-      configOptions: [],
-      pendingPermissionRequests: [],
-      pendingQuestionRequests: [],
-    }
-  }
-  if (summary.revision <= detail.revision) return detail
-  return {
-    ...summary,
-    createdAt: detail.createdAt,
-    ...detail.lastError === undefined ? {} : { lastError: detail.lastError },
-    configOptions: detail.configOptions,
-    ...detail.usage === undefined ? {} : { usage: detail.usage },
-    ...detail.plan === undefined ? {} : { plan: detail.plan },
-    pendingPermissionRequests: summary.pendingPermission ? detail.pendingPermissionRequests : [],
-    pendingQuestionRequests: summary.pendingQuestion ? detail.pendingQuestionRequests : [],
-  }
-}
-
-function blockReasonForConversation(
-  snapshot: SessionStoreSnapshot,
-  summary: AcpConversationSummary,
-  t: SessionT,
-): string | undefined {
-  if (summary.released) return undefined
-  const detail = snapshot.active?.id === summary.id ? snapshot.active : undefined
-  const view = resolveConversationView(summary, detail)
-  const profiles = snapshot.state?.profiles ?? []
-  const profileMissing = snapshot.state !== undefined && !profiles.some(profile => profile.id === view.profileId)
-  if (profileMissing) return t('profileMissingHint', { profile: view.profileLabel })
-  const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
-  if (noLoadStopped) return t('noLoadSessionHint')
-  const resumeFailed = !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
-  if (resumeFailed) return view.lastError ?? t('resumeFailedHint')
-  return undefined
+function readOnlyMessage(state: ReturnType<typeof readConversationState>, t: SessionT): string | undefined {
+  if (state?.readOnlyHint === 'resumeFailedHint') return state.view.lastError ?? t('resumeFailedHint')
+  return state?.readOnlyHint === undefined ? undefined : t(state.readOnlyHint, { profile: state.view.profileLabel })
 }
 
 function base64OfFile(file: File): Promise<string> {
@@ -442,7 +402,6 @@ type ResolvedTarget =
       readonly kind: 'active'
       readonly view: AcpConversationView
       readonly readOnly: boolean
-      readonly resumeFailed: boolean
     }
 
 function resolveComposerTarget(
@@ -452,16 +411,9 @@ function resolveComposerTarget(
   workspaces: readonly WorkspaceItemLike[],
 ): ResolvedTarget {
   if (snapshot.unavailable) return { kind: 'native' }
-  const summary = currentConversation(snapshot, sessionId)
-  if (summary !== undefined && !summary.released) {
-    const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
-    const view = resolveConversationView(summary, detail)
-    const profiles = snapshot.state?.profiles ?? []
-    const profileMissing = snapshot.state !== undefined && !profiles.some(profile => profile.id === view.profileId)
-    const noLoadStopped = !view.live && view.status !== 'starting' && view.hasSession && view.canLoadSession === false
-    const readOnly = profileMissing || noLoadStopped
-    const resumeFailed = !readOnly && !view.live && view.status === 'error' && view.hasSession && view.canLoadSession !== false
-    return { kind: 'active', view, readOnly, resumeFailed }
+  const state = readConversationState(snapshot, sessionId)
+  if (state !== undefined) {
+    return { kind: 'active', view: state.view, readOnly: state.readOnlyHint !== undefined }
   }
   const isBlank = session?.blank === true
   if (!isBlank) return { kind: 'native' }
@@ -814,7 +766,7 @@ export function attachNativeInputIntegration(
     card: HTMLElement | null,
     editorEl: HTMLElement | null,
   ): Promise<void> => {
-    if (localSubmitting.has(sessionId)) return
+    if (localSubmitting.has(sessionId) || (target.kind === 'active' && target.readOnly)) return
     const { sessions, conversation, inputTriggers } = readScopeServices(scope)
     const binding = sessions?.binding?.(sessionId as SessionId)
     if (binding === undefined || conversation?.input?.for === undefined) return
@@ -897,7 +849,6 @@ export function attachNativeInputIntegration(
         return
       }
 
-      if (target.readOnly) return
       if (mode === 'queue') {
         if (store.enqueue(text, sessionId, encoded)) {
           clearSubmittedDraft(shell, conversation, attachmentIds, attachmentsMeta)
@@ -951,6 +902,7 @@ export function attachNativeInputIntegration(
       const latestSnapshot = store.getSnapshot()
       const latestTarget = resolveComposerTarget(latestSnapshot, sessionId, session, workspaces)
       if (latestTarget.kind === 'native') return false
+      if (latestTarget.kind === 'active' && latestTarget.readOnly) return true
 
       const { sessions, conversation } = readScopeServices(scope)
       const binding = sessions?.binding?.(sessionId as SessionId)
@@ -965,7 +917,6 @@ export function attachNativeInputIntegration(
         return true
       }
 
-      if (latestTarget.readOnly) return true
       const { view } = latestTarget
       const starting = view.status === 'starting'
       const running = view.status === 'running' || starting
@@ -1045,14 +996,13 @@ export function attachNativeInputIntegration(
       )
     }
 
-    const { view, readOnly, resumeFailed } = target
+    const { view, readOnly } = target
     const queuedItems = snapshot.queues[sessionId] ?? []
     const convBusy = snapshot.busyIds.includes(sessionId)
     const sending = snapshot.sendingIds.includes(sessionId)
     const steering = snapshot.steeringIds.includes(sessionId)
     const running = view.status === 'running' || view.status === 'starting'
     const canInlineRelease = !readOnly
-      && !resumeFailed
       && view.hasSession
       && releaseBlockersForConversation(view, {
         queuedPrompts: queuedItems.length,
@@ -1074,6 +1024,8 @@ export function attachNativeInputIntegration(
             type="button"
             className="acp-chip-btn"
             data-acp-release="composer"
+            title={t('takeover.action')}
+            aria-label={t('takeover.action')}
             onClick={() => openDialog({ kind: 'release', sessionId })}
           >
             <span className="acp-chip-icon" aria-hidden="true">
@@ -1364,7 +1316,8 @@ export function attachNativeInputIntegration(
     if (!snapshot.unavailable) {
       for (const conv of snapshot.state?.conversations ?? []) {
         seen.add(conv.id)
-        const desired = blockReasonForConversation(snapshot, conv, t)
+        const state = readConversationState(snapshot, conv)
+        const desired = readOnlyMessage(state, t)
         if (desired === undefined) {
           clearOwnedBlock(blocks, conv.id)
           continue
@@ -1424,6 +1377,8 @@ export function attachNativeInputIntegration(
       if (!store.isAcpOwned(sessionId)) {
         return original.call(this, session as never, text as never, attachmentIds as never, mode as never, signal as never, accept as never)
       }
+      const reason = readOnlyMessage(readConversationState(store.getSnapshot(), sessionId), t)
+      if (reason !== undefined) return { kind: 'error' as const, text: reason }
       const attachmentsMeta = this.resolveDraftAttachments?.(attachmentIds) ?? []
       const uploads = this.fileUploads?.getSnapshot?.() ?? {}
       const pendingMessage = uploadsPendingText(attachmentsMeta, uploads, tConv)
@@ -1453,9 +1408,11 @@ export function attachNativeInputIntegration(
     ) {
       const targetCtx = this.ctx ?? scope
       const sessionId = sessions?.scopeOf?.(targetCtx)
-      if (!store.isAcpOwned(sessionId)) {
+      if (sessionId === undefined || !store.isAcpOwned(sessionId)) {
         return original.call(this, text as never)
       }
+      const reason = readOnlyMessage(readConversationState(store.getSnapshot(), sessionId), t)
+      if (reason !== undefined) throw new Error(reason)
       const ok = await store.send(text, sessionId)
       if (!ok) throw new Error(store.getSnapshot().error ?? 'ACP send failed')
     })

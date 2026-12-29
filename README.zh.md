@@ -16,7 +16,8 @@
 对话实时流式写入无损、符合 V4 约束的结构化事件，直接复用 DSH 原生「新会话」Hero、Lexical `InputBar`、
 `TodoPanel`、`ContextMeter`、工具卡片、右栏本地文件预览、全文搜索、置顶与归档。
 插件仅保存轻量的绑定元数据（`acp_session` v2），在中控台管理活跃进程与审批，
-并在 ACP 托管期间向原生输入栏嵌入所需控制项；点击「由 DSH 接管」即可原位零拷贝交回 DSH。
+并在 ACP 托管期间向原生输入栏嵌入所需控制项。
+确认「由 DSH 接管」后可在原对话中续聊，无需搬运或复制历史。
 停用插件后，已落盘的原生会话历史依然可以直接查阅。
 
 DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`。
@@ -86,22 +87,23 @@ profiles:
 
 - 实时开关交互式多轮会话（`sessions`，默认开启）与单次委派工具 `ask_acp`（`delegation`，
   默认关闭；关闭后隐藏工具，不中断运行中的任务和审批）。
-- 控制在「由 DSH 接管」成功或归档会话后是否自动调用远端 `session/delete`（`deleteRemoteOnReleaseOrArchive`，
-  默认开启；显式执行 ACP 删除始终尝试清理远端）。
 - 配置全局 `mcpServers`（`stdio`、`http`、`sse` JSON 数组）并转发给所有外部 ACP 智能体；单智能体条目按 `name` 原位覆盖。
 - 以分钟为单位设置全局可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠），
   并支持按智能体单独覆写空闲休眠时长（例如将常驻型设为 `0` 常驻，其余照常休眠）。
 - 按智能体独立启用或停用（`enabled` 开关），停用后立即从 `ask_acp` 与新建会话选择器隐藏，同时保留配置与历史会话。
 - 从内置纯数据模板（Codex、Claude Code、Antigravity、OpenCode）预填，
-  或通过**表单（stdio 命令，含无损布尔/字符串 `sessionOptions` 与单智能体 `mcpServers`）**与**JSON 定义**两种
-  通用形式新增、编辑、恢复默认或删除 ACP 智能体；保存前展示完整启动命令与 MCP 摘要预览，
-  复制可分享 JSON 时自动省略 `env` 与所有 MCP `env`/`headers` 值。
+  或通过**表单（stdio 命令，含无损布尔/字符串 `sessionOptions` 与单智能体 `mcpServers`）**与**JSON 定义** 新增、
+  编辑、恢复默认或删除 ACP 智能体定义。
+  保存前展示完整启动命令与 MCP 摘要预览，复制可分享 JSON 时自动省略 `env` 与所有 MCP `env`/`headers` 值。
 - 分别设置单次委派与交互式会话的权限，选项均为「拒绝 / 询问 / 放行」。
   单次委派询问主智能体，交互式会话询问你。
 - 单独或一键重置宿主覆写项，回到 `cordis.patch.yml` 基线配置。
 
 宿主覆写与自定义智能体定义持久化在独立 `acp_settings` storage domain 中，
 通过同源鉴权路由 `GET` / `POST /api/acp-agents/settings` 读写；`cordis.patch.yml` 仍可作为初始基线配置使用。
+
+如果曾在 `cordis.patch.yml` 中手动设置 `deleteRemoteOnReleaseOrArchive`，升级时请移除该项。
+插件会拒绝含此键的配置。读取详情页保存的旧设置时，插件会自动忽略该项，保留其余有效设置。
 
 ## 配置 profile
 
@@ -161,7 +163,6 @@ profiles:
 | `maxOutputChars` | 100000 | 委派最终答案保留的 Unicode 码点数上限。 |
 | `delegation` | `false` | 是否向模型注册 `ask_acp` 单次委派工具。关闭时仍保留 `acp:<id>` provider，且不中断已启动的委派任务和待处理审批。 |
 | `sessions` | `true` | 在宿主提供 `connection` / `layout` 服务时是否启用交互式多轮 ACP 会话路由与面板。 |
-| `deleteRemoteOnReleaseOrArchive` | `true` | 在「由 DSH 接管」成功或归档会话（`workspace/session-archived`）后自动尝试调用远端 `session/delete`；`workspace/session-stop` 仅断开进程。显式执行 ACP 删除始终尝试清理远端。 |
 | `mcpServers` | `[]` | 可选，全局 MCP 服务器配置（`stdio`、`http`、`sse`），转发至所有外部 ACP 智能体并可按 `name` 在 profile 覆写；agent 缺少 `mcpCapabilities.http` 或 `mcpCapabilities.sse` 时明确报错。 |
 | `defaultCwd` | 工作区默认目录 | 可选，新建交互式 ACP 会话时的默认工作目录。 |
 | `sessionTimeoutMs` | `profile.timeoutMs` 或不限时 | 可选，交互式 ACP 会话单轮 prompt 的超时预算（毫秒）；省略或设为 `0` 不限时（`0` 覆盖 `profile.timeoutMs`）。 |
@@ -281,7 +282,7 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   图片附件（PNG/JPEG/WebP/GIF）在智能体声明 `promptCapabilities.image` 时编码写入原生 V4 图片块，
   未声明支持或单张超过 22 MB 时明确报错并保留草稿；文件附件在支持 `embeddedContext` 时发送 `resource_link`，
   否则回退文本摘要。
-  配置档缺失、无恢复能力已退出或恢复失败时写入原生 `conversation.blocks` 只读锁，
+  配置档或远端编号缺失、进程退出后无法恢复或恢复失败时写入原生 `conversation.blocks` 只读锁，
   并经薄包装路由 `ctx.conversation.{sendSession,send,cancel}`（卸载时还原）。
   计划进度直接由原生 `TodoPanel` 渲染 `todo/write`（移除 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染：
   Host 按当轮 `usage_update.used` 将多步累计 `PromptResponse.usage` 拆至 `assistant/attempt` 与 `assistant/message`，
@@ -308,20 +309,30 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   也支持在追问队列中单条插话或空输入框按 `Cmd/Ctrl+Enter` 顺序插话全部排队消息；
   请求携带 `idleBehavior: 'promptRequired'`，遇回合刚好结束的竞态由 Host 自动无缝回退为标准 `session/prompt`，
   未声明该能力或等待权限审批时自动保持纯排队。
-- **恢复、关闭、删除与外部会话接入**。重新连接优先使用 `session/resume`（始终发送 `mcpServers`，含空数组 `[]`；
-  未广告时回退 `session/load` 并过滤重复回放），出站 RPC 超时发出 `$/cancel_request` 并清理 `pending` 条目。
-  非强制断开/休眠时若支持则发送限时 `session/close`，恢复被拒时会直接报错而不回退 `session/new`。
-  `GET /api/acp-agents/sessions/external` 与 `acpSessions` 伴侣服务提供 `listExternalSessions`
-  （`session/list`）与 `attachExternalSession`（`attach_external`，优先经 `session/load` 重放，
-  仅支持 `resume` 时创建空会话）；插件不单独实现外部会话列表 UI（由 DSH 侧栏负责）。
-  登录类 RPC（`authenticate`、`logout`）有意排除，由外部 CLI 自行管理。
-- **由 DSH 接管**。结束当前工作并处理审批与待回答提问后，在输入区底栏点击**由 DSH 接管**，
-  或在会话顶栏菜单点**由 DSH 接管…**；只读恢复提示条保留按钮。
-  确认面板会列出仍阻止安全接管的状态；只有明确选择**强制接管**，才会中止当前回合并丢弃待审批请求、待回答提问与排队追问。
-  接管前先预检默认 DSH 预设并记录已组合预设，随后原地将绑定置为 `released: true`、
-  零拷贝交回原生输入区；如需分叉，接管后直接使用 DSH 原生会话分叉即可。
-  远端 `session/delete` 仅在 `canDeleteSession === true` 时触发：存活空闲进程复用既有管道同步删除，
-  已休眠或强制停止的会话在后台异步回收而不阻塞界面。
+- **归档与续聊**。在 DSH 侧栏归档对话，ACP 插件没有单独的对话删除入口。
+  归档只断开本地进程，保留对话历史、远端会话编号和已知能力，不请求删除远端会话。
+  归档中止当前回合或唤醒时，排队追问会暂停。取消归档即可查看本地历史，无需启动智能体。
+  发送消息、唤醒进程或修改会话配置时，插件才用原编号恢复上下文。
+  优先使用 `session/resume`，仅在智能体未声明该能力且支持 `session/load` 时使用后者。
+  插件过滤重复回放，始终发送 `mcpServers`（含空数组 `[]`）。
+  旧记录缺少远端编号、上下文随进程退出而丢失或远端会话过期，都可能导致恢复失败。
+  无法恢复时，界面会说明原因并保留只读历史和草稿。
+  插件不会用 `session/new` 接续旧历史。若会话菜单仍提供**立即唤醒进程**，可用它重试恢复。
+  可选择**由 DSH 接管**继续对话，也可另开新会话。
+- **断开与接入外部会话**。出站 RPC 超时发出 `$/cancel_request` 并清理 `pending` 条目。
+  非强制断开或休眠时，若智能体支持则发送限时 `session/close`。
+  `GET /api/acp-agents/sessions/external` 与 `acpSessions` 伴侣服务提供 `listExternalSessions`（`session/list`）与
+  `attachExternalSession`（`attach_external`，优先经 `session/load` 重放，仅支持 `resume` 时创建本地空会话）。
+  插件沿用 DSH 侧栏的会话列表。登录类 RPC（`authenticate`、`logout`）有意排除，由外部 CLI 自行管理。
+- **由 DSH 接管**。
+  结束当前工作并处理审批与待回答提问后，在输入区底栏点击**由 DSH 接管**，或在会话顶栏菜单点**由 DSH 接管…**。
+  只读提示条也保留接管按钮。确认框会列出阻止安全接管的原因。
+  选择**强制接管**会中止当前回合并丢弃待审批请求、待回答提问与排队追问。
+  DSH 会先检查默认预设。接管成功后，你可以在原对话中续聊或使用原生会话分叉，历史保留，无法切回 ACP。
+  只有远端编号有效且智能体明确支持删除时，确认框才用红字和垃圾桶图标提示删除风险。
+  只有在你确认、DSH 接管成功并保存接管状态后，插件才尝试对该编号调用 `session/delete`。
+  插件会复用空闲连接，没有可用连接时在后台尝试。
+  远端删除失败也不会撤销接管。
 - **自主唤醒轮次与伴侣插件接缝**：自主回合直接以原生 V4 `user/message`（携带 `source.acpWake`）锚定，
   渲染为紧凑的自主唤醒回合头而非用户气泡；`acp_session` v2 仅保存轻量绑定元数据。
   通过 `@miorin/dsh-acp-agents/companion` 导出的可选 Cordis 服务契约向伴侣插件提供 Host 侧 `acpSessions`（只读会话查询、

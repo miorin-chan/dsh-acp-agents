@@ -1062,7 +1062,7 @@ export class AcpSessionProcess {
             mcpServers: wireMcpServers,
             ...wireAdditionalDirs === undefined ? {} : { additionalDirectories: wireAdditionalDirs },
           }, (created) => {
-            if (!isRecord(created) || typeof created.sessionId !== 'string' || created.sessionId === '') {
+            if (!isRecord(created) || typeof created.sessionId !== 'string' || created.sessionId.trim() === '') {
               throw new AcpError('session', 'the ACP agent did not return a session id')
             }
             sessionId = created.sessionId

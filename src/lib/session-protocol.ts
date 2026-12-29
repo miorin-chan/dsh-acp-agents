@@ -340,7 +340,6 @@ export interface AcpProcessView {
 export interface AcpStateView {
   readonly revision: number
   readonly defaultCwd: string
-  readonly deleteRemoteOnReleaseOrArchive: boolean
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
   readonly processes: readonly AcpProcessView[]
@@ -400,10 +399,14 @@ export type AcpActionRequest =
         readonly answers?: readonly AcpQuestionAnswerItem[]
       }
     | { readonly action: 'disconnect' }
-    | { readonly action: 'restart'; readonly fresh?: boolean }
+    | { readonly action: 'restart' }
     | { readonly action: 'rename'; readonly title: string }
-    | { readonly action: 'release'; readonly force?: boolean }
-    | { readonly action: 'delete' }
+    | {
+        readonly action: 'release'
+        /** The reviewed remote deletion target, or null when the dialog showed no deletion warning. */
+        readonly confirmedDeleteId: string | null
+        readonly force?: boolean
+      }
   ))
 
 /** Successful action result. */
@@ -484,8 +487,6 @@ export interface AcpEffectiveSettingsView {
   readonly defaultDelegation: boolean
   readonly sessions: boolean
   readonly defaultSessions: boolean
-  readonly deleteRemoteOnReleaseOrArchive: boolean
-  readonly defaultDeleteRemoteOnReleaseOrArchive: boolean
   readonly sessionIdleTimeoutMs: number
   readonly defaultSessionIdleTimeoutMs: number
   readonly mcpServers: readonly AcpMcpServerConfig[]
@@ -536,7 +537,6 @@ export interface AcpSettingsPatch {
   readonly reset?: boolean
   readonly delegation?: boolean | null
   readonly sessions?: boolean | null
-  readonly deleteRemoteOnReleaseOrArchive?: boolean | null
   readonly sessionIdleTimeoutMs?: number | null
   readonly mcpServers?: readonly AcpMcpServerConfig[] | null
   readonly profiles?: Readonly<Record<string, AcpProfileSettingsPatch | null>>

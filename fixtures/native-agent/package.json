@@ -1,0 +1,8 @@
+{
+  "name": "acp-native-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "acp-native-fixture": "agent.mjs"
+  }
+}

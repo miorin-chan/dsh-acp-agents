@@ -1,5 +1,25 @@
 # 实现与验证
 
+## 2026-12-29 Windows 与 Linux 原生 ACP 回归
+
+[Native ACP 工作流](../.github/workflows/native.yml)在推送、
+拉取请求和手动触发时分别使用 `windows-latest` 和 `ubuntu-latest`。
+本地复现使用 Node.js 24 和 pnpm 11，
+在插件根目录执行 `pnpm install --frozen-lockfile --ignore-scripts` 和 `npm run test:native`。
+[原生验证脚本](../scripts/verify-native.mts)先构建插件，
+通过 `lib/acp.js` 和 DSH 的本地进程服务启动[测试智能体](../fixtures/native-agent/agent.mjs)。
+测试只使用临时用户目录、独立 npm 缓存和离线安装的本地包，审批策略为 `reject`，不登录账号、不配置模型或 MCP 服务。
+
+| 入口 | 检查内容 |
+| --- | --- |
+| `acp-native-fixture` | 使用 npm 生成的 Windows `.cmd` 或 POSIX 符号链接，核对含中文和空格的工作目录与逐项 argv、ACP v1 握手、`auto` 回退到 `default`、文本回复和正常退出。 |
+| `npm exec` | 显式要求不可用的 `sessionOptions.mode=auto` 时，在首条提示前报配置错误并回收进程。 |
+| `npx` | 确认 `agent` 优先回退到 `workspace-write`，在提示到达后取消。智能体记录 `session/cancel` 和输入结束后仍保持运行，检查受管进程范围退出及智能体 PID 消失。 |
+
+macOS arm64、Node.js 24.15.0、npm 11.12.1 的全新临时检出通过 3 项原生测试。
+临时副本分别模拟丢弃空参数、忽略显式模式和遗留进程，三项均按预期失败。
+`actionlint` 1.7.12 通过。Windows 与 Linux 的实测结果以对应 Actions 任务为准，本地未执行这两个系统的任务。
+
 ## 2026-12-29 Windows npm 启动与预设模式协商
 
 - macOS arm64、Node 24.15.0 下 `npm run check:release` 通过 404 项单测和两组一次性 DSH Web 回归。

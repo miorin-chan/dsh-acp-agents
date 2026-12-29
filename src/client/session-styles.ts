@@ -416,6 +416,10 @@ button[data-acp-hero-seat]:disabled,
   cursor: pointer;
 }
 
+.acp-queue-header:disabled {
+  cursor: default;
+}
+
 .acp-queue-lead {
   display: grid;
   flex: none;
@@ -463,9 +467,34 @@ button[data-acp-hero-seat]:disabled,
   box-shadow: inset 0 1px 0 var(--dsw-alias-border-l1);
 }
 
-.acp-queue-preview {
+.acp-queue-content {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.acp-queue-recovery {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  padding: 4px;
+  resize: vertical;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+
+.acp-queue-status {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.acp-queue-preview {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

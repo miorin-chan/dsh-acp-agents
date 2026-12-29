@@ -20,7 +20,6 @@ const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {
 export interface ReleaseDialogProps {
   readonly conversation: AcpConversationSummary
   readonly showTitle: boolean
-  readonly queuedPrompts?: number
   readonly requestInFlight?: boolean
   readonly submitting?: boolean | undefined
   readonly error?: string | undefined
@@ -33,14 +32,14 @@ export interface ReleaseDialogProps {
 /** Blocker list derived from the same policy the Host release guard enforces. */
 export function releaseBlockersForConversation(
   conversation: AcpConversationSummary,
-  options: { readonly queuedPrompts?: number; readonly requestInFlight?: boolean } = {},
+  options: { readonly requestInFlight?: boolean } = {},
 ): AcpReleaseBlocker[] {
   return releaseBlockers({
     status: conversation.status,
     cancelling: conversation.cancelling,
     pendingPermissions: conversation.pendingPermissions?.length ?? (conversation.pendingPermission ? 1 : 0),
     pendingQuestions: conversation.pendingQuestions?.length ?? (conversation.pendingQuestion ? 1 : 0),
-    queuedPrompts: options.queuedPrompts ?? 0,
+    queuedPrompts: conversation.queue?.count ?? 0,
     requestInFlight: options.requestInFlight ?? false,
   })
 }
@@ -49,7 +48,6 @@ export function releaseBlockersForConversation(
 export function ReleaseDialog({
   conversation,
   showTitle,
-  queuedPrompts = 0,
   requestInFlight = false,
   submitting = false,
   error,
@@ -59,7 +57,7 @@ export function ReleaseDialog({
   tConv,
 }: ReleaseDialogProps) {
   const confirmedDeleteId = remoteDeleteTarget(conversation)
-  const blockers = releaseBlockersForConversation(conversation, { queuedPrompts, requestInFlight })
+  const blockers = releaseBlockersForConversation(conversation, { requestInFlight })
   const unsafe = blockers.length > 0
   const actionsDisabled = requestInFlight || submitting
 

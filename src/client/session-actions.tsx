@@ -368,7 +368,6 @@ function SessionReleaseModal({
   sessionId,
   conversation,
   showTitle,
-  queuedPrompts,
   busy,
   sending,
   steering,
@@ -381,7 +380,6 @@ function SessionReleaseModal({
   readonly sessionId: string
   readonly conversation: AcpConversationSummary
   readonly showTitle: boolean
-  readonly queuedPrompts: number
   readonly busy: boolean
   readonly sending: boolean
   readonly steering: boolean
@@ -393,6 +391,7 @@ function SessionReleaseModal({
 }) {
   const [submitting, setSubmitting] = useState(false)
   const [releaseError, setReleaseError] = useState<string | undefined>(undefined)
+  const reviewedQueue = useRef(conversation.queue?.revision)
   const activeRef = useRef(true)
 
   useEffect(() => {
@@ -404,17 +403,26 @@ function SessionReleaseModal({
     <ReleaseDialog
       conversation={conversation}
       showTitle={showTitle}
-      queuedPrompts={queuedPrompts}
       submitting={submitting}
       requestInFlight={(!submitting && busy) || sending || steering}
       error={releaseError}
       onClose={onClose}
       onConfirm={(confirmedDeleteId, force) => {
         if (submitting) return
+        // Another window can replace a queued message without changing the visible blocker list.
+        const confirmedQueue = conversation.queue?.revision
+        if (force && confirmedQueue && reviewedQueue.current !== confirmedQueue) {
+          reviewedQueue.current = confirmedQueue
+          setReleaseError(t('queueChanged'))
+          return
+        }
         setSubmitting(true)
         setReleaseError(undefined)
         let failureMessage: string | undefined
-        void store.release(sessionId, confirmedDeleteId, force, { onError: message => { failureMessage = message } }).then(ok => {
+        void store.release(sessionId, confirmedDeleteId, force, {
+          confirmedQueue,
+          onError: message => { failureMessage = message },
+        }).then(ok => {
           const live = dialogs.getSnapshot()
           if (!activeRef.current || live?.kind !== 'release' || live.sessionId !== sessionId) return
           if (ok) {
@@ -468,7 +476,6 @@ export function AcpSessionDialogs({
         sessionId={sessionId}
         conversation={conversation}
         showTitle={snapshot.activeId !== sessionId}
-        queuedPrompts={snapshot.queues[sessionId]?.length ?? 0}
         busy={snapshot.busyIds.includes(sessionId)}
         sending={snapshot.sendingIds.includes(sessionId)}
         steering={snapshot.steeringIds.includes(sessionId)}

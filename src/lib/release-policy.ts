@@ -3,8 +3,7 @@
  *
  * The predicate and blocker codes are shared by the Host release guard and the
  * Client confirmation UI so both sides agree on what "safe to hand over" means.
- * The queue is Client-only, so the Host cannot observe queued follow-ups and
- * relies on the Client to request an explicit forced handoff for that case.
+ * The Host checks the current durable queue again before accepting a force confirmation.
  *
  * @module @miorin/dsh-acp-agents/release-policy
  */

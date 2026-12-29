@@ -53,6 +53,7 @@ import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.
 import { resolveTimeoutMs } from './deadline.js'
 import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
 import { NativeSessionBridge, type NativeTurnEndReason } from './native-session-bridge.js'
+import { AcpPromptQueue, AcpQueueChangedError, AcpQueueStorageError } from './prompt-queue.js'
 import { releaseBlockers, remoteDeleteTarget, type AcpReleaseBlocker } from './release-policy.js'
 import {
   sameMcpServers,
@@ -352,6 +353,10 @@ const EFFORT_FALLBACK_IDS = ['reasoning_effort', 'effort', 'thought_level'] as c
 export class AcpSessionManager {
   private readonly bridge: NativeSessionBridge
   private readonly records = new Map<string, ConversationRecord>()
+  private readonly followUps = new AcpPromptQueue(id => {
+    const record = this.records.get(id)
+    if (record && !record.released) this.bump(record, { touchTime: false, immediate: true, catalog: true })
+  })
   private readonly preferences = new Map<string, ProfilePreference>()
   private readonly preferenceWrites = new Map<string, Promise<void>>()
   private readonly mutatedPreferences = new Set<string>()
@@ -526,7 +531,7 @@ export class AcpSessionManager {
     return {
       listSummaries: () => this.state().conversations,
       getConversation: (id: string) => {
-        const view = this.conversation(id)
+        const view = this.conversation(id, false)
         if (view === undefined) return undefined
         return structuredClone(view)
       },
@@ -576,6 +581,7 @@ export class AcpSessionManager {
         scope.effect(() => {
           void this.attachStorage(scope.storageDomain)
           return async () => {
+            await this.followUps.detach()
             await Promise.allSettled([...this.writes.values(), ...this.preferenceWrites.values()])
             const current = this.domain
             this.domain = undefined
@@ -639,6 +645,7 @@ export class AcpSessionManager {
         this.records.set(id, record)
         this.catalogRevision = Math.max(this.catalogRevision, record.revision)
       }
+      this.followUps.attach(domain.table('queued_prompts'), this.records)
       if (loadedAny) {
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
@@ -688,15 +695,17 @@ export class AcpSessionManager {
     }
   }
 
-  /** One conversation binding with config, usage, plan, and pending permissions. */
-  conversation(id: string): AcpConversationView | undefined {
+  /** Only the focused client needs the contents of pending follow-ups. */
+  conversation(id: string, includeQueue = true): AcpConversationView | undefined {
     const record = this.records.get(id)
     if (record === undefined) return undefined
     const slot = this.getSlot(id)
     const pendingPermissionRequests = slot?.permissions ?? []
     const pendingQuestionRecords = slot?.questions ?? []
+    const queuedPrompts = record.released || !includeQueue ? undefined : this.followUps.view(id)
     return {
       ...this.summaryOf(record),
+      ...queuedPrompts === undefined ? {} : { queuedPrompts },
       createdAt: record.createdAt,
       ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
       ...record.lastError === undefined ? {} : { lastError: record.lastError },
@@ -746,6 +755,47 @@ export class AcpSessionManager {
       case 'stop_process': await this.stopChild(request.id); return undefined
       case 'unstage': await this.unstage(request.id); return undefined
       case 'stage_config': await this.setStagedConfig(request.id, request.optionId, request.value); return undefined
+      case 'enqueue':
+      case 'queue_send':
+      case 'queue_edit':
+      case 'queue_remove': {
+        const { id } = request
+        const record = this.recordOf(id)
+        const runtime = this.getSlot(id)?.runtime
+        if (request.action === 'enqueue') {
+          this.profileOf(record.profileId)
+          // The first checkpoint can predate session/new. Never rely on that placeholder once the recipient is known.
+          const saved = this.table?.get(id)
+          if (!saved || saved.profileId !== record.profileId || saved.acpSessionId !== record.acpSessionId) {
+            if (!await this.persist(id)) throw new AcpQueueStorageError()
+          }
+          if (request.attachments?.length && runtime) buildAcpPromptBlocks(request.text, request.attachments, runtime.promptCapabilities)
+        }
+        await this.followUps.act(request, () => {
+          this.assertSessionsEnabled()
+          if (this.archiveStops.has(id)) throw new AcpError('session', 'This ACP session is being archived')
+          const target = this.recordOf(id)
+          if (request.action === 'queue_send') {
+            // Reject a stale button before persisting a dispatch claim. No delivery was attempted.
+            const slot = this.getSlot(id)
+            if (target.status === 'starting' || slot?.start || slot?.waking || slot?.cancelling
+              || this.hasPendingPermission(id) || this.hasPendingQuestion(id)
+              || (runtime && runtime !== slot?.runtime)) throw new AcpQueueChangedError()
+            if (request.mode === 'prompt' && this.isTurnActive(target)) throw new AcpQueueChangedError()
+            if (request.mode === 'steer' && (slot?.autonomousTurn || !runtime?.canSteer
+              || (target.status !== 'running' && target.status !== 'idle'))) throw new AcpQueueChangedError()
+          }
+          return target
+        }, (row, mode) => {
+          this.assertSessionsEnabled()
+          this.assertAcpOwner(id)
+          if (this.archiveStops.has(id) || (runtime && runtime !== this.getSlot(id)?.runtime)) {
+            throw new AcpError('session', 'The ACP session disconnected before sending the follow-up')
+          }
+          return mode === 'steer' ? this.steer(id, row.text, row.attachments) : this.prompt(id, row.text, row.attachments)
+        })
+        return undefined
+      }
       case 'prompt': await this.prompt(request.id, request.text, request.attachments); return undefined
       case 'steer': await this.steer(request.id, request.text, request.attachments); return undefined
       case 'cancel': await this.cancel(request.id, request.force === true); return undefined
@@ -767,7 +817,7 @@ export class AcpSessionManager {
       case 'disconnect': await this.disconnect(request.id); return undefined
       case 'restart': await this.restart(request.id); return undefined
       case 'rename': await this.rename(request.id, request.title); return undefined
-      case 'release': await this.release(request.id, request.confirmedDeleteId, request.force === true); return undefined
+      case 'release': await this.release(request.id, request.confirmedDeleteId, request.force === true, request.confirmedQueue); return undefined
     }
   }
 
@@ -802,6 +852,7 @@ export class AcpSessionManager {
         ...[...owned].map(id => this.stopRuntime(id)),
       ])
       await Promise.allSettled([...this.pendingRemoteDeletes])
+      await this.followUps.detach()
       await this.bridge.dispose().catch(() => {})
       await Promise.allSettled([...this.writes.values(), ...this.preferenceWrites.values()])
       await this.storageFork?.dispose().catch(() => {})
@@ -850,10 +901,12 @@ export class AcpSessionManager {
 
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
     const slot = this.getSlot(record.id)
+    const queue = record.released ? undefined : this.followUps.summary(record.id)
     const runtime = record.released ? undefined : slot?.runtime
     const canLoadSession = runtime?.canLoadSession ?? record.canLoadSession
     const canDeleteSession = runtime?.canDeleteSession ?? record.canDeleteSession
-    const canSteer = runtime?.canSteer ?? record.canSteer
+    // Autonomous turns have no pending session/prompt into which the agent could inject text.
+    const canSteer = slot?.autonomousTurn ? false : runtime?.canSteer ?? record.canSteer
     const pendingList = slot?.permissions ?? []
     const pendingPermissions = pendingList.map(slimPermissionSummary)
     const questionList = slot?.questions ?? []
@@ -870,6 +923,7 @@ export class AcpSessionManager {
       status: record.status,
       live: runtime !== undefined,
       hasSession: record.acpSessionId !== undefined,
+      ...queue === undefined ? {} : { queue },
       ...record.acpSessionId === undefined ? {} : { acpSessionId: record.acpSessionId },
       ...canLoadSession === undefined ? {} : { canLoadSession },
       ...canDeleteSession === undefined ? {} : { canDeleteSession },
@@ -1439,6 +1493,7 @@ export class AcpSessionManager {
       cancelling: slot?.cancelling === true,
       pendingPermissions: slot?.permissions?.length ?? 0,
       pendingQuestions: slot?.questions?.length ?? 0,
+      queuedPrompts: this.followUps.summary(id)?.count ?? 0,
       openTurn: this.bridge.hasOpenTurn(id),
       activeTurn: this.isTurnActive(record),
       starting: slot?.start !== undefined || slot?.waking === true,
@@ -2520,8 +2575,33 @@ export class AcpSessionManager {
       await this.bridge.settleTurn(id, turnEndReasonForStopReason(stopReason, cancelled))
     }
     this.bump(record, { touchTime: true, immediate: true })
+    this.advanceQueue(record)
     this.settleIdleOrHibernate(record)
     await this.persist(id)
+  }
+
+  /** Only a normal turn settlement can drain a queue. Waking or reconnecting never counts as completion. */
+  private advanceQueue(record: ConversationRecord): void {
+    const id = record.id
+    const runtime = this.getSlot(id)?.runtime
+    const ready = (): boolean => {
+      const slot = this.getSlot(id)
+      return this.disposal === undefined && !this.archiveStops.has(id) && !record.released
+        && runtime !== undefined && slot?.runtime === runtime && !runtime.isClosed && !slot.cancelling
+        && slot.releasePhase === undefined && slot.pendingHandoff === undefined
+        && record.status === 'idle' && (!record.stopReason || record.stopReason === 'end_turn')
+        && !this.hasPendingPermission(id) && !this.hasPendingQuestion(id)
+        && this.activeProfile(record.profileId) !== undefined && this.runtimeSettings?.sessionsEnabled() !== false
+    }
+    if (!ready()) return
+    void this.followUps.advance(record, ready, row => {
+      if (!ready()) throw new AcpError('session', 'The turn changed before sending the follow-up')
+      return this.prompt(id, row.text, row.attachments)
+    }).catch(error => {
+      if (record.released || this.disposal !== undefined) return
+      record.lastError = error instanceof Error ? error.message : String(error)
+      this.bump(record, { touchTime: false, immediate: true })
+    })
   }
 
   private async prompt(id: string, text: string, attachments?: readonly AcpPromptAttachment[]): Promise<void> {
@@ -2768,6 +2848,7 @@ export class AcpSessionManager {
       record.status = 'idle'
       await this.bridge.settleTurn(id, turnEndReasonForStopReason(stopReason, cancelled), false, turnUsage, turnContextUsed)
       this.bump(record, { touchTime: true, immediate: true })
+      this.advanceQueue(record)
       this.settleIdleOrHibernate(record)
       await this.persist(id)
     }).catch(async error => {
@@ -3118,14 +3199,20 @@ export class AcpSessionManager {
   }
 
   /** Hand ownership of an interactive ACP session back to DSH in place with zero copy. */
-  private async release(id: string, confirmedDeleteId: string | null, force: boolean): Promise<void> {
+  private async release(id: string, confirmedDeleteId: string | null, force: boolean, confirmedQueue?: string): Promise<void> {
     const record = this.records.get(id)
     if (record === undefined) throw new AcpError('session', 'conversation not found')
     if (record.released) return
     const slot = this.slot(id)
     if (slot.releasePhase !== undefined) throw new AcpError('session', 'this session is already being handed back to DSH')
     const checkBlockers = (): void => {
-      if (force) return
+      if (this.followUps.busy(id)) throw new AcpQueueChangedError('The queue is changing. Wait for it to finish and try again.')
+      if (force) {
+        if (confirmedQueue !== this.followUps.summary(id)?.revision) {
+          throw new AcpQueueChangedError('The queue changed. Review the handoff and confirm again.')
+        }
+        return
+      }
       const blockers = this.releaseBlockersOf(record)
       if (blockers.length > 0) {
         throw new AcpError(
@@ -3198,6 +3285,9 @@ export class AcpSessionManager {
         }
         await this.persist(id)
         throw error
+      }
+      if (force) {
+        await this.followUps.discard(id).catch(() => this.ctx.logger.warn('acp-agents: could not remove released follow-ups'))
       }
       if (target !== null && target === confirmedDeleteId) {
         if (canReuseLive && live !== undefined && !live.isClosed) {

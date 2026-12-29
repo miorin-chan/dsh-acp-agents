@@ -102,6 +102,10 @@ function mountClient(t, initialState, opts = {}) {
         draft = ''
         notify()
       },
+      removeAttachment(id) {
+        attachments = attachments.filter(item => item.id !== id)
+        notify()
+      },
       notify(kind, text) {
         record.lastNotice = { kind, text }
       },
@@ -177,6 +181,26 @@ function mountClient(t, initialState, opts = {}) {
         currentState = { ...currentState, revision: currentState.revision + 1, conversations: [conv, ...currentState.conversations] }
         return Response.json({ ok: true, id: createdId })
       }
+      if (body.action === 'enqueue' || body.action === 'queue_remove' || body.action === 'queue_edit') {
+        const previous = currentState.conversations.find(c => c.id === body.id)
+        const existing = details[body.id]?.queuedPrompts ?? []
+        const queuedPrompts = body.action === 'enqueue'
+          ? [...existing, { id: body.itemId, version: 0, text: body.text, attachmentNames: body.attachments?.map(a => a.name) ?? [], state: 'pending' }]
+          : body.action === 'queue_edit'
+            ? existing.map(row => row.id === body.itemId ? { ...row, text: body.text, version: row.version + 1 } : row)
+            : existing.filter(row => row.id !== body.itemId)
+        const queue = queuedPrompts.length ? { count: queuedPrompts.length, revision: crypto.randomUUID() } : undefined
+        const summary = { ...previous, revision: previous.revision + 1, queue }
+        const conversation = { configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [], ...details[body.id], ...summary, queuedPrompts }
+        details[body.id] = conversation
+        currentState = {
+          ...currentState, revision: currentState.revision + 1,
+          conversations: currentState.conversations.map(c => c.id === body.id ? summary : c),
+        }
+        events?.emit('state', currentState)
+        events?.emit('conversation', { revision: conversation.revision, conversation })
+        return Response.json({ ok: true })
+      }
       if (body.action === 'release') {
         currentState = {
           ...currentState,
@@ -227,6 +251,12 @@ function mountClient(t, initialState, opts = {}) {
         input: {
           for(actx) {
             return sessionInputs.get(actx.sessionId)
+          },
+          requestDraftInitialization(binding, options) {
+            assert.equal(options.whenDraftExists, 'append')
+            const shell = sessionInputs.get(binding.ctx.sessionId)
+            shell.setDraft([shell.getDraft(), options.prompt].filter(Boolean).join('\n'))
+            return 'applied'
           },
         },
         resolveDraftAttachments: ids => attachments.filter(({ id }) => ids.includes(id)),
@@ -637,7 +667,8 @@ test('release confirmation reports blockers and requires an explicit force while
 
   await act(async () => { input.setDraft('Queued follow-up') })
   await act(async () => { rerender() })
-  await act(async () => { document.querySelector('[data-acp-primary]').click() })
+  assert.ok(document.querySelector('[data-acp-primary]').hasAttribute('data-acp-primary-stop'))
+  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
   await act(async () => { rerender() })
 
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
@@ -651,14 +682,15 @@ test('release confirmation reports blockers and requires an explicit force while
   assert.ok(!document.querySelector('[data-acp-release-confirm]'))
   await act(async () => { document.querySelector('.acp-modal-footer button').click() })
   assert.ok(!document.querySelector('.acp-release-dialog'))
-  assert.deepEqual(f.actions, [])
+  assert.deepEqual(f.actions.map(a => a.action), ['enqueue'])
+  const confirmedQueue = f.details[id].queue.revision
   assert.equal(document.querySelector('.acp-queue-preview')?.textContent, 'Queued follow-up')
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
   const force = document.querySelector('[data-acp-release-force]')
   assert.ok(force)
 
   await act(async () => { force.click() })
-  assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: 'remote', force: true }])
+  assert.deepEqual(f.actions.slice(1), [{ action: 'release', id, confirmedDeleteId: 'remote', force: true, confirmedQueue }])
 })
 
 test('header badge tooltip matches runtime summary while native contextMenus offers disconnect', async t => {
@@ -970,14 +1002,18 @@ test('preserves native SessionInput draft across send failure and release, and c
     conversations: [{ ...conv, status: 'running', revision: 2 }], processes: [],
   })
   await act(async () => { input.setDraft('Follow-up queued'); rerender() })
-  await act(async () => { document.querySelector('[data-acp-primary]').click() })
+  f.failNextAction('enqueue')
+  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  assert.equal(input.getDraft(), 'Follow-up queued')
+  assert.equal(document.querySelectorAll('.acp-queue-row').length, 0)
+  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
   await act(async () => { rerender() })
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 1)
   assert.equal(input.getDraft(), '')
 
   await f.pushState({
-    revision: 3, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
-    conversations: [{ ...conv, status: 'idle', revision: 3 }], processes: [],
+    revision: 4, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{ ...conv, status: 'idle', queue: f.details[id].queue, revision: 4 }], processes: [],
   })
   await act(async () => { rerender() })
   assert.ok(!document.querySelector('[data-acp-release="composer"]'))
@@ -992,6 +1028,160 @@ test('preserves native SessionInput draft across send failure and release, and c
   await act(async () => { rerender() })
   assert.equal(input.getDraft(), 'Carry to DSH')
   assert.ok(!document.querySelector('[data-acp-composer="active"]'))
+})
+
+async function withQueue(t, rows, opts = {}) {
+  const id = CREATED_ID
+  const conv = {
+    id, title: 'Follow-ups', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', acpSessionId: 'original',
+    status: 'idle', live: true, hasSession: true, pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
+    ...rows.length ? { queue: { count: rows.length, revision: crypto.randomUUID() } } : {}, ...opts.summary,
+  }
+  const state = { revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }], conversations: [conv], processes: [] }
+  const f = mountClient(t, state, opts)
+  f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [], queuedPrompts: rows }
+  const input = f.ensureSessionInput(id, opts.draft ?? '')
+  const render = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderInputBar(id), f.renderOverlay()))
+  await act(async () => { plugin.apply(f.scope); render() })
+  await act(async () => { await f.events().dispatchEvent(new Event('open')); render() })
+  return { ...f, id, conv, state, input, render }
+}
+
+const row = { id: crypto.randomUUID(), version: 1, state: 'pending', text: 'Earlier', attachmentNames: [] }
+
+test('a changed queue of the same size needs fresh force confirmation before discarding it', async t => {
+  const f = await withQueue(t, [row])
+  await f.runMenuAction('sessionHeader', { sessionId: f.id }, 'release')
+  const confirmedQueue = crypto.randomUUID()
+  const edited = { ...f.conv, revision: 2, queue: { count: 1, revision: confirmedQueue } }
+  await f.pushState({ ...f.state, revision: 2, conversations: [edited] })
+  const confirm = () => act(async () => { document.querySelector('[data-acp-release-force]').click() })
+  await confirm()
+  assert.deepEqual(f.actions, [])
+  assert.match(document.querySelector('.acp-release-error').textContent, /队列已变化/)
+  await confirm()
+  assert.deepEqual(f.actions, [{ action: 'release', id: f.id, confirmedDeleteId: null, force: true, confirmedQueue }])
+})
+
+test('the queue distinguishes uncertain delivery, attachment-only rows, and in-flight actions', async t => {
+  const f = await withQueue(t, [
+    { ...row, text: '', attachmentNames: ['scan.png'], state: 'review' },
+    { ...row, id: crypto.randomUUID(), state: 'sending' },
+  ])
+  assert.equal(document.querySelector('.acp-queue-preview').textContent, 'scan.png')
+  assert.match(document.querySelector('.acp-queue-status').textContent, /核对对话历史/)
+  assert.ok(!document.querySelector('[data-acp-resume-queue]'))
+  assert.equal(document.querySelector('.acp-queue-header').disabled, true)
+  for (const b of document.querySelectorAll('[data-state="sending"] button')) assert.ok(b.disabled)
+  await act(async () => { document.querySelector('[data-state="review"] button[aria-label*="重新发送"]').click() })
+  assert.deepEqual(f.actions, [{ action: 'queue_send', id: f.id, itemId: row.id, version: 1, mode: 'prompt' }])
+})
+
+test('queued edits survive blur, a failed save and lagging SSE details, then return to the bound composer on removal', async t => {
+  const f = await withQueue(t, [row], { draft: 'New work' })
+  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').click() })
+  const field = () => document.querySelector('.acp-queue-editor textarea')
+  const type = text => act(async () => {
+    field().focus()
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(field(), text)
+    field().dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await type('')
+  await act(async () => { field().blur() })
+  assert.deepEqual(f.actions, [])
+  assert.equal(document.querySelector('[data-acp-save-edit]').disabled, true)
+  await type('Revised')
+  f.failNextAction('queue_edit')
+  await act(async () => { document.querySelector('[data-acp-save-edit]').click() })
+  assert.equal(field()?.value, 'Revised')
+  const editor = field()
+  const updated = { ...f.conv, revision: 2, queue: { count: 2, revision: crypto.randomUUID() } }
+  await f.pushState({ ...f.state, revision: 2, conversations: [updated] })
+  assert.ok(field() === editor, 'keep the mounted editor while waiting for the queue detail')
+  assert.equal(document.querySelector('[data-acp-save-edit]').disabled, true)
+  assert.equal(f.input.getDraft(), 'New work')
+  const conversation = { ...f.details[f.id], ...updated, queuedPrompts: [row, { ...row, id: crypto.randomUUID() }] }
+  await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
+  assert.equal(field()?.value, 'Revised')
+  await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, queue: undefined }] })
+  assert.equal(f.input.getDraft(), 'New work\nRevised')
+  assert.deepEqual(f.actions, [{ action: 'queue_edit', id: f.id, itemId: row.id, version: 1, text: 'Revised' }])
+})
+
+test('failed native draft recovery keeps a copyable edit after another window removes the row', async t => {
+  const f = await withQueue(t, [row])
+  f.scope.get('conversation').input.requestDraftInitialization = () => { throw Error('composer unavailable') }
+  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').click() })
+  const field = document.querySelector('.acp-queue-editor textarea')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(field, 'Unsaved')
+    field.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await f.pushState({ ...f.state, revision: 2, conversations: [{ ...f.conv, revision: 2, queue: undefined }] })
+  assert.equal(document.querySelector('.acp-queue-row textarea[readonly]')?.value, 'Unsaved')
+  assert.deepEqual(f.actions, [])
+})
+
+test('a pending question in a newer summary disables steering before the form details arrive', async t => {
+  const f = await withQueue(t, [row], { summary: { status: 'running', canSteer: true } })
+  assert.ok(document.querySelector('[data-acp-queue-steer]'))
+  await f.pushState({ ...f.state, revision: 2, conversations: [{ ...f.conv, revision: 2, pendingQuestion: true }] })
+  assert.ok(!document.querySelector('[data-acp-queue-steer]'))
+})
+
+test('a delayed enqueue receipt preserves a newer composer draft and only releases submitted attachments', async t => {
+  const receipt = Promise.withResolvers()
+  const released = []
+  const f = await withQueue(t, [], {
+    draft: 'Submit', summary: { status: 'running' },
+    onAction: async () => { await receipt.promise },
+    conversation: {
+      releaseDraftAttachments: values => { released.push(...values.map(a => a.id)) },
+      fileUploads: { getSnapshot: () => ({ original: { status: 'ready', file: { uri: 'file:///original.txt' } } }) },
+    },
+  })
+  const original = { kind: 'file', id: 'original', file: { name: 'original.txt', type: 'text/plain' } }
+  f.setAttachments([original])
+  const button = () => document.querySelector('[data-acp-primary][data-submit-mode="queue"]')
+  await act(async () => { button().click() })
+  assert.equal(f.actions[0].attachments[0].uri, 'file:///original.txt')
+  assert.equal(button().disabled, true)
+  assert.equal(f.input.getDraft(), 'Submit')
+  assert.deepEqual(released, [])
+  await act(async () => {
+    f.input.setDraft('New work')
+    f.setAttachments([original, { ...original, id: 'added' }])
+    receipt.resolve()
+  })
+  assert.equal(f.input.getDraft(), 'New work')
+  assert.deepEqual(f.input.state.getSnapshot().attachmentIds, ['added'])
+  assert.deepEqual(released, ['original'])
+  assert.deepEqual(f.actions.map(a => a.action), ['enqueue'])
+})
+
+test('programmatic follow-ups require all attachments, a live request, and a saved receipt before acceptance', async t => {
+  let accepted = 0
+  const receipt = Promise.withResolvers()
+  const f = await withQueue(t, [], {
+    summary: { status: 'running' }, conversation: { sendSession: () => assert.fail('native send') },
+    onAction: async () => { await receipt.promise },
+  })
+  const send = (ids, signal) => f.scope.get('conversation').sendSession({ sessionId: f.id }, 'Note', ids, 'queue', signal, () => { accepted++ })
+  assert.match((await send(['missing'])).text, /附件/)
+  const abort = new AbortController()
+  const cancelled = send([], abort.signal)
+  abort.abort()
+  assert.equal((await cancelled).kind, 'error')
+  assert.deepEqual(f.actions, [])
+  f.failNextAction('enqueue')
+  let result
+  await act(async () => { result = send([]) })
+  assert.equal(accepted, 0)
+  await act(async () => { receipt.resolve(); assert.equal((await result).kind, 'error') })
+  assert.equal(accepted, 0)
+  await act(async () => { assert.equal((await send([])).kind, 'success') })
+  assert.equal(accepted, 1)
+  assert.deepEqual(f.actions.map(a => a.action), ['enqueue', 'enqueue'])
 })
 
 test('a native writer awaiting a saved handoff locks both send routes and exposes a localized retry', async t => {
@@ -1075,7 +1265,7 @@ test('missing remote session keeps history read-only and blocks native and ACP s
     const queued = await conversation.sendSession({ sessionId: id }, 'While starting', [], 'queue')
     assert.deepEqual(queued, { kind: 'success' })
   })
-  await f.pushState({ ...state, revision: 2, conversations: [{ ...conv, status: 'idle', canLoadSession: false, revision: 2 }] })
+  await f.pushState({ ...state, revision: 3, conversations: [{ ...conv, status: 'idle', canLoadSession: false, queue: f.details[id].queue, revision: 3 }] })
   const reason = '无法恢复原远端会话。对话历史已保留，可由 DSH 接管。'
   assert.equal(f.blockMap.get(id)?.reason, reason)
   assert.equal(document.querySelector('.acp-readonly-banner .acp-readonly-lead')?.textContent, reason)
@@ -1094,7 +1284,7 @@ test('missing remote session keeps history read-only and blocks native and ACP s
   }
   await assert.rejects(conversation.send('Follow-up'), { message: reason })
   assert.deepEqual(native, [])
-  assert.deepEqual(f.actions, [])
+  assert.deepEqual(f.actions.map(a => a.action), ['enqueue'])
   assert.equal(input.getDraft(), 'Keep my draft')
 
   assert.equal(document.querySelector('.acp-queue-preview')?.textContent, 'While starting')
@@ -1103,7 +1293,10 @@ test('missing remote session keeps history read-only and blocks native and ACP s
   await act(async () => { document.querySelector('.acp-readonly-banner [data-acp-release]').click() })
   assert.ok(!document.querySelector('.acp-release-delete'))
   await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
-  assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: null }])
+  assert.deepEqual(f.actions.slice(1), [
+    { action: 'queue_remove', id, itemId: f.actions[0].itemId, version: 0 },
+    { action: 'release', id, confirmedDeleteId: null },
+  ])
   assert.equal(f.blockMap.has(id), false)
   assert.equal(input.getDraft(), 'Keep my draft')
   await conversation.send('Continue with DSH')

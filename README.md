@@ -20,8 +20,8 @@ the plugin creates a new ACP-owned native V4 `Session` and switches seamlessly s
 and **Let DSH take over** starts a fresh native `Agent` at `lastTurn === N` without duplicate turns.
 They write lossless V4-valid structured events and reuse DSH's native **New Session** Hero, Lexical `InputBar`,
 `TodoPanel`, `ContextMeter`, tool cards, file previews, search, pinning, and archiving.
-The plugin stores only thin binding metadata (`acp_session` v2), manages permissions
-and subprocesses in the Activity Hub, and embeds controls inside the native composer.
+The plugin stores session bindings, profile preferences and queued follow-ups separately in `acp_session` v2,
+manages permissions and subprocesses in the Activity Hub, and embeds controls inside the native composer.
 Confirm **Let DSH take over** to continue in DSH without moving or copying your history.
 If the plugin is disabled, the native history and provenance remain readable in DSH.
 
@@ -323,10 +323,11 @@ The row disappears on exit and the sidebar keeps the conversation.
   with the Send/Queue/Steer/Stop button portaled to the rightmost edge so Voice Input never shifts it.
   `Enter` and `Cmd/Ctrl+Enter` capture guards CJK IME composition (including a 10 ms `compositionend` window),
   trigger popups, and claimed leading `/` commands.
-  Image attachments (`png`, `jpeg`, `webp`, `gif`) are encoded and stored
-  as native V4 image blocks when the agent advertises `promptCapabilities.image`,
-  and rejected with a localized error while preserving the draft when unsupported or larger than 22 MB each;
-  file attachments send `resource_link` when `embeddedContext` is advertised, or a text summary.
+  Image attachments (`png`, `jpeg`, `webp`, `gif`) are encoded and stored as native V4 image blocks
+  when the agent advertises `promptCapabilities.image`, and rejected with a localized error
+  while preserving the draft when unsupported or larger than 22 MB each.
+  Other files use `resource_link` when `embeddedContext` is supported and a path or URI is available.
+  Otherwise the agent gets a text description, which may be just a file name if there is no location or summary.
   `conversation.blocks` enforces read-only locks for missing profiles
   or remote session IDs, non-resumable exited sessions, and failed resumes,
   and a thin `ctx.conversation.{sendSession,send,cancel}` wrapper routes programmatic callers cleanly
@@ -355,13 +356,23 @@ The row disappears on exit and the sidebar keeps the conversation.
 - **Local glossary review**. With **Draft glossary** enabled, check the suggestion count
   in the toolbar and review individual changes or apply a selection together.
   This works for typed and pasted text too, even without a microphone.
-- **Mid-turn steering (`_session/steering`)**: When the ACP agent advertises top-level `_meta.steering.supported: true`
-  in `initialize` (such as steering-enabled `codex-acp` and `claude-agent-acp`),
-  running turns follow DSH's `busyEnter` setting with `Cmd/Ctrl+Enter` switching between queueing and steering,
-  offer per-item Steer controls in the queue dock, and steer all queued prompts
-  in FIFO order on empty-draft `Cmd/Ctrl+Enter`.
+- **Queued follow-ups**. The host saves the text, images and other file references before it accepts a queued message.
+  If saving fails, your draft stays in the composer.
+  When a turn finishes normally and the agent is still connected, the host sends follow-ups
+  in order to the same ACP session even if you reload or close the page.
+  After a stop, error, archive or restart, open the conversation to review, edit or remove pending messages.
+  If delivery is uncertain, check the chat history before resending or removing the message.
+  Automatic delivery stops at the first uncertain message.
+  Bulk steering pauses until you resolve it.
+- **Mid-turn steering (`_session/steering`)**.
+  When the ACP agent advertises top-level `_meta.steering.supported: true` in `initialize` (such
+  as steering-enabled `codex-acp` and `claude-agent-acp`), running turns follow DSH's `busyEnter` setting
+  with `Cmd/Ctrl+Enter` switching between queueing and steering, offer per-item Steer controls in the queue dock,
+  and steer all queued prompts in FIFO order on empty-draft `Cmd/Ctrl+Enter`.
   Requests opt into `idleBehavior: 'promptRequired'` so an idle race falls back cleanly
-  to a Host-owned `session/prompt`, while agents without steering capability or turns awaiting approval stay queue-only.
+  to a Host-owned `session/prompt`.
+  Only queueing is available when the agent lacks steering support, a question or approval is pending,
+  or a background turn has no active prompt to steer.
 - **Archive and resume**. Use DSH's sidebar to archive a conversation.
   The plugin has no separate delete action.
   Archiving disconnects the local process and keeps the chat history, remote session ID, and known agent capabilities.
@@ -390,8 +401,8 @@ The row disappears on exit and the sidebar keeps the conversation.
   then click **Let DSH take over** in the composer footer or **Let DSH take over…** in the session header menu.
   The button is also available in the read-only banner.
   The confirmation dialog lists any remaining blockers.
-  Choosing **Force takeover** cancels the current turn and discards pending approvals,
-  unanswered questions, and queued prompts.
+  Choosing **Force takeover** cancels the current turn and discards pending approvals and unanswered questions.
+  If the queue changes, confirm again. Queued prompts are removed only after the handoff is saved.
   DSH checks the default agent preset and storage first.
   If saving fails, check storage and retry the handoff.
   If the native agent has already started, sending pauses until the handoff succeeds.
@@ -403,14 +414,15 @@ The row disappears on exit and the sidebar keeps the conversation.
   It reuses an idle connection or makes the attempt in the background.
   Even if remote deletion fails, DSH keeps control of the conversation.
 - **Autonomous wake turns & companion plugin seams**: Proactive turns are anchored directly
-  by native V4 `user/message` events carrying `source.acpWake` (rendered as a compact autonomous header rather
-  than a user bubble), while `acp_session` v2 stores only thin binding metadata.
+  by native V4 `user/message` events carrying `source.acpWake`, rendered as a compact autonomous header.
   Optional Cordis services exported
   under `@miorin/dsh-acp-agents/companion` expose Host `acpSessions` (read-only queries,
   optional `isAcpOwned(id)` aligned with the host `agent/pre-step` interception hook,
   per-profile in-memory extension notification streams, and controlled wake/autonomous-turn bridges)
   and Client `acpActiveSession` (reactive main-view focus snapshot reporting `panelActive: false`,
   `view: 'hero' | 'conversation' | 'none'`, conversation switches, and Hero profile/workspace picks).
+`getHeroTarget()` reports the current selection for new chats.
+The choice at send time determines the recipient.
 All 8 UI locales live in `locale/*.json` as a single source of truth; the browser bundle trims host-only keys
 and enables syntax/whitespace minification.
 

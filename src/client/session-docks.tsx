@@ -17,8 +17,10 @@ import {
   CodeBlock,
   CommandText,
   DiffBlock,
+  IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
+  IconCloseOutlineRegular,
   IconEditOutlineRegular,
   IconQueueOutlineRegular,
   IconSendOutlineRegular,
@@ -31,9 +33,8 @@ import {
   type DiffBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
-import type { AcpPendingPermission } from '../lib/session-protocol.js'
+import type { AcpPendingPermission, AcpQueuedPrompt } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
-import type { QueuedPrompt } from './session-store.js'
 
 function codeToolbarLabels(tConv: ConversationT): CodeToolbarLabels {
   return {
@@ -273,21 +274,28 @@ export function AcpApprovalDock({
 }
 
 interface QueueDockProps {
-  readonly items: readonly QueuedPrompt[]
+  readonly items: readonly AcpQueuedPrompt[]
+  readonly count: number
+  readonly locked: boolean
+  readonly recoverEdit: (text: string) => boolean
   readonly canSendNow: boolean
   readonly canSteerNow?: boolean
   readonly sending: boolean
   readonly steering?: boolean
-  readonly onEdit: (itemId: string, text: string) => void
-  readonly onRemove: (itemId: string) => void
-  readonly onSendNow: (itemId: string) => void
-  readonly onSteerNow?: (itemId: string) => void
+  readonly onEdit: (item: AcpQueuedPrompt, text: string) => Promise<boolean>
+  readonly onRemove: (item: AcpQueuedPrompt) => void
+  readonly onSendNow: (item: AcpQueuedPrompt) => void
+  readonly onSteerNow?: (item: AcpQueuedPrompt) => void
+  readonly t: SessionT
   readonly tConv: ConversationT
 }
 
 /** Native tucked queue card directly above the composer for follow-up prompts typed while busy. */
 export function AcpQueueDock({
   items,
+  count,
+  locked: dockLocked,
+  recoverEdit,
   canSendNow,
   canSteerNow = false,
   sending,
@@ -296,130 +304,177 @@ export function AcpQueueDock({
   onRemove,
   onSendNow,
   onSteerNow,
+  t,
   tConv,
 }: QueueDockProps) {
   const [collapsed, setCollapsed] = useState(false)
-  const [editingId, setEditingId] = useState<string | undefined>(undefined)
+  const [editing, setEditing] = useState<AcpQueuedPrompt>()
   const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
   const editDoneRef = useRef(false)
+  const awaitingDetail = count > 0 && !items.length
+  const current = editing && items.find(item => item.id === editing.id)
+  const stale = editing !== undefined && current?.version !== editing.version
+  const [recoveryFailed, setRecoveryFailed] = useState(false)
 
+  // State and focused detail travel in different SSE events. Wait for both before
+  // concluding that a row changed while the user was typing in its inline editor.
   useEffect(() => {
-    if (editingId !== undefined && !items.some(item => item.id === editingId)) {
-      editDoneRef.current = true
-      setEditingId(undefined)
-      setDraft('')
+    if (!editing || !stale || awaitingDetail || saving || editDoneRef.current) return
+    editDoneRef.current = true
+    const text = draft.trim()
+    if (text && text !== editing.text && text !== current?.text && !recoverEdit(draft)) {
+      setRecoveryFailed(true)
+      return
     }
-  }, [editingId, items])
+    setEditing(undefined)
+    setDraft('')
+  }, [editing, stale, awaitingDetail, saving, draft, current, recoverEdit])
 
-  if (items.length === 0) return null
+  if (items.length === 0 && !editing) return null
 
-  const expanded = !collapsed
-  const beginEdit = (item: QueuedPrompt): void => {
+  const visibleItems = awaitingDetail && editing ? [editing] : items
+  const keepOpen = !!editing || items.some(item => item.state === 'review' || item.state === 'blocked')
+  const expanded = !collapsed || keepOpen
+  const canSave = editing && !dockLocked && !awaitingDetail && !stale && !saving && !!(draft.trim() || editing.attachmentNames.length)
+  const beginEdit = (item: AcpQueuedPrompt): void => {
     editDoneRef.current = false
-    setEditingId(item.id)
+    setEditing(item)
     setDraft(item.text)
   }
   const commitEdit = (): void => {
-    if (editDoneRef.current || editingId === undefined) return
+    if (editDoneRef.current || !editing || !canSave) return
     editDoneRef.current = true
-    const targetId = editingId
-    setEditingId(undefined)
-    onEdit(targetId, draft)
+    setSaving(true)
+    void onEdit(editing, draft).then(ok => {
+      setSaving(false)
+      if (ok) setEditing(current => current === editing ? undefined : current)
+      else editDoneRef.current = false
+    })
   }
   const cancelEdit = (): void => {
+    if (saving) return
     editDoneRef.current = true
-    setEditingId(undefined)
+    setRecoveryFailed(false)
+    setEditing(undefined)
     setDraft('')
   }
 
   return (
-    <section className="acp-queue-dock" aria-label={tConv('queue.count', { n: items.length })}>
+    <section className="acp-queue-dock" aria-label={tConv('queue.count', { n: count })}>
       <div className="acp-queue-panel">
         <button
           type="button"
           className="acp-queue-header"
           aria-expanded={expanded}
+          disabled={keepOpen}
           onClick={() => setCollapsed(prev => !prev)}
         >
           <span className="acp-queue-lead" aria-hidden="true">
             <IconQueueOutlineRegular size={16} />
           </span>
-          <span className="acp-queue-count">{tConv('queue.count', { n: items.length })}</span>
-          <span className="acp-queue-chevron" aria-hidden="true">
-            {expanded
-              ? <IconChevronDownOutlineRegular size={14} />
-              : <IconChevronUpOutlineRegular size={14} />}
-          </span>
+          <span className="acp-queue-count">{tConv('queue.count', { n: count })}</span>
+          {!keepOpen ? (
+            <span className="acp-queue-chevron" aria-hidden="true">
+              {expanded
+                ? <IconChevronDownOutlineRegular size={14} />
+                : <IconChevronUpOutlineRegular size={14} />}
+            </span>
+          ) : null}
         </button>
         {expanded ? (
           <ul className="acp-queue-list">
-            {items.map(item => (
-              <li key={item.id} className="acp-queue-row" data-acp-queued={item.id}>
-                {editingId === item.id ? (
-                  <div className="acp-queue-editor" onBlur={commitEdit}>
-                    <InlineEditor
-                      value={draft}
-                      label={tConv('queue.edit')}
-                      onChange={setDraft}
-                      onSave={commitEdit}
-                      onCancel={cancelEdit}
-                    />
-                  </div>
-                ) : (
-                  <>
-                    <span className="acp-queue-preview" title={item.text}>{item.text}</span>
-                    <span className="acp-queue-actions">
-                      {canSendNow ? (
-                        <Tooltip label={tConv('input.send')} side="top" portal>
-                          <button
-                            type="button"
-                            className="acp-queue-action"
-                            disabled={sending || steering}
-                            aria-label={tConv('input.send')}
-                            onClick={() => onSendNow(item.id)}
-                          >
-                            <IconSendOutlineRegular size={14} />
-                          </button>
-                        </Tooltip>
-                      ) : canSteerNow && onSteerNow !== undefined ? (
-                        <Tooltip label={tConv('queue.steer')} side="top" portal>
-                          <button
-                            type="button"
-                            className="acp-queue-action"
-                            data-acp-queue-steer={item.id}
-                            disabled={sending || steering}
-                            aria-label={tConv('queue.steer')}
-                            onClick={() => onSteerNow(item.id)}
-                          >
-                            <IconSendOutlineRegular size={14} />
-                          </button>
-                        </Tooltip>
-                      ) : null}
-                      <Tooltip label={tConv('queue.edit')} side="top" portal>
-                        <button
-                          type="button"
-                          className="acp-queue-action"
-                          aria-label={tConv('queue.edit')}
-                          onClick={() => beginEdit(item)}
-                        >
-                          <IconEditOutlineRegular size={14} />
-                        </button>
-                      </Tooltip>
-                      <Tooltip label={tConv('queue.remove')} side="top" portal>
-                        <button
-                          type="button"
-                          className="acp-queue-action"
-                          aria-label={tConv('queue.remove')}
-                          onClick={() => onRemove(item.id)}
-                        >
-                          <IconTrashOutlineRegular size={14} />
-                        </button>
-                      </Tooltip>
-                    </span>
-                  </>
-                )}
+            {recoveryFailed ? (
+              <li className="acp-queue-row">
+                <span className="acp-queue-content">
+                  <span role="alert">{tConv('queue.editFailed')}</span>
+                  <textarea className="acp-queue-recovery" readOnly value={draft} aria-label={tConv('queue.edit')} />
+                </span>
+                <button type="button" className="acp-queue-action" aria-label={tConv('queue.cancelEdit')} onClick={cancelEdit}>
+                  <IconCloseOutlineRegular size={14} />
+                </button>
               </li>
-            ))}
+            ) : null}
+            {visibleItems.map(item => {
+              const preview = [item.text, ...item.attachmentNames].filter(Boolean).join(' · ')
+              const locked = dockLocked || item.state === 'sending' || editing !== undefined || saving
+              const steer = !canSendNow && canSteerNow && item.state === 'pending' && onSteerNow !== undefined
+              const sendLabel = steer ? tConv('queue.steer') : item.state === 'review' ? t('queueRetry') : tConv('input.send')
+              const status = item.state === 'review' ? t('queueReview')
+                : item.state === 'blocked' ? t('queueStorageHint') : item.state === 'sending' ? tConv('input.sending') : undefined
+              return (
+                <li key={item.id} className="acp-queue-row" data-acp-queued={item.id} data-state={item.state}>
+                  {!recoveryFailed && editing?.id === item.id ? (
+                    <>
+                      <div className="acp-queue-editor" inert={saving}>
+                        <InlineEditor
+                          value={draft}
+                          label={tConv('queue.edit')}
+                          onChange={setDraft}
+                          onSave={commitEdit}
+                          onCancel={cancelEdit}
+                        />
+                      </div>
+                      <span className="acp-queue-actions">
+                        <Tooltip label={tConv('queue.cancelEdit')} side="top" portal>
+                          <button
+                            type="button" className="acp-queue-action" aria-label={tConv('queue.cancelEdit')}
+                            disabled={saving} onClick={cancelEdit}
+                          >
+                            <IconCloseOutlineRegular size={14} />
+                          </button>
+                        </Tooltip>
+                        <Tooltip label={tConv('queue.save')} side="top" portal>
+                          <button
+                            type="button" className="acp-queue-action" data-acp-save-edit="" aria-label={tConv('queue.save')}
+                            disabled={!canSave} onClick={commitEdit}
+                          >
+                            <IconCheckOutlineRegular size={14} />
+                          </button>
+                        </Tooltip>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="acp-queue-content">
+                        <span className="acp-queue-preview" title={preview}>{preview}</span>
+                        {status ? <span className="acp-queue-status" role="status">{status}</span> : null}
+                      </span>
+                      <span className="acp-queue-actions">
+                        {canSendNow || steer ? (
+                          <Tooltip label={sendLabel} side="top" portal>
+                            <button
+                              type="button" className="acp-queue-action" aria-label={sendLabel}
+                              data-acp-queue-steer={steer ? item.id : undefined}
+                              disabled={locked || sending || steering}
+                              onClick={() => steer ? onSteerNow(item) : onSendNow(item)}
+                            >
+                              <IconSendOutlineRegular size={14} />
+                            </button>
+                          </Tooltip>
+                        ) : null}
+                        <Tooltip label={tConv('queue.edit')} side="top" portal>
+                          <button
+                            type="button" className="acp-queue-action" aria-label={tConv('queue.edit')}
+                            disabled={locked} onClick={() => beginEdit(item)}
+                          >
+                            <IconEditOutlineRegular size={14} />
+                          </button>
+                        </Tooltip>
+                        <Tooltip label={tConv('queue.remove')} side="top" portal>
+                          <button
+                            type="button" className="acp-queue-action" aria-label={tConv('queue.remove')}
+                            disabled={locked} onClick={() => onRemove(item)}
+                          >
+                            <IconTrashOutlineRegular size={14} />
+                          </button>
+                        </Tooltip>
+                      </span>
+                    </>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         ) : null}
       </div>

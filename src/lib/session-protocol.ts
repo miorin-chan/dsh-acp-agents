@@ -256,6 +256,15 @@ export interface AcpUsage {
   readonly cost?: { readonly amount: number; readonly currency: string }
 }
 
+/** A queue row for the focused composer. Attachment bodies never travel back through SSE. */
+export interface AcpQueuedPrompt {
+  readonly id: string
+  readonly version: number
+  readonly text: string
+  readonly attachmentNames: readonly string[]
+  readonly state: 'pending' | 'sending' | 'review' | 'blocked'
+}
+
 /** Thin binding summary shared by the native composer takeover and activity hub. */
 export interface AcpConversationSummary {
   readonly id: string
@@ -278,7 +287,7 @@ export interface AcpConversationSummary {
   readonly canLoadSession?: boolean
   /** Whether the agent advertised `sessionCapabilities.delete` (undefined until known). */
   readonly canDeleteSession?: boolean
-  /** Whether the agent advertised top-level `_meta.steering.supported: true` (undefined until known). */
+  /** Advertised steering capability, temporarily off for autonomous turns without an active prompt. */
   readonly canSteer?: boolean
   readonly pendingPermission: boolean
   /** Pending requests in arrival order. Full permission details stay in the conversation view. */
@@ -287,7 +296,8 @@ export interface AcpConversationSummary {
   /** Pending form-elicitation requests in arrival order. Full schemas stay in the conversation view. */
   readonly pendingQuestions?: readonly AcpPendingQuestionSummary[]
   readonly cancelling: boolean
-  /** Latest turn `stopReason` so clients can pause automatic follow-ups on non-normal endings. */
+  readonly queue?: { readonly count: number; readonly revision: string }
+  /** Latest turn outcome. The Host decides whether to advance queued follow-ups. */
   readonly stopReason?: string
   /** Latest reported context window and cost snapshot so live UI stays accurate before detail fetch. */
   readonly usage?: AcpUsage
@@ -300,6 +310,7 @@ export interface AcpConversationSummary {
 /** Full binding metadata for one ACP-backed native conversation. */
 export interface AcpConversationView extends AcpConversationSummary {
   readonly createdAt: number
+  readonly queuedPrompts?: readonly AcpQueuedPrompt[]
   readonly lastError?: string
   readonly configOptions: readonly AcpConfigOption[]
   readonly usage?: AcpUsage
@@ -391,6 +402,17 @@ export type AcpActionRequest =
   | ({ readonly id: string } & (
     | { readonly action: 'prompt'; readonly text: string; readonly attachments?: readonly AcpPromptAttachment[] }
     | { readonly action: 'steer'; readonly text: string; readonly attachments?: readonly AcpPromptAttachment[] }
+    | {
+        readonly action: 'enqueue'
+        readonly itemId: string
+        readonly profileId: string
+        readonly remoteId: string | null
+        readonly text: string
+        readonly attachments?: readonly AcpPromptAttachment[]
+      }
+    | { readonly action: 'queue_edit'; readonly itemId: string; readonly version: number; readonly text: string }
+    | { readonly action: 'queue_remove'; readonly itemId: string; readonly version: number }
+    | { readonly action: 'queue_send'; readonly itemId: string; readonly version: number; readonly mode: 'prompt' | 'steer' }
     | { readonly action: 'cancel'; readonly force?: boolean }
     | { readonly action: 'config'; readonly optionId: string; readonly value: AcpConfigValue }
     | { readonly action: 'permission'; readonly requestId: string; readonly optionId?: string }
@@ -407,6 +429,8 @@ export type AcpActionRequest =
         readonly action: 'release'
         /** The reviewed remote deletion target, or null when the dialog showed no deletion warning. */
         readonly confirmedDeleteId: string | null
+        /** Present only for an explicit force confirmation with queued work. */
+        readonly confirmedQueue?: string
         readonly force?: boolean
       }
   ))

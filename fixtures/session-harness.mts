@@ -424,6 +424,7 @@ export function createMemoryStorage(ctx: Context) {
   const faults: {
     refusePut: boolean
     beforePut?: (table: string, key: string, value: unknown) => Promise<void> | void
+    beforeDelete?: (table: string, key: string) => Promise<void> | void
   } = { refusePut: false }
   const domains = new Map<string, { tables: Record<string, Record<string, unknown>>; global: unknown }>()
   const kv = {
@@ -445,6 +446,7 @@ export function createMemoryStorage(ctx: Context) {
           bucket.tables[table][key] = structuredClone(value)
         },
         async deleteRecord(table: string, key: string) {
+          await faults.beforeDelete?.(table, key)
           if (bucket.tables[table] !== undefined) delete bucket.tables[table][key]
         },
         async close() {},

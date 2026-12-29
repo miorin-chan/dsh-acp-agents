@@ -24,6 +24,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
   Button,
   IconAgentPresetOutlineRegular,
@@ -49,7 +50,7 @@ import { PermissionNotice } from './permission-review.js'
 import { AcpQuestionDock, QuestionNotice } from './question-review.js'
 import { runtimeSummaryText, type SessionDialogRequest } from './session-actions.js'
 import { AcpApprovalDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
-import { currentConversation, readConversationState, type AcpSessionStore } from './session-store.js'
+import { canSteerConversation, currentConversation, hasPendingInteraction, readConversationState, type AcpSessionStore } from './session-store.js'
 
 /**
  * Write `text` into the retained native `SessionInput` for `id`, or drop the
@@ -335,50 +336,55 @@ export function attachNativeTakeover(
     const pending = view.pendingPermissionRequests
     const pendingQuestions = view.pendingQuestionRequests
     const topQuestion = pendingQuestions[0]
-    const queuedItems = snapshot.queues[sessionId] ?? []
+    const queuedItems = view.queuedPrompts ?? []
     const convBusy = snapshot.busyIds.includes(sessionId)
     const sending = snapshot.sendingIds.includes(sessionId)
     const steering = snapshot.steeringIds.includes(sessionId)
     const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
-    const canSteerNow = readOnlyHint === undefined
-      && view.live
-      && view.canSteer === true
-      && view.status === 'running'
-      && !cancelling
-      && pending.length === 0
-      && pendingQuestions.length === 0
-    const showQueue = queuedItems.length > 0
+    const canSteerNow = readOnlyHint === undefined && canSteerConversation(view, cancelling)
     const showReopen = !snapshot.activityHub
       && !cancelling
       && pending.length === 0
       && topQuestion !== undefined
       && isQuestionMinimized(sessionId, topQuestion.requestId)
-    if (!showQueue && !showReopen && readOnlyHint === undefined) return null
-
     const openRelease = (): void => { openDialog({ kind: 'release', sessionId }) }
 
     return (
       <>
-        {showQueue ? (
-          <AcpQueueDock
-            items={queuedItems}
-            canSendNow={
-              readOnlyHint === undefined
-              && view.status !== 'running'
-              && view.status !== 'starting'
-              && pending.length === 0
-              && pendingQuestions.length === 0
+        <AcpQueueDock
+          key={sessionId}
+          items={queuedItems}
+          count={view.queue?.count ?? queuedItems.length}
+          locked={convBusy || !!view.handoffPending}
+          recoverEdit={text => {
+            try {
+              const sessions = scope.get('sessions') as unknown as ISessions | undefined
+              const binding = sessions?.binding(sessionId as SessionId)
+              return binding !== undefined && scope.get('conversation')?.input.requestDraftInitialization(binding, {
+                prompt: text, whenDraftExists: 'append',
+              }) === 'applied'
+            } catch {
+              // A closing session may already have lost its input. Keep the copy in the dock.
+              return false
             }
-            canSteerNow={canSteerNow}
-            sending={sending}
-            steering={steering}
-            onEdit={(itemId, text) => store.updateQueued(itemId, text, sessionId)}
-            onRemove={itemId => store.removeQueued(itemId, sessionId)}
-            onSendNow={itemId => { void store.sendQueuedNow(itemId, sessionId) }}
-            onSteerNow={itemId => { void store.steerQueued(itemId, sessionId) }}
-            tConv={tConv}
-          />
-        ) : null}
+          }}
+          canSendNow={
+            readOnlyHint === undefined
+            && view.status !== 'running'
+            && view.status !== 'starting'
+            && !cancelling
+            && !hasPendingInteraction(view)
+          }
+          canSteerNow={canSteerNow}
+          sending={sending}
+          steering={steering}
+          onEdit={(item, text) => store.updateQueued(item, text, sessionId)}
+          onRemove={item => { void store.removeQueued(item, sessionId) }}
+          onSendNow={item => { void store.sendQueuedNow(item, sessionId) }}
+          onSteerNow={item => { void store.steerQueued(item, sessionId) }}
+          t={t}
+          tConv={tConv}
+        />
 
         {showReopen ? (() => {
           const reopenTitle = topQuestion.title.trim() || t('questionReopen')

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import type { AcpConversationView, AcpStateView } from '../src/lib/session-protocol.ts'
 import type * as SessionStore from '../src/client/session-store.ts'
 import { createMockSseStream, toUrl, type MockSseStream } from './sse-mock.mts'
@@ -10,7 +11,7 @@ const compiled = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/session-store.ts', import.meta.url))],
   bundle: true, write: false, format: 'esm', platform: 'node', target: 'es2022',
 })
-const { AcpSessionStore } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`) as typeof SessionStore
+const { AcpSessionStore, readConversationState } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`) as typeof SessionStore
 
 function conversation(id: string, revision: number, status: AcpConversationView['status'] = 'idle'): AcpConversationView {
   return {
@@ -107,78 +108,98 @@ test('rewind can inspect the effective blank-session recipient without changing 
   assert.deepEqual(actions, [])
 })
 
-for (const background of [false, true]) {
-  test(`another window stopping a turn keeps queued follow-ups paused in the ${background ? 'background' : 'foreground'}`, async t => {
-    const { store, state, detail, actions, stopWatch, tick } = await fixture(t)
-    assert.ok(store.enqueue('Only on normal completion', 'a'))
-    if (background) {
-      stopWatch()
-      const stopB = store.watchConversation('b')
-      t.after(stopB)
-      await tick()
-    }
-    const update = (conv: AcpConversationView) => background ? state(conv, conv.revision + 1) : detail(conv)
-    await update({ ...conversation('a', 11), stopReason: 'cancelled' })
-    assert.deepEqual(actions, [])
-    assert.equal(store.getSnapshot().queues.a?.length, 1)
-    await update(conversation('a', 12, 'running'))
-    await update(conversation('a', 13))
-    assert.deepEqual(actions, [{ action: 'prompt', id: 'a', text: 'Only on normal completion' }])
-    assert.equal(store.getSnapshot().queues.a, undefined)
+test('a lost response and two reopened clients recover one committed follow-up without replay', async t => {
+  const first = Promise.withResolvers<string>()
+  const received: unknown[] = []
+  const host = makeHarness(t, {
+    sessionId: 'original',
+    onPrompt(params) {
+      received.push(params.prompt)
+      return received.length === 1 ? first.promise : 'end_turn'
+    },
   })
-}
-
-test('non-normal ACP stop reasons pause queued follow-ups until a normal end_turn completes', async t => {
-  const { store, detail, actions } = await fixture(t)
-  let rev = 20
-  for (const stopReason of ['refusal', 'max_tokens', 'max_turn_requests']) {
-    assert.ok(store.enqueue(`after ${stopReason}`, 'a'))
-    await detail(conversation('a', rev++, 'running'))
-    await detail({ ...conversation('a', rev++), stopReason })
-    assert.deepEqual(actions, [])
-    assert.equal(store.getSnapshot().queues.a?.length, 1)
-    store.removeQueued(store.getSnapshot().queues.a![0]!.id, 'a')
+  await host.ready
+  const id = await host.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'One' })
+  assert.ok(id)
+  await waitUntil(() => received.length === 1)
+  const globals = globalThis as Record<string, unknown>
+  const oldDocument = globals.document
+  globals.document = Object.assign(new EventTarget(), { hidden: false, baseURI: 'https://example.invalid/' })
+  t.after(() => { globals.document = oldDocument })
+  const actions: string[] = []
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init: RequestInit) => {
+    const url = toUrl(input)
+    if (url.pathname.endsWith('/events')) return createMockSseStream(init).response
+    const res = await host.routes.get(url.pathname)!.fetch(new Request(url, init))
+    if (url.pathname.endsWith('/action')) {
+      actions.push(JSON.parse(String(init.body)).action)
+      assert.equal(res.status, 200)
+      throw new TypeError('lost response')
+    }
+    return res
+  })
+  const open = async () => {
+    const client = new AcpSessionStore()
+    t.after(() => client.dispose())
+    client.start(false)
+    client.watchConversation(id)
+    await client.refresh()
+    return client
   }
-  assert.ok(store.enqueue('after end_turn', 'a'))
-  await detail(conversation('a', rev++, 'running'))
-  await detail({ ...conversation('a', rev++), stopReason: 'end_turn' })
-  assert.deepEqual(actions, [{ action: 'prompt', id: 'a', text: 'after end_turn' }])
-  assert.equal(store.getSnapshot().queues.a, undefined)
+  const client = await open()
+  assert.equal(await client.enqueue('Two', id), true)
+  const rows = client.getSnapshot().active?.queuedPrompts
+  assert.equal(rows?.[0]?.text, 'Two')
+  client.dispose()
+  const windows = await Promise.all([open(), open()])
+  for (const tab of windows) assert.deepEqual(tab.getSnapshot().active?.queuedPrompts, rows)
+  first.resolve('end_turn')
+  await waitUntil(() => received.length === 2 && host.manager.conversation(id)?.status === 'idle')
+  for (const tab of windows) {
+    await tab.refresh()
+    assert.equal(tab.getSnapshot().active?.queuedPrompts, undefined)
+  }
+  assert.deepEqual(actions, ['enqueue'])
+  assert.deepEqual(received, [[{ type: 'text', text: 'One' }], [{ type: 'text', text: 'Two' }]])
 })
 
-test('archiving during a wake keeps queued prompts paused when the original binding goes idle', async t => {
-  const { store, detail, actions } = await fixture(t)
-  await detail({ ...conversation('a', 11, 'starting'), live: false })
-  assert.ok(store.enqueue('After wake', 'a'))
-  await detail({ ...conversation('a', 12), live: false, stopReason: 'cancelled' })
+const item = { id: crypto.randomUUID(), version: 0, state: 'pending', text: 'While starting', attachmentNames: [] } as const
+const queued = { queue: { count: 1, revision: crypto.randomUUID() }, queuedPrompts: [item] }
+
+test('a change of queue revision invalidates stale details and review items cannot be steered in bulk', async t => {
+  const { store, detail, state, actions } = await fixture(t)
+  await detail({ ...conversation('a', 11, 'running'), ...queued })
+  const queue = { ...queued.queue, revision: crypto.randomUUID() }
+  await state({ ...conversation('a', 12, 'running'), queue }, 13)
+  assert.equal(readConversationState(store.getSnapshot(), 'a')?.view.queuedPrompts, undefined)
+  await detail({ ...conversation('a', 12, 'running'), canSteer: true, queue, queuedPrompts: [{ ...item, state: 'review' }] })
+  assert.equal(await store.steerAllQueued('a'), false)
+  await detail({ ...conversation('a', 13), queue, queuedPrompts: [{ ...item, state: 'review' }] })
   assert.deepEqual(actions, [])
-  assert.equal(store.getSnapshot().queues.a?.[0]?.text, 'After wake')
 })
 
 test('a missing remote binding after startup preserves drafts and queued prompts without waking a new session', async t => {
   const { store, detail, actions } = await fixture(t)
-  await detail({ ...conversation('a', 11, 'starting'), live: false, hasSession: false })
-  assert.ok(store.enqueue('While starting', 'a'))
-  const queue = store.getSnapshot().queues.a!
+  await detail({ ...conversation('a', 11, 'starting'), live: false, hasSession: false, ...queued })
   store.setDraft('a', 'Keep this draft')
 
-  await detail({ ...conversation('a', 12), live: false, hasSession: false })
+  await detail({ ...conversation('a', 12), live: false, hasSession: false, ...queued })
   assert.equal(store.isAcpOwned('a'), true)
   assert.equal(await store.create('test', '/work', 'Stale Hero draft', { sessionId: 'a' }), undefined)
-  assert.equal(await store.sendQueuedNow(queue[0]!.id, 'a'), false)
+  assert.equal(await store.sendQueuedNow(item, 'a'), false)
   assert.equal(await store.send('Keep this draft', 'a'), false)
   assert.equal(await store.steer('Steer', 'a'), false)
-  assert.equal(store.enqueue('Another follow-up', 'a'), false)
+  assert.equal(await store.enqueue('Another follow-up', 'a'), false)
   await store.setConfig('mode', 'accept', 'a')
   await store.restart('a')
   assert.deepEqual(actions, [])
-  assert.deepEqual(store.getSnapshot().queues.a, queue)
+  assert.deepEqual(store.getSnapshot().active?.queuedPrompts, [item])
   assert.equal(store.getSnapshot().drafts.a, 'Keep this draft')
 })
 
 test('releasing a session locks ACP mutations and clears companion focus', async t => {
   const { store, state, detail, actions } = await fixture(t)
-  assert.ok(store.enqueue('Pending item', 'a'))
+  await detail({ ...conversation('a', 11, 'running'), ...queued })
   store.setDraft('a', 'Typed draft')
   assert.equal(store.activeSessionService.getSnapshot().view, 'conversation')
 
@@ -187,6 +208,9 @@ test('releasing a session locks ACP mutations and clears companion focus', async
   assert.deepEqual(store.activeSessionService.getSnapshot(), { panelActive: false, view: 'none' })
   assert.equal(await store.send('Stale send', 'a'), false)
   assert.equal(await store.steer('Stale steer', 'a'), false)
+  assert.equal(await store.removeQueued(item, 'a'), false)
+  assert.equal(await store.updateQueued(item, 'other', 'a'), false)
+  assert.equal(readConversationState(store.getSnapshot(), 'a'), undefined)
   assert.equal(await store.rename('Stale rename', 'a'), false)
   await store.cancel('a')
   await store.setConfig('mode', 'accept', 'a')
@@ -195,13 +219,11 @@ test('releasing a session locks ACP mutations and clears companion focus', async
   assert.deepEqual(actions, [])
 })
 
-test('explicit release dispatches release action and clears the queue on success', async t => {
+test('regular release never sends authorization to discard queued items', async t => {
   const { store, actions } = await fixture(t)
-  assert.ok(store.enqueue('Queued before release', 'a'))
   assert.equal(await store.release('a', null), true)
   assert.equal(actions.length, 1)
   assert.deepEqual(actions[0], { action: 'release', id: 'a', confirmedDeleteId: null })
-  assert.equal(store.getSnapshot().queues.a, undefined)
 })
 
 test('forced release sends the confirmed target even when a newer snapshot has a different binding', async t => {

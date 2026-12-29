@@ -111,11 +111,28 @@ const conversationsTable: DomainTableSpec<string, ConversationRecord> = {
   valueSchema: conversationSchema,
 }
 
+const queuedPromptSchema = z.object({
+  sessionId: z.string().min(1),
+  profileId: z.string().min(1),
+  remoteId: z.string().min(1).nullable(),
+  position: z.number().int().nonnegative(),
+  version: z.number().int().nonnegative(),
+  text: z.string().max(200_000),
+  attachments: z.array(promptAttachmentSchema).max(32).optional(),
+  state: z.enum(['pending', 'sending']),
+})
+
+export type StoredPrompt = z.infer<typeof queuedPromptSchema>
+
+const queuedPromptsTable: DomainTableSpec<string, StoredPrompt> = {
+  valueSchema: queuedPromptSchema,
+}
+
 const preferencesTable: DomainTableSpec<string, ProfilePreference> = {
   valueSchema: profilePreferenceSchema,
 }
 
-/** The storage domain holding thin ACP session bindings and per-profile model/effort preferences. */
+/** Large, temporary prompt bodies are kept out of frequently checkpointed binding records. */
 export const conversationDomain = {
   name: 'acp_session',
   version: 2,
@@ -124,8 +141,11 @@ export const conversationDomain = {
   tables: {
     conversations: conversationsTable,
     preferences: preferencesTable,
+    queued_prompts: queuedPromptsTable,
   },
 } as const satisfies DomainSpec
+
+const queuedTarget = { id: z.string().min(1), itemId: z.uuid(), version: z.number().int().nonnegative() }
 
 /** One Client action, validated before it reaches the session manager. */
 export const actionSchema = z.discriminatedUnion('action', [
@@ -164,6 +184,18 @@ export const actionSchema = z.discriminatedUnion('action', [
     text: z.string().max(200_000),
     attachments: z.array(promptAttachmentSchema).max(32).optional(),
   }),
+  z.strictObject({
+    action: z.literal('enqueue'),
+    id: z.string().min(1),
+    itemId: z.uuid(),
+    profileId: z.string().min(1),
+    remoteId: z.string().min(1).nullable(),
+    text: z.string().max(200_000),
+    attachments: z.array(promptAttachmentSchema).max(32).optional(),
+  }),
+  z.strictObject({ action: z.literal('queue_edit'), ...queuedTarget, text: z.string().max(200_000) }),
+  z.strictObject({ action: z.literal('queue_remove'), ...queuedTarget }),
+  z.strictObject({ action: z.literal('queue_send'), ...queuedTarget, mode: z.enum(['prompt', 'steer']) }),
   z.object({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),
   z.object({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
   z.object({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
@@ -185,6 +217,7 @@ export const actionSchema = z.discriminatedUnion('action', [
     action: z.literal('release'),
     id: z.string().min(1),
     confirmedDeleteId: z.string().regex(/\S/u).nullable(),
+    confirmedQueue: z.uuid().optional(),
     force: z.boolean().optional(),
   }),
 ]).superRefine((req, ctx) => {
@@ -196,7 +229,7 @@ export const actionSchema = z.discriminatedUnion('action', [
         message: 'initialPrompt or attachments is required',
       })
     }
-  } else if (req.action === 'prompt' || req.action === 'steer') {
+  } else if (req.action === 'prompt' || req.action === 'steer' || req.action === 'enqueue') {
     if (req.text.trim().length === 0 && (req.attachments?.length ?? 0) === 0) {
       ctx.addIssue({
         code: 'custom',

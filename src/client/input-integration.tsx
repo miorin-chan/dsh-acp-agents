@@ -98,8 +98,9 @@ import {
   ToolbarSelector,
 } from './session-composer.js'
 import {
-  currentConversation,
+  canSteerConversation,
   effectiveHeroMode,
+  hasPendingInteraction,
   readConversationState,
   type AcpSessionStore,
   type SessionStoreSnapshot,
@@ -373,19 +374,39 @@ function uploadsPendingText(
   return tConv('file.stillUploading')
 }
 
+type SubmittedDraft = Pick<DraftSnapshot, 'text' | 'references' | 'quotes'>
+
+function draftOf(shell: SemanticInputLike): SubmittedDraft {
+  return shell.draftSnapshot ?? { text: shell.state.getSnapshot().draft, references: [] }
+}
+
+function sameAttachments(ids: readonly string[], attachments: readonly ComposerAttachment[]): boolean {
+  return ids.length === attachments.length && ids.every((id, index) => attachments[index]?.id === id)
+}
+
 function clearSubmittedDraft(
   shell: SemanticInputLike,
   conversation: ConversationServiceLike,
-  attachmentIds: readonly string[],
+  submitted: SubmittedDraft,
   attachments: readonly ComposerAttachment[],
 ): void {
-  shell.setDraft('')
-  for (const id of attachmentIds) {
-    shell.removeAttachment(id as never)
+  // A slow receipt must not erase newer edits, including references with unchanged display text.
+  const current = draftOf(shell)
+  if (submitted.text === current.text && JSON.stringify(submitted.references) === JSON.stringify(current.references)
+    && JSON.stringify(submitted.quotes) === JSON.stringify(current.quotes)) {
+    shell.setDraft('')
   }
-  if (attachments.length > 0) {
-    conversation.releaseDraftAttachments?.(attachments)
+  if (attachments.length) {
+    const remaining = new Set<string>(shell.state.getSnapshot().attachmentIds)
+    const accepted = attachments.filter(a => remaining.has(a.id))
+    for (const attachment of accepted) shell.removeAttachment(attachment.id)
+    if (accepted.length) conversation.releaseDraftAttachments?.(accepted)
   }
+}
+
+function sameBinding(before: AcpConversationView, after: AcpConversationView | undefined): boolean {
+  return after !== undefined && before.profileId === after.profileId && before.id === after.id
+    && (before.acpSessionId === after.acpSessionId || (before.status === 'starting' && !before.hasSession))
 }
 
 type ResolvedTarget =
@@ -620,23 +641,10 @@ function AcpPrimaryActionButtons({
   }
 
   const { view, readOnly } = target
-  const starting = view.status === 'starting'
-  const running = view.status === 'running' || starting
+  const running = view.status === 'running' || view.status === 'starting'
   const forceStop = cancelling && view.status === 'running'
-  const canSteerNow = !readOnly
-    && !starting
-    && view.status === 'running'
-    && view.live
-    && view.canSteer === true
-    && !cancelling
-    && view.pendingPermissionRequests.length === 0
-    && view.pendingQuestionRequests.length === 0
-  const canResumeQueue = !running
-    && !readOnly
-    && empty
-    && queuedCount > 0
-    && view.pendingPermissionRequests.length === 0
-    && view.pendingQuestionRequests.length === 0
+  const canSteerNow = !readOnly && canSteerConversation(view, cancelling)
+  const canResumeQueue = !running && !cancelling && !readOnly && empty && queuedCount > 0 && !hasPendingInteraction(view)
   const busyMode = resolveBusySubmitMode(busyEnter, running, accelerated, canSteerNow)
   const stopLabel = forceStop ? t('forceStop') : cancelling ? t('cancelling') : tConv('input.stop')
   const stopDisabled = cancelling && !forceStop
@@ -644,13 +652,27 @@ function AcpPrimaryActionButtons({
   if (running) {
     const showFollowUp = !readOnly && !empty
     const followUpMode: 'queue' | 'steer' = busyMode === 'steer' ? 'steer' : 'queue'
-    const followUpSending = followUpMode === 'steer' && steering
-    const followUpDisabled = readOnly || (followUpMode === 'steer' && (sending || steering))
-    const followUpLabel = followUpMode === 'steer'
-      ? (steering ? tConv('input.sending') : tConv('input.send.steer'))
-      : tConv('input.send.queue')
+    const followUpSending = sending || steering
+    const followUpDisabled = readOnly || followUpSending
+    const followUpLabel = followUpSending ? tConv('input.sending')
+      : followUpMode === 'steer' ? tConv('input.send.steer') : tConv('input.send.queue')
     return (
       <>
+        <Tooltip label={stopLabel} side="top" delayMs={500} disabled={stopDisabled} portal>
+          <button
+            type="button"
+            className="acp-primary-btn"
+            data-acp-primary=""
+            data-acp-primary-stop=""
+            data-force-stop={forceStop ? '' : undefined}
+            aria-label={stopLabel}
+            disabled={stopDisabled}
+            onMouseDown={keepFocus}
+            onClick={() => onStop(forceStop)}
+          >
+            <StopSquareIcon />
+          </button>
+        </Tooltip>
         {showFollowUp ? (
           <Tooltip label={followUpLabel} side="top" delayMs={500} disabled={followUpDisabled} portal>
             <button
@@ -671,21 +693,6 @@ function AcpPrimaryActionButtons({
             </button>
           </Tooltip>
         ) : null}
-        <Tooltip label={stopLabel} side="top" delayMs={500} disabled={stopDisabled} portal>
-          <button
-            type="button"
-            className="acp-primary-btn"
-            data-acp-primary=""
-            data-acp-primary-stop=""
-            data-force-stop={forceStop ? '' : undefined}
-            aria-label={stopLabel}
-            disabled={stopDisabled}
-            onMouseDown={keepFocus}
-            onClick={() => onStop(forceStop)}
-          >
-            <StopSquareIcon />
-          </button>
-        </Tooltip>
       </>
     )
   }
@@ -778,6 +785,10 @@ export function attachNativeInputIntegration(
     }
     const attachmentIds = inputState.attachmentIds
     const attachmentsMeta = conversation.resolveDraftAttachments?.(attachmentIds) ?? []
+    if (!sameAttachments(attachmentIds, attachmentsMeta)) {
+      shell.notify('error', t('attachmentMissing'))
+      return
+    }
     const uploads = conversation.fileUploads?.getSnapshot?.() ?? {}
     const pendingMessage = uploadsPendingText(attachmentsMeta, uploads, tConv)
     if (pendingMessage !== undefined) {
@@ -786,10 +797,7 @@ export function attachNativeInputIntegration(
     }
 
     const controller = new AbortController()
-    const draftSnapshot: Pick<DraftSnapshot, 'text' | 'references' | 'quotes'> =
-      shell.draftSnapshot !== undefined
-        ? shell.draftSnapshot
-        : { text: inputState.draft, references: [] }
+    const draftSnapshot = draftOf(shell)
     const triggerSession = inputTriggers?.sessionOf?.(binding.ctx)
     localSubmitting.add(sessionId)
     try {
@@ -801,6 +809,19 @@ export function attachNativeInputIntegration(
       })
       const encoded = await encodeAttachments(attachmentsMeta, uploads, t)
       if (text.trim() === '' && encoded.length === 0) return
+      if (disposed) return
+      const bound = sessions?.binding?.(sessionId as SessionId)
+      if (!bound || conversation.input.for(bound.ctx) !== shell || shell.state.getSnapshot().phase !== 'plain') return
+      const snapshot = store.getSnapshot()
+      const latest = readConversationState(snapshot, sessionId)
+      const hero = store.activeSessionService.getHeroTarget()
+      if (target.kind === 'active'
+        ? !sameBinding(target.view, latest?.view) || latest?.readOnlyHint !== undefined
+          || (mode === 'queue' && latest?.view.status !== 'running' && latest?.view.status !== 'starting')
+        : latest !== undefined || hero.kind !== 'acp' || hero.profileId !== target.profileId) {
+        shell.notify('error', t('queueChanged'))
+        return
+      }
 
       if (target.kind === 'hero') {
         if (target.cwd === '') return
@@ -818,7 +839,7 @@ export function attachNativeInputIntegration(
             if (card !== null && editorEl !== null && motion !== undefined) {
               cancelMotion = motion.fly({ card, field: editorEl, sessionId: acceptedId })
             }
-            clearSubmittedDraft(shell, conversation, attachmentIds, attachmentsMeta)
+            clearSubmittedDraft(shell, conversation, draftSnapshot, attachmentsMeta)
             if (acceptedId !== sessionId) {
               if (options.openNativeSession === undefined) {
                 cancelMotion?.()
@@ -849,18 +870,10 @@ export function attachNativeInputIntegration(
         return
       }
 
-      if (mode === 'queue') {
-        if (store.enqueue(text, sessionId, encoded)) {
-          clearSubmittedDraft(shell, conversation, attachmentIds, attachmentsMeta)
-        }
-        return
-      }
-      const ok = mode === 'steer'
-        ? await store.steer(text, sessionId, encoded)
-        : await store.send(text, sessionId, encoded)
-      if (ok) {
-        clearSubmittedDraft(shell, conversation, attachmentIds, attachmentsMeta)
-      }
+      const ok = mode === 'queue' ? await store.enqueue(text, sessionId, encoded)
+        : mode === 'steer' ? await store.steer(text, sessionId, encoded)
+          : await store.send(text, sessionId, encoded)
+      if (ok) clearSubmittedDraft(shell, conversation, draftSnapshot, attachmentsMeta)
     } catch (error) {
       shell.notify('error', error instanceof Error ? error.message : String(error))
     } finally {
@@ -918,19 +931,12 @@ export function attachNativeInputIntegration(
       }
 
       const { view } = latestTarget
-      const starting = view.status === 'starting'
-      const running = view.status === 'running' || starting
+      const running = view.status === 'running' || view.status === 'starting'
       const cancelling = view.cancelling || latestSnapshot.cancellingIds.includes(sessionId)
-      const queuedCount = latestSnapshot.queues[sessionId]?.length ?? 0
-      const canSteerNow = !starting
-        && view.status === 'running'
-        && view.live
-        && view.canSteer === true
-        && !cancelling
-        && view.pendingPermissionRequests.length === 0
-        && view.pendingQuestionRequests.length === 0
+      const queuedItems = view.queuedPrompts ?? []
+      const canSteerNow = canSteerConversation(view, cancelling)
       if (empty) {
-        if (accelerated && canSteerNow && queuedCount > 0) {
+        if (accelerated && canSteerNow && queuedItems.length && queuedItems.every(item => item.state === 'pending')) {
           void store.steerAllQueued(sessionId)
         }
         return true
@@ -997,7 +1003,6 @@ export function attachNativeInputIntegration(
     }
 
     const { view, readOnly } = target
-    const queuedItems = snapshot.queues[sessionId] ?? []
     const convBusy = snapshot.busyIds.includes(sessionId)
     const sending = snapshot.sendingIds.includes(sessionId)
     const steering = snapshot.steeringIds.includes(sessionId)
@@ -1005,7 +1010,6 @@ export function attachNativeInputIntegration(
     const canInlineRelease = !readOnly
       && view.hasSession
       && releaseBlockersForConversation(view, {
-        queuedPrompts: queuedItems.length,
         requestInFlight: convBusy || sending || steering,
       }).length === 0
 
@@ -1089,7 +1093,7 @@ export function attachNativeInputIntegration(
     }
 
     const empty = inputDraft.trim() === '' && attachmentCount === 0
-    const queuedItems = snapshot.queues[sessionId] ?? []
+    const queuedItems = target.kind === 'active' ? target.view.queuedPrompts ?? [] : []
     const sending = snapshot.sendingIds.includes(sessionId) || snapshot.busyIds.includes(sessionId)
     const steering = snapshot.steeringIds.includes(sessionId)
     const cancelling = target.kind === 'active'
@@ -1129,11 +1133,11 @@ export function attachNativeInputIntegration(
                 cancelling={cancelling}
                 busyEnter={busyEnter}
                 accelerated={accelerated}
-                queuedCount={queuedItems.length}
+                queuedCount={queuedItems[0]?.state === 'pending' ? queuedItems.length : 0}
                 onSendClick={onSendClick}
                 onResumeQueue={() => {
                   const first = queuedItems[0]
-                  if (first !== undefined) void store.sendQueuedNow(first.id, sessionId)
+                  if (first?.state === 'pending') void store.sendQueuedNow(first, sessionId)
                 }}
                 onStop={force => { void store.cancel(sessionId, force) }}
                 t={t}
@@ -1232,17 +1236,11 @@ export function attachNativeInputIntegration(
     if (target.kind === 'active') {
       const { view, readOnly } = target
       const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
-      const queuedCount = snapshot.queues[sessionId]?.length ?? 0
-      const canSteerQueue = !readOnly
-        && view.status === 'running'
-        && view.live
-        && view.canSteer === true
-        && !cancelling
-        && view.pendingPermissionRequests.length === 0
-        && view.pendingQuestionRequests.length === 0
+      const queuedItems = view.queuedPrompts ?? []
+      const canSteerQueue = !readOnly && canSteerConversation(view, cancelling)
         && inputDraft.trim() === ''
         && attachmentCount === 0
-        && queuedCount > 0
+        && queuedItems.length > 0 && queuedItems.every(item => item.state === 'pending')
       return canSteerQueue
         ? tConv('placeholder.steerQueue')
         : t('placeholder', { agent: view.profileLabel })
@@ -1377,22 +1375,29 @@ export function attachNativeInputIntegration(
       if (!store.isAcpOwned(sessionId)) {
         return original.call(this, session as never, text as never, attachmentIds as never, mode as never, signal as never, accept as never)
       }
-      const reason = readOnlyMessage(readConversationState(store.getSnapshot(), sessionId), t)
+      const initial = readConversationState(store.getSnapshot(), sessionId)
+      const reason = readOnlyMessage(initial, t)
       if (reason !== undefined) return { kind: 'error' as const, text: reason }
+      if (!initial || signal?.aborted) return { kind: 'error' as const }
       const attachmentsMeta = this.resolveDraftAttachments?.(attachmentIds) ?? []
+      if (!sameAttachments(attachmentIds, attachmentsMeta)) return { kind: 'error' as const, text: t('attachmentMissing') }
       const uploads = this.fileUploads?.getSnapshot?.() ?? {}
       const pendingMessage = uploadsPendingText(attachmentsMeta, uploads, tConv)
       if (pendingMessage !== undefined) {
         return { kind: 'error' as const, text: pendingMessage }
       }
       const encoded = await encodeAttachments(attachmentsMeta, uploads, t)
-      const summary = currentConversation(store.getSnapshot(), sessionId)
-      const running = summary?.status === 'running' || summary?.status === 'starting'
+      if (disposed || signal?.aborted) return { kind: 'error' as const }
+      const latest = readConversationState(store.getSnapshot(), sessionId)
+      if (!sameBinding(initial.view, latest?.view) || latest?.readOnlyHint !== undefined) {
+        return { kind: 'error' as const, text: t('queueChanged') }
+      }
+      const running = initial.view.status === 'running' || initial.view.status === 'starting'
       let ok = false
       if (mode === 'steer') {
         ok = await store.steer(text, sessionId, encoded)
       } else if (running) {
-        ok = store.enqueue(text, sessionId, encoded)
+        ok = await store.enqueue(text, sessionId, encoded)
       } else {
         ok = await store.send(text, sessionId, encoded)
       }

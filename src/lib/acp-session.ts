@@ -605,6 +605,7 @@ export class AcpSessionProcess {
   ): Promise<T> {
     if (signal.aborted) throw new AcpError('spawn', 'ACP lifecycle request was cancelled')
     const { child, stdin, stdout } = await spawnAcpChild({
+      signal,
       command: launch.command,
       args: launch.args,
       cwd: launch.cwd,
@@ -745,6 +746,8 @@ export class AcpSessionProcess {
     }
 
     const { child, stdin, stdout } = await spawnAcpChild({
+      signal,
+      classifyStartupAbort: launch.classifyStartupAbort,
       command: launch.command,
       args: launch.args,
       cwd: launch.cwd,

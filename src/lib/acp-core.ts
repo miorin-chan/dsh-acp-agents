@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve as resolvePath } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
+import { WindowsLaunchError, windowsAcpArgv } from './windows-launch.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {
@@ -183,6 +184,8 @@ export function errorCodeOf(value: unknown): string | undefined {
 }
 
 export interface SpawnAcpChildSpec {
+  readonly signal: AbortSignal
+  readonly classifyStartupAbort?: (stage: AcpFailureStage) => Error
   readonly command: string
   readonly args: readonly string[]
   readonly cwd: string
@@ -201,8 +204,12 @@ export interface SpawnedAcpChild {
 export async function spawnAcpChild(spec: SpawnAcpChildSpec): Promise<SpawnedAcpChild> {
   let child: SubprocessHandle
   try {
+    const argv: [string, ...string[]] = process.platform === 'win32'
+      ? await awaitStartup(windowsAcpArgv(spec), spec.signal, 'spawn', 'ACP startup was cancelled')
+      : [spec.command, ...spec.args]
+    spec.signal.throwIfAborted()
     child = spec.spawn({
-      argv: [spec.command, ...spec.args],
+      argv,
       cwd: spec.cwd,
       stdio: {
         stdin: 'pipe',
@@ -213,6 +220,8 @@ export async function spawnAcpChild(spec: SpawnAcpChildSpec): Promise<SpawnedAcp
       env: { ...spec.env },
     })
   } catch (error) {
+    if (spec.signal.aborted) throw spec.classifyStartupAbort?.('spawn') ?? new AcpError('spawn', 'ACP startup was cancelled')
+    if (error instanceof WindowsLaunchError) throw new AcpError('spawn', error.message)
     throw classifySpawnError(error, spec.command)
       ?? new AcpError('spawn', `could not start ACP agent "${spec.command}"; check its command and installation`)
   }

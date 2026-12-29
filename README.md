@@ -34,6 +34,16 @@ and runtime model selection through `session/set_config_option` with profile def
 
 - At least one ACP agent installed and signed in on the host, for example `npx -y @agentclientprotocol/codex-acp`
   or `npx -y @agentclientprotocol/claude-agent-acp`.
+- For the npm presets, make Node.js and npm available on the host's `PATH`.
+  The current Claude adapter requires Node.js 22 or newer.
+
+On Windows, keep `npx` or `npm` as the command.
+The plugin launches the installed npm CLI through `node.exe`.
+For custom profiles it also recognizes standard npm `.cmd` launchers for Node scripts and native executables,
+including explicit paths to local `node_modules/.bin` launchers.
+Each argument is passed separately.
+For other batch wrappers, specify the executable directly or use `node.exe` with the script path as the first argument.
+Use the JSON editor for empty or multiline arguments.
 
 The child agent runs as your user account.
 It is not sandboxed by this plugin, and DSH's permission preset does not apply to it.

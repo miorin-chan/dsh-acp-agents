@@ -28,6 +28,13 @@ DSH 已有官方的一次性 ACP 子代理后端 `@deepseek-ai/dsh-subagent-acp`
 
 - 至少一个已安装并登录的 ACP agent，
   例如 `npx -y @agentclientprotocol/codex-acp` 或 `npx -y @agentclientprotocol/claude-agent-acp`。
+- 使用 npm 预设时，宿主的 `PATH` 需要能找到 Node.js 和 npm。
+  当前 Claude 适配器要求 Node.js 22 或更高版本。
+
+Windows 上保留 `npx` 或 `npm` 命令即可，插件会通过 `node.exe` 启动已安装的 npm CLI。
+自定义配置也支持 npm 为 Node 脚本和原生程序生成的标准 `.cmd` 启动器，包括显式指定的项目 `node_modules/.bin` 路径。
+参数逐项传递。其他批处理包装请直接改填可执行程序，或使用 `node.exe` 并把脚本路径放在首个参数。
+空参数和多行参数请用 JSON 编辑。
 
 子 agent 以当前用户身份运行，本插件不为它提供沙箱，DSH 的权限预设也不会约束它。
 

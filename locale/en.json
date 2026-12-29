@@ -63,6 +63,7 @@
     "noLoadSessionHint": "This ACP agent does not support session/resume or session/load. Its context ended when the process exited.",
     "profileMissingHint": "Profile \"{profile}\" was removed from plugin settings; this transcript is read-only.",
     "resumeFailedHint": "Could not resume the previous ACP session. Retry or start a new session.",
+    "handoffStorageHint": "Couldn’t save the handoff. Check storage and retry the handoff.",
     "runtimeLive": "Process running",
     "runtimeLiveMemoryOnly": "Process running · in-memory session only",
     "runtimeSleeping": "Process asleep · resumes on send",

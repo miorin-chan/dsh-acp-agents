@@ -12,6 +12,7 @@
  */
 
 import { subscribeSse, type SseSubscription } from '@miorin/dsh-http-bridge/client'
+import type { SessionT } from './locale.js'
 import type {
   AcpActiveSessionService,
   AcpActiveSessionSnapshot,
@@ -146,7 +147,8 @@ export function currentConversation(snapshot: SessionStoreSnapshot, id: string):
 function readOnlyHint(
   snapshot: SessionStoreSnapshot,
   conversation: AcpConversationSummary,
-): 'missingSessionHint' | 'profileMissingHint' | 'noLoadSessionHint' | 'resumeFailedHint' | undefined {
+): 'missingSessionHint' | 'profileMissingHint' | 'noLoadSessionHint' | 'resumeFailedHint' | 'handoffStorageHint' | undefined {
+  if (conversation.handoffPending) return 'handoffStorageHint'
   const stopped = !conversation.live && conversation.status !== 'starting'
   if (stopped && !conversation.hasSession) return 'missingSessionHint'
   if (snapshot.state && !snapshot.state.profiles.some(profile => profile.id === conversation.profileId)) return 'profileMissingHint'
@@ -285,6 +287,7 @@ export class AcpSessionStore {
   constructor(
     private readonly refreshNativeSessions?: () => Promise<void>,
     private readonly syncNativeDraft?: (id: string, text: string) => void,
+    private readonly t?: SessionT,
   ) {
     const profileId = readStoredString(PROFILE_KEY)
     this.snapshot = {
@@ -983,10 +986,12 @@ export class AcpSessionStore {
   }
 
   private handleFailure(error: unknown, onError?: (message: string) => void): void {
-    const message = messageOf(error)
+    const message = error instanceof AcpApiError && error.code === 'handoff-storage' && this.t
+      ? this.t('handoffStorageHint')
+      : messageOf(error)
     if (onError !== undefined) onError(message)
     else this.update({ error: message })
-    if (error instanceof AcpApiError && error.code === 'released') void this.refresh()
+    if (error instanceof AcpApiError && (error.code === 'released' || error.code === 'handoff-storage')) void this.refresh()
   }
 
   private async act(

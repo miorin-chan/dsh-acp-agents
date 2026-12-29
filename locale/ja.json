@@ -63,6 +63,7 @@
     "profileMissingHint": "プロファイル「{profile}」はプラグイン設定から削除されたため、この記録は読み取り専用です。",
     "resumeFailedHint": "以前の ACP セッションを再開できませんでした。再試行するか、新しい会話を開始してください。",
     "runtimeLive": "プロセス実行中",
+    "handoffStorageHint": "引き継ぎ状態を保存できませんでした。ストレージを確認してから、引き継ぎを再試行してください。",
     "runtimeLiveMemoryOnly": "プロセス実行中・メモリ内のみ保持",
     "runtimeSleeping": "プロセス休止中・送信時に自動で再開",
     "runtimeEnded": "プロセス終了・セッションの再開は非対応",

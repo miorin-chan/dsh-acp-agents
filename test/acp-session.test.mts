@@ -1880,19 +1880,204 @@ test('a lost delete connection cannot change native ownership or append a late A
   assert.equal(h.native.stored.get(id)!.events.filter(event => event.type === 'turn/start').length, 1)
 })
 
-test('a failed handoff binding write preserves the remote session even after native activation', async t => {
-  const h = makeHarness(t, { sessionId: 'remote', sessionCapabilities: { delete: true, resume: true } })
+test('storage refusing writes rejects handoff before activation and keeps the original binding on reload', async t => {
+  const fake = { sessionId: 'remote', sessionCapabilities: { delete: true, resume: true } }
+  const h = makeHarness(t, fake)
   const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'History' })
   assert.ok(id)
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
-  await h.manager.act({ action: 'disconnect', id })
+  await h.manager.stopForArchive(id)
   h.faults.refusePut = true
-  await h.manager.act({ action: 'release', id, confirmedDeleteId: 'remote' })
-  assert.deepEqual(h.native.resolvedAgents, [id])
-  assert.equal(h.manager.isAcpOwned(id), false)
+  const path = `${SESSION_API_PREFIX}/action`
+  const res = await h.routes.get(path)!.fetch(new Request(`http://dsh.local${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'release', id, confirmedDeleteId: 'remote' }),
+  }))
+  assert.equal(res.status, 409)
+  const failure = await res.json()
+  assert.equal(failure.error.code, 'handoff-storage')
+  assert.match(failure.error.message, /could not save the handoff/i)
+  assert.deepEqual(h.native.resolvedAgents, [])
+  assert.equal(h.manager.isAcpOwned(id), true)
   await h.manager.dispose()
   assert.equal(h.acps.length, 1)
   assert.equal(h.acps[0]!.recorded.some(r => r.method === 'session/delete'), false)
+  const resumed = makeHarness(t, fake, {}, {}, h.domains)
+  resumed.native.stored.set(id, h.native.stored.get(id)!)
+  await resumed.ready
+  assert.equal(resumed.manager.isAcpOwned(id), true)
+  await resumed.manager.act({ action: 'prompt', id, text: 'Continue' })
+  await waitUntil(() => resumed.manager.conversation(id)?.status === 'idle')
+  assert.deepEqual(resumed.acps[0]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, r.params.sessionId]), [
+    ['session/resume', 'remote'], ['session/prompt', 'remote'],
+  ])
+  assert.deepEqual(userTexts(resumed.native.stored.get(id)!.events), ['History', 'Continue'])
+})
+
+test('failed storage preflight leaves an active turn intact even on forced handoff without deletion', async t => {
+  let finish!: () => void
+  const running = new Promise<void>(resolve => { finish = resolve })
+  const h = makeHarness(t, { onPrompt: async () => { await running; return 'end_turn' } })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'In progress' })
+  assert.ok(id)
+  await waitUntil(() => h.acps[0]?.recorded.some(r => r.method === 'session/prompt') === true)
+  h.faults.refusePut = true
+  await assert.rejects(h.manager.act({ action: 'release', id, confirmedDeleteId: null, force: true }), /could not save the handoff/i)
+  assert.equal(h.manager.isRunning(id), true)
+  assert.equal(h.manager.conversation(id)?.live, true)
+  assert.deepEqual(h.native.resolvedAgents, [])
+  assert.equal(h.native.stored.get(id)!.events.some(event => event.type === 'turn/end'), false)
+  h.faults.refusePut = false
+  finish()
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  await h.manager.act({ action: 'prompt', id, text: 'Still ACP' })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.deepEqual(h.acps[0]!.recorded.filter(r => r.method === 'session/prompt').map(r => promptTextOf(r.params)), ['In progress', 'Still ACP'])
+})
+
+test('an uncommitted handoff never publishes DSH ownership and explicit retry commits and deletes only once', async t => {
+  let peer: FakeAgentApi | undefined
+  const fake = { sessionId: 'original', sessionCapabilities: { delete: true, resume: true }, onSessionReady(api: FakeAgentApi) { peer = api } }
+  const h = makeHarness(t, fake)
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'History' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  const request = { action: 'release', id, confirmedDeleteId: 'original' } as const
+  const service = h.manager.createCompanionService(h.ready)
+  const deletions = () => h.acps.flatMap(peer => peer.recorded.filter(r => r.method === 'session/delete'))
+  const observedOwners: boolean[] = []
+  const unsubscribe = service.subscribe(() => { observedOwners.push(service.isAcpOwned!(id)) })
+  let committing = false
+  let failCommit!: () => void
+  const blocked = new Promise<void>(resolve => { failCommit = resolve })
+  h.faults.beforePut = async (table, key, value) => {
+    if (table !== 'conversations' || key !== id || !(value as { released?: boolean }).released) return
+    h.faults.beforePut = undefined
+    committing = true
+    await blocked
+    throw new Error('single failed commit')
+  }
+  const first = h.manager.act(request)
+  try {
+    await waitUntil(() => committing)
+    assert.deepEqual(h.native.resolvedAgents, [id])
+    assert.equal(service.isAcpOwned!(id), true)
+    assert.equal(h.manager.conversation(id)?.released, undefined)
+    assert.equal(h.manager.state().conversations[0]?.status, 'idle')
+    assert.equal(deletions().length, 0)
+    await assert.rejects(h.manager.act(request), /already being handed back/)
+    await assert.rejects(h.manager.act({ action: 'prompt', id, text: 'Not yet' }), /being handed back/)
+  } finally {
+    failCommit()
+  }
+  await assert.rejects(first, /could not save the handoff/i)
+  unsubscribe()
+  assert.ok(observedOwners.length > 0 && observedOwners.every(owned => owned))
+  assert.equal(service.isAcpOwned!(id), true)
+  assert.equal(h.manager.conversation(id)?.handoffPending, true)
+  assert.equal(h.manager.conversation(id)?.canDeleteSession, true)
+  assert.equal(h.manager.conversation(id)?.acpSessionId, 'original')
+  assert.equal(deletions().length, 0)
+  await assert.rejects(h.manager.act({ action: 'prompt', id, text: 'Blocked' }), /could not save the handoff/i)
+  const wake = { source: 'companion', summary: 'Background work' }
+  await assert.rejects(service.triggerWakePrompt(id, 'Blocked', wake), /could not save the handoff/i)
+  assert.throws(() => service.beginAutonomousTurn(id, wake), /could not save the handoff/i)
+  assert.ok(peer)
+  peer.update({ sessionUpdate: 'autonomous_turn_start', summary: 'Late ACP wake' })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['History'])
+  assert.equal((h.domains.get(conversationDomain.name)!.tables.conversations![id] as { released?: true }).released, undefined)
+  h.faults.beforePut = (table, key, value) => {
+    if (table === 'conversations' && key === id && (value as { released?: boolean }).released) {
+      h.manager.syncExternalTitle(id, 'Renamed during commit')
+    }
+  }
+  await h.manager.act(request)
+  await h.manager.act(request)
+  assert.equal(service.isAcpOwned!(id), false)
+  assert.equal(h.manager.conversation(id)?.handoffPending, undefined)
+  await h.manager.dispose()
+  assert.deepEqual(deletions().map(r => r.params), [{ sessionId: 'original' }])
+  const resumed = makeHarness(t, fake, {}, {}, h.domains)
+  resumed.native.stored.set(id, h.native.stored.get(id)!)
+  await resumed.ready
+  assert.equal(resumed.manager.isAcpOwned(id), false)
+  assert.equal(resumed.manager.conversation(id)?.status, 'released')
+  assert.equal(resumed.manager.conversation(id)?.title, 'Renamed during commit')
+  await resumed.manager.act(request)
+  await assert.rejects(resumed.manager.act({ action: 'prompt', id, text: 'Cannot reach ACP' }), /handed back to DSH/)
+  assert.equal(resumed.acps.length, 0)
+})
+
+test('a rejected handoff marker leaves ACP able to write without activating a native agent', async t => {
+  const h = makeHarness(t, { sessionId: 'remote', sessionCapabilities: { delete: true } })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Before' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  h.faults.beforePut = (_table, _key, value) => {
+    if ((value as { handoffPrepared?: true }).handoffPrepared) throw new Error('cannot reserve binding')
+  }
+  await assert.rejects(h.manager.act({ action: 'release', id, confirmedDeleteId: 'remote' }), /could not save the handoff/i)
+  assert.deepEqual(h.native.resolvedAgents, [])
+  assert.equal(h.manager.conversation(id)?.handoffPending, undefined)
+  await h.manager.act({ action: 'prompt', id, text: 'After' })
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['Before', 'After'])
+  assert.equal(h.acps[0]!.recorded.some(r => r.method === 'session/delete'), false)
+})
+
+test('a forced takeover that cannot reserve the handoff still closes the cancelled native turn', async t => {
+  const h = makeHarness(t, { onPrompt: async () => new Promise(() => {}) })
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'In progress' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.isRunning(id) && h.manager.conversation(id)?.live === true)
+  h.faults.beforePut = (_table, _key, value) => {
+    if ((value as { handoffPrepared?: true }).handoffPrepared) throw new Error('cannot reserve binding')
+  }
+  await assert.rejects(h.manager.act({ action: 'release', id, confirmedDeleteId: null, force: true }), /could not save the handoff/i)
+  assert.equal(h.manager.isAcpOwned(id), true)
+  assert.equal(h.manager.conversation(id)?.stopReason, 'cancelled')
+  assert.equal(h.native.stored.get(id)!.events.filter(event => event.type === 'turn/end').length, 1)
+  assert.deepEqual(h.native.resolvedAgents, [])
+})
+
+test('a failed final write without deletion stays blocked until retry or restart with a fresh writer', async t => {
+  const fake = { sessionId: 'original', sessionCapabilities: { resume: true } }
+  const h = makeHarness(t, fake)
+  const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Before' })
+  assert.ok(id)
+  await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
+  h.faults.beforePut = (_table, _key, value) => {
+    if ((value as { released?: boolean }).released) h.faults.refusePut = true
+  }
+  const request = { action: 'release', id, confirmedDeleteId: null } as const
+  await assert.rejects(h.manager.act(request), /could not save the handoff/i)
+  await assert.rejects(h.manager.act(request), /could not save the handoff/i)
+  assert.deepEqual(h.native.resolvedAgents, [id])
+  assert.equal(h.manager.isAcpOwned(id), true)
+  assert.equal(h.manager.conversation(id)?.handoffPending, true)
+  await h.manager.dispose()
+  const hot = makeHarness(t, fake, {}, {}, h.domains)
+  hot.native.stored.set(id, h.native.stored.get(id)!)
+  hot.native.liveAgents.set(id, h.native.liveAgents.get(id)!)
+  await hot.ready
+  assert.equal(hot.manager.isAcpOwned(id), true)
+  assert.equal(hot.manager.conversation(id)?.handoffPending, true)
+  await assert.rejects(hot.manager.act({ action: 'prompt', id, text: 'Blocked' }), /could not save the handoff/i)
+  await hot.manager.act(request)
+  assert.equal(hot.manager.conversation(id)?.status, 'released')
+  assert.equal(hot.acps.length, 0)
+
+  const resumed = makeHarness(t, fake, {}, {}, h.domains)
+  resumed.native.stored.set(id, h.native.stored.get(id)!)
+  await resumed.ready
+  assert.equal(resumed.manager.isAcpOwned(id), true)
+  assert.equal(resumed.manager.conversation(id)?.handoffPending, undefined)
+  await resumed.manager.act({ action: 'prompt', id, text: 'After' })
+  await waitUntil(() => resumed.manager.conversation(id)?.status === 'idle')
+  await resumed.manager.act(request)
+  assert.equal(resumed.native.liveAgents.get(id)?.cachedLastTurn, 2)
+  assert.deepEqual(userTexts(resumed.native.stored.get(id)!.events), ['Before', 'After'])
 })
 
 test('release reuses live idle connection, backgrounds cold-spawn delete drained by dispose, and skips legacy undefined canDeleteSession', async t => {

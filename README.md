@@ -392,7 +392,9 @@ The row disappears on exit and the sidebar keeps the conversation.
   The confirmation dialog lists any remaining blockers.
   Choosing **Force takeover** cancels the current turn and discards pending approvals,
   unanswered questions, and queued prompts.
-  DSH checks the default agent preset first.
+  DSH checks the default agent preset and storage first.
+  If saving fails, check storage and retry the handoff.
+  If the native agent has already started, sending pauses until the handoff succeeds.
   Once it takes over, you keep your history and continue in the same chat.
   You can fork the session in DSH, but you can't switch it back to ACP.
   With a valid remote session ID and explicit support for deletion, the dialog shows a red warning and a trash icon.

@@ -63,6 +63,7 @@
     "profileMissingHint": "Le profil « {profile} » a été retiré des réglages du plugin ; ce journal est en lecture seule.",
     "resumeFailedHint": "Impossible de reprendre la session ACP précédente. Réessayez ou démarrez une nouvelle session.",
     "runtimeLive": "Processus actif",
+    "handoffStorageHint": "Le transfert n’a pas été enregistré. Vérifiez le stockage et réessayez le transfert.",
     "runtimeLiveMemoryOnly": "Processus actif · session en mémoire uniquement",
     "runtimeSleeping": "Processus en veille · reprise à l’envoi d’un message",
     "runtimeEnded": "Processus arrêté · reprise de la session impossible",

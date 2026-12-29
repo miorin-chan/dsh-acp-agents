@@ -63,6 +63,7 @@
     "profileMissingHint": "Profil „{profile}“ wurde aus den Plugin-Einstellungen entfernt; dieses Protokoll ist schreibgeschützt.",
     "resumeFailedHint": "Die vorherige ACP-Sitzung konnte nicht fortgesetzt werden. Erneut versuchen oder neue Sitzung starten.",
     "runtimeLive": "Prozess läuft",
+    "handoffStorageHint": "Die Übergabe wurde nicht gespeichert. Prüfen Sie den Speicher und versuchen Sie die Übergabe erneut.",
     "runtimeLiveMemoryOnly": "Prozess läuft · nur im Arbeitsspeicher",
     "runtimeSleeping": "Prozess ruht · wird beim Senden fortgesetzt",
     "runtimeEnded": "Prozess beendet · Sitzung nicht fortsetzbar",

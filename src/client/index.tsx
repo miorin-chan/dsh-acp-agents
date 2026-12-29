@@ -330,6 +330,7 @@ export function apply(ctx: Context): void {
     const store = new AcpSessionStore(
       async () => { await nativeSessions()?.refresh() },
       (id, text) => syncNativeDraft(scope, id, text),
+      tSession,
     )
     activeStore = store
     const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide

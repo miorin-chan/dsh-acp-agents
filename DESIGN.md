@@ -155,8 +155,10 @@ Typert 的 `session` / `agent` 查找（`forgePanel`、`worktreeUi`、
 `release` 请求的 `confirmedDeleteId` 携带本次提示对应的远端编号，无删除提示时为 `null`。
 Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管复查当前状态，避免中断正在工作的会话。
 接管前检查原生会话控制器是否可用，并在预设服务可用时通过 `agentPresets.resolve()` 预检默认预设。
-预检失败会保留运行中的 ACP 进程和待审批请求。
-只有 `resolveAgent` 成功返回当前会话的原生 Agent 时，才能标记为已接管。
+预检还要确认绑定可以写入，失败时保留运行中的 ACP 进程和待审批请求。
+只有 `resolveAgent` 成功返回当前会话的原生 Agent，且新归属已写入存储，才对用户和其他插件报告接管成功。
+若原生 Agent 已激活而写入失败，原生和 ACP 均暂停发送，保留远端和草稿，允许在存储恢复后重新确认接管。
+重启后按最后一次成功保存的归属继续，禁止从未保存的交接状态自动重试删除。
 若会话尚未记录预设，则将 `composedPreset(agent.ctx)` 通过 `agentPresets.select()` 写入 `agent-preset/selected`，
 使 DSH 原生回合前预设选择器即时显示当前预设。
 接管完成后顶栏来源徽标仍保留包含接管完成状态的 `Tooltip` 提示。

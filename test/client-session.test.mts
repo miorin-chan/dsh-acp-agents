@@ -994,6 +994,34 @@ test('preserves native SessionInput draft across send failure and release, and c
   assert.ok(!document.querySelector('[data-acp-composer="active"]'))
 })
 
+test('a native writer awaiting a saved handoff locks both send routes and exposes a localized retry', async t => {
+  const id = 'session-37373737-3737-4737-8737-373737373737'
+  const conv = {
+    id, title: 'Handoff', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'idle', live: true, handoffPending: true, hasSession: true, acpSessionId: 'original',
+    pendingPermission: false, cancelling: false, updatedAt: 10, revision: 1,
+  }
+  const f = mountClient(t, {
+    revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }], conversations: [conv], processes: [],
+  }, {
+    conversation: { sendSession: async () => assert.fail('sent via DSH') },
+    onAction: () => Response.json({ ok: false, error: { code: 'handoff-storage', message: 'Storage full' } }, { status: 409 }),
+  })
+  const input = f.ensureSessionInput(id, 'Keep my draft')
+  await act(async () => { plugin.apply(f.scope); f.root.render(h('div', {}, f.renderHeader(id), f.renderInputBar(id), f.renderOverlay())) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+  const reason = '接管状态未保存。请检查存储后重试接管。'
+  assert.equal(f.blockMap.get(id)?.reason, reason)
+  assert.equal(document.querySelector('[data-acp-primary]')?.disabled, true)
+  assert.deepEqual(await f.scope.get('conversation').sendSession({ sessionId: id }, 'Hello', [], 'queue'), { kind: 'error', text: reason })
+  assert.ok(!f.resolveMenu('sessionHeader', { sessionId: id }).some(item => item.id === 'wake' || item.id === 'disconnect'))
+  await act(async () => { document.querySelector('.acp-readonly-banner [data-acp-release]').click() })
+  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  assert.equal(document.querySelector('.acp-release-error')?.textContent, reason)
+  assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: null }])
+  assert.equal(input.getDraft(), 'Keep my draft')
+})
+
 test('a failed resume locks sending while keeping an explicit wake available for retry', async t => {
   const id = 'session-42424242-4242-4242-8242-424242424242'
   const conv = {

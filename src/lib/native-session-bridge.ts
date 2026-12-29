@@ -1284,6 +1284,11 @@ export class NativeSessionBridge {
     return controller
   }
 
+  /** A native writer may outlive a failed handoff and a reload of this plugin. */
+  hasNativeAgent(sessionId: string): boolean {
+    return this.handles.get(sessionId)?.borrowed !== false && this.agentRegistry()?.get?.(sessionId) !== undefined
+  }
+
   /** Check that DSH can take over before interrupting ACP work. Presets are optional. */
   async preflightRelease(): Promise<void> {
     this.requireSessionController()
@@ -1344,13 +1349,15 @@ export class NativeSessionBridge {
    * Hibernates the ACP write handle, wakes the native Agent (zero LLM calls),
    * and records the Agent's composed preset if none is recorded yet so DSH's
    * native pre-turn composer preset picker immediately reflects it.
+   * Reserve the handoff after settling the old turn but before relinquishing the writer.
    * Returns the latest durable prompt-side pressure sample logged before release.
    */
-  async releaseToDsh(sessionId: string): Promise<number | undefined> {
+  async releaseToDsh(sessionId: string, reserve?: () => Promise<void>): Promise<number | undefined> {
     await this.awaitOpeningTurn(sessionId)
     if (this.hasOpenTurn(sessionId)) {
       await this.settleTurn(sessionId, { kind: 'cancelled' }, true)
     }
+    await reserve?.()
     const releasedPressureTokens = this.lastLoggedPressureTokens(sessionId)
     await this.hibernate(sessionId)
     const resolved = await this.requireSessionController().resolveAgent(sessionId)

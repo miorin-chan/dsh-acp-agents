@@ -32,6 +32,7 @@ import { canWakeConversation, currentConversation, type AcpSessionStore } from '
 
 export function runtimeSummaryText(conv: AcpConversationSummary, t: SessionT): string {
   if (conv.released) return t('takeover.complete')
+  if (conv.handoffPending) return t('handoffStorageHint')
   if (conv.status === 'starting') return conv.hasSession ? t('resuming') : t('creating')
   if (conv.live) return conv.canLoadSession === false ? t('runtimeLiveMemoryOnly') : t('runtimeLive')
   if (!conv.hasSession) return t('runtimeMissingSession')
@@ -171,7 +172,7 @@ export function registerSessionContextMenus({
     },
   ): readonly ContextMenuAction[] => {
     if (conversation.released) return []
-    const canDisconnect = !!process || conversation.live || conversation.status === 'starting'
+    const canDisconnect = !conversation.handoffPending && (!!process || conversation.live || conversation.status === 'starting')
     const canWake = !canDisconnect && canWakeConversation(store.getSnapshot(), conversation)
 
     const actions: ContextMenuAction[] = []

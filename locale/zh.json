@@ -63,6 +63,7 @@
     "noLoadSessionHint": "该 ACP 智能体不支持 session/resume 或 session/load，进程结束后原上下文无法恢复。",
     "profileMissingHint": "配置「{profile}」已从插件设置中移除，当前记录仅可查看。",
     "resumeFailedHint": "恢复原 ACP 会话失败。可重试，或新建对话。",
+    "handoffStorageHint": "接管状态未保存。请检查存储后重试接管。",
     "runtimeLive": "进程运行中",
     "runtimeLiveMemoryOnly": "进程运行中 · 仅当前进程内保活",
     "runtimeSleeping": "进程已休眠 · 发送时自动恢复",

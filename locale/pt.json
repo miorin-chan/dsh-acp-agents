@@ -63,6 +63,7 @@
     "profileMissingHint": "O perfil \"{profile}\" foi removido das configurações do plug-in; este registro é somente leitura.",
     "resumeFailedHint": "Não foi possível retomar a sessão ACP anterior. Tente novamente ou inicie uma nova sessão.",
     "runtimeLive": "Processo em execução",
+    "handoffStorageHint": "Não foi possível salvar a transferência. Verifique o armazenamento e tente transferir novamente.",
     "runtimeLiveMemoryOnly": "Processo em execução · sessão apenas em memória",
     "runtimeSleeping": "Processo em repouso · retomada ao enviar uma mensagem",
     "runtimeEnded": "Processo encerrado · não é possível retomar a sessão",

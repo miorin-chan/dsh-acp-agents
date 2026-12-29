@@ -421,7 +421,10 @@ export function createMemoryNativeSessions(
 }
 
 export function createMemoryStorage(ctx: Context) {
-  const faults = { refusePut: false }
+  const faults: {
+    refusePut: boolean
+    beforePut?: (table: string, key: string, value: unknown) => Promise<void> | void
+  } = { refusePut: false }
   const domains = new Map<string, { tables: Record<string, Record<string, unknown>>; global: unknown }>()
   const kv = {
     async open(descriptor: { name?: string }) {
@@ -436,6 +439,7 @@ export function createMemoryStorage(ctx: Context) {
           return structuredClone(bucket)
         },
         async putRecord(table: string, key: string, value: unknown) {
+          await faults.beforePut?.(table, key, value)
           if (faults.refusePut) throw Error('simulated storage loss')
           bucket.tables[table] ??= {}
           bucket.tables[table][key] = structuredClone(value)

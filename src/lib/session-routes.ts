@@ -23,7 +23,7 @@ import {
   SSE_RESPONSE_HEADERS,
 } from './http-bridge.js'
 import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
-import { AcpOwnershipError, type AcpSessionManager, type SessionChange } from './session-manager.js'
+import { AcpHandoffStorageError, AcpOwnershipError, type AcpSessionManager, type SessionChange } from './session-manager.js'
 import { MAX_ACTION_BODY_BYTES, SETTINGS_API_PATH } from './session-protocol.js'
 import { actionSchema } from './session-schema.js'
 
@@ -315,6 +315,7 @@ export function registerSessionRoutes(
           return json({ ok: true, ...id === undefined ? {} : { id } })
         } catch (error) {
           if (error instanceof AcpOwnershipError) return failure('released', error.message, 409)
+          if (error instanceof AcpHandoffStorageError) return failure('handoff-storage', error.message, 409)
           if (error instanceof AcpError) {
             const status = error.stage === 'session' ? 409 : 400
             return failure(error.stage, error.message, status)

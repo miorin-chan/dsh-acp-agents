@@ -262,6 +262,8 @@ export interface AcpConversationSummary {
   readonly workspaceId?: string
   /** True once ownership has been released in place to DSH's native agent loop. */
   readonly released?: true
+  /** A mounted native writer is waiting for a durable handoff. Neither side may send yet. */
+  readonly handoffPending?: true
   readonly title: string
   readonly profileId: string
   readonly profileLabel: string

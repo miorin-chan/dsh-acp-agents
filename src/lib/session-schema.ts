@@ -74,6 +74,7 @@ const conversationSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1).optional(),
   released: z.literal(true).optional(),
+  handoffPrepared: z.literal(true).optional(),
   profileId: z.string().min(1),
   profileLabel: z.string().min(1),
   title: z.string(),

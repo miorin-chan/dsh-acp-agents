@@ -93,6 +93,12 @@ export class AcpOwnershipError extends AcpError {
   }
 }
 
+export class AcpHandoffStorageError extends AcpError {
+  constructor() {
+    super('session', 'Could not save the handoff. ACP still controls this session. Check storage and try again.')
+  }
+}
+
 interface ActiveAutonomousTurn {
   readonly turnId: string
   readonly origin: 'companion' | 'acp'
@@ -253,6 +259,10 @@ function slimQuestionSummary(question: AcpPendingQuestion): AcpPendingQuestionSu
   }
 }
 
+interface PendingHandoff {
+  readonly pressureTokens: number | undefined
+}
+
 interface SessionRuntimeSlot {
   runtime?: AcpSessionProcess
   start?: RuntimeStart
@@ -261,6 +271,7 @@ interface SessionRuntimeSlot {
   cancelling: boolean
   startCancelled: boolean
   releasePhase?: 'preflight' | 'handoff'
+  pendingHandoff?: PendingHandoff
   configuring: boolean
   autonomousTurn?: ActiveAutonomousTurn
   promptSettlement?: Promise<void>
@@ -426,6 +437,7 @@ export class AcpSessionManager {
       && !entry.cancelling
       && !entry.startCancelled
       && entry.releasePhase === undefined
+      && entry.pendingHandoff === undefined
       && !entry.configuring
       && entry.autonomousTurn === undefined
       && entry.promptSettlement === undefined
@@ -599,29 +611,38 @@ export class AcpSessionManager {
       }
       const pendingPrefIds = [...this.mutatedPreferences]
       this.mutatedPreferences.clear()
-      const interrupted: string[] = []
-      const preExisting = [...this.records.keys()]
+      const toPersist = new Set(this.records.keys())
       let loadedAny = false
       for (const [id, stored] of this.table.entries()) {
         if (this.records.has(id) || stored.id !== id) continue
         const record = structuredClone(stored)
         if (record.acpSessionId?.trim() === '') delete record.acpSessionId
         loadedAny = true
+        if (record.handoffPrepared) {
+          // Reloading only the plugin preserves DSH's existing writer and cached turn.
+          // A fresh Host has no such writer and can safely resume the original ACP binding.
+          if (!record.released && this.bridge.hasNativeAgent(id)) {
+            this.slot(id).pendingHandoff = { pressureTokens: this.bridge.lastLoggedPressureTokens(id) }
+          } else {
+            delete record.handoffPrepared
+            toPersist.add(id)
+          }
+          record.revision += 1
+        }
         if (!record.released && (record.status === 'running' || record.status === 'starting')) {
           record.status = 'error'
           record.lastError = 'DSH closed while this turn was running'
           record.stopReason = 'interrupted'
           record.revision += 1
-          interrupted.push(id)
+          toPersist.add(id)
         }
         this.records.set(id, record)
         this.catalogRevision = Math.max(this.catalogRevision, record.revision)
       }
-      if (loadedAny || interrupted.length > 0) {
+      if (loadedAny) {
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
       }
-      const toPersist = new Set([...interrupted, ...preExisting])
       if (toPersist.size > 0 || pendingPrefIds.length > 0) {
         await Promise.all([
           ...[...toPersist].map(id => this.persist(id)),
@@ -829,7 +850,7 @@ export class AcpSessionManager {
 
   private summaryOf(record: ConversationRecord): AcpConversationSummary {
     const slot = this.getSlot(record.id)
-    const runtime = slot?.runtime
+    const runtime = record.released ? undefined : slot?.runtime
     const canLoadSession = runtime?.canLoadSession ?? record.canLoadSession
     const canDeleteSession = runtime?.canDeleteSession ?? record.canDeleteSession
     const canSteer = runtime?.canSteer ?? record.canSteer
@@ -845,6 +866,7 @@ export class AcpSessionManager {
       cwd: record.cwd,
       ...record.workspaceId === undefined ? {} : { workspaceId: record.workspaceId },
       ...record.released ? { released: true as const } : {},
+      ...slot?.pendingHandoff === undefined || record.released ? {} : { handoffPending: true as const },
       status: record.status,
       live: runtime !== undefined,
       hasSession: record.acpSessionId !== undefined,
@@ -1563,9 +1585,10 @@ export class AcpSessionManager {
   }
 
   private assertAcpOwner(id: string): void {
-    if (this.getSlot(id)?.releasePhase !== undefined || this.records.get(id)?.released) {
-      throw new AcpOwnershipError()
-    }
+    if (this.records.get(id)?.released) throw new AcpOwnershipError()
+    const slot = this.getSlot(id)
+    if (slot?.releasePhase !== undefined) throw new AcpError('session', 'this session is already being handed back to DSH')
+    if (slot?.pendingHandoff !== undefined) throw new AcpHandoffStorageError()
   }
 
   private spawnTracked(
@@ -1698,7 +1721,7 @@ export class AcpSessionManager {
       if (record === undefined || record.released || started === undefined) return undefined
       const slot = this.getSlot(record.id)
       // During preflight ACP can still receive work. Once handoff starts the writer belongs to DSH.
-      if (slot?.runtime !== started || slot.releasePhase === 'handoff') return undefined
+      if (slot?.runtime !== started || slot.releasePhase === 'handoff' || slot.pendingHandoff !== undefined) return undefined
       return { record, process: started }
     }
     const launch: AcpSessionLaunch = {
@@ -3115,6 +3138,10 @@ export class AcpSessionManager {
     try {
       checkBlockers()
       await this.bridge.preflightRelease()
+      // Probe the actual binding before a forced takeover can interrupt a running turn.
+      // ACP may receive new work or acquire a different remote ID while this write waits.
+      if (!await this.persist(id)) throw new AcpHandoffStorageError()
+      this.assertSessionsEnabled()
       checkBlockers()
       if (confirmedDeleteId !== remoteDeleteTarget(record)) {
         throw new AcpError('session', 'The remote session changed. Review the handoff and confirm again.')
@@ -3131,13 +3158,39 @@ export class AcpSessionManager {
         slot.cancelling = false
         slot.startCancelled = true
         await this.stopRuntime(id)
-        if (this.records.get(id) !== record) return
-        if (record.status === 'running' || record.status === 'starting') record.status = 'idle'
+        if (this.records.get(id) !== record) throw new AcpError('session', 'conversation not found')
+        if (record.status === 'running' || record.status === 'starting') {
+          record.status = 'idle'
+          record.stopReason = 'cancelled'
+        }
       }
-      let releasedPressureTokens: number | undefined
+      const target = remoteDeleteTarget(record)
       try {
-        releasedPressureTokens = await this.bridge.releaseToDsh(id)
+        const pressureTokens = await this.bridge.releaseToDsh(id, async () => {
+          // Only reserve once the old turn has settled. A native writer acquired
+          // by resolveAgent can survive a reload of this plugin.
+          if (!record.handoffPrepared) {
+            record.handoffPrepared = true
+            if (!await this.persist(id)) {
+              delete record.handoffPrepared
+              throw new AcpHandoffStorageError()
+            }
+          }
+          this.assertSessionsEnabled()
+        })
+        const handoff = { pressureTokens: pressureTokens ?? slot.pendingHandoff?.pressureTokens }
+        if (!await this.persist(id, handoff)) {
+          // resolveAgent caches the last native turn and gives us no disposable handle.
+          // Keep blocking the native loop and prevent ACP from writing past that turn.
+          slot.pendingHandoff = handoff
+          throw new AcpHandoffStorageError()
+        }
+        slot.pendingHandoff = undefined
       } catch (error) {
+        if (record.handoffPrepared && slot.pendingHandoff === undefined) {
+          if (this.bridge.hasNativeAgent(id)) slot.pendingHandoff = { pressureTokens: this.bridge.lastLoggedPressureTokens(id) }
+          else delete record.handoffPrepared
+        }
         record.lastError = error instanceof Error ? error.message : String(error)
         this.bump(record, { touchTime: true, immediate: true })
         if (canReuseLive && this.getSlot(id)?.runtime === live) {
@@ -3146,18 +3199,7 @@ export class AcpSessionManager {
         await this.persist(id)
         throw error
       }
-      if (this.records.get(id) !== record) return
-      record.released = true
-      record.status = 'released'
-      record.lastError = undefined
-      record.plan = undefined
-      if (releasedPressureTokens !== undefined) {
-        record.releasedPressureTokens = releasedPressureTokens
-      }
-      const target = remoteDeleteTarget(record)
-      if (target !== null) record.canDeleteSession = false
-      // A crash after deletion must never restore an ACP-owned binding to the deleted session.
-      if (target !== null && target === confirmedDeleteId && await this.persist(id)) {
+      if (target !== null && target === confirmedDeleteId) {
         if (canReuseLive && live !== undefined && !live.isClosed) {
           await this.deleteRemoteBestEffort(record, target, live)
         } else {
@@ -3167,8 +3209,8 @@ export class AcpSessionManager {
         }
       }
       if (canReuseLive) await this.stopRuntime(id)
-      this.bump(record, { touchTime: true, immediate: true, catalog: true })
-      await this.persist(id)
+      this.catalogRevision += 1
+      this.emit({ kind: 'conversation', id, immediate: true })
     } finally {
       if (slot.releasePhase === 'handoff') slot.startCancelled = false
       slot.releasePhase = undefined
@@ -3598,7 +3640,7 @@ export class AcpSessionManager {
     this.checkpoints.delete(id)
   }
 
-  private persist(id: string): Promise<boolean> {
+  private persist(id: string, handoff?: PendingHandoff): Promise<boolean> {
     this.clearCheckpoint(id)
     if (this.disposal !== undefined) return Promise.resolve(false)
     const table = this.table
@@ -3608,7 +3650,22 @@ export class AcpSessionManager {
     const previous = this.writes.get(id) ?? Promise.resolve()
     const next = previous.catch(() => {}).then(async () => {
       if (this.records.get(id) !== record) return false
-      await table.put(id, record)
+      // KvTable retains its argument. Never lend it the mutable record used for routing.
+      if (handoff === undefined) {
+        await table.put(id, { ...record })
+        return true
+      }
+      const release = {
+        released: true, status: 'released', handoffPrepared: undefined, lastError: undefined, plan: undefined,
+        ...handoff.pressureTokens === undefined ? {} : { releasedPressureTokens: handoff.pressureTokens },
+        ...remoteDeleteTarget(record) === null ? {} : { canDeleteSession: false },
+        updatedAt: Date.now(),
+      } as const
+      await table.put(id, { ...record, ...release, revision: record.revision + 1 })
+      // Publish only the committed fields inside this write slot. A concurrent title
+      // change keeps its own revision and its queued write must include the new owner.
+      Object.assign(record, release)
+      record.revision += 1
       return true
     }).catch(error => {
       this.ctx.logger.warn(`acp-agents: interactive session binding write failed: ${error instanceof Error ? error.message : String(error)}`)

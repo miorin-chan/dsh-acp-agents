@@ -27,8 +27,6 @@ async function mountHome(t, {
 } = {}) {
   document.body.innerHTML = '<div id="root"></div>'
   localStorage.clear()
-  localStorage.setItem('dsh-acp-agents.hero.mode', 'acp')
-  localStorage.setItem('dsh-acp-agents.session.last-profile', 'codex')
   const root = createRoot(document.querySelector('#root'))
   const log = []
   let draft = ''
@@ -156,6 +154,8 @@ async function mountHome(t, {
   // Allow SSE microtask to deliver initial state and portal mount to settle.
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   await render()
+  await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
+  await act(async () => { document.querySelector('[data-acp-hero-menu] [role="menuitem"]').click() })
 
   t.after(async () => {
     await act(async () => { root.unmount() })

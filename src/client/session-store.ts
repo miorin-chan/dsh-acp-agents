@@ -39,9 +39,6 @@ import {
   runAction,
 } from './session-api.js'
 
-const HERO_MODE_KEY = 'dsh-acp-agents.hero.mode'
-const PROFILE_KEY = 'dsh-acp-agents.session.last-profile'
-const PRESET_KEY = 'dsh-acp-agents.session.last-preset'
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
 
@@ -77,7 +74,6 @@ export interface SessionStoreSnapshot {
   readonly drafts: Readonly<Record<string, string>>
   readonly heroMode: HeroExecutorMode
   readonly heroProfileId: string | undefined
-  readonly heroPresetId: string | undefined
   readonly stagedFocus: { readonly profileId: string; readonly cwd: string } | undefined
   readonly heroBusy: boolean
   readonly creatingSessionId: string | undefined
@@ -105,7 +101,6 @@ const EMPTY: SessionStoreSnapshot = {
   drafts: {},
   heroMode: NATIVE_HERO_MODE,
   heroProfileId: undefined,
-  heroPresetId: undefined,
   stagedFocus: undefined,
   heroBusy: false,
   creatingSessionId: undefined,
@@ -216,31 +211,6 @@ export function effectiveHeroMode(snapshot: SessionStoreSnapshot): HeroExecutorM
   return snapshot.heroMode
 }
 
-function readStoredString(key: string): string | undefined {
-  try {
-    const value = localStorage.getItem(key)
-    return value !== null && value !== '' ? value : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function writeStoredString(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value)
-  } catch {
-    // Selection still works in memory if browser storage is unavailable.
-  }
-}
-
-function readStoredHeroMode(profileId: string | undefined): HeroExecutorMode {
-  const raw = readStoredString(HERO_MODE_KEY)
-  if (raw === 'acp' && profileId !== undefined && profileId !== '') {
-    return { kind: 'acp', profileId }
-  }
-  return NATIVE_HERO_MODE
-}
-
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -273,7 +243,7 @@ function sameActiveSessionSnapshot(
 
 /** Shared store backing unified Hero mode, embedded native composer controls, docks, and activity hub. */
 export class AcpSessionStore {
-  private snapshot: SessionStoreSnapshot
+  private snapshot = EMPTY
   private activeSessionSnapshot: AcpActiveSessionSnapshot = INACTIVE_SESSION_SNAPSHOT
   private mainSessionContext: MainSessionContext = {
     sessionId: undefined,
@@ -296,15 +266,7 @@ export class AcpSessionStore {
     private readonly refreshNativeSessions?: () => Promise<void>,
     private readonly syncNativeDraft?: (id: string, text: string) => void,
     private readonly t?: SessionT,
-  ) {
-    const profileId = readStoredString(PROFILE_KEY)
-    this.snapshot = {
-      ...EMPTY,
-      heroMode: readStoredHeroMode(profileId),
-      heroProfileId: profileId,
-      heroPresetId: readStoredString(PRESET_KEY),
-    }
-  }
+  ) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -337,11 +299,6 @@ export class AcpSessionStore {
     if (!id || this.disposed || this.snapshot.unavailable) return false
     const conv = currentConversation(this.snapshot, id)
     return conv !== undefined && !conv.released
-  }
-
-  /** Return the effective Hero executor mode (honoring temporary `stagedFocus`). */
-  getHeroMode(): HeroExecutorMode {
-    return effectiveHeroMode(this.snapshot)
   }
 
   /** Return the latest synchronized main-view session context. */
@@ -481,48 +438,15 @@ export class AcpSessionStore {
     if (syncNative) this.syncNativeDraft?.(id, text)
   }
 
-  /** Remember the native preset when leaving DSH or after DSH confirms a selection. */
-  setHeroMode(mode: HeroExecutorMode, heroPresetId = this.snapshot.heroPresetId): void {
+  setHeroMode(mode: HeroExecutorMode): void {
     const staged = this.snapshot.state?.staged
-    const presetChanged = heroPresetId !== this.snapshot.heroPresetId
-    if (presetChanged && heroPresetId) writeStoredString(PRESET_KEY, heroPresetId)
-    if (mode.kind === 'native') {
-      writeStoredString(HERO_MODE_KEY, 'native')
-      if (staged !== undefined) {
-        void this.unstageHero(staged.id)
-      }
-      if (!presetChanged && this.snapshot.heroMode.kind === 'native' && this.snapshot.stagedFocus === undefined) return
-      this.update({ heroMode: NATIVE_HERO_MODE, heroPresetId, stagedFocus: undefined })
-      return
-    }
-
-    const cleanProfile = mode.profileId.trim()
-    if (cleanProfile === '') {
-      this.setHeroMode(NATIVE_HERO_MODE)
-      return
-    }
-    writeStoredString(HERO_MODE_KEY, 'acp')
-    writeStoredString(PROFILE_KEY, cleanProfile)
-    const nextCwd = this.mainSessionContext.isBlank ? this.mainSessionContext.cwd : undefined
-    if (
-      staged !== undefined
-      && (staged.profileId !== cleanProfile || (nextCwd !== undefined && nextCwd !== '' && staged.cwd !== nextCwd))
-    ) {
+    const { cwd } = this.mainSessionContext
+    if (staged && (mode.kind === 'native' || staged.profileId !== mode.profileId || (cwd && staged.cwd !== cwd))) {
       void this.unstageHero(staged.id)
     }
-    if (
-      this.snapshot.heroMode.kind === 'acp'
-      && this.snapshot.heroMode.profileId === cleanProfile
-      && this.snapshot.heroProfileId === cleanProfile
-      && !presetChanged
-      && this.snapshot.stagedFocus === undefined
-    ) {
-      return
-    }
     this.update({
-      heroMode: { kind: 'acp', profileId: cleanProfile },
-      heroProfileId: cleanProfile,
-      heroPresetId,
+      heroMode: mode,
+      heroProfileId: mode.kind === 'acp' ? mode.profileId : this.snapshot.heroProfileId,
       stagedFocus: undefined,
     })
   }
@@ -539,16 +463,18 @@ export class AcpSessionStore {
     ) {
       return
     }
+    const leavingHero = this.mainSessionContext.isBlank && (!next.isBlank || cleanId !== this.mainSessionContext.sessionId)
     this.mainSessionContext = {
       sessionId: cleanId,
       isBlank: next.isBlank,
       cwd: cleanCwd,
     }
+    if (leavingHero) return this.update({ heroMode: NATIVE_HERO_MODE, heroProfileId: undefined, stagedFocus: undefined })
     this.syncActiveSessionSnapshot()
     for (const listener of this.listeners) listener()
   }
 
-  /** Temporarily point Hero at a live preloaded ACP client without overwriting saved preferences. */
+  /** Temporarily point Hero at a live preloaded ACP client. */
   focusStagedHero(profileId: string, cwd: string): void {
     if (profileId === '' || cwd === '') return
     const current = this.snapshot.stagedFocus
@@ -753,13 +679,6 @@ export class AcpSessionStore {
       }, new AbortController().signal)
       if (id !== undefined) {
         options?.onAccepted?.(id)
-        writeStoredString(HERO_MODE_KEY, 'acp')
-        writeStoredString(PROFILE_KEY, profileId)
-        this.update({
-          heroMode: { kind: 'acp', profileId },
-          heroProfileId: profileId,
-          stagedFocus: undefined,
-        })
         await this.refresh()
         void this.refreshNativeSessions?.().catch(() => {})
       }

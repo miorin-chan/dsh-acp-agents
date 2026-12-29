@@ -442,8 +442,6 @@ function mountClient(t, initialState, opts = {}) {
 }
 
 test('unified Hero creates a session via native InputBar and immediately opens main.conversation', async t => {
-  localStorage.setItem('dsh-acp-agents.hero.mode', 'acp')
-  localStorage.setItem('dsh-acp-agents.session.last-profile', 'codex')
   const initialState = {
     revision: 1,
     defaultCwd: '/work',
@@ -463,6 +461,9 @@ test('unified Hero creates a session via native InputBar and immediately opens m
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
   await f.pushState(initialState)
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
+  await act(async () => { document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1].click() })
+  await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
 
   assert.ok(document.querySelector('[data-acp-hero-seat="acp"]'))
   assert.ok(document.querySelector('[data-acp-composer="hero"]'))
@@ -1359,99 +1360,7 @@ test('refuses an oversized image before reading it, keeps the draft, and sends o
   assert.equal(input.getDraft(), '')
 })
 
-test('Hero tabs restore the last DSH preset and ACP profile independently', async t => {
-  const state = {
-    revision: 1, defaultCwd: '/work', conversations: [], processes: [],
-    profiles: [{ id: 'codex', label: 'Codex' }, { id: 'claude', label: 'Claude Code' }],
-  }
-  const mount = async () => {
-    const f = mountClient(t, state, { byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work' } } })
-    f.ensureSessionInput(HERO_BLANK_ID, '')
-    await act(async () => { plugin.apply(f.scope) })
-    await f.pushState(state)
-    await act(async () => { f.root.render(f.renderHero()) })
-    return f
-  }
-  const seat = () => document.querySelector('[data-acp-hero-seat]')
-  const click = async el => act(async () => { el.click() })
-  const tab = i => click(document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[i])
-  const rows = () => [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
-  const checked = () => rows().findIndex(row => row.getAttribute('data-current') === 'true')
-  const first = await mount()
-  await click(seat())
-  await click(rows()[1]) // Chat
-  await click(seat())
-  await tab(1)
-  await click(rows()[1]) // Claude Code
-  await click(seat())
-  await tab(0)
-  assert.equal(seat().dataset.acpHeroSeat, 'native')
-  assert.equal(checked(), 1)
-  await tab(1)
-  assert.match(seat().textContent, /Claude Code/)
-  assert.equal(checked(), 1)
-  await click(rows()[0]) // Update only the ACP choice.
-  await act(async () => { first.root.unmount() })
-  first.disposeEffects()
-
-  // Another blank session starts with Standard. Apply Chat before leaving ACP.
-  const second = await mount()
-  const selected = []
-  second.scope.get('remote').agentPresets.select = async (id, preset) => {
-    selected.push([id, preset])
-    return { ok: true, value: preset }
-  }
-  await click(seat())
-  await tab(0)
-  assert.deepEqual(selected, [[HERO_BLANK_ID, 'chat']])
-  assert.equal(checked(), 1)
-  await tab(1)
-  assert.match(seat().textContent, /Codex/)
-  assert.equal(checked(), 0)
-  await tab(0)
-  await second.pushState({ ...state, revision: 2, profiles: state.profiles.slice(1) })
-  await tab(1)
-  assert.equal(checked(), -1)
-  assert.equal(seat().dataset.acpHeroSeat, 'native')
-})
-
-test('a delayed preset restoration cannot switch back to DSH after the user returns to ACP', async t => {
-  localStorage.setItem('dsh-acp-agents.hero.mode', 'acp')
-  localStorage.setItem('dsh-acp-agents.session.last-profile', 'claude')
-  localStorage.setItem('dsh-acp-agents.session.last-preset', 'chat')
-  const state = {
-    revision: 1, defaultCwd: '/work', conversations: [], processes: [],
-    profiles: [{ id: 'claude', label: 'Claude Code' }],
-  }
-  const f = mountClient(t, state, { byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work' } } })
-  const initial = Promise.withResolvers()
-  const pending = Promise.withResolvers()
-  const select = t.mock.fn(() => pending.promise)
-  f.scope.get('remote').agentPresets.composed = () => initial.promise
-  f.scope.get('remote').agentPresets.select = select
-  f.ensureSessionInput(HERO_BLANK_ID, '')
-  await act(async () => { plugin.apply(f.scope) })
-  await f.pushState(state)
-  await act(async () => { f.root.render(f.renderHero()) })
-  const seat = document.querySelector('[data-acp-hero-seat]')
-  await act(async () => { seat.click() })
-  const tabs = document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')
-  await act(async () => { tabs[0].click() })
-  assert.deepEqual(select.mock.calls[0].arguments, [HERO_BLANK_ID, 'chat'])
-  assert.equal(seat.dataset.acpHeroSeat, 'acp')
-  await act(async () => { tabs[1].click() })
-  await act(async () => { pending.resolve({ ok: true, value: 'chat' }) })
-  assert.equal(seat.dataset.acpHeroSeat, 'acp')
-  assert.equal(localStorage.getItem('dsh-acp-agents.hero.mode'), 'acp')
-  assert.equal(seat.disabled, false)
-  // The original composition read must not undo the confirmed DSH choice either.
-  await act(async () => { initial.resolve({ ok: true, value: 'standard' }) })
-  await act(async () => { tabs[0].click() })
-  assert.equal(seat.dataset.acpHeroSeat, 'native')
-  assert.equal(select.mock.callCount(), 1)
-})
-
-test('Hero waits for a first ACP choice and keeps the staged client on a refused DSH switch', async t => {
+test('Hero keeps both choices within one blank session and starts the next with defaults', async t => {
   const failedId = 'session-abababab-abab-4bab-8bab-abababababab'
   const stoppedId = 'session-cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
   const state = {
@@ -1499,21 +1408,19 @@ test('Hero waits for a first ACP choice and keeps the staged client on a refused
   assert.equal(tabs()[0].getAttribute('aria-selected'), 'true')
   assert.equal(items().length, 2)
   assert.ok(items().every(item => !/Claude Code|Codex/.test(item.textContent)))
+  await click(items()[1]) // Chat
+  await click(seat())
   await click(tabs()[1])
   assert.deepEqual(items().map(item => item.textContent), ['Codex', 'Claude Code'])
-  assert.equal(seat().getAttribute('data-acp-hero-seat'), 'native')
-  assert.equal(localStorage.getItem('dsh-acp-agents.session.last-profile'), null)
-  await click(seat())
-  await click(seat())
-  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true')
-  await click(tabs()[1])
+  assert.match(seat().textContent, /Codex/)
   await click(items()[1])
   assert.equal(seat().getAttribute('aria-expanded'), 'false')
-  await act(async () => { f1.root.render(f1.renderHero(HERO_BLANK_ID)) })
-
-  assert.equal(seat()?.getAttribute('data-acp-hero-seat'), 'acp')
-  assert.equal(localStorage.getItem('dsh-acp-agents.session.last-profile'), 'claude')
-  assert.equal(localStorage.getItem('dsh-acp-agents.hero.mode'), 'acp')
+  await click(seat())
+  await click(tabs()[0])
+  assert.equal(items()[1].getAttribute('data-current'), 'true')
+  await click(tabs()[1])
+  assert.match(seat().textContent, /Claude Code/)
+  await click(seat())
 
   // Stage button sits inside conversation.input.left before preload.
   const stageChip = document.querySelector('[data-slot="conversation.input.left"] [data-acp-hero-stage="idle"]')
@@ -1544,17 +1451,14 @@ test('Hero waits for a first ACP choice and keeps the staged client on a refused
   await click(seat())
   assert.equal(tabs()[1].getAttribute('aria-selected'), 'true')
   assert.equal(items()[1].getAttribute('data-current'), 'true')
-  // A different composition now requires DSH to reapply the remembered preset.
-  await f1.setSessionById({ [HERO_BLANK_ID]: { blank: true, cwd: '/work', projectionValues: { agentPreset: 'chat' } } })
-  await act(async () => { f1.root.render(f1.renderHero()) })
-  f1.scope.get('remote').agentPresets.select = async () => ({ ok: false, error: { message: 'preset locked' } })
   await click(tabs()[0])
-  assert.match(document.querySelector('[data-primitive="Toast"]').textContent, /preset locked/)
-  assert.equal(seat().getAttribute('data-acp-hero-seat'), 'acp')
-  assert.equal(localStorage.getItem('dsh-acp-agents.hero.mode'), 'acp')
-  assert.equal(f1.actions.at(-1)?.action, 'stage')
-  await act(async () => { document.querySelector('[data-acp-hero-stage="loaded"]').click() })
   assert.equal(f1.actions.at(-1)?.action, 'unstage')
+  f1.scope.get('remote').agentPresets.select = async () => ({ ok: false, error: { message: 'preset locked' } })
+  await click(items()[0])
+  assert.match(document.querySelector('[data-primitive="Toast"]').textContent, /preset locked/)
+  await click(seat())
+  assert.equal(items()[1].getAttribute('data-current'), 'true')
+  await click(tabs()[1])
 
   // Recovery strips render in conversation.input.dock and conversation.blocks syncs read-only locks.
   await act(async () => {
@@ -1569,28 +1473,17 @@ test('Hero waits for a first ACP choice and keeps the staged client on a refused
   await act(async () => { stripButtons[0].click() })
   assert.ok(document.querySelector('[data-acp-release-confirm]'))
 
-  // Remounting restores persisted ACP mode + profile; empty profiles unregisters the seat cleanly.
-  await act(async () => { f1.root.unmount() })
-  f1.disposeEffects()
-  const f2 = mountClient(t, state, {
-    byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work' } },
-  })
-  f2.ensureSessionInput(HERO_BLANK_ID, '')
-  await act(async () => { plugin.apply(f2.scope) })
-  await act(async () => { f2.events().dispatchEvent(new Event('open')) })
-  await f2.pushState(state)
-  await act(async () => { f2.root.render(f2.renderHero(HERO_BLANK_ID)) })
-  assert.equal(document.querySelector('[data-acp-hero-seat]')?.getAttribute('data-acp-hero-seat'), 'acp')
-  assert.match(document.querySelector('[data-acp-hero-seat]')?.textContent ?? '', /Claude Code/)
-
-  // If the persisted profile is removed, seat falls back to native.
-  await f2.pushState({ ...state, revision: 3, profiles: [{ id: 'codex', label: 'Codex' }] })
-  assert.equal(document.querySelector('[data-acp-hero-seat]')?.getAttribute('data-acp-hero-seat'), 'native')
+  await act(async () => { f1.root.render(f1.renderHero()) })
+  assert.equal(seat().dataset.acpHeroSeat, 'native')
+  await click(seat())
+  assert.equal(items()[0].getAttribute('data-current'), 'true')
+  await click(tabs()[1])
+  assert.match(seat().textContent, /Codex/)
 
   // If all profiles disappear, unified Hero seat unregisters cleanly so native AgentPresetSeat takes over.
-  await f2.pushState({ ...state, revision: 4, profiles: [] })
-  assert.equal(f2.slots.has('conversation.hero.agentPreset'), false)
-  assert.equal(f2.slots.has('conversation.hero.options'), false)
+  await f1.pushState({ ...state, revision: 4, profiles: [] })
+  assert.equal(f1.slots.has('conversation.hero.agentPreset'), false)
+  assert.equal(f1.slots.has('conversation.hero.options'), false)
 })
 
 test('native contextMenus registers icons, header/sidebar/process actions, and shared rename dialog', async t => {

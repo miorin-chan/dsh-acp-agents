@@ -268,12 +268,9 @@ If an option disappears or changes, startup reports which selection failed.
 
 ### Interactive ACP sessions (native New Session Hero & composer)
 
-On **New Session**, open the preset picker and choose an agent under **ACP agents** the first time.
-After that, switching between **DSH presets** and **ACP agents** restores your last choice
-in each tab and keeps your draft.
-The picker stays open so you can choose another entry.
-Pressing Esc or clicking outside closes it and keeps the recipient shown on the button.
-If a saved choice is unavailable, the recipient stays unchanged until you pick a new entry.
+New sessions start with the default DSH preset.
+Switching to **ACP agents** initially selects the first agent.
+Switching between **DSH presets** and **ACP agents** keeps both choices and your draft on that New Session page.
 There is no separate ACP panel, sidebar launcher, collapsed-sidebar quick button, or `acp.session.new` shortcut;
 when interactive sessions are disabled or no ACP profile is enabled, the native preset picker takes over cleanly.
 Interactive conversations are real DSH native sessions (`session-<uuid>`), so sidebar search, pinning, watching,
@@ -290,8 +287,7 @@ The row disappears on exit and the sidebar keeps the conversation.
 - **Launch on first message from the native Hero**.
   Pick a workspace (or Git Worktree) and ACP agent in the native Hero.
   You can preload the client from the Hero options row to configure it before sending.
-  Your last executor mode (`native` or `acp` profile) persists locally,
-  and interactive sessions remember each profile's last selected model and reasoning effort
+  Interactive sessions remember each profile's last selected model and reasoning effort
   for subsequent new sessions (preserving `""` when the agent advertises it, such as `"Provider default"`,
   while static `profile.sessionOptions` continues rejecting empty or whitespace strings;
   permission mode and one-shot delegation defaults stay governed by profile settings).

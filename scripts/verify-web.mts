@@ -141,11 +141,6 @@ for (const combined of [false, true]) {
         await page.key('Enter')
       }
       await page.waitFor(`!!${q('[data-acp-composer="hero"]')}`)
-      if (!combined) {
-        const origin = await page.eval('performance.timeOrigin')
-        await page.reload()
-        await page.waitFor(`performance.timeOrigin !== ${origin} && !!${q('[data-acp-composer="hero"]')}`)
-      }
       await typeDraft(page, '首轮')
       if (!combined) {
         await click(seat)
@@ -228,7 +223,11 @@ for (const combined of [false, true]) {
       assert.deepEqual(requests('prompt').map(r => r.sessionId), Array(count + 1).fill('fixture-remote'))
       assert.deepEqual(requests('delete'), [])
       assert.deepEqual(turns(log), combined ? [1, 2, 3, 4] : [1, 2])
-      if (!combined) return
+      if (!combined) {
+        await click(byText('新会话', 'button'))
+        await page.waitFor(`(${seat})?.dataset.acpHeroSeat === 'native' && (${seat}).innerText.includes('标准模式')`)
+        return
+      }
       await click(bySel(takeover))
       await click(bySel('[data-acp-release-confirm]'))
       await page.waitFor(`!!${q('[data-acp-provenance]')}`)

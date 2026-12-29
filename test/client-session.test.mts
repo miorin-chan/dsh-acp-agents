@@ -552,6 +552,40 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   assert.deepEqual(f.resolveMenu('session', { sessionId: id, displayTitle: 'Active ACP' }), [])
 })
 
+test('release confirmation only warns when the remote session is eligible for deletion', async t => {
+  const id = 'session-65656565-6565-4565-8565-656565656565'
+  const conv = {
+    id, title: 'Remote ACP', profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
+    status: 'idle', live: false, hasSession: true, acpSessionId: 'remote', canDeleteSession: true,
+    pendingPermission: false, pendingQuestion: false, cancelling: false, updatedAt: 10, revision: 1,
+  }
+  const state = {
+    revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [conv], processes: [], deleteRemoteOnReleaseOrArchive: true,
+  }
+  const f = mountClient(t, state)
+  await act(async () => { plugin.apply(f.scope); f.root.render(f.renderOverlay()) })
+  await f.pushState(state)
+  await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
+
+  const warning = () => document.querySelector('.acp-release-delete')
+  assert.ok(warning()?.querySelector('[data-primitive="IconTrashOutlineRegular"]'))
+  assert.equal(warning().textContent, '接管成功后将尝试删除远端会话。')
+  await f.pushState({ ...state, revision: 2, deleteRemoteOnReleaseOrArchive: false })
+  assert.ok(!warning())
+  assert.match(document.querySelector('.acp-release-dialog').textContent, /保留.*历史.*无法切回 ACP/)
+  for (const change of [
+    { revision: 3, canDeleteSession: false },
+    { revision: 4, canDeleteSession: undefined },
+    { revision: 5, hasSession: false, acpSessionId: undefined },
+  ]) {
+    await f.pushState({ ...state, revision: change.revision, conversations: [{ ...conv, ...change }] })
+    assert.ok(!warning())
+  }
+  assert.ok(document.querySelector('[data-acp-release-confirm]'))
+  assert.deepEqual(f.actions, [])
+})
+
 test('release confirmation reports blockers and requires an explicit force while work is pending', async t => {
   const id = 'session-66666666-6666-4666-8666-666666666666'
   const conv = {
@@ -563,6 +597,8 @@ test('release confirmation reports blockers and requires an explicit force while
     status: 'running',
     live: true,
     hasSession: true,
+    acpSessionId: 'remote',
+    canDeleteSession: true,
     pendingPermission: false,
     pendingPermissions: [],
     cancelling: false,
@@ -575,6 +611,7 @@ test('release confirmation reports blockers and requires an explicit force while
     profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [conv],
     processes: [],
+    deleteRemoteOnReleaseOrArchive: true,
   })
   f.details[id] = { ...conv, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
   const input = f.ensureSessionInput(id, '')
@@ -597,6 +634,7 @@ test('release confirmation reports blockers and requires an explicit force while
 
   const blockers = document.querySelector('.acp-release-blockers')
   assert.ok(blockers)
+  assert.ok(document.querySelector('.acp-release-delete'))
   assert.match(blockers.textContent, /当前回合尚未结束/)
   assert.match(blockers.textContent, /仍有待发送的追问/)
   assert.ok(!document.querySelector('[data-acp-release-confirm]'))

@@ -340,6 +340,7 @@ export interface AcpProcessView {
 export interface AcpStateView {
   readonly revision: number
   readonly defaultCwd: string
+  readonly deleteRemoteOnReleaseOrArchive: boolean
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
   readonly processes: readonly AcpProcessView[]

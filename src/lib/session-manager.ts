@@ -52,7 +52,7 @@ import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.
 import { resolveTimeoutMs } from './deadline.js'
 import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
 import { NativeSessionBridge, type NativeTurnEndReason } from './native-session-bridge.js'
-import { releaseBlockers, type AcpReleaseBlocker } from './release-policy.js'
+import { releaseBlockers, shouldAutoDeleteRemote, type AcpReleaseBlocker } from './release-policy.js'
 import {
   sameMcpServers,
   sameProfileLaunchConfig,
@@ -469,9 +469,7 @@ export class AcpSessionManager {
     const record = this.records.get(id)
     if (record === undefined) return
     const live = this.getSlot(id)?.runtime
-    const shouldDeleteRemote = this.deleteRemoteOnReleaseOrArchiveEnabled()
-      && record.acpSessionId !== undefined
-      && record.canDeleteSession === true
+    const shouldDeleteRemote = shouldAutoDeleteRemote(record, this.deleteRemoteOnReleaseOrArchiveEnabled())
     let deletedRemote = false
     if (shouldDeleteRemote && live !== undefined && !live.isClosed && !this.isTurnActive(record, live)) {
       deletedRemote = await this.deleteRemoteBestEffort(record, live)
@@ -671,6 +669,7 @@ export class AcpSessionManager {
     return {
       revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
+      deleteRemoteOnReleaseOrArchive: this.deleteRemoteOnReleaseOrArchiveEnabled(),
       profiles: this.activeProfiles().map(profile => ({ id: profile.id, label: profile.label })),
       conversations,
       processes: [...this.children.values()].map(child => this.processView(child)),
@@ -3219,7 +3218,7 @@ export class AcpSessionManager {
       if (releasedPressureTokens !== undefined) {
         record.releasedPressureTokens = releasedPressureTokens
       }
-      if (this.deleteRemoteOnReleaseOrArchiveEnabled() && record.acpSessionId !== undefined && record.canDeleteSession === true) {
+      if (shouldAutoDeleteRemote(record, this.deleteRemoteOnReleaseOrArchiveEnabled())) {
         if (canReuseLive && live !== undefined && !live.isClosed) {
           const deleted = await this.deleteRemoteBestEffort(record, live)
           if (deleted && this.records.get(id) === record) {

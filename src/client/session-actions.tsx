@@ -26,6 +26,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
+import { shouldAutoDeleteRemote } from '../lib/release-policy.js'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { ReleaseDialog } from './release-dialog.js'
@@ -399,6 +400,7 @@ function SessionRenameDeleteModal({
 function SessionReleaseModal({
   sessionId,
   conversation,
+  warnRemoteDelete,
   queuedPrompts,
   busy,
   sending,
@@ -411,6 +413,7 @@ function SessionReleaseModal({
 }: {
   readonly sessionId: string
   readonly conversation: AcpConversationSummary
+  readonly warnRemoteDelete: boolean
   readonly queuedPrompts: number
   readonly busy: boolean
   readonly sending: boolean
@@ -433,6 +436,7 @@ function SessionReleaseModal({
   return (
     <ReleaseDialog
       conversation={conversation}
+      warnRemoteDelete={warnRemoteDelete}
       queuedPrompts={queuedPrompts}
       submitting={submitting}
       requestInFlight={(!submitting && busy) || sending || steering}
@@ -496,6 +500,7 @@ export function AcpSessionDialogs({
         key={`release:${sessionId}`}
         sessionId={sessionId}
         conversation={conversation}
+        warnRemoteDelete={shouldAutoDeleteRemote(conversation, snapshot.state?.deleteRemoteOnReleaseOrArchive !== false)}
         queuedPrompts={snapshot.queues[sessionId]?.length ?? 0}
         busy={snapshot.busyIds.includes(sessionId)}
         sending={snapshot.sendingIds.includes(sessionId)}

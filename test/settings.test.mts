@@ -164,6 +164,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(initialBody.settings.defaultDelegation, false)
   assert.equal(initialBody.settings.sessions, true)
   assert.equal(initialBody.settings.defaultSessions, true)
+  assert.equal(first.manager.state().deleteRemoteOnReleaseOrArchive, true)
   assert.equal('collapsedNewButton' in initialBody.settings, false)
   assert.equal(initialBody.settings.sessionIdleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
   assert.equal(initialBody.settings.hasOverrides, false)
@@ -209,6 +210,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(first.settingsStore.idleTimeoutMsOf(first.config.profiles[1]!), 180_000)
   assert.equal(first.settingsStore.deleteRemoteOnReleaseOrArchiveEnabled(), false)
   assert.equal(first.settingsStore.globalMcpServers().length, 2)
+  assert.equal(first.manager.state().deleteRemoteOnReleaseOrArchive, false)
   assert.equal('collapsedNewButton' in first.manager.state(), false)
 
   // Paired rejection cases: every malformed or out-of-range payload returns HTTP 400 and leaves state unchanged.

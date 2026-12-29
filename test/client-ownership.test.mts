@@ -50,6 +50,7 @@ async function fixture(t: TestContext, onAction?: () => Promise<Response>) {
   const other = conversation('b', 1)
   const catalog = (a: AcpConversationView, revision: number): AcpStateView => ({
     defaultCwd: '/work', profiles: [{ id: 'test', label: 'Test' }], processes: [], conversations: [a, other], revision,
+    deleteRemoteOnReleaseOrArchive: true,
   })
   const actions: unknown[] = []
   let latest = catalog(original, 11)

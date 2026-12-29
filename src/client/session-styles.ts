@@ -1008,6 +1008,18 @@ button[data-acp-hero-seat]:disabled,
   margin: 0;
 }
 
+.acp-release-delete {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}
+
+.acp-release-delete > svg {
+  margin-top: calc((1lh - 14px) / 2);
+}
+
 .acp-release-blockers {
   display: grid;
   gap: 6px;
@@ -1029,7 +1041,7 @@ button[data-acp-hero-seat]:disabled,
   border-radius: 8px;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-bg-layer-2, transparent));
   overflow-wrap: anywhere;
 }

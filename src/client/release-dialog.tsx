@@ -1,5 +1,6 @@
 import {
   Button,
+  IconTrashOutlineRegular,
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConversationSummary } from '../lib/session-protocol.js'
@@ -18,6 +19,7 @@ const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {
 
 export interface ReleaseDialogProps {
   readonly conversation: AcpConversationSummary
+  readonly warnRemoteDelete: boolean
   readonly queuedPrompts?: number
   readonly requestInFlight?: boolean
   readonly submitting?: boolean | undefined
@@ -46,6 +48,7 @@ export function releaseBlockersForConversation(
 /** Confirmation surface shared by the header menu, hub menu, and read-only banners. */
 export function ReleaseDialog({
   conversation,
+  warnRemoteDelete,
   queuedPrompts = 0,
   requestInFlight = false,
   submitting = false,
@@ -65,7 +68,6 @@ export function ReleaseDialog({
       onClose={onClose}
       title={t('takeover.confirmTitle')}
       closeLabel={tConv('close')}
-      tone="warning"
       footer={(
         <div className="acp-modal-footer">
           <Button variant="outline" size="sm" onClick={onClose}>{tConv('cancel')}</Button>
@@ -73,7 +75,6 @@ export function ReleaseDialog({
             <Button
               variant="outline"
               size="sm"
-              className="acp-danger"
               data-acp-release-force=""
               disabled={actionsDisabled}
               onClick={() => onConfirm(true)}
@@ -96,6 +97,12 @@ export function ReleaseDialog({
     >
       <div className="acp-release-dialog">
         <p>{t('takeover.confirmBody')}</p>
+        {warnRemoteDelete ? (
+          <p className="acp-release-delete">
+            <IconTrashOutlineRegular size={14} />
+            <span>{t('takeover.deleteRemote')}</span>
+          </p>
+        ) : null}
         {unsafe ? (
           <div className="acp-release-blockers" role="alert">
             <p>{t('takeover.blockedLead')}</p>

@@ -92,6 +92,21 @@ async function fixture(t: TestContext, onAction?: () => Promise<Response>) {
   return { store, stream, state, detail, actions, stopWatch, tick }
 }
 
+test('rewind can inspect the effective blank-session recipient without changing active ownership', async t => {
+  const { store, actions } = await fixture(t)
+  store.setHeroMode({ kind: 'native' })
+  const { getHeroTarget, getSnapshot } = store.activeSessionService
+  assert.deepEqual(getHeroTarget(), { kind: 'native' })
+  store.setHeroMode({ kind: 'acp', profileId: 'test' })
+  assert.deepEqual(getHeroTarget(), { kind: 'acp', profileId: 'test' })
+  store.setHeroMode({ kind: 'acp', profileId: 'missing' })
+  assert.deepEqual(getHeroTarget(), { kind: 'native' })
+  store.focusStagedHero('test', '/work')
+  assert.deepEqual(getHeroTarget(), { kind: 'acp', profileId: 'test' })
+  assert.equal(getSnapshot().conversationId, 'a')
+  assert.deepEqual(actions, [])
+})
+
 for (const background of [false, true]) {
   test(`another window stopping a turn keeps queued follow-ups paused in the ${background ? 'background' : 'foreground'}`, async t => {
     const { store, state, detail, actions, stopWatch, tick } = await fixture(t)

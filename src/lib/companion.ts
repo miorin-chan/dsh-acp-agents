@@ -113,6 +113,8 @@ export interface AcpActiveSessionSnapshot {
 /** Optional Client-side Cordis service (`acpActiveSession`) compatible with `useSyncExternalStore`. */
 export interface AcpActiveSessionService {
   getSnapshot(): AcpActiveSessionSnapshot
+  /** The current selection for a blank session, even while the user is viewing a non-blank chat. */
+  getHeroTarget(): { readonly kind: 'native' } | { readonly kind: 'acp'; readonly profileId: string }
   subscribe(listener: () => void): () => void
 }
 

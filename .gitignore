@@ -7,6 +7,12 @@
 /scripts/sync-types.mjs
 *.tgz
 
+# rendered promo video (regenerate with assets/promo/render-video.sh)
+/assets/promo/*.mp4
+
+# full-size character references (sources and checksums in assets/promo/characters/SOURCES.md)
+/assets/promo/characters/reference/*.jpg
+
 # Uncommitted local instruction overrides
 /AGENTS.local.md
 /CLAUDE.local.md

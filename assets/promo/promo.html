@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>隔壁的琴声</title>
+<meta name="viewport" content="width=960">
+<!--
+  Promo for dsh-acp-agents, told as a short winter visual novel: someone practises guitar, and the piano next door follows along.
+  Every frame is a pure function of `t` (seconds):
+  - window.__T set (render-video.sh injects it per frame) → render that instant once;
+  - ?t=12 in the URL → render that instant;
+  - otherwise → play in a loop (Space pauses, ←/→ seeks 1 s).
+  Design size is 960×540 CSS px; render-html.sh renders at DSF 2 → 1920×1080.
+
+  The story's pictures are paintings in scenes/; the code below adds camera moves, snow, dust, light and text.
+  Character designs by ZipZipPipe: credit the artist, no commercial use, not covered by the plugin's MIT licence.
+  See characters/SOURCES.md.
+  The cue sheet is shared: soundtrack.mts reads the same JSON to place music and sounds.
+  All times are absolute seconds on the film's clock; one bar is 3 s at 80 BPM.
+-->
+<script>window.__T = null; /*FRAME_T*/</script>
+<script id="timeline" type="application/json">
+{
+  "duration": 141.0,
+  "bpm": 80,
+  "scenes": {
+    "campus": [0, 9], "ensemble": [9, 24], "score": [24, 33], "door": [33, 42], "phone": [42, 57], "sleep": [57, 69],
+    "airport": [69, 81], "folder": [81, 87], "reveal": [87, 99], "recap": [99, 117], "end": [117, 126], "roof": [126, 141]
+  },
+  "title": [2.4, 7.4],
+  "lines": [
+    [13.4, 16.3, "我", "你怎么会这么熟练啊？"],
+    [17.2, 20.1, "？？？", "你每天都错在同一个地方。"],
+    [20.6, 23.4, "？？？", "你先弹着，我一会儿过来。"],
+    [25.0, 28.8, "她", "想快点听到，还是让我多想一会儿？"],
+    [29.4, 31.7, "我", "多想一会儿。"],
+    [34.6, 36.9, "她", "可以进去吗？"],
+    [46.4, 48.4, "她", "下雪了。"],
+    [49.0, 51.3, "我", "我过去找你。"],
+    [51.9, 55.4, "她", "不用过来，就在这儿说吧。"],
+    [58.4, 60.4, "我", "睡着了？"],
+    [61.7, 64.3, "她", "你不说话，我就睡了。"],
+    [64.7, 68.2, "她", "接着来吧，就从你老弹错的地方。"],
+    [70.4, 73.4, "她", "后面那段，你自己弹吧。"],
+    [73.9, 75.8, "我", "谱子呢？"],
+    [76.4, 79.4, "她", "一直在你那儿。"],
+    [127.5, 130.3, "？？？", "这首歌，我也会唱。", 129.1, "ACP · Claude Code"],
+    [130.7, 132.8, "？？？", "算我一个！", 131.7, "ACP · Antigravity（Gemini）"],
+    [134.6, 138.4, "她", "……明明是我先来的。", 136.9, "ACP · Codex"]
+  ],
+  "nextDoor": [16.5, 17.1],
+  "knocks": [33.7, 34.05],
+  "choice1": 37.2,
+  "decide": [37.7, 38.7],
+  "choose1": 39.2,
+  "enter": [39.5, 40.3],
+  "ring": [42.6, 45.2],
+  "window": [45.3, 46.0],
+  "wake": [60.7, 61.3],
+  "choice2": 82.8,
+  "approach": [83.3, 84.5],
+  "choose2": 85.9,
+  "takeover": 89.4,
+  "confirm": 91.0,
+  "typing": [92.1, 92.9],
+  "send": 93.3,
+  "finish": 96.2,
+  "notes": [
+    [87.5, 90.9, "前半段是 Codex 做的，后半段换 DSH 来。"],
+    [91.3, 93.3, "Codex 退出，对话记录都留着。"],
+    [93.6, 98.7, "DSH 看得到前面的对话，接着往下做。"]
+  ],
+  "recapStep": 3.0,
+  "icon": 117.0,
+  "sulk": [133.4, 133.7],
+  "out": 139.6
+}
+</script>
+<style>
+:root {
+  --serif: "Songti SC", "STSong", serif;
+  /* system-ui → SF for Latin even in a zh-CN page (-apple-system resolves to PingFang here). */
+  --sans: system-ui, "PingFang SC", "Helvetica Neue", sans-serif;
+  --mono: Menlo, Monaco, monospace;
+  --l1: #15181d; --l2: #5d636b; --l3: #8a9099; --line: rgba(17, 24, 39, .10); --brand: rgb(65, 118, 230);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 960px; height: 540px; overflow: hidden; background: #000; }
+body { font-family: var(--sans); color: var(--l1); -webkit-font-smoothing: antialiased; }
+#film { position: relative; width: 960px; height: 540px; overflow: hidden; }
+#film > * { position: absolute; }
+#cv { left: 0; top: 0; width: 960px; height: 540px; }
+.off { display: none !important; }
+
+/* Visual-novel layer */
+
+#title { left: 0; right: 0; top: 92px; text-align: center; color: #fff; text-shadow: 0 0 30px rgba(120, 150, 240, .7), 0 2px 10px rgba(10, 16, 44, .5); }
+#title b { display: block; font: 600 52px/1.2 var(--serif); letter-spacing: 20px; text-indent: 20px; }
+#title b::after { content: ""; display: block; width: 180px; height: 1px; margin: 20px auto 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .8), transparent); }
+#hud { z-index: 3; right: 40px; bottom: 16px; display: flex; gap: 16px; color: #fff; font: 400 9.5px/1 "Baskerville", serif; letter-spacing: 2px; }
+#vn { z-index: 2; left: 0; right: 0; bottom: 0; height: 176px; padding: 60px 130px 0; color: #fff; background: linear-gradient(transparent, rgba(8, 11, 28, .58) 42%, rgba(8, 11, 28, .86)); }
+#who { height: 22px; font: 700 15px/22px var(--serif); letter-spacing: 3px; color: #f1c65a; text-shadow: 0 0 6px rgba(8, 11, 28, .95), 0 1px 3px rgba(8, 11, 28, .9); }
+#who::after { content: ""; display: block; width: 210px; height: 1px; margin-top: 3px; background: linear-gradient(90deg, rgba(241, 198, 90, .8), transparent); }
+#who.none::after { visibility: hidden; }
+#say { margin-top: 13px; font: 500 22px/34px var(--serif); letter-spacing: 1.5px; text-shadow: 0 1px 6px rgba(0, 0, 0, .8); }
+#next { position: absolute; right: 128px; bottom: 44px; font-size: 13px; color: #cfd8f2; }
+
+.choice { width: 380px; height: 46px; display: grid; place-items: center; color: #fff; font: 500 19px/1 var(--serif); letter-spacing: 3px; background: linear-gradient(90deg, rgba(12, 18, 42, .15), rgba(12, 18, 42, .86) 20%, rgba(12, 18, 42, .86) 80%, rgba(12, 18, 42, .15)); border-block: 1px solid rgba(255, 255, 255, .28); }
+.choice.hot { color: #ffe3a0; border-color: rgba(241, 198, 90, .95); background: linear-gradient(90deg, rgba(58, 34, 30, .15), rgba(58, 34, 30, .92) 20%, rgba(58, 34, 30, .92) 80%, rgba(58, 34, 30, .15)); }
+
+#cursor { z-index: 3; left: 0; top: 0; width: 20px; height: 24px; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .4)); }
+
+/* The phone, shared by the story and the recap */
+.phone { width: 150px; height: 290px; border-radius: 24px; background: #05070d; box-shadow: 0 0 0 2px #2b3346, 0 24px 50px rgba(0, 0, 0, .55); overflow: hidden; color: #fff; text-align: center; }
+.phone .face { position: absolute; inset: 6px; border-radius: 19px; background: linear-gradient(170deg, #24407e, #10183a 60%, #0a0f26); }
+.phone .clock { margin-top: 24px; font-size: 12px; color: #b9c6ea; }
+.phone .name { margin-top: 32px; font: 600 34px/1.2 var(--serif); }
+.phone .sub { margin-top: 8px; font-size: 11px; color: #b9c6ea; }
+.phone .btns { position: absolute; left: 22px; right: 22px; bottom: 26px; display: flex; justify-content: space-between; }
+.phone .btns i { width: 38px; height: 38px; border-radius: 50%; background: #e4574c; }
+.phone .btns i + i { background: #3fbf6b; }
+
+
+
+
+/* The takeover: frames filmed from a real DSH, with a one-line note underneath */
+#dsh { inset: 0; background: #eef0f4; }
+#win { position: absolute; left: 60px; top: 14px; width: 840px; height: 473.5px; border-radius: 12px; overflow: hidden; background: #fff; box-shadow: 0 0 0 .5px rgba(17, 24, 39, .14), 0 22px 50px -20px rgba(30, 41, 80, .38); }
+#cam { position: absolute; left: 0; top: 0; width: 1100px; height: 620px; transform-origin: 0 0; }
+#cam img { position: absolute; inset: 0; width: 1100px; height: 620px; }
+#untyped { position: absolute; top: 504px; height: 19px; border-left: 1px solid var(--brand); background: #fff; }
+#ring { position: absolute; border-radius: 10px; box-shadow: 0 0 0 2px var(--brand), 0 0 0 7px rgba(63, 114, 235, .18); }
+#note { position: absolute; left: 0; right: 0; top: 498px; text-align: center; font-size: 18px; font-weight: 600; line-height: 30px; letter-spacing: .5px; color: #1d2433; }
+.row { display: flex; justify-content: flex-end; gap: 8px; }
+.btn { display: inline-grid; place-items: center; height: 32px; padding: 0 14px; border: .5px solid rgba(17, 24, 39, .18); border-radius: 9px; background: #fff; font-size: 13px; }
+.btn.pri { border-color: transparent; background: var(--brand); color: #fff; }
+
+/* Recap: the story's frame on the left, what it really was on the right */
+#recap { inset: 0; background: #f3f3f1; }
+#thumb { position: absolute; left: 60px; top: 126px; width: 392px; height: 220px; border-radius: 10px; box-shadow: 0 18px 40px -16px rgba(20, 28, 60, .55); }
+#quote { position: absolute; left: 60px; top: 366px; width: 392px; text-align: center; font: 600 20px/32px var(--serif); color: #2a3350; }
+#eq { position: absolute; left: 466px; top: 222px; width: 28px; text-align: center; font-size: 22px; color: var(--l3); }
+#feat { position: absolute; left: 508px; top: 366px; width: 392px; text-align: center; font-size: 18px; font-weight: 600; line-height: 32px; }
+#feat small { display: block; font-size: 12px; font-weight: 400; line-height: 18px; color: var(--l3); }
+.ui { position: absolute; left: 508px; top: 126px; width: 392px; height: 220px; display: grid; place-items: center; }
+.card { width: 340px; padding: 14px 18px; border: .5px solid var(--line); border-radius: 16px; background: #fff; box-shadow: 0 14px 34px -18px rgba(30, 41, 80, .35); font-size: 13px; line-height: 22px; }
+.card h4 { font-size: 12px; font-weight: 500; color: var(--l3); }
+.card strong { font-size: 14px; }
+.kv { display: grid; grid-template-columns: 76px 1fr; margin-top: 8px; padding-top: 8px; border-top: .5px solid var(--line); }
+.kv span:nth-child(odd) { color: var(--l3); }
+.dot { display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 8px; border-radius: 50%; background: currentColor; }
+.opt { display: flex; justify-content: space-between; margin: 0 -8px; padding: 3px 8px; border-radius: 8px; }
+.opt.on { background: #eef3fd; color: var(--brand); font-weight: 500; }
+.chips { display: flex; gap: 8px; margin-top: 10px; }
+.chips span { padding: 2px 10px; border: .5px solid rgba(17, 24, 39, .16); border-radius: 8px; font-size: 12px; }
+.code { margin: 8px 0 14px; padding: 7px 10px; border-radius: 8px; background: #f3f5f8; font: 12px/18px var(--mono); }
+.field { margin-top: 8px; padding: 10px 14px; border-radius: 18px; box-shadow: 0 0 0 .5px rgba(17, 24, 39, .16); }
+.phone.mini { margin: -36px 0; transform: scale(.74); }
+
+
+/* End card */
+#end { inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #f3f3f1; }
+.tile { display: grid; place-items: center; width: 84px; height: 84px; border-radius: 22px; background: #fff; box-shadow: 0 0 0 .5px rgba(17, 24, 39, .08), 0 14px 30px -12px rgba(30, 41, 80, .30); }
+.e-name { margin-top: 18px; font-size: 34px; font-weight: 600; letter-spacing: -.5px; }
+.e-cn { margin-top: 4px; font-size: 15px; color: var(--l2); letter-spacing: 1px; }
+.e-slogan { margin-top: 22px; font: 700 28px/1.4 var(--serif); letter-spacing: 2px; color: #2a3350; }
+.e-cmd { margin-top: 22px; padding: 11px 18px; border: .5px solid #dcdfe4; border-radius: 10px; background: rgba(255, 255, 255, .92); font: 14px/1.4 var(--mono); }
+.e-cmd em { font-style: normal; color: #a0a6ae; margin-right: 8px; }
+.e-foot { margin-top: 16px; font-size: 12.5px; color: var(--l3); }
+.e-art { margin-top: 6px; }
+#flash { z-index: 4; inset: 0; }
+</style>
+</head>
+<body>
+<!-- Official DeepSeek Harness icon, unmodified: deepseek-ai/deepseek-harness@a27af8b apps/web/public/favicon.svg (MIT).
+     Use follows BRAND_GUIDELINES.md there: it marks the host app, and the end card says this plugin is not official. -->
+<div id="dshIcon" class="off"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="50.000000" height="50.000000" viewBox="0 0 50 50" fill="none">
+	<path id="path" d="M48.8354 10.0479C48.3232 9.79199 48.1025 10.2798 47.8032 10.5278C47.7007 10.6079 47.6143 10.7119 47.5273 10.8076C46.7793 11.624 45.9048 12.1597 44.7622 12.0957C43.0923 12 41.666 12.5356 40.4058 13.8398C40.1377 12.2319 39.2476 11.272 37.8926 10.6558C37.1836 10.3359 36.4668 10.0156 35.9702 9.31982C35.6235 8.82373 35.5293 8.27197 35.356 7.72754C35.2456 7.3999 35.1353 7.06396 34.7651 7.00781C34.3633 6.94385 34.2056 7.2876 34.0479 7.57568C33.418 8.75195 33.1733 10.0479 33.1973 11.3599C33.2524 14.312 34.4736 16.6641 36.8999 18.3359C37.1758 18.5278 37.2466 18.7197 37.1597 19C36.9946 19.5757 36.7974 20.1357 36.624 20.7119C36.5137 21.0801 36.3486 21.1597 35.9624 21C34.6309 20.4321 33.481 19.5918 32.4644 18.5757C30.7393 16.8721 29.1792 14.9917 27.2334 13.52C26.7764 13.1758 26.3193 12.856 25.8467 12.5518C23.8618 10.584 26.1069 8.96777 26.627 8.77588C27.1704 8.57568 26.8159 7.8877 25.0591 7.896C23.3022 7.90381 21.6953 8.50391 19.647 9.30371C19.3477 9.42383 19.0322 9.51172 18.7095 9.58398C16.8501 9.22363 14.9199 9.14355 12.9033 9.37598C9.10596 9.80762 6.07275 11.6396 3.84326 14.7681C1.16455 18.5278 0.53418 22.7998 1.30664 27.2559C2.11768 31.9521 4.46582 35.8398 8.07373 38.8799C11.8159 42.0322 16.1255 43.5762 21.041 43.2803C24.0269 43.104 27.3516 42.6963 31.1016 39.4561C32.0469 39.936 33.0396 40.1279 34.686 40.272C35.9546 40.3921 37.1758 40.208 38.1211 40.0078C39.6021 39.688 39.4995 38.2881 38.9639 38.0322C34.623 35.9678 35.5762 36.8081 34.71 36.1279C36.9155 33.4639 40.2402 30.6958 41.54 21.728C41.6426 21.0161 41.5557 20.5679 41.54 19.9917C41.5322 19.6396 41.6108 19.5039 42.0049 19.4639C43.0923 19.3359 44.1479 19.0317 45.1167 18.4878C47.9292 16.9199 49.064 14.3438 49.3315 11.2559C49.3711 10.7837 49.3237 10.2959 48.8354 10.0479ZM24.3262 37.8398C20.1196 34.4639 18.0791 33.3521 17.2358 33.3999C16.4482 33.4482 16.5898 34.3682 16.7632 34.9678C16.9443 35.5601 17.1812 35.9683 17.5117 36.4878C17.7402 36.832 17.8979 37.3442 17.2832 37.728C15.9282 38.584 13.5728 37.4399 13.4624 37.3838C10.7207 35.7358 8.42822 33.5601 6.81348 30.584C5.25342 27.7197 4.34766 24.6479 4.19775 21.3677C4.1582 20.5757 4.38672 20.2959 5.15869 20.1519C6.17529 19.96 7.22314 19.9199 8.23926 20.0718C12.5327 20.7119 16.1885 22.6719 19.2529 25.7759C21.002 27.5439 22.3252 29.6558 23.6885 31.7202C25.1377 33.9121 26.6978 36 28.6831 37.7119C29.3843 38.312 29.9434 38.7681 30.479 39.104C28.8643 39.2881 26.1699 39.3281 24.3262 37.8398ZM26.3433 24.6001C26.3433 24.248 26.6191 23.9678 26.9658 23.9678C27.0444 23.9678 27.1152 23.9839 27.1782 24.0078C27.2651 24.04 27.3438 24.0879 27.4067 24.1602C27.5171 24.272 27.5801 24.4321 27.5801 24.6001C27.5801 24.9521 27.3042 25.2319 26.9575 25.2319C26.6108 25.2319 26.3433 24.9521 26.3433 24.6001ZM32.6064 27.8799C32.2046 28.0479 31.8027 28.1919 31.4165 28.208C30.8179 28.2397 30.1641 27.9922 29.8096 27.688C29.2583 27.2158 28.8643 26.9521 28.6987 26.1279C28.6279 25.7759 28.6675 25.2319 28.7305 24.9199C28.8721 24.248 28.7144 23.8159 28.2495 23.4238C27.8716 23.104 27.3911 23.0161 26.8633 23.0161C26.666 23.0161 26.4849 22.9277 26.3511 22.856C26.1304 22.7441 25.9492 22.4639 26.1226 22.1201C26.1777 22.0078 26.4458 21.7358 26.5088 21.688C27.2256 21.272 28.0527 21.4077 28.8169 21.7197C29.5259 22.0161 30.0615 22.5601 30.834 23.3281C31.6216 24.2559 31.7632 24.5117 32.2124 25.208C32.5669 25.752 32.8901 26.312 33.1104 26.9521C33.2446 27.3521 33.0713 27.6802 32.6064 27.8799Z" fill="#000" fill-opacity="1.000000" fill-rule="nonzero"/>
+</svg></div>
+<!-- Character designs by ZipZipPipe; non-commercial, see characters/SOURCES.md. -->
+<div id="art" class="off">
+  <img id="campus" src="scenes/campus.webp" alt=""><img id="myroom" src="scenes/myroom.webp" alt=""><img id="piano" src="scenes/piano.webp" alt=""><img id="score" src="scenes/score.webp" alt=""><img id="door" src="scenes/door.webp" alt=""><img id="doorOpen" src="scenes/doorOpen.webp" alt=""><img id="desk" src="scenes/desk.webp" alt=""><img id="phone" src="scenes/phone.webp" alt=""><img id="sleep" src="scenes/sleep.webp" alt=""><img id="awake" src="scenes/awake.webp" alt=""><img id="airport" src="scenes/airport.webp" alt=""><img id="folder" src="scenes/folder.webp" alt=""><img id="roof" src="scenes/roof.webp" alt=""><img id="sulk" src="scenes/sulk.webp" alt="">
+</div>
+<div id="film">
+  <canvas id="cv" width="1920" height="1080"></canvas>
+  <div id="title"><b>隔壁的琴声</b></div>
+  <div id="vn"><div id="who"></div><div id="say"></div><div id="next">▾</div></div>
+  <div id="hud"><span>LOG</span><span>SAVE</span><span>LOAD</span><span>AUTO</span></div>
+  <div class="choice" id="c1"></div>
+  <div class="choice" id="c2"></div>
+
+  <div id="dsh">
+    <div id="win"><div id="cam">
+      <img id="f-codex" src="takeover/codex.webp" alt=""><img id="f-confirm" src="takeover/confirm.webp" alt=""><img id="f-handed" src="takeover/handed-over.webp" alt=""><img id="f-draft" src="takeover/draft.webp" alt=""><div id="untyped"></div>
+      <img id="f-run0" src="takeover/running-0.webp" alt=""><img id="f-run1" src="takeover/running-1.webp" alt=""><img id="f-run2" src="takeover/running-2.webp" alt=""><img id="f-run3" src="takeover/running-3.webp" alt=""><img id="f-run4" src="takeover/running-4.webp" alt=""><img id="f-run5" src="takeover/running-5.webp" alt=""><img id="f-run6" src="takeover/running-6.webp" alt=""><img id="f-done" src="takeover/done.webp" alt="">
+      <div id="ring"></div>
+    </div></div>
+    <div id="note"></div>
+  </div>
+
+  <div id="recap">
+    <canvas id="thumb" width="784" height="440"></canvas>
+    <div id="quote"></div><div id="eq">=</div><div id="feat"></div>
+    <div class="ui"><div class="card"><h4>ACP 运行详情</h4><strong>重构播放队列</strong><div style="color:var(--l3)">agent-1<span id="st"></span></div><div class="kv"><span>配置</span><span>codex</span><span>工具调用</span><span id="calls"></span><span>耗时</span><span id="took"></span></div></div></div>
+    <div class="ui"><div class="card"><h4>DSH 预设</h4><div class="opt"><span>默认</span></div><h4 style="margin-top:6px">ACP 智能体</h4><div class="opt" data-pick="0"><span>Codex</span></div><div class="opt" data-pick="1"><span>Claude Code</span></div><div class="opt" data-pick="2"><span>Antigravity</span></div><div class="chips"><span>模型 ▾</span><span>推理等级 ▾</span></div></div></div>
+    <div class="ui"><div class="card"><h4>ACP 审批</h4><strong>需要权限</strong><div class="code">npm test</div><div class="row"><span class="btn">拒绝</span><span class="btn pri" id="allow">仅允许这一次</span></div></div></div>
+    <div class="ui"><div class="phone mini"><div class="face"><div class="clock">02:47</div><div class="name" id="caller"></div><div class="sub">来电…</div><div class="btns"><i></i><i></i></div></div></div></div>
+    <div class="ui"><div class="card"><h4 id="rt"></h4><div style="margin-top:8px;color:var(--l2)">昨天说到，后半段还没动。</div><div class="field" id="field"></div></div></div>
+    <div class="ui"><div class="card"><strong>重构播放队列</strong><div style="color:var(--l3)">DSH 原生会话 · 历史原地保留</div><div class="field" style="display:flex;justify-content:space-between;align-items:center"><span id="rcv" style="color:var(--l3)"></span><span class="btn" id="take">由 DSH 接管</span></div></div></div>
+  </div>
+
+  <div id="end">
+    <div class="tile"><svg width="60" height="60" viewBox="0 0 36 36" fill="none"><defs><linearGradient id="hub" x1="23" y1="9" x2="13" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#7AC2FF"/><stop offset="1" stop-color="#4A65E8"/></linearGradient></defs><path d="M12 12.5 15.3 15.7M24 12.5l-3.3 3.2M18 22.3v2.4" stroke="url(#hub)" stroke-width="1.8" stroke-linecap="round" opacity=".55"/><circle cx="9.8" cy="10.3" r="3.1" fill="url(#hub)" opacity=".9"/><circle cx="26.2" cy="10.3" r="3.1" fill="url(#hub)" opacity=".9"/><circle cx="18" cy="27.4" r="3.1" fill="url(#hub)" opacity=".9"/><circle cx="18" cy="18" r="5" fill="url(#hub)"/><circle cx="18" cy="18" r="2" fill="#fff" opacity=".9"/></svg></div>
+    <div class="e-name" lang="en">dsh-acp-agents</div>
+    <div class="e-cn">ACP 外部智能体</div>
+    <div class="e-slogan">隔壁的 Agent，也能和你合奏。</div>
+    <div class="e-cmd"><em>$</em>dsh plugin --profile desktop add @miorin/dsh-acp-agents</div>
+    <div class="e-foot">接入 Codex、Claude Code 等 ACP agent · 社区插件，非 DeepSeek 官方出品 · MIT 开源</div>
+    <div class="e-foot e-art">角色形象设计：ZipZipPipe（B 站 / Pixiv），本片有改动 · 形象仅限非商业使用，不在 MIT 许可内</div>
+  </div>
+  <svg id="cursor" viewBox="0 0 20 24"><path d="M2 1.5v18.3l4.6-4.5 3.1 6.9 3.2-1.4-3.1-6.8h6.5Z" fill="#111" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>
+  <div id="flash"></div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const C = JSON.parse($('timeline').textContent);
+  const S = C.scenes, W = 960, H = 540, TAU = Math.PI * 2;
+
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const seg = (t, a, b) => clamp((t - a) / (b - a));
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const ease = (p) => p * p * (3 - 2 * p);
+  const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+  const window_ = (t, [a, b], f = 0.4) => Math.min(seg(t, a, a + f), 1 - seg(t, b - f, b));
+  const show = (id, a) => { const e = typeof id === 'string' ? $(id) : id; e.classList.toggle('off', a <= 0.001); e.style.opacity = a; };
+
+  // ---------------------------------------------------------------- painting helpers
+  let g;                                       // current 2D context, in 960×540 units
+  const on = (canvas, scale, fn) => { const prev = g; g = canvas.getContext('2d'); g.setTransform(scale, 0, 0, scale, 0, 0); fn(); g = prev; };
+  const box = (x, y, w, h, fill) => { g.fillStyle = fill; g.fillRect(x, y, w, h); };
+  const glow = (x, y, r, rgb, a) => {
+    const q = g.createRadialGradient(x, y, 0, x, y, r);
+    q.addColorStop(0, `rgba(${rgb},${a})`); q.addColorStop(0.35, `rgba(${rgb},${a * 0.38})`); q.addColorStop(1, `rgba(${rgb},0)`);
+    g.save(); g.globalCompositeOperation = 'screen'; g.fillStyle = q; g.fillRect(x - r, y - r, 2 * r, 2 * r); g.restore();
+  };
+  /**
+   * One painting under a slow camera. `from` and `to` are [zoom, x, y], where x and y are the point of the picture, 0–1, held in the
+   * middle of the frame. `paint` adds to the picture in its own 960×540 units, so it moves with it.
+   */
+  const shot = (id, p, from, to, paint, alpha = 1) => {
+    if (alpha <= 0) return;
+    const [z, u, v] = from.map((a, i) => lerp(a, to[i], p)), half = 0.5 / z;
+    g.save(); g.globalAlpha *= alpha; g.imageSmoothingQuality = 'high';
+    g.translate(W / 2, H / 2); g.scale(z, z); g.translate(-clamp(u, half, 1 - half) * W, -clamp(v, half, 1 - half) * H);
+    g.drawImage($(id), 0, 0, W, H); paint?.(); g.restore();
+  };
+  /** Falling snow in front of the camera: large flakes near, small ones far. `area` keeps it inside a window. */
+  const snow = (t, n, { size = 1.8, speed = 36, wind = -12, seed = 0, alpha = 0.8, area = [0, 0, W, H] } = {}) => {
+    const [x0, y0, w, h] = area;
+    g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip();
+    for (let i = 0; i < n; i++) {
+      const k = i + seed * 1000, d = 0.3 + 0.7 * hash(k + 0.3) ** 2, r = size * d * (0.8 + 0.6 * hash(k + 0.9));
+      const y = (hash(k + 0.7) * (h + 40) + t * speed * (0.5 + d)) % (h + 40) - 20;
+      const x = ((hash(k + 0.1) * (w + 80) + t * wind * d + Math.sin(t * (0.5 + hash(k) * 0.9) + k) * 9) % (w + 80) + w + 80) % (w + 80) - 40;
+      const q = g.createRadialGradient(x0 + x, y0 + y, 0, x0 + x, y0 + y, r * 1.7);
+      q.addColorStop(0, `rgba(255,255,255,${alpha * (0.4 + 0.6 * d)})`); q.addColorStop(0.45, `rgba(240,246,255,${alpha * d * 0.55})`); q.addColorStop(1, 'rgba(240,246,255,0)');
+      g.fillStyle = q; g.fillRect(x0 + x - r * 2, y0 + y - r * 2, r * 4, r * 4);
+    }
+    g.restore();
+  };
+  /** Dust turning in window light. */
+  const dust = (t, n, [x0, y0, w, h], rgb = '255,214,160') => {
+    for (let i = 0; i < n; i++) {
+      const x = x0 + ((hash(i + 0.2) * w + t * (2 + 5 * hash(i + 0.4)) + 14 * Math.sin(t * 0.3 + i)) % w + w) % w, y = y0 + ((hash(i + 0.6) * h - t * (1 + 3 * hash(i + 0.8))) % h + h) % h;
+      glow(x, y, 1.6 + 2.2 * hash(i + 0.5), rgb, (0.25 + 0.55 * hash(i + 0.1)) * (0.5 + 0.5 * Math.sin(t * (0.5 + hash(i)) + i * 2)) * Math.min(1, (y - y0) / 30, (y0 + h - y) / 30));
+    }
+  };
+  const vignette = (a) => {
+    const q = g.createRadialGradient(W / 2, H / 2, 260, W / 2, H / 2, 620);
+    q.addColorStop(0, 'rgba(4,6,18,0)'); q.addColorStop(1, `rgba(4,6,18,${a})`); g.fillStyle = q; g.fillRect(0, 0, W, H);
+  };
+  /** Draw `fn` in a 0–1 square laid over the picture's quadrilateral [top-left, top-right, bottom-left]. */
+  const onto = ([[ax, ay], [bx, by], [cx, cy]], fn) => { g.save(); g.transform(bx - ax, by - ay, cx - ax, cy - ay, ax, ay); fn(); g.restore(); };
+
+  const DSH_ICON = new Path2D(document.querySelector('#dshIcon path').getAttribute('d'));
+  /** The official icon, filled as it is in the source file, `size` units wide with its top-left corner at x, y. */
+  const icon = (x, y, w, h) => { g.save(); g.translate(x, y); g.scale(w / 50, h / 50); g.fillStyle = '#000'; g.fill(DSH_ICON); g.restore(); };
+
+  // ---------------------------------------------------------------- scenes
+  // Where the blank plaque, phone screen and folder cover lie in the paintings: top-left, top-right and bottom-left corners.
+  const PLAQUE = [[658, 160.7], [719, 160.7], [658, 222.1]], PLAQUE_OPEN = [[742.1, 167.3], [765.4, 162.2], [742.1, 224]], SCREEN = [[624, 109.3], [762.2, 174.1], [244.6, 280]], COVER = [[236.3, 114.2], [713.3, 114.2], [236.3, 372.4]];
+
+  /** The phone on the piano lid: the caller's name is the first hint of who she is. */
+  const caller = (t) => {
+    const on = 1 - seg(t, C.ring[1], C.ring[1] + 0.2), glass = [[624, 109.3], [762.2, 174.1], [383.2, 358.8], [244.6, 266.4]];
+    g.beginPath(); g.moveTo((glass[3][0] + glass[0][0]) / 2, (glass[3][1] + glass[0][1]) / 2);
+    glass.forEach((corner, i) => g.arcTo(...corner, ...glass[(i + 1) % 4], i % 2 ? 9 : 26)); g.closePath();
+    g.fillStyle = `rgba(16,28,74,${0.8 + 0.16 * (1 - on)})`; g.fill();
+    onto(SCREEN, () => { g.globalAlpha *= on; g.save(); g.scale(1 / 150, 1 / 300); g.textAlign = 'center'; g.fillStyle = '#fff'; g.font = '600 31px "Songti SC", serif'; g.fillText('ClosedAI', 75, 112);
+    g.font = '13px system-ui, "PingFang SC", sans-serif'; g.fillStyle = '#c6d3f5'; g.fillText('来电…', 75, 142); g.fillText('02:47', 75, 40);
+    for (const [x, c] of [[40, '#e4574c'], [110, '#3fbf6b']]) { g.fillStyle = c; g.beginPath(); g.arc(x, 244, 20, 0, TAU); g.fill(); } g.restore(); });
+  };
+
+  const PAINT = {
+    campus: (t) => { shot('campus', ease(seg(t, 0, 9.4)), [1.02, 0.5, 0.42], [1.12, 0.5, 0.5]); snow(t, 150, { size: 2.6, seed: 1 }); },
+    ensemble: (t) => {
+      const next = ease(seg(t, ...C.nextDoor));
+      if (next < 1) { shot('myroom', ease(seg(t, 9, 17.2)), [1.05, 0.42, 0.5], [1.2, 0.62, 0.46]); dust(t, 34, [150, 40, 700, 330]); }
+      if (next > 0) { shot('piano', ease(seg(t, 16.4, 24.4)), [1.2, 0.64, 0.42], [1.04, 0.56, 0.48], null, next); g.save(); g.globalAlpha *= next; dust(t, 30, [260, 50, 560, 330]); g.restore(); }
+    },
+    score: (t) => { shot('score', ease(seg(t, 24, 33.4)), [1.04, 0.5, 0.5], [1.14, 0.55, 0.42]); dust(t, 18, [420, 60, 420, 300], '255,206,140'); },
+    door: (t) => {
+      const open = ease(seg(t, ...C.enter)), p = ease(seg(t, 33, 42.4)), a = [1.04, 0.5, 0.48], b = [1.14, 0.52, 0.42];
+      const sign = (corners) => () => onto(corners, () => icon(0.14, 0.14, 0.72, 0.72));
+      shot('door', p, a, b, sign(PLAQUE)); shot('doorOpen', p, a, b, sign(PLAQUE_OPEN), open);
+      if (open > 0) dust(t, 16, [420, 80, 320, 280]);
+    },
+    phone: (t) => {
+      const look = ease(seg(t, ...C.window)), buzz = t >= C.ring[0] && t < C.ring[1] && (t - C.ring[0]) % 1 < 0.6 ? Math.sin(t * 150) * 0.8 : 0;
+      if (look < 1) { g.save(); g.translate(buzz, 0); shot('desk', ease(seg(t, 42, 46)), [1.05, 0.5, 0.5], [1.12, 0.5, 0.54], () => caller(t)); g.restore(); }
+      if (look > 0) { shot('phone', ease(seg(t, 45.3, 57.4)), [1.16, 0.5, 0.56], [1.04, 0.5, 0.5], null, look); g.save(); g.globalAlpha *= look; snow(t, 150, { size: 3, speed: 46, seed: 5 }); g.restore(); }
+    },
+    sleep: (t) => {
+      const p = ease(seg(t, 57, 69.4)), a = [1.04, 0.5, 0.5], b = [1.16, 0.52, 0.46];
+      shot('sleep', p, a, b); shot('awake', p, a, b, null, ease(seg(t, ...C.wake))); dust(t, 26, [120, 40, 720, 320]);
+    },
+    airport: (t) => shot('airport', ease(seg(t, 69, 81.4)), [1.18, 0.36, 0.4], [1.03, 0.5, 0.5], () => { snow(t, 90, { size: 2.2, speed: 44, wind: -34, seed: 7, area: [512, 0, 448, 372] }); }),
+    folder: (t) => shot('folder', ease(seg(t, 81, 87.4)), [1.03, 0.5, 0.5], [1.14, 0.5, 0.44], () => onto(COVER, () => {
+      const k = COVER_RATIO; icon(0.5 - 0.08, 0.1, 0.16, 0.16 * k);
+      g.save(); g.translate(0.5, 0.1 + 0.16 * k + 0.115); g.scale(1 / 620, k / 620); g.fillStyle = '#000'; g.textAlign = 'center'; g.font = '600 44px system-ui, "Helvetica Neue", sans-serif'; g.fillText('DeepSeek Harness', 0, 0); g.restore();
+    })),
+    roof: (t) => {
+      const cutTo = seg(t, ...C.sulk);
+      if (cutTo < 1) shot('roof', ease(seg(t, 126, 134)), [1.14, 0.42, 0.42], [1.04, 0.5, 0.48]);
+      shot('sulk', ease(seg(t, 133.4, 140)), [1.04, 0.5, 0.5], [1.12, 0.5, 0.42], null, cutTo);
+      snow(t, 110, { size: 2.6, speed: 32, seed: 9 });
+    },
+  };
+  /** Width over height of the folder's cover, so the icon stays square on it. */
+  const COVER_RATIO = Math.hypot(COVER[1][0] - COVER[0][0], COVER[1][1] - COVER[0][1]) / Math.hypot(COVER[2][0] - COVER[0][0], COVER[2][1] - COVER[0][1]);
+
+  // ---------------------------------------------------------------- recap
+  const RECAP = [
+    ['ensemble', 20.8, '「你先弹着，我一会儿过来。」', '单次委派', '用 ask_acp 交出去，答案稍后送回（在设置里开启）'],
+    ['score', 27, '「让我多想一会儿？」', '智能体、模型、推理等级任选', '在新会话里直接切换'],
+    ['door', 35.6, '「可以进去吗？」', '外部智能体请求权限，由你审批', '只放行这一次，或者拒绝'],
+    ['phone', 52, '「不用过来，就在这儿说吧。」', '不用再切回终端', '在 DSH 里就能和它多轮对话'],
+    ['sleep', 60.2, '「你不说话，我就睡了。」', '进程睡了，发条消息就醒', '需要对方支持会话恢复'],
+    ['folder', 82, '「一直在你那儿。」', '对话留在 DSH，随时由 DSH 接管', '历史原地保留，不用搬运'],
+  ];
+  const UIS = [...document.querySelectorAll('.ui')];
+  const recapAt = (t) => {
+    const i = clamp(Math.floor((t - S.recap[0]) / C.recapStep), 0, 5), u = t - S.recap[0] - i * C.recapStep;
+    const [scene, at, quote, feat, note] = RECAP[i];
+    on($('thumb'), 784 / 960, () => { g.clearRect(0, 0, W, H); PAINT[scene](at + u * 0.6); });
+
+    const left = ease(seg(u, 0, 0.3)), right = ease(seg(u, 0.6, 0.95)), out = i < 5 ? 1 - seg(u, 2.8, 3) : 1 - seg(u, 2.7, 3);
+    $('quote').textContent = quote; $('feat').innerHTML = `${feat}<small>${note}</small>`;
+    for (const id of ['thumb', 'quote']) { $(id).style.opacity = left * out; $(id).style.transform = `translateX(${(1 - left) * -18}px)`; }
+    $('eq').style.opacity = seg(u, 0.45, 0.65) * out;
+    $('feat').style.opacity = right * out;
+    UIS.forEach((e, k) => { e.classList.toggle('off', k !== i); e.style.opacity = right * out; e.style.transform = `translateX(${(1 - right) * 18}px)`; });
+    const done = u > 1.9;
+    $('st').innerHTML = done ? '<i class="dot"></i>已完成' : '<i class="dot"></i>进行中'; $('st').style.color = done ? '' : 'var(--brand)';
+    $('calls').textContent = Math.min(4, 1 + Math.floor(u * 2)); $('took').textContent = `1:0${Math.min(4, Math.floor(1 + u * 1.7))}`;
+    const pick = u < 1.5 ? 0 : u < 2.1 ? 1 : 2; document.querySelectorAll('[data-pick]').forEach((e) => e.classList.toggle('on', Number(e.dataset.pick) === pick));
+    $('allow').style.transform = `scale(${1 - 0.06 * Math.sin(Math.PI * seg(u, 1.8, 2.05))})`;
+    $('caller').textContent = u < 1.5 ? 'ClosedAI' : '终端'; $('caller').style.fontSize = u < 1.5 ? '27px' : '';
+    $('rt').innerHTML = u < 2.1 ? '<i class="dot" style="margin-left:0"></i>进程已休眠 · 发送时自动恢复' : '<i class="dot" style="margin-left:0;color:#2fae66"></i>进程运行中';
+    const msg = '继续昨天的'; $('field').textContent = u < 2.0 ? msg.slice(0, Math.floor(seg(u, 1.0, 1.7) * msg.length)) || '给 Codex 发消息…' : '给 Codex 发消息…';
+    $('field').style.color = u > 1.14 && u < 2.0 ? 'var(--l1)' : 'var(--l3)';
+    $('rcv').textContent = u < 1.9 ? '发送给 Codex' : '已由 DSH 接管'; $('take').style.visibility = u < 1.9 ? 'visible' : 'hidden';
+  };
+
+  // ---------------------------------------------------------------- frame
+  const C1 = [290, 256], C2 = [290, 318];       // choice boxes, top-left
+
+  const CARD = [0, 0.15, 0.25, 0.9, 1.9, 2.3, 2.5];   // end card: when each row comes in
+  const place = (e, x, y, extra = '') => { e.style.left = `${x}px`; e.style.top = `${y}px`; e.style.transform = extra; };
+
+  // The takeover. SPOT holds [x, y, width, height] of the controls in the filmed 1100×620 page, as printed by takeover/capture.mts.
+  const SPOT = { takeover: [485, 552, 106, 28], confirm: [604, 339, 112, 28], model: [822, 552, 156, 28] }, WIN = [60, 14, 840, 473.5];
+  const middle = ([x, y, w, h]) => [x + w / 2, y + h / 2];
+  /** Camera over the page: from each time on, move for `move` seconds to `zoom` with x, y held in the middle. */
+  const CAMERA = [
+    [0, 1, 0.7637, 550, 310], [88.2, 1.0, 1.25, 600, 620], [C.takeover + 0.1, 0.8, 1.25, 550, 320],
+    [C.confirm + 0.1, 0.8, 1.15, 665, 620], [C.send + 0.05, 0.8, 0.95, 640, 300],
+  ];
+  const FILM = [
+    ['f-codex', 0], ['f-confirm', C.takeover + 0.1], ['f-handed', C.confirm + 0.15], ['f-draft', C.typing[0]],
+    ...Array.from({ length: 7 }, (_, i) => [`f-run${i}`, lerp(C.send + 0.1, C.finish, i / 7)]), ['f-done', C.finish],
+  ];
+  const cameraAt = (t) => {
+    const [z, x, y] = CAMERA.reduce((now, [from, move, ...to]) => { const p = ease(seg(t, from, from + move)); return now ? now.map((a, i) => lerp(a, to[i], p)) : to; }, null);
+    const w = WIN[2] / z / 2, h = WIN[3] / z / 2;
+    return [z, clamp(x, w, 1100 - w), clamp(y, h, 620 - h)];
+  };
+  /** Where a point of the page is on the screen. */
+  const onScreen = ([z, x, y], [px, py]) => [WIN[0] + WIN[2] / 2 + (px - x) * z, WIN[1] + WIN[3] / 2 + (py - y) * z];
+  function takeoverAt(t) {
+    const cam = cameraAt(t), [x, y] = onScreen(cam, [0, 0]);
+    $('cam').style.transform = `translate(${x - WIN[0]}px,${y - WIN[1]}px) scale(${cam[0]})`;
+    FILM.forEach(([id, from], i) => show(id, i && i < 3 ? seg(t, from, from + 0.15) : t >= from ? 1 : 0));
+    const typed = Math.floor(seg(t, ...C.typing) * 7), left = 344.2 + typed * 14;
+    show('untyped', t >= C.typing[0] && typed < 7 ? 1 : 0); $('untyped').style.left = `${left}px`; $('untyped').style.width = `${470 - left}px`;
+    const first = t < C.confirm, [rx, ry, rw, rh] = first ? SPOT.takeover : SPOT.model;
+    show('ring', first ? window_(t, [C.takeover - 0.6, C.takeover + 0.1], 0.15) : window_(t, [C.confirm + 0.9, C.send], 0.2));
+    Object.assign($('ring').style, { left: `${rx}px`, top: `${ry}px`, width: `${rw}px`, height: `${rh}px` });
+    const note = C.notes.find(([a, b]) => t >= a && t < b);
+    show('note', note ? window_(t, note, 0.2) : 0); if (note) $('note').textContent = note[2];
+    // the pointer, following the page as the camera moves
+    const chip = onScreen(cam, middle(SPOT.takeover)), ok = onScreen(cam, middle(SPOT.confirm));
+    const p = ease(seg(t, 88.0, C.takeover - 0.2)), q = ease(seg(t, C.takeover + 0.35, C.confirm - 0.25));
+    return [0, 1].map((i) => lerp(lerp([604, 337][i], chip[i] + 4, p), ok[i] + 4, q));
+  }
+
+  function draw(t) {
+    const scene = Object.keys(S).find((k) => t >= S[k][0] && t < S[k][1]) || 'roof';
+    on($('cv'), 2, () => {
+      g.globalAlpha = 1; box(0, 0, W, H, '#000');
+      if (!PAINT[scene]) return;
+      PAINT[scene](t); vignette(0.34);
+      const [a, b] = S[scene], cutIn = seg(t, a, a + (scene === 'campus' || scene === 'roof' ? 1.6 : 0.6)), cutOut = scene === 'folder' ? 1 : scene === 'roof' ? 1 - seg(t, C.out, C.out + 1) : 1 - seg(t, b - 0.35, b);
+      box(0, 0, W, H, `rgba(0,0,0,${1 - Math.min(cutIn, cutOut)})`);
+    });
+
+    show('title', window_(t, C.title, 0.9));
+    show('hud', t >= S.ensemble[0] && t < S.reveal[0] ? 0.42 : 0);
+
+    // text box
+    const line = C.lines.find(([a, b]) => t >= a && t < b);
+    show('vn', line ? window_(t, line, 0.18) : 0);
+    if (line) {
+      const [a, , who, text, known, as] = line, n = Math.floor((t - a - 0.1) * 15);
+      const name = known && t >= known ? as : who;
+      $('who').textContent = name; $('who').classList.toggle('none', !name);
+      $('say').textContent = name ? `「${text}」`.slice(0, Math.max(0, n)) : text.slice(0, Math.max(0, n));
+      show('next', n > text.length + 2 ? 0.55 + 0.4 * Math.sin(t * 6) : 0);
+    }
+
+    // choices and the pointer
+    const first = t >= C.choice1 && t < C.choose1 + 0.35, second = t >= C.choice2 && t < C.choose2 + 0.15;
+    const ALLOW = [C1[0] + 246, C1[1] + 26];
+    let px = 700, py = 420, pa = 0;
+    if (first) {
+      const p = ease(seg(t, ...C.decide)); px = lerp(720, ALLOW[0], p); py = lerp(430, ALLOW[1], p); pa = 1;
+      const overA = py < C1[1] + 48, a = Math.min(seg(t, C.choice1, C.choice1 + 0.3), 1 - seg(t, C.choose1 + 0.15, C.choose1 + 0.35));
+      $('c1').textContent = '就这一次'; $('c2').textContent = '不行';
+      $('c1').classList.toggle('hot', overA); $('c2').classList.toggle('hot', !overA && py < C2[1] + 48 && px < C2[0] + 380);
+      place($('c1'), ...C1); place($('c2'), ...C2); show('c1', a); show('c2', t > C.choose1 ? a * 0.3 : a);
+    } else if (second) {
+      const p = ease(seg(t, ...C.approach)); px = lerp(760, 604, p); py = lerp(470, 337, p); pa = 1;
+      $('c1').textContent = '嗯，交给我'; $('c1').classList.toggle('hot', py < 346);
+      place($('c1'), 290, 312); show('c1', second ? seg(t, C.choice2, C.choice2 + 0.4) : 0); show('c2', 0);
+    } else { show('c1', 0); show('c2', 0); }
+    show('dsh', scene === 'reveal' ? 1 : 0);
+    if (scene === 'reveal') { [px, py] = takeoverAt(t); pa = 1 - seg(t, C.confirm + 0.2, C.confirm + 0.5); }
+    show('cursor', pa); const press = [C.choose1, C.choose2, C.takeover, C.confirm].some((k) => t > k - 0.06 && t < k + 0.09); $('cursor').style.transform = `translate(${px}px,${py}px) scale(${press ? 0.86 : 1})`;
+
+    show('recap', scene === 'recap' ? 1 : 0); if (scene === 'recap') recapAt(t);
+    show('end', scene === 'end' ? 1 - seg(t, S.end[1] - 0.6, S.end[1]) : 0);
+    if (scene === 'end') [...$('end').children].forEach((e, i) => { const p = ease(seg(t, C.icon + CARD[i], C.icon + CARD[i] + 0.5)); e.style.opacity = i ? p : 1; e.style.transform = i ? `translateY(${(1 - p) * 8}px)` : `scale(${1 + 0.12 * Math.exp(-(t - C.icon) * 7)})`; });
+
+    const white = seg(t, C.choose2 + 0.3, S.reveal[0]) * (1 - seg(t, S.reveal[0], S.reveal[0] + 0.6)); $('flash').style.background = '#fff'; show('flash', white);
+  }
+
+  const DURATION = C.duration, fixed = window.__T ?? (new URLSearchParams(location.search).has('t') ? Number(new URLSearchParams(location.search).get('t')) : null);
+  addEventListener('load', () => {
+  if (fixed !== null) { draw(fixed); return; }
+  let clock = 0, last = null, paused = false;
+  addEventListener('keydown', (e) => { if (e.key === ' ') paused = !paused; if (e.key === 'ArrowRight') clock += 1; if (e.key === 'ArrowLeft') clock = Math.max(0, clock - 1); });
+  requestAnimationFrame(function tick(now) { if (last !== null && !paused) clock = (clock + (now - last) / 1000) % DURATION; last = now; draw(clock % DURATION); requestAnimationFrame(tick); });
+  });
+})();
+</script>
+</body>
+</html>

@@ -62,7 +62,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /** The Host owns live snapshots even while either optional service is absent or opening. */
-export function openActivityStore(ctx: Context, toolName?: string): { publish: PublishActivity } {
+export function openActivityStore(ctx: Pick<Context, 'effect' | 'fiber' | 'get' | 'inject' | 'logger'>, toolName?: string): { publish: PublishActivity } {
   // Loader mounts successive bundle fibers from the same Entry context. Programmatic sibling mounts
   // can additionally distinguish themselves by tool name. The event also works across fresh ESM copies.
   const owner = ctx.fiber?.parent
@@ -173,7 +173,7 @@ export function openActivityStore(ctx: Context, toolName?: string): { publish: P
       })
   }
 
-  const storage = ctx.inject(['storageDomain'], scope => {
+  const storage = ctx.inject(['storageDomain'], (scope: Pick<Context, 'effect' | 'storageDomain'>) => {
     scope.effect(() => attachStorage(scope.storageDomain), 'acp-agents: activity storage')
   })
   if (owner) ctx.effect(() => async () => {
@@ -183,7 +183,7 @@ export function openActivityStore(ctx: Context, toolName?: string): { publish: P
     if (!active.size) finishDetached()
   }, 'acp-agents: release activity')
 
-  ctx.inject(['connection'], scope => {
+  ctx.inject(['connection'], (scope: Pick<Context, 'connection' | 'effect'>) => {
     try {
       registerFetchRoute(scope, {
         path: '/api/acp-agents/activity',

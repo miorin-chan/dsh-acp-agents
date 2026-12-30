@@ -108,7 +108,7 @@ function parseCall(args: unknown, config: AcpAgentsConfig, profiles: readonly Pr
  * @returns the tool definition to register.
  */
 export function createTool(
-  ctx: Context,
+  ctx: Pick<Context, 'subagents'>,
   config: AcpAgentsConfig,
   overrides?: AcpRunOverrides,
   publish?: PublishActivity,

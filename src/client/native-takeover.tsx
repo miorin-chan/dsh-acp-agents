@@ -56,7 +56,7 @@ import { canSteerConversation, currentConversation, hasPendingInteraction, readC
  * Write `text` into the retained native `SessionInput` for `id`, or drop the
  * persisted draft key when clearing an unretained conversation.
  */
-export function syncNativeDraft(scope: Context, id: string, text: string): void {
+export function syncNativeDraft(scope: Pick<Context, 'get'>, id: string, text: string): void {
   const getter = (scope as { get?(name: string): unknown }).get
   const sessions = getter?.call(scope, 'sessions') as
     | {
@@ -171,7 +171,7 @@ interface NativeSessionsStatusHost {
   refresh?(): Promise<void>
 }
 
-function readSessionsStatusHost(scope: Context): NativeSessionsStatusHost | undefined {
+function readSessionsStatusHost(scope: Pick<Context, 'get'>): NativeSessionsStatusHost | undefined {
   const candidate = (scope as { get?(name: string): unknown }).get?.('sessions') as
     | {
       readonly list?: { getSnapshot?: unknown; subscribe?: unknown }
@@ -197,7 +197,7 @@ interface PendingInteractionHost {
   ) => () => void
 }
 
-function readPendingInteractionHost(scope: Context): PendingInteractionHost | undefined {
+function readPendingInteractionHost(scope: Pick<Context, 'get'>): PendingInteractionHost | undefined {
   const candidate = (scope as { get?(name: string): unknown }).get?.('uiSession') as
     | { registerPendingInteraction?: unknown }
     | undefined
@@ -233,7 +233,7 @@ interface PatchedContextPressureFace {
   cached: ContextPressureSnapshot | undefined
 }
 
-function readProjectionStoreForSession(scope: Context, sessionId: string): ProjectionStoreLike | undefined {
+function readProjectionStoreForSession(scope: Pick<Context, 'get'>, sessionId: string): ProjectionStoreLike | undefined {
   const sessions = (scope as { get?(name: string): unknown }).get?.('sessions') as
     | {
       binding?(id: SessionId): { readonly session?: { readonly projections?: ProjectionStoreLike } } | undefined
@@ -267,7 +267,7 @@ interface DynamicSlotHost {
  * Returns a disposer that tears down every dynamic and static registration.
  */
 export function attachNativeTakeover(
-  scope: Context,
+  scope: Pick<Context, 'get' | 'locale' | 'slots'>,
   store: AcpSessionStore,
   options: NativeTakeoverOptions,
 ): () => void {

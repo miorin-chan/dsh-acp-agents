@@ -24,14 +24,15 @@ import { registerSessionRoutes } from '../lib/session-routes.js'
 import { canDelegate, createTool } from '../lib/tool.js'
 
 export const name = 'acp-agents'
-export const inject = ['subagents', 'subprocess', 'tools']
+export const inject = ['subagents', 'subprocess', 'tools'] satisfies (keyof Context)[]
+type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'fiber' | 'get' | 'inject' | 'logger'>
 
 /**
  * Register the configured profiles, interactive session routes and delegation tool.
  * @param ctx - Host context with the subagent, subprocess, and tool services.
  * @param rawConfig - the bundle row's `config` mapping.
  */
-export function apply(ctx: Context, rawConfig: unknown): void {
+export function apply(ctx: PluginContext, rawConfig: unknown): void {
   const config = normalizeConfig(rawConfig)
   const settingsStore = new AcpRuntimeSettingsStore(ctx, config)
   const settingsReady = settingsStore.open()
@@ -39,7 +40,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     ctx.effect(() => () => settingsStore.dispose(), 'acp-agents: runtime settings')
   }
 
-  ctx.inject(['connection'], scope => {
+  ctx.inject(['connection'], (scope: PluginContext & Pick<Context, 'connection' | 'emit' | 'on' | 'provide'>) => {
     const manager = new AcpSessionManager(scope, config, spec => ctx.subprocess.spawn(spec), settingsStore)
     const ready = Promise.all([manager.open(), settingsReady]).then(() => undefined)
     registerSessionRoutes(scope, manager, ready, settingsStore)

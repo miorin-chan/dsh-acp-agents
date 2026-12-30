@@ -183,7 +183,7 @@ function streamEvents(
  * @param ready - resolves once persisted bindings have been restored.
  */
 export function registerSessionRoutes(
-  scope: Context,
+  scope: Pick<Context, 'connection' | 'effect' | 'logger'>,
   manager: AcpSessionManager,
   ready: Promise<void>,
   runtimeSettings?: AcpRuntimeSettingsStore,

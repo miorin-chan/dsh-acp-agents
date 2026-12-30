@@ -179,7 +179,7 @@ interface ConversationServiceLike {
 
 interface SessionsServiceLike {
   binding?(sessionId: SessionId): { readonly sessionId: SessionId; readonly ctx: Context } | undefined
-  scopeOf?(ctx: Context): SessionId | undefined
+  scopeOf?(ctx: Pick<Context, 'get'>): SessionId | undefined
 }
 
 interface InputTriggersServiceLike {
@@ -466,7 +466,7 @@ function resolveComposerTarget(
   }
 }
 
-function readScopeServices(scope: Context) {
+function readScopeServices(scope: Pick<Context, 'get'>) {
   const getter = (scope as { get?(name: string): unknown }).get
   return {
     sessions: getter?.call(scope, 'sessions') as SessionsServiceLike | undefined,
@@ -763,7 +763,7 @@ export interface NativeInputIntegrationOptions {
  * routing wrapper, and `conversation.blocks` read-only lock synchronization.
  */
 export function attachNativeInputIntegration(
-  scope: Context,
+  scope: Pick<Context, 'get' | 'inject' | 'slots'>,
   store: AcpSessionStore,
   options: NativeInputIntegrationOptions,
 ): () => void {
@@ -1344,7 +1344,7 @@ export function attachNativeInputIntegration(
   }
 
   // Layout can mount before the conversation controller. Route calls for each controller's lifetime.
-  scope.inject(['conversation', 'sessions'], ctx => {
+  scope.inject(['conversation', 'sessions'], (ctx: Pick<Context, 'effect' | 'get'>) => {
     const { conversation, sessions } = readScopeServices(ctx)
     if (!conversation || !Object.isExtensible(conversation)) return
 

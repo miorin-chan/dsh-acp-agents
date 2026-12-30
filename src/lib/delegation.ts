@@ -126,7 +126,7 @@ function outputText(output: readonly ContentBlock[]): string {
  * cancellation handling, and optional inline wait.
  */
 export async function runAcpDelegation(
-  ctx: Context,
+  ctx: Pick<Context, 'subagents'>,
   request: AcpDelegationRequest,
   deps?: AcpDelegationDeps,
 ): Promise<AcpDelegationResult> {

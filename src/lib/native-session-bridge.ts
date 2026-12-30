@@ -294,11 +294,11 @@ function normalizeModelId(model: string | undefined): string | undefined {
   return trimmed !== '' ? trimmed : undefined
 }
 
-function getService<T>(ctx: Context, name: string): T | undefined {
+function getService<T>(ctx: Pick<Context, 'get'>, name: string): T | undefined {
   return (ctx as { get?: (key: string) => unknown }).get?.(name) as T | undefined
 }
 
-function emitEvent(ctx: Context, event: string, ...args: unknown[]): void {
+function emitEvent(ctx: Pick<Context, 'emit'>, event: string, ...args: unknown[]): void {
   const emit = (ctx as { emit?: (name: string, ...rest: unknown[]) => unknown }).emit
   if (typeof emit === 'function') {
     emit.call(ctx, event, ...args)
@@ -452,7 +452,7 @@ export class NativeSessionBridge {
   private readonly openingTurns = new Map<string, { promise: Promise<boolean>; pending: (() => void)[] }>()
   private readonly closing = new Map<string, Promise<void>>()
 
-  constructor(private readonly ctx: Context) {}
+  constructor(private readonly ctx: Pick<Context, 'emit' | 'get' | 'logger'>) {}
 
   /** Whether native DSH session services are wired on this Host context. */
   get available(): boolean {

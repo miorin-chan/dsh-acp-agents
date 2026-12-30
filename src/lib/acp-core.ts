@@ -973,7 +973,7 @@ export function normalizeAdditionalDirectories(
 
 /** Read additional directory roots from DSH `workspaceRegistry.environments`, excluding `cwd`. */
 export function readWorkspaceAdditionalDirectories(
-  ctx: Context,
+  ctx: Pick<Context, 'get'>,
   cwd: string,
   workspaceId?: string,
 ): readonly string[] {

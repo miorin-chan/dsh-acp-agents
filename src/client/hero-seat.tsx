@@ -50,6 +50,8 @@ interface PresetComposedResult {
   readonly value?: string | null
 }
 
+type PresetScope = Pick<Context, 'effect' | 'get'> & { readonly remote?: AgentPresetRemoteLike }
+
 interface AgentPresetRemoteLike {
   readonly agentPresets?: {
     list?(): Promise<PresetRosterResult>
@@ -136,13 +138,13 @@ function presetDisplayText(
   }
 }
 
-function readPresetTranslator(scope: Context): ((key: string) => string) | undefined {
+function readPresetTranslator(scope: Pick<Context, 'locale'>): ((key: string) => string) | undefined {
   const locale = (scope as { locale?: { bind?(ns: string): (key: string) => string } }).locale
   return typeof locale?.bind === 'function' ? locale.bind('settings.agentPreset') : undefined
 }
 
-function readInjectedAgentPresets(remoteScope: Context): AgentPresetRemoteLike['agentPresets'] | undefined {
-  const remote = (remoteScope as { readonly remote?: AgentPresetRemoteLike }).remote
+function readInjectedAgentPresets(remoteScope: PresetScope): AgentPresetRemoteLike['agentPresets'] | undefined {
+  const remote = remoteScope.remote
     ?? (remoteScope as { get?(name: string): unknown }).get?.('remote') as AgentPresetRemoteLike | undefined
   return remote?.agentPresets
 }
@@ -172,7 +174,7 @@ function resolveSessionLocation(
 }
 
 export interface UnifiedHeroSeatProps {
-  readonly scope: Context
+  readonly scope: Pick<Context, 'get' | 'locale'>
   readonly store: AcpSessionStore
   readonly agentPresetsSource?: ObservableSnapshot<AgentPresetRemoteLike['agentPresets'] | undefined> | undefined
   readonly sessionId?: string | undefined
@@ -544,7 +546,7 @@ export interface UnifiedHeroSeatOptions {
  * native `AgentPresetSeat` (`priority: 0`).
  */
 export function attachUnifiedHeroSeat(
-  scope: Context,
+  scope: Pick<Context, 'get' | 'inject' | 'locale' | 'slots'>,
   store: AcpSessionStore,
   options: UnifiedHeroSeatOptions,
 ): () => void {
@@ -570,9 +572,9 @@ export function attachUnifiedHeroSeat(
   }
 
   let remoteInjectHandle: unknown
-  const injectFn = (scope as { inject?: (names: readonly string[], callback: (ctx: Context) => void) => unknown }).inject
+  const injectFn = (scope as { inject?: (names: readonly string[], callback: (ctx: PresetScope) => void) => unknown }).inject
   if (typeof injectFn === 'function') {
-    remoteInjectHandle = injectFn.call(scope, ['remote', 'remote:agentPresets'], (remoteScope: Context) => {
+    remoteInjectHandle = injectFn.call(scope, ['remote', 'remote:agentPresets'], (remoteScope: PresetScope) => {
       const presets = readInjectedAgentPresets(remoteScope)
       if (presets === undefined) return
       setAgentPresets(presets)

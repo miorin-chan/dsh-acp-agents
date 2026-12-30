@@ -231,7 +231,7 @@ function cloneConfigOptions(options: readonly AcpConfigOption[]): ConversationRe
   }))
 }
 
-function readWorkingDirectory(ctx: Context): string | undefined {
+function readWorkingDirectory(ctx: Pick<Context, 'get'>): string | undefined {
   return ((ctx as { get?: (name: string) => unknown }).get?.('workingDirectory') as { readonly defaultDirectory?: string } | undefined)?.defaultDirectory
 }
 
@@ -380,7 +380,7 @@ export class AcpSessionManager {
   private disposal: Promise<void> | undefined
 
   constructor(
-    private readonly ctx: Context,
+    private readonly ctx: Pick<Context, 'emit' | 'get' | 'inject' | 'logger'>,
     private readonly config: AcpAgentsConfig,
     private readonly spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle,
     private readonly runtimeSettings?: AcpRuntimeSettingsStore,
@@ -548,7 +548,7 @@ export class AcpSessionManager {
       'acp-agents: storageDomain is unavailable; interactive session bindings live in memory until it attaches',
     )
     if (typeof this.ctx.inject === 'function') {
-      this.storageFork = this.ctx.inject(['storageDomain'], scope => {
+      this.storageFork = this.ctx.inject(['storageDomain'], (scope: Pick<Context, 'effect' | 'storageDomain'>) => {
         scope.effect(() => {
           void this.attachStorage(scope.storageDomain)
           return async () => {

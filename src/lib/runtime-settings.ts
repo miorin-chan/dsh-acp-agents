@@ -480,7 +480,7 @@ export class AcpRuntimeSettingsStore {
   private disposal: Promise<void> | undefined
 
   constructor(
-    private readonly ctx: Context,
+    private readonly ctx: Pick<Context, 'get' | 'inject' | 'logger'>,
     private readonly config: AcpAgentsConfig,
   ) {
     this.profilesById = new Map(config.profiles.map(profile => [profile.id, profile]))
@@ -637,7 +637,7 @@ export class AcpRuntimeSettingsStore {
       'acp-agents: storageDomain is unavailable; runtime settings live in memory until it attaches',
     )
     if (typeof this.ctx.inject === 'function') {
-      this.storageFork = this.ctx.inject(['storageDomain'], scope => {
+      this.storageFork = this.ctx.inject(['storageDomain'], (scope: Pick<Context, 'effect' | 'storageDomain'>) => {
         const detach = async (): Promise<void> => {
           await this.writeChain.catch(() => {})
           const current = this.domain

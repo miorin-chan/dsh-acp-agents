@@ -81,7 +81,7 @@ async function resultAfterCleanup(run: SubagentRun): Promise<SubagentResult> {
  * @returns a one-shot ACP provider.
  */
 export function createProvider(
-  ctx: Context,
+  ctx: Pick<Context, 'get' | 'logger' | 'subprocess'>,
   profile: ProfileConfig,
   config: AcpAgentsConfig,
   overrides?: AcpRunOverrides,

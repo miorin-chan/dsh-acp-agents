@@ -210,9 +210,10 @@ function readLocaleSnapshot(locale: ActivityLocaleLike | undefined): ObservableS
   return undefined
 }
 
-export const inject = ['locale', 'slots']
+export const inject = ['locale', 'slots'] satisfies (keyof Context)[]
+type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'inject'>
 
-export function apply(ctx: Context): void {
+export function apply(ctx: PluginContext): void {
   const feed = createActivityFeed()
   let activeStore: AcpSessionStore | undefined
   ctx.effect(() => ctx.locale.register(NS, labels), 'acp-agents: activity translations')
@@ -308,9 +309,8 @@ export function apply(ctx: Context): void {
 
   if (typeof ctx.inject !== 'function') return
 
-  ctx.inject(['sessionPanelActivities'], activityScope => {
-    const typed = activityScope as unknown as OptionalServiceScope
-    const sessions = readSessionsService(typed)
+  ctx.inject(['sessionPanelActivities'], (activityScope: Pick<Context, 'effect' | 'get' | 'sessionPanelActivities'>) => {
+    const sessions = readSessionsService(activityScope)
     activityScope.effect(() => activityScope.sessionPanelActivities.register({
       id: ACP_ACTIVITY_ID,
       title: activityHeading,
@@ -325,7 +325,7 @@ export function apply(ctx: Context): void {
     : ((key: string) => key) as ConversationT
   const tQuestion = bindQuestionLocale(ctx.locale as { bind?(ns: string): (key: string, vars?: Record<string, unknown>) => string })
 
-  ctx.inject(['layout'], scope => {
+  ctx.inject(['layout'], (scope: PluginContext & Pick<Context, 'layout' | 'get' | 'provide'>) => {
     const nativeSessions = () => scope.get('sessions') as unknown as ISessions | undefined
     const store = new AcpSessionStore(
       async () => { await nativeSessions()?.refresh() },
@@ -348,8 +348,7 @@ export function apply(ctx: Context): void {
       ? scope.inject.bind(scope)
       : ctx.inject.bind(ctx)
 
-    injectOptional(['configForms'], settingsScope => {
-      const typed = settingsScope as unknown as OptionalServiceScope
+    injectOptional(['configForms'], (typed: OptionalServiceScope) => {
       const convForm = readSettingsForm(typed, CONVERSATION_SETTINGS_NAMESPACE)
       if (convForm !== undefined) {
         submissionRuntime.attach(convForm)
@@ -358,8 +357,7 @@ export function apply(ctx: Context): void {
     })
 
     const sessionDialogs = createSessionDialogController()
-    injectOptional(['contextMenus'], menuScope => {
-      const typed = menuScope as unknown as OptionalServiceScope
+    injectOptional(['contextMenus'], (typed: OptionalServiceScope) => {
       const menus = readContextMenus(typed.get?.('contextMenus'))
       if (menus === undefined || !tSession) return
       typed.effect(() => registerSessionContextMenus({
@@ -374,8 +372,7 @@ export function apply(ctx: Context): void {
     })
 
     let activeFirstMessageMotion: FirstMessageMotionLike | undefined
-    injectOptional([MESSAGE_MOTION_SERVICE], motionScope => {
-      const typed = motionScope as unknown as OptionalServiceScope
+    injectOptional([MESSAGE_MOTION_SERVICE], (typed: OptionalServiceScope) => {
       const motion = readFirstMessageMotion(typed.get?.(MESSAGE_MOTION_SERVICE))
       if (motion === undefined) return
       activeFirstMessageMotion = motion
@@ -455,8 +452,7 @@ export function apply(ctx: Context): void {
       <AcpSessionDialogs store={store} dialogs={sessionDialogs} t={t} tConv={tConv} />
     ))), 'acp-agents: session dialogs')
 
-    injectOptional([ACTIVITY_HUB_SERVICE], hubScope => {
-      const typed = hubScope as unknown as OptionalServiceScope
+    injectOptional([ACTIVITY_HUB_SERVICE], (typed: OptionalServiceScope) => {
       if (!tSession) return
       typed.effect(() => attachActivityHub(
         typed.get?.(ACTIVITY_HUB_SERVICE),

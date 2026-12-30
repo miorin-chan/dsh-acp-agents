@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.10 — 2026-12-30
+
+- Use the native mode list on the home screen and remove obsolete companion APIs for injecting turns
+  and forwarding extensions.
+
 ## 0.2.9 — 2026-12-29
 
 This release includes the changes tagged as `0.2.8`.

@@ -118,17 +118,17 @@ importers:
         specifier: 0.1.2
         version: 0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@miorin/dsh-quick-phrases':
-        specifier: 0.1.2
-        version: 0.1.2
+        specifier: 0.1.4
+        version: 0.1.4
       '@miorin/dsh-session-caesura':
-        specifier: 0.1.8
-        version: 0.1.8
+        specifier: 0.1.10
+        version: 0.1.10
       '@miorin/dsh-session-rewind':
-        specifier: 0.1.6
-        version: 0.1.6
-      '@miorin/dsh-session-sounds':
         specifier: 0.1.8
         version: 0.1.8
+      '@miorin/dsh-session-sounds':
+        specifier: 0.1.10
+        version: 0.1.10
       '@miorin/dsh-sidebar-anchors':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
@@ -1118,21 +1118,21 @@ packages:
       react-dom:
         optional: true
 
-  '@miorin/dsh-quick-phrases@0.1.2':
-    resolution: {integrity: sha512-uWQTWX0vBJ0149Ml6l43rX/Z+Ro9iLluwuyRmZImnY8y1yexcLpETge0aFnb3mdmHf7R8W9AQS83KNHv10ZvSQ==}
-    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+  '@miorin/dsh-quick-phrases@0.1.4':
+    resolution: {integrity: sha512-ves354PMInYeLTofF19oOzewLi9oOBCn884qYjs1WPt5SVx0ERLa0DIr68uQP+GflaQiX5OOZK1laO/ySNHSwg==}
+    engines: {dsh: '>=0.4.1-alpha.1 <0.4.2-0'}
 
-  '@miorin/dsh-session-caesura@0.1.8':
-    resolution: {integrity: sha512-HKDWT0P0AI8ksTHL67g4G+DXqWN/PmJ0VPFeBX76dIfK+Yxo3ZySCvwqI9YbUGiGNiPyIP/LvwBmH5Tq3CWH+A==}
-    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+  '@miorin/dsh-session-caesura@0.1.10':
+    resolution: {integrity: sha512-0bEGnkcoYu5srn6R7FpPgKyEd31X2WG1T0f+MlyZ/8j2Qsqo+afo3PWTORivXROyLCHD1iGnXoFwFDWrSGQ1IA==}
+    engines: {dsh: '>=0.4.1-alpha.1 <0.4.2-0'}
 
-  '@miorin/dsh-session-rewind@0.1.6':
-    resolution: {integrity: sha512-AvECeHVtGIiVdBZrToocHfZWeG4rIrZaN0bVcvXKz/wRMiDzXShGlerc5w4ddY0qf3Mg3M4eyb9krgslWv0tzw==}
-    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+  '@miorin/dsh-session-rewind@0.1.8':
+    resolution: {integrity: sha512-/SGbTK3MUo0a7K27z13bJWwDrhPTA2n+X60HyiEEbDyvDlTs6Nd69RVMEmpbSxun13Xud8I8GfAw6tDqlPuRuQ==}
+    engines: {dsh: '>=0.4.1-alpha.1 <0.4.2-0'}
 
-  '@miorin/dsh-session-sounds@0.1.8':
-    resolution: {integrity: sha512-2CPMIkCld96UQwGBM0CI/h5TqQhNgF0fUxJQ4VeakXPpY82mIXCVrIxCQ37eyKEnU04yR9VkUykmvzcjz3+F6w==}
-    engines: {dsh: '>=0.4.0-rc.1 <0.4.1-0'}
+  '@miorin/dsh-session-sounds@0.1.10':
+    resolution: {integrity: sha512-8XNWVyYbGZ+k+GF1nWGmdKbTY5LHDUBhqkA4cPFIWd3TkfM1PpUKBhx21In4tSKpcd6ofAQZiS6NXne3v3xubQ==}
+    engines: {dsh: '>=0.4.1-alpha.1 <0.4.2-0'}
 
   '@miorin/dsh-sidebar-anchors@0.1.0':
     resolution: {integrity: sha512-T45XZc0ooN5y5KSX6igY7MLyY2UO0wa4uahqcgOBIFkHUCBo1HX0PNgXnwKXYlqPIWREUjnbu0DCatX815r+9w==}
@@ -2362,13 +2362,13 @@ snapshots:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@miorin/dsh-quick-phrases@0.1.2': {}
+  '@miorin/dsh-quick-phrases@0.1.4': {}
 
-  '@miorin/dsh-session-caesura@0.1.8': {}
+  '@miorin/dsh-session-caesura@0.1.10': {}
 
-  '@miorin/dsh-session-rewind@0.1.6': {}
+  '@miorin/dsh-session-rewind@0.1.8': {}
 
-  '@miorin/dsh-session-sounds@0.1.8': {}
+  '@miorin/dsh-session-sounds@0.1.10': {}
 
   '@miorin/dsh-sidebar-anchors@0.1.0(react@19.3.1)':
     dependencies:

@@ -11,6 +11,9 @@
   参数传递、模式回退、配置拒绝、取消和进程回收均符合预期。
 - `pnpm run test:web` 通过单插件和伴侣组合两组[浏览器回归](../scripts/verify-web.mts)。
   在一次性配置中使用本机模拟模型和测试智能体，检查新会话模式、归档撤销、结语发送和原生接管。
+- 在不含工作区工具和相邻插件的独立副本中执行 `pnpm install --frozen-lockfile` 和 `pnpm run test:web`，两项回归均通过。
+  锁定回退 0.1.8、休止符 0.1.10、常用附言 0.1.4、会话提示音 0.1.10。
+  两种环境均用 `Mod+Enter` 保存结语并检查发送后及时清除草稿。
 - `node fixtures/check-takeover-preset.mts --without-forge` 通过两组[接管检查](../fixtures/check-takeover-preset.mts)。
   工作区的「发布审阅」仅应用于新空白会话。
   接管已有 ACP 回合时显示「智能体模式」，首个原生回合前可改为「聊天模式」，发送后顶栏显示所选模式。

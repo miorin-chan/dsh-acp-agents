@@ -71,23 +71,9 @@ async function withProfile(combined: boolean, run: (ctx: Profile) => Promise<voi
 async function saveNote(page: Page, text: string) {
   await typeDraft(page, text)
   const modifiers = await page.eval('/mac/i.test(navigator.platform)') ? 4 : 2
-  if (inWorkspace) {
-    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers }
-    await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'rawKeyDown' })
-    await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' })
-  } else {
-    // The released Caesura predates shortcut priority over ACP. Use its Mod+click save control.
-    const key = modifiers === 4 ? 'Meta' : 'Control'
-    const save = bySel('[data-dsh-session-caesura-save]:enabled')
-    await page.session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, modifiers })
-    await page.waitFor(`Boolean(${save})`)
-    const point = await page.center(save)
-    assert.ok(point)
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await page.session.send('Input.dispatchMouseEvent', { ...point, type, modifiers, button: 'left', clickCount: 1 })
-    }
-    await page.session.send('Input.dispatchKeyEvent', { type: 'keyUp', key })
-  }
+  const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers }
+  await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'rawKeyDown' })
+  await page.session.send('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' })
   await page.waitFor(`(${arrow}) && ${q(card)}.innerText.includes(${JSON.stringify(text)})`)
 }
 
@@ -170,9 +156,7 @@ for (const combined of [false, true]) {
           await click(arrow)
           await received(text)
           const retired = `localStorage.getItem('dsh.closing-note.${id}') === null`
-          // Released Caesura retires the saved copy after the card's exit animation.
-          if (inWorkspace) assert.equal(await page.eval(retired), true)
-          else await page.waitFor(retired)
+          assert.equal(await page.eval(retired), true)
         }
         await saveNote(page, '文字结语')
         assert.equal(requests('prompt').length, 1)

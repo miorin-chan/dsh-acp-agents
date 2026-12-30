@@ -10,12 +10,12 @@ import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes
 import { SETTINGS_API_PATH } from '../lib/session-protocol.js'
 import {
   ACP_SESSIONS_SERVICE,
-  type AcpExtensionEvent,
+  type AcpSessionChangeEvent,
   type AcpSessionsService,
 } from '../lib/companion.js'
 import * as hostPlugin from '../index.js'
 
-test('host plugin exports companion service name and preserves acpSessions API surface', async t => {
+test('companions can observe state and ownership without injecting turns or receiving raw frames', async t => {
   assert.equal(ACP_SESSIONS_SERVICE, 'acpSessions')
   assert.equal(typeof hostPlugin.apply, 'function')
 
@@ -30,9 +30,11 @@ test('host plugin exports companion service name and preserves acpSessions API s
   })
 
   const service: AcpSessionsService = h.manager.createCompanionService(h.ready)
-  const extEvents: AcpExtensionEvent[] = []
-  const offExt = service.onExtension('codex', event => { extEvents.push(event) })
-  t.after(offExt)
+  const changes: AcpSessionChangeEvent[] = []
+  const unsubscribe = service.subscribe(change => { changes.push(change) })
+  for (const name of ['onExtension', 'triggerWakePrompt', 'beginAutonomousTurn', 'pushAutonomousUpdate', 'finishAutonomousTurn']) {
+    assert.equal(name in service, false, name)
+  }
 
   const id = await h.manager.act({
     action: 'create',
@@ -50,70 +52,14 @@ test('host plugin exports companion service name and preserves acpSessions API s
   assert.equal(summaries[0]!.live, true)
   assert.equal(service.isAcpOwned?.(id), true)
   assert.equal(service.isAcpOwned?.('session-unknown'), false)
-  assert.ok(extEvents.some(ev => ev.kind === 'notification' && ev.method === 'x-harness/reflexes'))
-  assert.ok(extEvents.some(ev => ev.kind === 'session_update' && ev.sessionUpdate === 'x-harness/custom' && ev.unhandled === true))
-
-  // Autonomous wake turn streams synchronously right after beginAutonomousTurn without dropping updates.
-  const turnId = service.beginAutonomousTurn(id, {
-    source: 'the-harness:bt',
-    trigger: 'REFLEX_FAILED',
-    summary: 'Lint reflex escalated',
-  })
-  service.pushAutonomousUpdate(id, turnId, {
-    sessionUpdate: 'agent_message_chunk',
-    content: { type: 'text', text: 'Autonomous check started.' },
-  })
-  service.pushAutonomousUpdate(id, turnId, {
-    sessionUpdate: 'tool_call',
-    toolCallId: 'auto-t1',
-    title: 'Verify lint',
-    kind: 'execute',
-    status: 'completed',
-    content: [{ type: 'terminal', output: 'clean', exitCode: 0 }],
-  })
-  await service.finishAutonomousTurn(id, turnId, { stopReason: 'end_turn' })
-
-  const session = h.native.stored.get(id)!
-  assertV4ToolInvariants(session.events)
-  assert.ok(session.events.some(ev =>
-    ev.type === 'user/message' && (ev.data.source as { acpWake?: { source?: string } })?.acpWake?.source === 'the-harness:bt',
-  ))
-  assert.ok(session.events.some(ev =>
-    ev.type === 'assistant/message'
-    && ((ev.data.message as { content?: { type: string; text?: string }[] })?.content ?? [])
-      .some(block => block.text === 'Autonomous check started.'),
-  ))
-})
-
-test('triggerWakePrompt wakes a sleeping ACP session and writes a wake user/message into the native log', async t => {
-  const h = makeHarness(t, {
-    loadSession: true,
-    onPrompt: async (text, api) => {
-      api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Wake:${text}` } })
-      return 'end_turn'
-    },
-  })
-  const service = h.manager.createCompanionService(h.ready)
-
-  const id = await h.manager.act({
-    action: 'create',
-    profileId: 'codex',
-    cwd: process.cwd(),
-    initialPrompt: 'Setup',
-  })
-  assert.ok(id !== undefined)
-  await waitUntil(() => service.getConversation(id)?.status === 'idle')
+  assert.ok(changes.some(change => change.kind === 'state'))
+  assert.ok(changes.some(change => change.kind === 'conversation' && change.id === id))
+  assert.doesNotMatch(JSON.stringify(changes), /x-harness|Hello companion/)
+  unsubscribe()
+  const count = changes.length
   await h.manager.act({ action: 'disconnect', id })
   assert.equal(service.getConversation(id)?.live, false)
-
-  await service.triggerWakePrompt(id, 'Recheck CI', { source: 'ci-bot', summary: 'CI green' })
-  await waitUntil(() => service.getConversation(id)?.status === 'idle' && service.getConversation(id)?.live === true)
-
-  const session = h.native.stored.get(id)!
-  assertV4ToolInvariants(session.events)
-  assert.ok(session.events.some(ev =>
-    ev.type === 'user/message' && (ev.data.source as { acpWake?: { source?: string } })?.acpWake?.source === 'ci-bot',
-  ))
+  assert.equal(changes.length, count)
 })
 
 test('host plugin registers agent/pre-step guard and workspace archive hooks', async t => {

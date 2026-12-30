@@ -353,14 +353,14 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   只有在你确认、DSH 接管成功并保存接管状态后，插件才尝试对该编号调用 `session/delete`。
   插件会复用空闲连接，没有可用连接时在后台尝试。
   远端删除失败也不会撤销接管。
-- **自主唤醒轮次与伴侣插件接缝**：自主回合直接以原生 V4 `user/message`（携带 `source.acpWake`）锚定，
-  渲染为紧凑的自主唤醒回合头。
-  通过 `@miorin/dsh-acp-agents/companion` 导出的可选 Cordis 服务契约向伴侣插件提供 Host 侧 `acpSessions`（只读会话查询、
-  与宿主 `agent/pre-step` 拦截一致的可选 `isAcpOwned(id)`、按 `profileId` 内存透传非标准扩展通知，
-  以及受控唤醒/自治回合桥接）与 Client 侧 `acpActiveSession`（实时报告 `panelActive: false`、
-  主视图 `view: 'hero' | 'conversation' | 'none'`、会话切换与 Hero profile/工作区变更快照）。
-`getHeroTarget()` 可查询新会话当前选中的接收方，最终以重发时的选择为准。
-`getAgentRoster()` 返回已启用的智能体列表和全局默认选择。
+- **主动更新**。已连接的智能体在空闲时主动推送内容，插件会另开一个回合，在回合头标明来源和触发原因。
+- **伴侣插件**。`@miorin/dsh-acp-agents/companion` 定义两个可选的 Cordis 服务。
+  Host 侧 `acpSessions` 支持查询会话、通过 `isAcpOwned(id)` 核对执行归属以及订阅状态变化。
+  伴侣插件无法通过它接收原始扩展帧、代发消息或注入回合。
+  Client 侧 `acpActiveSession` 跟踪当前视图、会话、配置档和工作区。
+  `getHeroTarget()` 可查询新会话当前选中的接收方，最终以发送时的选择为准。
+  `getAgentRoster()` 返回已启用的智能体列表和全局默认选择。
+
 8 语界面词条统一以 `locale/*.json` 为单一来源，浏览器包裁剪宿主专用键并启用语法/空白压缩。
 
 ## 限制

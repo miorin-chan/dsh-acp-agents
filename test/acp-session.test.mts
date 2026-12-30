@@ -512,13 +512,13 @@ for (const method of ['session/resume', 'session/load']) {
   })
 }
 
-test('an immediate companion wake waits for archive shutdown before reconnecting to the original session', async t => {
+test('an immediate user prompt waits for archive shutdown before reconnecting to the original session', async t => {
   const h = makeHarness(t, { sessionId: 'original', sessionCapabilities: { resume: true, delete: true } })
   const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'First' })
   assert.ok(id)
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
   const shutdown = h.manager.stopForArchive(id)
-  const wake = h.manager.triggerWakePrompt(id, 'After', { source: 'bot', summary: 'Ready' })
+  const wake = h.manager.act({ action: 'prompt', id, text: 'After' })
   await Promise.all([shutdown, wake])
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
   assert.equal(h.manager.conversation(id)?.live, true)
@@ -592,9 +592,6 @@ test('a persisted conversation missing its remote ID stays read-only until DSH t
     await assert.rejects(h.manager.act({ action: 'prompt', id, text: 'Do not send' }), missingId)
     await assert.rejects(h.manager.act({ action: 'restart', id }), missingId)
     await assert.rejects(h.manager.act({ action: 'config', id, optionId: 'mode', value: 'plan' }), missingId)
-    const wake = { source: 'bot', summary: 'CI ready' }
-    await assert.rejects(service.triggerWakePrompt(id, 'Check CI', wake), missingId)
-    assert.throws(() => h.manager.beginAutonomousTurn(id, wake), missingId)
     assert.equal(service.isAcpOwned(id), true)
     assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['History'])
     await h.manager.act({ action: 'release', id, confirmedDeleteId: null })
@@ -1718,7 +1715,7 @@ test('maps non-normal ACP StopReason values to native V4 turn/end while keeping 
 })
 
 test('handles $/cancel_request for pending permission and elicitation requests cleanly', async t => {
-  const extEvents: unknown[] = []
+  const registered = Promise.withResolvers<void>()
   let permOutcome: unknown
   let elicitOutcome: unknown
   const h = makeHarness(t, {
@@ -1735,7 +1732,7 @@ test('handles $/cancel_request for pending permission and elicitation requests c
         requestedSchema: { type: 'object', properties: { pick: { type: 'string', enum: ['a', 'b'] } } },
       }, 'elicit-rpc-1').then(res => { elicitOutcome = res })
       // Wait for client to register both requests, then cancel both + send unknown id.
-      await new Promise(resolve => setTimeout(resolve, 40))
+      await registered.promise
       api.cancelRequest('nonexistent-id')
       api.cancelRequest('perm-rpc-1')
       api.cancelRequest('elicit-rpc-1')
@@ -1743,11 +1740,17 @@ test('handles $/cancel_request for pending permission and elicitation requests c
       return 'end_turn'
     },
   })
-  const service = h.manager.createCompanionService(h.ready)
-  t.after(service.onExtension('codex', ev => { extEvents.push(ev) }))
-
   let observedPermId: string | undefined
   let observedQuestionId: string | undefined
+  const service = h.manager.createCompanionService(h.ready)
+  t.after(service.subscribe(change => {
+    if (change.kind !== 'conversation') return
+    const view = service.getConversation(change.id)
+    if (!view?.pendingPermission || !view.pendingQuestion) return
+    observedPermId = view.pendingPermissionRequests[0]?.requestId
+    observedQuestionId = view.pendingQuestionRequests[0]?.requestId
+    registered.resolve()
+  }))
   const id = await h.manager.act({
     action: 'create',
     profileId: 'codex',
@@ -1755,19 +1758,13 @@ test('handles $/cancel_request for pending permission and elicitation requests c
     initialPrompt: 'Test cancel_request',
   })
   assert.ok(id !== undefined)
-  await waitUntil(() => {
-    const view = h.manager.conversation(id)
-    observedPermId = view?.pendingPermissionRequests[0]?.requestId ?? observedPermId
-    observedQuestionId = view?.pendingQuestionRequests[0]?.requestId ?? observedQuestionId
-    return view?.status === 'idle'
-  })
+  await waitUntil(() => service.getConversation(id)?.status === 'idle')
 
   assert.ok(observedPermId !== undefined && observedQuestionId !== undefined)
   assert.deepEqual(permOutcome, { code: -32800, message: 'Request cancelled' })
   assert.deepEqual(elicitOutcome, { code: -32800, message: 'Request cancelled' })
   assert.equal(h.manager.conversation(id)?.pendingPermission, false)
   assert.equal(h.manager.conversation(id)?.pendingQuestion, false)
-  assert.equal(extEvents.some(ev => (ev as { method?: string }).method === '$/cancel_request'), false)
   assertV4ToolInvariants(h.native.stored.get(id)!.events)
 
   const actionRoute = h.routes.get(`${SESSION_API_PREFIX}/action`)!
@@ -2012,9 +2009,6 @@ test('an uncommitted handoff never publishes DSH ownership and explicit retry co
   assert.equal(h.manager.conversation(id)?.acpSessionId, 'original')
   assert.equal(deletions().length, 0)
   await assert.rejects(h.manager.act({ action: 'prompt', id, text: 'Blocked' }), /could not save the handoff/i)
-  const wake = { source: 'companion', summary: 'Background work' }
-  await assert.rejects(service.triggerWakePrompt(id, 'Blocked', wake), /could not save the handoff/i)
-  assert.throws(() => service.beginAutonomousTurn(id, wake), /could not save the handoff/i)
   assert.ok(peer)
   peer.update({ sessionUpdate: 'autonomous_turn_start', summary: 'Late ACP wake' })
   await new Promise<void>(resolve => setImmediate(resolve))

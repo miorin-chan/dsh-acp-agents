@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
+import type { FakeAgentApi } from '../fixtures/fake-agent.mts'
 import { makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { SESSION_API_PREFIX } from '../lib/session-routes.js'
 import { actionSchema, conversationDomain } from '../lib/session-schema.js'
@@ -14,10 +15,12 @@ function enqueue(id: string, text: string) {
 
 async function running(t: TestContext, steering = false) {
   const first = Promise.withResolvers<string>()
+  let peer: FakeAgentApi | undefined
   const received: Record<string, unknown>[] = []
   const h = makeHarness(t, {
     ...agent, steering,
-    onPrompt(params) {
+    onPrompt(params, api) {
+      peer = api
       received.push(params)
       return received.length === 1 ? first.promise : 'end_turn'
     },
@@ -31,7 +34,8 @@ async function running(t: TestContext, steering = false) {
     const path = `${SESSION_API_PREFIX}/action`
     return h.routes.get(path)!.fetch(new Request(`https://example.invalid${path}`, { method: 'POST', body: JSON.stringify(request), headers: { 'Content-Type': 'application/json' } }))
   }
-  return { ...h, id, received, first, rows, post }
+  assert.ok(peer)
+  return { ...h, id, received, first, rows, post, peer }
 }
 
 test('the host accepts each queued item durably and drains FIFO without a connected browser', async t => {
@@ -196,26 +200,22 @@ test('archiving during a delayed dispatch claim cannot restart the agent or send
   assert.equal(h.manager.conversation(h.id)?.live, false)
 })
 
-test('a companion turn drains queued work on a live agent but cannot wake a disconnected agent', async t => {
+test('a push from the connected agent opens a distinct wake turn and drains queued work on completion', async t => {
   const h = await running(t, true)
   h.first.resolve('end_turn')
   await waitUntil(() => h.manager.conversation(h.id)?.status === 'idle')
   assert.equal(h.manager.conversation(h.id)?.canSteer, true)
-  const turn = async (text: string) => {
-    const key = h.manager.beginAutonomousTurn(h.id, { source: 'companion', summary: 'Check' })
-    assert.equal(h.manager.conversation(h.id)?.canSteer, false)
-    await h.manager.act(enqueue(h.id, text))
-    await h.manager.finishAutonomousTurn(h.id, key)
-    assert.equal(h.manager.conversation(h.id)?.canSteer, true)
-  }
-  await turn('Live')
+  h.peer.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Background' }, _meta: { summary: 'Check' } })
+  await waitUntil(() => h.manager.conversation(h.id)?.status === 'running')
+  assert.equal(h.manager.conversation(h.id)?.canSteer, false)
+  await h.manager.act(enqueue(h.id, 'Live'))
+  h.peer.notify('session/autonomous_end', { stopReason: 'end_turn' })
   await waitUntil(() => h.received.length === 2 && !h.rows().length && h.manager.conversation(h.id)?.status === 'idle')
+  assert.equal(h.manager.conversation(h.id)?.canSteer, true)
   assert.deepEqual(h.received[1]?.prompt, [{ type: 'text', text: 'Live' }])
-  await h.manager.act({ action: 'disconnect', id: h.id })
-  await turn('Stay offline')
-  assert.equal(h.rows()[0]?.text, 'Stay offline')
-  assert.equal(h.acps.length, 1)
-  assert.equal(h.received.length, 2)
+  const messages = h.native.stored.get(h.id)!.events.filter(event => event.type === 'user/message')
+  assert.equal(messages.length, 3)
+  assert.deepEqual(messages[1]!.data.source?.acpWake, { source: 'acp:autonomous', summary: 'Check' })
 })
 
 test('storage failure while claiming a row leaves it unsent, visible and explicitly retriable', async t => {

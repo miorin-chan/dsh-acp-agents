@@ -429,17 +429,17 @@ The row disappears on exit and the sidebar keeps the conversation.
   and the plugin saves the handoff.
   It reuses an idle connection or makes the attempt in the background.
   Even if remote deletion fails, DSH keeps control of the conversation.
-- **Autonomous wake turns & companion plugin seams**: Proactive turns are anchored directly
-  by native V4 `user/message` events carrying `source.acpWake`, rendered as a compact autonomous header.
-  Optional Cordis services exported
-  under `@miorin/dsh-acp-agents/companion` expose Host `acpSessions` (read-only queries,
-  optional `isAcpOwned(id)` aligned with the host `agent/pre-step` interception hook,
-  per-profile in-memory extension notification streams, and controlled wake/autonomous-turn bridges)
-  and Client `acpActiveSession` (reactive main-view focus snapshot reporting `panelActive: false`,
-  `view: 'hero' | 'conversation' | 'none'`, conversation switches, and Hero profile/workspace picks).
-`getHeroTarget()` reports the current selection for new chats.
-The choice at send time determines the recipient.
-`getAgentRoster()` returns the enabled agents and the global default selection.
+- **Proactive updates.** When a connected agent sends output while idle, the plugin opens a separate turn.
+  Its compact header identifies the source and explains what triggered it.
+- **Companion plugins.** `@miorin/dsh-acp-agents/companion` defines two optional Cordis services.
+  On the Host, `acpSessions` lets plugins inspect conversations, check ownership
+  with `isAcpOwned(id)`, and subscribe to changes.
+  It does not expose raw extension frames or let plugins inject messages or turns.
+  On the Client, `acpActiveSession` tracks the current view, conversation, profile, and workspace.
+  `getHeroTarget()` reports the current selection for new chats.
+  The choice at send time determines the recipient.
+  `getAgentRoster()` returns the enabled agents and the global default selection.
+
 All 8 UI locales live in `locale/*.json` as a single source of truth; the browser bundle trims host-only keys
 and enables syntax/whitespace minification.
 

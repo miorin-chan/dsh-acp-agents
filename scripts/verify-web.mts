@@ -227,7 +227,7 @@ for (const combined of [false, true]) {
       assert.deepEqual(turns(log), combined ? [1, 2, 3, 4] : [1, 2])
       if (!combined) {
         await click(byText('新会话', 'button'))
-        await page.waitFor(`(${seat})?.dataset.acpHeroSeat === 'native' && (${seat}).innerText.includes('标准模式')`)
+        await page.waitFor(`(${seat})?.dataset.acpHeroSeat === 'native' && (${seat}).innerText.includes('智能体模式')`)
         return
       }
       await click(bySel(takeover))

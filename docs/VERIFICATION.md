@@ -1,5 +1,21 @@
 # 实现与验证
 
+## 2026-12-30 伴侣服务与接管后的会话模式
+
+- macOS arm64 下 `pnpm run check` 通过 404 项测试。
+  伴侣服务仍能订阅会话状态、查询待审批请求和提问，不再转发原始扩展帧或提供注入回合的入口。
+  已连接的子进程主动推送时仍能开启独立回合，并在正常结束后发送排队追问。
+- `npm run test:native` 通过 3 项[原生测试](../scripts/verify-native.mts)。
+  构建后的 `lib/acp.js` 在临时用户目录中通过命令行入口、`npm exec` 和 `npx` 启动离线安装的 `acp-native-fixture`，
+  审批策略为 `reject`，未配置模型。
+  参数传递、模式回退、配置拒绝、取消和进程回收均符合预期。
+- `pnpm run test:web` 通过单插件和伴侣组合两组[浏览器回归](../scripts/verify-web.mts)。
+  在一次性配置中使用本机模拟模型和测试智能体，检查新会话模式、归档撤销、结语发送和原生接管。
+- `node fixtures/check-takeover-preset.mts --without-forge` 通过两组[接管检查](../fixtures/check-takeover-preset.mts)。
+  工作区的「发布审阅」仅应用于新空白会话。
+  接管已有 ACP 回合时显示「智能体模式」，首个原生回合前可改为「聊天模式」，发送后顶栏显示所选模式。
+  单独启用 ACP 时保留全局默认。默认联动检查在外层沙箱中显示「无法读取 Git 信息」，本次未验证 Forge 的 Git 状态行。
+
 ## 2026-12-29 Windows 与 Linux 原生 ACP 回归
 
 [Native ACP 工作流](../.github/workflows/native.yml)在推送、

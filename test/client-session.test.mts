@@ -1425,6 +1425,28 @@ test('Hero resolves the workspace, global and first enabled ACP agent only on fi
   assert.deepEqual(f.actions, [])
 })
 
+test('Hero displays the preset roster offered by DSH with localized agent mode and custom copy', async t => {
+  const state = { revision: 1, defaultCwd: '/work', profiles: [{ id: 'a', label: 'A' }], conversations: [], processes: [] }
+  const presets = [{ id: 'ptc', isDefault: true }, { id: 'cordis', description: 'Custom' }]
+  const f = mountClient(t, state, {
+    byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work' } },
+    remote: { agentPresets: { list: async () => ({ ok: true, value: { presets } }) } },
+  })
+  f.ensureSessionInput(HERO_BLANK_ID, '')
+  f.scope.provide('configForms', { developerTools: { enabled: { getSnapshot: () => false, subscribe: () => () => {} } } })
+  f.scope.effect(() => f.scope.locale.register('settings.agentPreset', {
+    zh: { presetAgentName: '智能体模式', presetAgentDescription: '使用工具' },
+  }))
+  await act(async () => { plugin.apply(f.scope) })
+  await f.pushState(state)
+  await act(async () => { f.root.render(f.renderHero()) })
+  const seat = document.querySelector('[data-acp-hero-seat]')
+  assert.match(seat.textContent, /智能体模式/)
+  await act(async () => { seat.click() })
+  const rows = [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
+  assert.deepEqual(rows.map(row => row.textContent), ['智能体模式使用工具', 'cordisCustom'])
+})
+
 test('Hero keeps both choices within one blank session and starts the next with defaults', async t => {
   const failedId = 'session-abababab-abab-4bab-8bab-abababababab'
   const stoppedId = 'session-cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'

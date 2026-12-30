@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentPresetRoster, BuiltInPresetCopyKey } from '@deepseek-ai/dsh-agent-preset-registry/types'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import {
   IconAgentPresetOutlineRegular,
@@ -30,12 +31,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SESSION_NS, type SessionT } from './locale.js'
 import { effectiveHeroMode, type AcpSessionStore, type HeroExecutorMode } from './session-store.js'
 
-interface PresetRow {
-  readonly id: string
-  readonly name?: string
-  readonly description?: string
-  readonly isDefault?: boolean
-}
+type PresetRow = AgentPresetRoster['presets'][number]
 
 interface PresetRosterResult {
   readonly ok: boolean
@@ -93,23 +89,19 @@ interface WorkspacePresetDefaults {
   getAcpProfileId(workspaceId: string): Promise<string | null>
 }
 
-const BUILT_IN_PRESET_KEYS: Readonly<Record<string, { readonly name: string; readonly description: string }>> = {
+interface PresetKeys {
+  readonly name: Extract<BuiltInPresetCopyKey, `${string}Name`>
+  readonly description: Extract<BuiltInPresetCopyKey, `${string}Description`>
+}
+
+const BUILT_IN_PRESET_KEYS: Readonly<Partial<Record<string, PresetKeys>>> = {
   standard: { name: 'presetStandardName', description: 'presetStandardDescription' },
   chat: { name: 'presetChatName', description: 'presetChatDescription' },
-  ptc: { name: 'presetPtcName', description: 'presetPtcDescription' },
+  ptc: { name: 'presetAgentName', description: 'presetAgentDescription' },
   minimal: { name: 'presetMinimalName', description: 'presetMinimalDescription' },
-  cordis: { name: 'presetCordisName', description: 'presetCordisDescription' },
 }
 
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
-
-function isBuiltInPreset(preset: PresetRow): boolean {
-  return preset.name === undefined && BUILT_IN_PRESET_KEYS[preset.id] !== undefined
-}
-
-function requiresCodingTools(preset: PresetRow): boolean {
-  return isBuiltInPreset(preset) && (preset.id === 'ptc' || preset.id === 'minimal')
-}
 
 function translatePresetKey(
   tPreset: ((key: string) => string) | undefined,
@@ -128,7 +120,8 @@ function presetDisplayText(
   preset: PresetRow,
   tPreset: ((key: string) => string) | undefined,
 ): { readonly name: string; readonly description?: string } {
-  const keys = isBuiltInPreset(preset) ? BUILT_IN_PRESET_KEYS[preset.id] : undefined
+  const keys = preset.name === undefined && Object.hasOwn(BUILT_IN_PRESET_KEYS, preset.id)
+    ? BUILT_IN_PRESET_KEYS[preset.id] : undefined
   if (keys !== undefined) {
     const name = translatePresetKey(tPreset, keys.name, preset.id)
     const description = translatePresetKey(tPreset, keys.description, '')
@@ -141,17 +134,6 @@ function presetDisplayText(
     name: preset.name ?? preset.id,
     ...(preset.description === undefined ? {} : { description: preset.description }),
   }
-}
-
-function readDeveloperToolsSource(scope: Context): ObservableSnapshot<boolean> | undefined {
-  const configForms = (scope as { get?(name: string): unknown }).get?.('configForms') as
-    | { readonly developerTools?: { readonly enabled?: ObservableSnapshot<boolean> } }
-    | undefined
-  const source = configForms?.developerTools?.enabled
-  if (typeof source?.getSnapshot === 'function' && typeof source.subscribe === 'function') {
-    return source
-  }
-  return undefined
 }
 
 function readPresetTranslator(scope: Context): ((key: string) => string) | undefined {
@@ -256,11 +238,6 @@ export function AcpUnifiedHeroAgentSeat({
 }: UnifiedHeroSeatProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const agentPresets = useSyncExternalStore(agentPresetsSource.subscribe, agentPresetsSource.getSnapshot)
-  const devToolsSource = useMemo(() => readDeveloperToolsSource(scope), [scope])
-  const developerTools = useSyncExternalStore(
-    devToolsSource?.subscribe ?? NOOP_SUBSCRIBE,
-    devToolsSource?.getSnapshot ?? (() => true),
-  )
   const session = typeof useSessions === 'function'
     ? useSessions(state => (sessionId === undefined ? undefined : state.byId[sessionId]))
     : undefined
@@ -333,10 +310,6 @@ export function AcpUnifiedHeroAgentSeat({
     return () => { active = false }
   }, [agentPresets, recordedPresetId, sessionId])
 
-  const visiblePresets = useMemo(
-    () => presets.filter(preset => developerTools || !requiresCodingTools(preset)),
-    [developerTools, presets],
-  )
   const profiles = snapshot.state?.profiles ?? []
   const rawMode = effectiveHeroMode(snapshot)
   const selectedProfile = rawMode.kind === 'acp'
@@ -396,7 +369,7 @@ export function AcpUnifiedHeroAgentSeat({
     store.setHeroMode({ kind: 'acp', profileId: profile.id })
   }
 
-  const hasPresets = visiblePresets.length > 0
+  const hasPresets = presets.length > 0
   const showingNative = hasPresets && tab === 'native'
   const noDescription = translatePresetKey(tPreset, 'noDescription', '')
 
@@ -448,7 +421,7 @@ export function AcpUnifiedHeroAgentSeat({
                 onChange={switchTab}
               />
               <div role="tabpanel" id={`${id}-dsh`} aria-labelledby={`${id}-dsh-tab`} hidden={!showingNative}>
-                {showingNative && visiblePresets.map(preset => {
+                {showingNative && presets.map(preset => {
                   const text = presetDisplayText(preset, tPreset)
                   return (
                     <PickerItem

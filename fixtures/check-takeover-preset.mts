@@ -2,12 +2,13 @@
  * Live headless-Chrome E2E check for Agent preset continuity across ACP -> DSH takeover.
  *
  * Uses disposable DSH_HOME directories and a local stdio fake ACP script.
- * Scenario A verifies full 3-plugin collaboration (`dsh-acp-agents`,
- * `dsh-workspace-default-preset`, and `dsh-agent-preset-switch`).
+ * Scenario A verifies that a workspace default applies to the blank session,
+ * leaves existing ACP history alone and permits an explicit pre-turn choice.
  * Scenario B verifies standalone `dsh-acp-agents` falls back to the global default preset.
  *
  * Run from the workspace root:
- *   node plugins/dsh-acp-agents/fixtures/check-takeover-preset.mts [--shots <dir>]
+ *   node plugins/dsh-acp-agents/fixtures/check-takeover-preset.mts [--shots <dir>] [--without-forge]
+ * Use --without-forge to check just the preset flow when nested Git sandboxes are unavailable.
  */
 
 import assert from 'node:assert/strict'
@@ -18,33 +19,30 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import {
-  addLocalPlugin, bySel, byText, click, demoPresetFor, open, prepare, q,
+  addLocalPlugin, bySel, byText, click, clickControl, demoPresetFor, fixtureReply, fixtureText, open, prepare, q,
   seedDemoPreset, sendMessage, withEnvironment, type Page,
 } from '../../../packages/dsh-plugin-shots/dist/index.js'
 
 const pluginDir = resolve(import.meta.dirname, '..')
 const workspaceDefaultPresetDir = resolve(pluginDir, '../dsh-workspace-default-preset')
-const agentPresetSwitchDir = resolve(pluginDir, '../dsh-agent-preset-switch')
 
 const DESKTOP = { width: 1366, height: 860, deviceScaleFactor: 1, mobile: false }
 const ACP_PROMPT = '先用 Codex 查看目录'
 const ACP_REPLY = 'ACP 阶段检查完毕'
 const NATIVE_PROMPT = '现在由 DSH 继续'
-const NATIVE_REPLY = '先确认界面和截图，再整理发布说明。'
 const HERO_SEAT = '[data-acp-hero-seat]'
 const HERO_INPUT = '[data-composer-card]:has([data-acp-composer="hero"]) [data-composer-input][contenteditable="true"]'
 const SEND_BTN = '[data-acp-primary]:not(:disabled)'
-const PRESET_SEAT = 'button[title="选择继续本任务使用的 Agent 预设"]'
+const PRESET_SEAT = 'button[title="选择继续本任务的会话模式"]'
 const RELEASE_BTN = '[data-acp-release="composer"]'
 const RELEASE_CONFIRM = '[data-acp-release-confirm]'
 const PROVENANCE_BADGE = '[data-acp-provenance="codex"]'
-const SWITCH_TRIGGER = '.dshps-trigger'
 const SESSION_PANEL = '[data-session-panel]'
 const SESSION_PANEL_TOGGLE = '[data-session-panel-toggle]'
 const FORGE_CHECKOUT = '[data-forge-checkout]'
 const FORGE_LOCAL = '[data-forge-local]'
 const FORGE_CONNECTION = '[data-forge-connection]'
-const DEFAULT_PRESET_NAME = '标准模式'
+const DEFAULT_PRESET_NAME = '智能体模式'
 const CHAT_PRESET_NAME = '聊天模式'
 
 const RELEASE_PRESET = demoPresetFor('zh')
@@ -86,6 +84,7 @@ createInterface({ input: process.stdin }).on('line', line => {
 
 const shotsIdx = process.argv.indexOf('--shots')
 const shotsDir = shotsIdx >= 0 ? resolve(process.argv[shotsIdx + 1]!) : undefined
+const withForge = !process.argv.includes('--without-forge')
 
 async function bounded<T>(task: Promise<T>, ms: number, label: string): Promise<T> {
   return await Promise.race([
@@ -146,11 +145,13 @@ async function dismissWelcome(page: Page): Promise<void> {
     `Boolean(document.querySelector('[data-composer-card]')) && Boolean(document.querySelector(${JSON.stringify(HERO_SEAT)}))`,
     30_000,
   )
-  await pause(300)
-  const proceed = byText('继续')
+  const proceed = byText(fixtureText('zh').welcome, '[role="dialog"] button')
+  // A fresh profile can mount the welcome dialog after the Hero has rendered.
+  await pause(600)
   if (await page.eval(`Boolean(${proceed})`)) {
-    await click(page, proceed, 'dismiss preview notice')
+    await clickControl(page, proceed, 'dismiss preview notice')
     await page.waitFor(`!(${proceed})`, 5_000)
+    await pause(250)
   }
 }
 
@@ -201,9 +202,9 @@ async function assertForgeEnvironmentLive(page: Page, label: string): Promise<vo
 }
 
 async function startAcpConversationAndOpenRelease(page: Page, label: string): Promise<void> {
-  await click(page, bySel(HERO_SEAT), `${label}: open unified Hero executor menu`)
-  await click(page, bySel('[data-acp-hero-menu] [role="tab"][id$="-acp-tab"]'), `${label}: show ACP agents`)
-  await click(page, byText('Codex', '[data-acp-hero-menu] [role="menuitem"]'), `${label}: select Codex`)
+  await clickControl(page, bySel(HERO_SEAT), `${label}: open unified Hero executor menu`)
+  await clickControl(page, byText('ACP 智能体', '[data-acp-hero-menu] [role="tab"]'), `${label}: show ACP agents`)
+  await clickControl(page, byText('Codex', '[data-acp-hero-menu] [role="menuitem"]'), `${label}: select Codex`)
   await page.waitFor(`Boolean(${q(HERO_INPUT)})`, 10_000)
   await pause(150)
 
@@ -221,16 +222,16 @@ async function startAcpConversationAndOpenRelease(page: Page, label: string): Pr
   assert.equal(await page.eval(`Boolean(document.querySelector('[data-acp-composer="active"]'))`), true, `${label}: ACP composer marker present before takeover`)
   assert.equal(await isVisible(page, PRESET_SEAT), false, `${label}: native preset seat hidden before takeover`)
 
-  await assertForgeEnvironmentLive(page, `${label} (before takeover)`)
+  if (withForge) await assertForgeEnvironmentLive(page, `${label} (before takeover)`)
 
-  await click(page, bySel(RELEASE_BTN), `${label}: open release dialog`)
+  await clickControl(page, bySel(RELEASE_BTN), `${label}: open release dialog`)
   await page.waitFor(`Boolean(${q(RELEASE_CONFIRM)})`, 10_000)
   assert.equal(await page.eval(`Boolean(${q('.acp-release-blockers')})`), false, `${label}: no release blockers`)
   assert.equal(await page.eval(`Boolean(${q('[data-acp-release-force]')})`), false, `${label}: no force release button`)
 }
 
 async function confirmTakeover(page: Page, expectedPreset: string, label: string): Promise<void> {
-  await click(page, bySel(RELEASE_CONFIRM), `${label}: confirm takeover`)
+  await clickControl(page, bySel(RELEASE_CONFIRM), `${label}: confirm takeover`)
   await page.waitFor(
     `Boolean(${q(PROVENANCE_BADGE)}) && !document.querySelector('[data-acp-composer="active"]') && (${q(PRESET_SEAT)})?.getClientRects().length > 0`,
     15_000,
@@ -244,13 +245,13 @@ async function confirmTakeover(page: Page, expectedPreset: string, label: string
     };
   })()`) as { visible: boolean, ariaLabel: string | null, text: string }
   assert.equal(seatState.visible, true, `${label}: native preset seat visible immediately after takeover`)
-  assert.equal(seatState.ariaLabel, `Agent 预设：${expectedPreset}`, `${label}: preset seat aria-label after takeover`)
+  assert.equal(seatState.ariaLabel, `会话模式：${expectedPreset}`, `${label}: preset seat aria-label after takeover`)
   assert.ok(seatState.text.includes(expectedPreset), `${label}: preset seat text includes ${expectedPreset}, got ${JSON.stringify(seatState.text)}`)
 }
 
 async function sendNativeTurn(page: Page, label: string): Promise<void> {
   await sendMessage(page, NATIVE_PROMPT, 'zh')
-  await page.waitFor(`document.body.innerText.includes(${JSON.stringify(NATIVE_REPLY)})`, 30_000)
+  await page.waitFor(`document.body.innerText.includes(${JSON.stringify(fixtureReply)})`, 30_000)
   await pause(200)
   assert.equal(await isVisible(page, PRESET_SEAT), false, `${label}: preset seat locked/hidden after first native turn`)
 }
@@ -267,13 +268,12 @@ async function runScenarioA(agentScript: string): Promise<void> {
   const workspace = join(root, 'project')
   try {
     await mkdir(workspace, { recursive: true })
-    await initGitRepo(workspace)
+    if (withForge) await initGitRepo(workspace)
     await prepare(home, workspace, pluginDir, false)
     await withEnvironment({ home, workspace }, {
       async seed() {
         await addLocalPlugin(home, workspaceDefaultPresetDir)
-        await addLocalPlugin(home, agentPresetSwitchDir)
-        await enableForgeBundle(home)
+        if (withForge) await enableForgeBundle(home)
         await mkdir(join(workspace, '.dsh'), { recursive: true })
         await writeFile(
           join(workspace, '.dsh', 'agent-preset.json'),
@@ -287,38 +287,27 @@ async function runScenarioA(agentScript: string): Promise<void> {
       try {
         await bounded((async () => {
           await dismissWelcome(page)
+          await page.waitFor(`${q(HERO_SEAT)}?.innerText.includes(${JSON.stringify(RELEASE_PRESET.name)})`)
           await startAcpConversationAndOpenRelease(page, 'scenario-a')
-          await confirmTakeover(page, RELEASE_PRESET.name, 'scenario-a')
-          assert.equal(await isVisible(page, SWITCH_TRIGGER), false, 'scenario-a: .dshps-trigger hidden before first native turn')
+          await confirmTakeover(page, DEFAULT_PRESET_NAME, 'scenario-a')
           await pause(150)
           if (shotsDir) await page.shot(join(shotsDir, 'scenario-a-post-takeover.png'))
 
-          await click(page, bySel(PRESET_SEAT), 'scenario-a: open pre-turn preset menu')
-          await click(page, byText(CHAT_PRESET_NAME, '[role="menuitem"]'), `scenario-a: select ${CHAT_PRESET_NAME}`)
+          await clickControl(page, bySel(PRESET_SEAT), 'scenario-a: open pre-turn preset menu')
+          await clickControl(page, byText(CHAT_PRESET_NAME, '[role="menuitem"]'), `scenario-a: select ${CHAT_PRESET_NAME}`)
           await page.waitFor(
-            `${q(PRESET_SEAT)}?.getAttribute('aria-label') === ${JSON.stringify(`Agent 预设：${CHAT_PRESET_NAME}`)}`,
+            `${q(PRESET_SEAT)}?.getAttribute('aria-label') === ${JSON.stringify(`会话模式：${CHAT_PRESET_NAME}`)}`,
             10_000,
           )
 
           await sendNativeTurn(page, 'scenario-a')
-          await assertForgeEnvironmentLive(page, 'scenario-a (after takeover)')
-          await page.waitFor(
-            `Boolean(${q(PROVENANCE_BADGE)}) && (${q(SWITCH_TRIGGER)})?.getClientRects().length > 0 && ${q(SWITCH_TRIGGER)}.innerText.includes(${JSON.stringify(CHAT_PRESET_NAME)})`,
-            15_000,
-          )
+          if (withForge) await assertForgeEnvironmentLive(page, 'scenario-a (after takeover)')
+          await page.waitFor(`${q(PROVENANCE_BADGE)}?.closest('header')?.innerText.includes(${JSON.stringify(CHAT_PRESET_NAME)})`)
           await pause(150)
           if (shotsDir) await page.shot(join(shotsDir, 'scenario-a-post-native-turn.png'))
 
-          await click(page, bySel(SWITCH_TRIGGER), 'scenario-a: open header preset switcher')
-          await click(page, byText(RELEASE_PRESET.name, '.dshps-menu [role="menuitem"]'), `scenario-a: choose ${RELEASE_PRESET.name}`)
-          await click(page, byText('切换', '[role="dialog"]:has(.dshps-section) button'), 'scenario-a: confirm preset switch')
-          await page.waitFor(
-            `${q(SWITCH_TRIGGER)}?.innerText.includes(${JSON.stringify(RELEASE_PRESET.name)})`,
-            15_000,
-          )
-
           await assertCleanErrors(page, 'scenario-a')
-          console.log('[PASS] scenario-a: workspace default -> pre-turn composer switch -> native turn -> header switch')
+          console.log('[PASS] scenario-a: blank workspace default -> ACP history -> pre-turn choice -> locked header label')
         })(), 120_000, 'scenario-a takeover preset E2E')
       } finally {
         await page.close()
@@ -335,11 +324,11 @@ async function runScenarioB(agentScript: string): Promise<void> {
   const workspace = join(root, 'project')
   try {
     await mkdir(workspace, { recursive: true })
-    await initGitRepo(workspace)
+    if (withForge) await initGitRepo(workspace)
     await prepare(home, workspace, pluginDir, false)
     await withEnvironment({ home, workspace }, {
       async seed() {
-        await enableForgeBundle(home)
+        if (withForge) await enableForgeBundle(home)
         await appendAcpProfile(home, agentScript)
       },
     }, 'dark', 'zh', async (url) => {
@@ -347,11 +336,11 @@ async function runScenarioB(agentScript: string): Promise<void> {
       try {
         await bounded((async () => {
           await dismissWelcome(page)
+          await page.waitFor(`${q(HERO_SEAT)}?.innerText.includes(${JSON.stringify(DEFAULT_PRESET_NAME)})`)
           await startAcpConversationAndOpenRelease(page, 'scenario-b')
           await confirmTakeover(page, DEFAULT_PRESET_NAME, 'scenario-b')
           await sendNativeTurn(page, 'scenario-b')
-          await assertForgeEnvironmentLive(page, 'scenario-b (after takeover)')
-          assert.equal(await isVisible(page, SWITCH_TRIGGER), false, 'scenario-b: no .dshps-trigger without switch plugin')
+          if (withForge) await assertForgeEnvironmentLive(page, 'scenario-b (after takeover)')
           await page.waitFor(`(() => {
             const header = document.querySelector(${JSON.stringify(PROVENANCE_BADGE)})?.closest('header');
             return Boolean(header && header.innerText.includes(${JSON.stringify(DEFAULT_PRESET_NAME)}));

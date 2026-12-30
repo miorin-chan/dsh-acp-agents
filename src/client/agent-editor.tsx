@@ -718,6 +718,8 @@ export function AcpAgentEditorModal({
   }
 
   const title = mode === 'edit' ? t('editorEditTitle') : t('editorAddTitle')
+  const invalidJson = parsed?.ok === false && error !== undefined
+  const jsonAlert = error?.message ?? (json?.copy === 'failed' ? t('errCopyFailed') : undefined)
 
   return (
     <Modal
@@ -1052,11 +1054,16 @@ export function AcpAgentEditorModal({
                 {json.copy === 'copied' ? t('jsonCopied') : t('jsonCopy')}
               </Button>
             </div>
+            {jsonAlert && (
+              <p id={`${baseId}-json-error`} className="knobs-feedback" role="alert">{jsonAlert}</p>
+            )}
             <textarea
               id={`${baseId}-json`}
               className="acp-editor-textarea acp-editor-json-textarea"
               rows={11}
               aria-label={t('jsonEditorLabel')}
+              aria-invalid={invalidJson || undefined}
+              aria-describedby={invalidJson ? `${baseId}-json-error` : undefined}
               value={json.text}
               disabled={saving}
               onChange={event => {
@@ -1065,11 +1072,10 @@ export function AcpAgentEditorModal({
               }}
             />
             {json.copy === 'copied' && <span className="acp-editor-hint">{t('jsonEnvOmitted')}</span>}
-            {json.copy === 'failed' && <p className="knobs-feedback" role="alert">{t('errCopyFailed')}</p>}
           </div>
         )}
 
-        {error && !error.field && (
+        {!json && error && !error.field && (
           <p className="knobs-feedback" role="alert">{error.message}</p>
         )}
 

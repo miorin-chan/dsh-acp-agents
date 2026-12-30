@@ -1294,6 +1294,17 @@ for (const [label, invalid, error, valid, key, expected] of [
   })
 }
 
+function assertJsonAlert(textarea: ReactTestInstance, invalid: boolean) {
+  const wrap = textarea.parent!
+  const alert = wrap.find(n => n.props.role === 'alert')
+  const header = wrap.find(n => n.props.className === 'acp-editor-json-head')
+  assert.ok(wrap.children.indexOf(header) < wrap.children.indexOf(alert))
+  assert.ok(wrap.children.indexOf(alert) < wrap.children.indexOf(textarea))
+  if (invalid) assert.ok(alert.props.id)
+  assert.equal(textarea.props['aria-describedby'], invalid ? alert.props.id : undefined)
+  assert.equal(textarea.props['aria-invalid'], invalid || undefined)
+}
+
 test('agent editor allows JSON import from a blank form and rejects invalid JSON copies without writing', async t => {
   const writes: string[] = []
   const { field, change, select, copy, button, alerts } = await openAgentEditor(t, async text => {
@@ -1309,9 +1320,15 @@ test('agent editor allows JSON import from a blank form and rejects invalid JSON
     await change(labels.jsonEditorLabel, invalid)
     await copy()
     assert.deepEqual(writes, [])
+    assert.equal(alerts().length, 1)
     assert.ok(alerts()[0]?.includes(error))
     assert.equal(field(labels.jsonEditorLabel).props.value, invalid)
+    assertJsonAlert(field(labels.jsonEditorLabel), true)
   }
+  await change(labels.jsonEditorLabel, '{"id":"new","command":"run"}')
+  assert.deepEqual(alerts(), [])
+  assert.equal(field(labels.jsonEditorLabel).props['aria-describedby'], undefined)
+  assert.equal(field(labels.jsonEditorLabel).props['aria-invalid'], undefined)
 })
 
 test('agent editor reports clipboard failures and lets the user retry the current JSON', async t => {
@@ -1326,6 +1343,7 @@ test('agent editor reports clipboard failures and lets the user retry the curren
   for (let i = 0; i < 2; i++) {
     await copy()
     assert.deepEqual(alerts(), [labels.errCopyFailed])
+    assertJsonAlert(field(labels.jsonEditorLabel), false)
     assert.equal(field(labels.jsonEditorLabel).props.value, original)
   }
   await copy()

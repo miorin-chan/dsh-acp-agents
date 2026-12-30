@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.11 — 2026-12-30
+
+- Keep the native helper installation script disabled for the current subprocess package.
+  This release includes the changes tagged as `0.2.10`, which did not reach npm.
+
 ## 0.2.10 — 2026-12-30
 
 - Use the native mode list on the home screen and remove obsolete companion APIs for injecting turns

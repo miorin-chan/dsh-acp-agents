@@ -2,7 +2,7 @@
 allowBuilds:
   'esbuild@0.28.2': false
   # Native ACP verification uses pipes and the prebuilt platform bindings, never a PTY.
-  '@deepseek-ai/dsh-subprocess-local@0.4.0-rc.1': false
+  '@deepseek-ai/dsh-subprocess-local@0.4.1-alpha.1': false
   'node-pty@1.2.0-beta.15': false
   'koffi@3.1.1': false
 

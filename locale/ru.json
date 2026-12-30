@@ -218,6 +218,7 @@
     "jsonEditorLabel": "Определение агента ACP (JSON)",
     "jsonCopy": "Копировать JSON для обмена",
     "jsonCopied": "Скопировано",
+    "errCopyFailed": "Не удалось скопировать JSON в буфер обмена. Повторите попытку.",
     "jsonEnvOmitted": "Значения переменных окружения и MCP env/headers скрыты для безопасности.",
     "commandPreviewLabel": "Предпросмотр команды запуска",
     "commandPreviewEnv": "Ключи переменных окружения",

@@ -219,6 +219,7 @@
     "jsonEditorLabel": "ACP 智能体定义（JSON）",
     "jsonCopy": "复制可分享 JSON",
     "jsonCopied": "已复制",
+    "errCopyFailed": "无法将 JSON 复制到剪贴板。可以重试。",
     "jsonEnvOmitted": "出于安全考虑，已省略环境变量及 MCP 的 env/headers 值。",
     "commandPreviewLabel": "启动命令确认预览",
     "commandPreviewEnv": "附加环境变量键",

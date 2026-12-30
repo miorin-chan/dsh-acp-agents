@@ -218,6 +218,7 @@
     "jsonEditorLabel": "ACP エージェント定義（JSON）",
     "jsonCopy": "共有用 JSON をコピー",
     "jsonCopied": "コピーしました",
+    "errCopyFailed": "JSON をクリップボードにコピーできませんでした。もう一度お試しください。",
     "jsonEnvOmitted": "安全のため環境変数および MCP の env/headers の値は省略しました。",
     "commandPreviewLabel": "起動コマンドの確認",
     "commandPreviewEnv": "追加の環境変数キー",

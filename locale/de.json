@@ -218,6 +218,7 @@
     "jsonEditorLabel": "ACP-Agentendefinition (JSON)",
     "jsonCopy": "Teilbares JSON kopieren",
     "jsonCopied": "Kopiert",
+    "errCopyFailed": "JSON konnte nicht in die Zwischenablage kopiert werden. Versuchen Sie es erneut.",
     "jsonEnvOmitted": "Umgebungs- sowie MCP-env/headers-Werte wurden aus Sicherheitsgründen weggelassen.",
     "commandPreviewLabel": "Startbefehl-Vorschau",
     "commandPreviewEnv": "Zusätzliche Umgebungsschlüssel",

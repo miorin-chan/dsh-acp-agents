@@ -219,6 +219,7 @@
     "jsonEditorLabel": "ACP agent definition (JSON)",
     "jsonCopy": "Copy shareable JSON",
     "jsonCopied": "Copied",
+    "errCopyFailed": "Could not copy JSON to the clipboard. Try again.",
     "jsonEnvOmitted": "Environment and MCP header/env values are omitted for safety.",
     "commandPreviewLabel": "Launch command preview",
     "commandPreviewEnv": "Extra env keys",

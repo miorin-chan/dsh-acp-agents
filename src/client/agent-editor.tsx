@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/client/agent-editor
  */
 
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   CommandText,
@@ -281,39 +281,15 @@ export function draftFromDefinition(
   return definitionToDraft(definition, definition.id, definition.label, presetId)
 }
 
-/** Build a clean JSON string representing the draft (optionally omitting `env` and MCP secrets for safe sharing). */
-export function draftToJson(draft: AgentEditorDraft, options?: { readonly omitEnv?: boolean }): string {
-  const args = draftArgs(draft)
-  const envParsed = parseKvLines(draft.envText, false)
-  const optParsed = parseSessionOptionsLines(draft.sessionOptionsText)
-  const mcpParsed = parseMcpServersText(draft.mcpServersText)
-  const obj: Record<string, unknown> = {
-    id: draft.id.trim(),
-    label: draft.label.trim() || draft.id.trim(),
-    command: draft.command.trim(),
-    args,
-    permission: draft.permission,
+/** Serialize only parsed profile fields. Preset and enablement metadata belong to the settings store. */
+function profileJson(input: AcpProfileDefinitionInput, purpose: 'edit' | 'share'): string {
+  const { presetId, enabled, env, sessionOptions, mcpServers, ...profile } = input
+  const obj = {
+    ...profile,
+    ...purpose === 'edit' && env && Object.keys(env).length > 0 ? { env } : {},
+    ...sessionOptions && Object.keys(sessionOptions).length > 0 ? { sessionOptions } : {},
+    mcpServers: purpose === 'share' ? mcpServers?.map(redactMcpServer) : mcpServers,
   }
-  if (draft.sessionPermission !== 'ask') obj.sessionPermission = draft.sessionPermission
-  if (draft.presetMode !== undefined) obj.presetMode = draft.presetMode
-  if (optParsed.ok && Object.keys(optParsed.record).length > 0) obj.sessionOptions = optParsed.record
-  if (mcpParsed.ok && mcpParsed.value.length > 0) {
-    obj.mcpServers = options?.omitEnv === true
-      ? mcpParsed.value.map(redactMcpServer)
-      : mcpParsed.value
-  }
-  if (!options?.omitEnv && envParsed.ok && Object.keys(envParsed.record).length > 0) obj.env = envParsed.record
-  if (draft.model.trim() !== '') obj.model = draft.model.trim()
-  if (draft.effort.trim() !== '') obj.effort = draft.effort.trim()
-  if (draft.modelConfigId.trim() !== '') obj.modelConfigId = draft.modelConfigId.trim()
-  if (draft.effortConfigId.trim() !== '') obj.effortConfigId = draft.effortConfigId.trim()
-  const timeoutTrimmed = draft.timeoutMsText.trim()
-  if (timeoutTrimmed !== '') {
-    const parsedTimeout = Number(timeoutTrimmed)
-    if (Number.isSafeInteger(parsedTimeout) && parsedTimeout >= 0) obj.timeoutMs = parsedTimeout
-  }
-  if (draft.idleTimeoutMs !== undefined) obj.idleTimeoutMs = draft.idleTimeoutMs
-  if (draft.teardownMode !== 'kill') obj.teardownMode = draft.teardownMode
   return `${JSON.stringify(obj, null, 2)}\n`
 }
 
@@ -344,33 +320,41 @@ export type ValidationResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly message: string }
 
-/** Validate the form draft and convert it into a Host `upsertProfile` payload. */
-export function validateFormDraft(
+type AdvancedField = 'env' | 'opts' | 'mcp' | 'timeout'
+type EditorError = { readonly message: string; readonly field?: AdvancedField }
+type FormResult =
+  | { readonly ok: true; readonly value: AcpProfileDefinitionInput }
+  | ({ readonly ok: false } & EditorError)
+
+/** JSON import must remain accessible before the user fills in the required fields. */
+function parseFormDraft(
   draft: AgentEditorDraft,
-  existingIds: ReadonlySet<string>,
-  mode: 'add' | 'edit',
   t: SettingsT,
-): ValidationResult<AcpProfileDefinitionInput> {
+  save?: { readonly existingIds: ReadonlySet<string>; readonly mode: 'add' | 'edit' },
+): FormResult {
   const id = draft.id.trim()
-  if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, message: t('errIdRequired') }
-  if (mode === 'add' && existingIds.has(id)) return { ok: false, message: t('errIdDuplicate') }
   const command = draft.command.trim()
-  if (command === '') return { ok: false, message: t('errCommandRequired') }
+  if (save) {
+    if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, message: t('errIdRequired') }
+    if (save.mode === 'add' && save.existingIds.has(id)) return { ok: false, message: t('errIdDuplicate') }
+    if (command === '') return { ok: false, message: t('errCommandRequired') }
+  }
 
   const envParsed = parseKvLines(draft.envText, false)
-  if (!envParsed.ok) return { ok: false, message: t('errKvFormat') }
+  if (!envParsed.ok) return { ok: false, field: 'env', message: t('errKvFormat') }
 
   const optParsed = parseSessionOptionsLines(draft.sessionOptionsText)
   if (!optParsed.ok) {
     return {
       ok: false,
+      field: 'opts',
       message: optParsed.reason === 'emptyValue' ? t('errSessionOptionValue') : t('errKvFormat'),
     }
   }
 
   const mcpParsed = parseMcpServersText(draft.mcpServersText)
   if (!mcpParsed.ok) {
-    return { ok: false, message: `${t('errMcpInvalid')} (${mcpParsed.message})` }
+    return { ok: false, field: 'mcp', message: `${t('errMcpInvalid')} (${mcpParsed.message})` }
   }
 
   let timeoutMs: number | undefined
@@ -378,7 +362,7 @@ export function validateFormDraft(
   if (timeoutTrimmed !== '') {
     const parsed = Number(timeoutTrimmed)
     if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      return { ok: false, message: t('errTimeoutInvalid') }
+      return { ok: false, field: 'timeout', message: t('errTimeoutInvalid') }
     }
     timeoutMs = parsed
   }
@@ -527,17 +511,24 @@ function EditorField({
   id,
   label,
   hint,
+  error,
   children,
 }: {
   readonly id: string
   readonly label: string
   readonly hint?: string
+  readonly error?: string
   readonly children: ReactNode
 }) {
+  const labelRef = useRef<HTMLLabelElement>(null)
+  useEffect(() => {
+    if (error) labelRef.current?.control?.focus()
+  }, [error])
   return (
     <div className="acp-editor-field">
-      <label className="acp-editor-label" htmlFor={id}>{label}</label>
+      <label ref={labelRef} className="acp-editor-label" htmlFor={id}>{label}</label>
       {children}
+      {error && <p className="knobs-feedback" role="alert">{error}</p>}
       {hint !== undefined && <span className="acp-editor-hint">{hint}</span>}
     </div>
   )
@@ -573,6 +564,11 @@ function EditorSegmentRow<T extends string>({
   )
 }
 
+interface JsonDraft {
+  readonly text: string
+  readonly copy?: 'pending' | 'copied' | 'failed'
+}
+
 export function AcpAgentEditorModal({
   open,
   mode,
@@ -587,12 +583,11 @@ export function AcpAgentEditorModal({
   onRestoreBaseline,
 }: AcpAgentEditorModalProps) {
   const baseId = useId()
-  const [method, setMethod] = useState<EditorMethod>('form')
+  const [json, setJson] = useState<JsonDraft>()
+  const method: EditorMethod = json === undefined ? 'form' : 'json'
   const [draft, setDraft] = useState<AgentEditorDraft>(emptyAgentDraft)
-  const [jsonText, setJsonText] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [copiedJson, setCopiedJson] = useState(false)
+  const [error, setError] = useState<EditorError>()
 
   useEffect(() => {
     if (!open) return
@@ -602,10 +597,8 @@ export function AcpAgentEditorModal({
         ? draftFromPreset(initialPreset, existingIds)
         : emptyAgentDraft()
     setDraft(nextDraft)
-    setJsonText(draftToJson(nextDraft))
-    setMethod('form')
+    setJson(undefined)
     setError(undefined)
-    setCopiedJson(false)
     const hasAdvanced = nextDraft.envText !== ''
       || nextDraft.sessionOptionsText !== ''
       || nextDraft.mcpServersText !== ''
@@ -635,13 +628,29 @@ export function AcpAgentEditorModal({
   const activePreset = presets.find(p => p.id === (draft.presetId ?? draft.id))
   const lockedId = mode === 'edit' ? editingProfile?.id : undefined
 
+  const parsed = json === undefined ? undefined
+    : parseJsonDefinition(json.text, existingIds, mode, lockedId, draft.presetId, t)
+
+  const readForm = (source: AgentEditorDraft, purpose: 'edit' | 'save') => {
+    const result = parseFormDraft(source, t, purpose === 'save' ? { existingIds, mode } : undefined)
+    if (result.ok) return result.value
+    if (result.field) setShowAdvanced(true)
+    setError(result)
+    return undefined
+  }
+
+  const openJson = (source: AgentEditorDraft): void => {
+    const input = readForm(source, 'edit')
+    if (input) setJson({ text: profileJson(input, 'edit') })
+  }
+
   const applyTemplate = (preset: AcpPresetView | undefined): void => {
     const next = preset === undefined
       ? emptyAgentDraft()
       : draftFromPreset(preset, existingIds, lockedId)
     setDraft(next)
-    setJsonText(draftToJson(next))
     setError(undefined)
+    if (json) openJson(next)
     if (preset !== undefined && (preset.presetMode !== undefined || Object.keys(preset.sessionOptions).length > 0)) {
       setShowAdvanced(true)
     }
@@ -650,31 +659,27 @@ export function AcpAgentEditorModal({
   const switchMethod = (next: EditorMethod): void => {
     if (next === method) return
     setError(undefined)
-    if (next === 'json') {
-      setJsonText(draftToJson(draft))
-      setMethod('json')
+    if (!parsed) {
+      openJson(draft)
       return
     }
-    const parsed = parseJsonDefinition(jsonText, existingIds, mode, lockedId, draft.presetId, t)
     if (!parsed.ok) {
-      setError(parsed.message)
+      setError(parsed)
       return
     }
     setDraft(parsed.value.draft)
-    setMethod('form')
+    setJson(undefined)
   }
 
   // Live preview of the exact launch command and extra env keys before saving.
   const previewSource = (() => {
-    if (method === 'json') {
-      const parsed = parseJsonDefinition(jsonText, existingIds, mode, lockedId, draft.presetId, t)
-      if (parsed.ok) {
-        return {
-          command: parsed.value.input.command,
-          args: parsed.value.input.args ?? [],
-          envKeys: Object.keys(parsed.value.input.env ?? {}),
-          mcpSummary: summarizeMcpServers(parsed.value.input.mcpServers ?? []),
-        }
+    if (parsed) {
+      const input = parsed.ok ? parsed.value.input : undefined
+      return {
+        command: input?.command ?? '',
+        args: input?.args ?? [],
+        envKeys: Object.keys(input?.env ?? {}),
+        mcpSummary: summarizeMcpServers(input?.mcpServers ?? []),
       }
     }
     const envParsed = parseKvLines(draft.envText, false)
@@ -690,38 +695,26 @@ export function AcpAgentEditorModal({
   const handleSubmit = async (): Promise<void> => {
     if (saving) return
     setError(undefined)
-    let payload: AcpProfileDefinitionInput
-    if (method === 'json') {
-      const parsed = parseJsonDefinition(jsonText, existingIds, mode, lockedId, draft.presetId, t)
-      if (!parsed.ok) {
-        setError(parsed.message)
-        return
-      }
-      payload = parsed.value.input
-    } else {
-      const validated = validateFormDraft(draft, existingIds, mode, t)
-      if (!validated.ok) {
-        setError(validated.message)
-        return
-      }
-      payload = validated.value
+    if (parsed && !parsed.ok) {
+      setError(parsed)
+      return
     }
-    const ok = await onSave(payload)
-    if (!ok) {
-      setError(t('errSaveFailed'))
-    }
+    const payload = parsed ? parsed.value.input : readForm(draft, 'save')
+    if (payload && !(await onSave(payload))) setError({ message: t('errSaveFailed') })
   }
 
   const handleCopyJson = async (): Promise<void> => {
-    const sourceDraft = method === 'json'
-      ? (() => {
-          const parsed = parseJsonDefinition(jsonText, existingIds, mode, lockedId, draft.presetId, t)
-          return parsed.ok ? parsed.value.draft : draft
-        })()
-      : draft
-    const shareable = draftToJson(sourceDraft, { omitEnv: true })
-    await writeClipboard(shareable).catch(() => false)
-    setCopiedJson(true)
+    if (!json || !parsed || json.copy === 'pending') return
+    if (!parsed.ok) {
+      setError(parsed)
+      return
+    }
+    setError(undefined)
+    const pending = { text: json.text, copy: 'pending' } as const
+    setJson(pending)
+    const copied = await writeClipboard(profileJson(parsed.value.input, 'share')).catch(() => false)
+    // Only show feedback if this draft is still waiting for this write.
+    setJson(current => current === pending ? { text: pending.text, copy: copied ? 'copied' : 'failed' } : current)
   }
 
   const title = mode === 'edit' ? t('editorEditTitle') : t('editorAddTitle')
@@ -815,7 +808,7 @@ export function AcpAgentEditorModal({
           />
         </div>
 
-        {method === 'form' ? (
+        {json === undefined ? (
           <div className="acp-editor-form">
             <div className="acp-editor-grid">
               <EditorField id={`${baseId}-id`} label={t('fieldId')} hint={t('fieldIdHint')}>
@@ -914,6 +907,7 @@ export function AcpAgentEditorModal({
                 <EditorField
                   id={`${baseId}-opts`}
                   label={t('fieldSessionOptions')}
+                  error={error?.field === 'opts' ? error.message : undefined}
                   {...draft.presetMode === undefined ? {} : { hint: t('presetModeHint', { mode: draft.presetMode }) }}
                 >
                   <textarea
@@ -931,7 +925,12 @@ export function AcpAgentEditorModal({
                   />
                 </EditorField>
 
-                <EditorField id={`${baseId}-mcp`} label={t('fieldMcpServers')} hint={t('fieldMcpServersHint')}>
+                <EditorField
+                  id={`${baseId}-mcp`}
+                  label={t('fieldMcpServers')}
+                  hint={t('fieldMcpServersHint')}
+                  error={error?.field === 'mcp' ? error.message : undefined}
+                >
                   <textarea
                     id={`${baseId}-mcp`}
                     className="acp-editor-textarea"
@@ -947,7 +946,12 @@ export function AcpAgentEditorModal({
                   />
                 </EditorField>
 
-                <EditorField id={`${baseId}-env`} label={t('fieldEnv')} hint={t('fieldEnvHint')}>
+                <EditorField
+                  id={`${baseId}-env`}
+                  label={t('fieldEnv')}
+                  hint={t('fieldEnvHint')}
+                  error={error?.field === 'env' ? error.message : undefined}
+                >
                   <textarea
                     id={`${baseId}-env`}
                     className="acp-editor-textarea"
@@ -994,7 +998,11 @@ export function AcpAgentEditorModal({
                 />
 
                 <div className="acp-editor-grid">
-                  <EditorField id={`${baseId}-timeout`} label={t('fieldTimeoutMs')}>
+                  <EditorField
+                    id={`${baseId}-timeout`}
+                    label={t('fieldTimeoutMs')}
+                    error={error?.field === 'timeout' ? error.message : undefined}
+                  >
                     <Input
                       id={`${baseId}-timeout`}
                       aria-label={t('fieldTimeoutMs')}
@@ -1038,10 +1046,10 @@ export function AcpAgentEditorModal({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={saving}
+                disabled={saving || json.copy === 'pending'}
                 onClick={() => { void handleCopyJson() }}
               >
-                {copiedJson ? t('jsonCopied') : t('jsonCopy')}
+                {json.copy === 'copied' ? t('jsonCopied') : t('jsonCopy')}
               </Button>
             </div>
             <textarea
@@ -1049,16 +1057,20 @@ export function AcpAgentEditorModal({
               className="acp-editor-textarea acp-editor-json-textarea"
               rows={11}
               aria-label={t('jsonEditorLabel')}
-              value={jsonText}
+              value={json.text}
               disabled={saving}
               onChange={event => {
-                setJsonText(event.target.value)
+                setJson({ text: event.target.value })
                 setError(undefined)
-                setCopiedJson(false)
               }}
             />
-            {copiedJson && <span className="acp-editor-hint">{t('jsonEnvOmitted')}</span>}
+            {json.copy === 'copied' && <span className="acp-editor-hint">{t('jsonEnvOmitted')}</span>}
+            {json.copy === 'failed' && <p className="knobs-feedback" role="alert">{t('errCopyFailed')}</p>}
           </div>
+        )}
+
+        {error && !error.field && (
+          <p className="knobs-feedback" role="alert">{error.message}</p>
         )}
 
         <div className="acp-editor-preview" data-acp-command-preview="">
@@ -1080,10 +1092,6 @@ export function AcpAgentEditorModal({
           )}
           <span className="acp-editor-hint">{t('commandPreviewNote')}</span>
         </div>
-
-        {error !== undefined && (
-          <p className="knobs-feedback" role="alert">{error}</p>
-        )}
       </div>
     </Modal>
   )

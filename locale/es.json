@@ -218,6 +218,7 @@
     "jsonEditorLabel": "Definición del agente ACP (JSON)",
     "jsonCopy": "Copiar JSON compartible",
     "jsonCopied": "Copiado",
+    "errCopyFailed": "No se pudo copiar el JSON al portapapeles. Inténtelo de nuevo.",
     "jsonEnvOmitted": "Se omitieron los valores de entorno y env/headers de MCP por seguridad.",
     "commandPreviewLabel": "Vista previa del comando",
     "commandPreviewEnv": "Claves de entorno adicionales",

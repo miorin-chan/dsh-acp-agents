@@ -1185,9 +1185,10 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
   assert.deepEqual(((await deleteOpencodeRes.json()) as AcpSettingsResponse).settings.profiles.map(p => p.id), ['codex', 'claude'])
 })
 
-test('detail-page UI supports templates, Form/JSON bidirectional editing, shareable JSON redaction, enable toggle, and delete confirm', async t => {
+async function openAgentEditor(t: TestContext, writeClipboard: (text: string) => Promise<boolean> = async () => true) {
   const globals = globalThis as Record<string, unknown>
   const prevActEnv = globals.IS_REACT_ACT_ENVIRONMENT
+  const prevEventSource = globals.EventSource
   const prevFetch = globals.fetch
   const prevStorage = globals.localStorage
   const local = createBrowserMemoryStorage()
@@ -1202,12 +1203,8 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   })
   await host.ready
 
-  const copiedTexts: string[] = []
   const primitives = createUiPrimitivesStub()
-  primitives.writeClipboard = async (text: string) => {
-    copiedTexts.push(text)
-    return true
-  }
+  primitives.writeClipboard = writeClipboard
 
   globals.fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -1217,8 +1214,11 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
     return new Response(null, { status: 404 })
   }
 
-  t.after(() => {
+  let tree: ReactTestRenderer | undefined
+  t.after(async () => {
+    await act(async () => { tree?.unmount() })
     globals.IS_REACT_ACT_ENVIRONMENT = prevActEnv
+    globals.EventSource = prevEventSource
     globals.fetch = prevFetch
     globals.localStorage = prevStorage
   })
@@ -1234,7 +1234,6 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   const ConfigComponent = configSlot.component as ComponentType<Record<string, unknown>>
   const tFn = fakeCtx.locale.bind(SETTINGS_NS)
 
-  let tree: ReactTestRenderer | undefined
   await act(async () => {
     tree = create(createElement(ConfigComponent, { view: 'page', t: tFn }))
   })
@@ -1249,6 +1248,111 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
 
   // Modal opens prefilled with OpenCode template + live launch command preview.
   const modal = root.find(n => n.props['data-primitive'] === 'Modal')
+  const field = (label: string) => modal.find(n =>
+    (n.type === 'textarea' || n.type === 'input') && n.props['aria-label'] === label,
+  )
+  const change = (label: string, value: string) => act(async () => {
+    field(label).props.onChange({ target: { value } })
+  })
+  const select = (method: 'form' | 'json') => act(async () => {
+    modal.find(n => n.props['data-segment'] === method).props.onClick()
+  })
+  const button = (label: string) => modal.find(n => n.type === 'button' && n.children.includes(label))
+  const copy = () => act(async () => { button(settingsLabels.en.jsonCopy).props.onClick() })
+  const alerts = () => modal.findAll(n => n.props.role === 'alert').map(n => n.children.join(''))
+  return { host, tree: tree!, root, modal, field, change, select, button, copy, alerts }
+}
+
+const labels = settingsLabels.en
+for (const [label, invalid, error, valid, key, expected] of [
+  [labels.fieldMcpServers, '  [{"name":"docs"}  ', labels.errMcpInvalid, '[{"name":"docs","command":"node"}]',
+    'mcpServers', [{ type: 'stdio', name: 'docs', command: 'node', args: [], env: {} }]],
+  [labels.fieldEnv, 'OK=1\n  UNFINISHED ', labels.errKvFormat, 'OK=1\nEMPTY=', 'env', { OK: '1', EMPTY: '' }],
+  [labels.fieldSessionOptions, 'fast=true\nmode= ', labels.errSessionOptionValue, 'fast=true\nmode="false"',
+    'sessionOptions', { fast: true, mode: 'false' }],
+  [labels.fieldTimeoutMs, ' -1 ', labels.errTimeoutInvalid, '0', 'timeoutMs', 0],
+] as const) {
+  test(`agent editor keeps an invalid ${label} draft and accepts corrections`, async t => {
+    const { modal, field, change, select } = await openAgentEditor(t)
+    const toggle = () => act(async () => {
+      modal.find(n => n.type === 'button' && n.props.className === 'acp-editor-advanced-toggle').props.onClick()
+    })
+    await toggle()
+    await change(label, invalid)
+    await toggle()
+    await select('json')
+    assert.equal(modal.find(n => n.props['data-segment'] === 'form').props['data-selected'], true)
+    assert.equal(field(label).props.value, invalid)
+    const alert = modal.find(n => n.props.role === 'alert')
+    assert.ok(alert.children.join('').includes(error))
+    assert.ok(alert.parent!.find(n => n.type === 'label' && n.children.includes(label)))
+    await change(label, valid)
+    await select('json')
+    await select('form')
+    await select('json')
+    assert.deepEqual(JSON.parse(field(labels.jsonEditorLabel).props.value)[key], expected)
+  })
+}
+
+test('agent editor allows JSON import from a blank form and rejects invalid JSON copies without writing', async t => {
+  const writes: string[] = []
+  const { field, change, select, copy, button, alerts } = await openAgentEditor(t, async text => {
+    writes.push(text)
+    return true
+  })
+  await act(async () => { button(labels.editorBlankTemplate).props.onClick() })
+  await select('json')
+  for (const [invalid, error] of [
+    ['{broken', labels.errJsonInvalid],
+    ['{"id":"new","command":"run","timeoutMs":-1}', labels.errTimeoutInvalid],
+  ]) {
+    await change(labels.jsonEditorLabel, invalid)
+    await copy()
+    assert.deepEqual(writes, [])
+    assert.ok(alerts()[0]?.includes(error))
+    assert.equal(field(labels.jsonEditorLabel).props.value, invalid)
+  }
+})
+
+test('agent editor reports clipboard failures and lets the user retry the current JSON', async t => {
+  let attempts = 0
+  const { select, copy, button, alerts, field } = await openAgentEditor(t, async () => {
+    attempts += 1
+    if (attempts === 2) throw new Error('denied')
+    return attempts === 3
+  })
+  await select('json')
+  const original = field(labels.jsonEditorLabel).props.value
+  for (let i = 0; i < 2; i++) {
+    await copy()
+    assert.deepEqual(alerts(), [labels.errCopyFailed])
+    assert.equal(field(labels.jsonEditorLabel).props.value, original)
+  }
+  await copy()
+  assert.deepEqual(alerts(), [])
+  assert.ok(button(labels.jsonCopied))
+  await select('form')
+  await select('json')
+  assert.ok(button(labels.jsonCopy))
+})
+
+test('agent editor ignores a late clipboard result after editing the JSON', async t => {
+  const write = Promise.withResolvers<boolean>()
+  const { change, select, copy, button, alerts } = await openAgentEditor(t, () => write.promise)
+  await select('json')
+  await copy()
+  await change(settingsLabels.en.jsonEditorLabel, '{broken')
+  await act(async () => { write.resolve(true) })
+  assert.ok(button(settingsLabels.en.jsonCopy))
+  assert.deepEqual(alerts(), [])
+})
+
+test('detail-page UI supports templates, Form/JSON bidirectional editing, shareable JSON redaction, enable toggle, and delete confirm', async t => {
+  const copiedTexts: string[] = []
+  const { host, tree, root, modal } = await openAgentEditor(t, async text => {
+    copiedTexts.push(text)
+    return true
+  })
   const preview = modal.find(n => n.props['data-primitive'] === 'CommandText')
   assert.equal(preview.children.join(''), 'opencode acp')
   assert.ok(modal.find(n => n.type === 'p' && n.children.includes(settingsLabels.en.permAskHint)))
@@ -1446,6 +1550,4 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   const lines = editModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldArgs)
   await act(async () => { lines.props.onChange({ target: { value: '  -y  \n\n @example/acp ' } }) })
   assert.equal(editModal.find(n => n.props['data-primitive'] === 'CommandText').children.join(''), 'npx -y @example/acp')
-
-  await act(async () => { tree!.unmount() })
 })

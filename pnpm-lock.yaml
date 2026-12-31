@@ -112,8 +112,8 @@ importers:
         specifier: 0.1.5
         version: 0.1.5(react@19.3.1)
       '@miorin/dsh-plugin-shots':
-        specifier: 0.1.5
-        version: 0.1.5
+        specifier: 0.1.6
+        version: 0.1.6
       '@miorin/dsh-plugin-test-kit':
         specifier: 0.1.2
         version: 0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -1098,8 +1098,8 @@ packages:
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
 
-  '@miorin/dsh-plugin-shots@0.1.5':
-    resolution: {integrity: sha512-x8BhdxnCVugJjEycvusTrSon2htaegZBdzGctVpDMGkIJ9fx2D919Dvv7EoGj0v1NuYg0/CM+q6o2oJHYR57Jg==}
+  '@miorin/dsh-plugin-shots@0.1.6':
+    resolution: {integrity: sha512-vGMN+HLAr0m13sBgyQK6YA68Oe+/mvWte2zKoCdITmY5Pia6FKiGSw5PiquGznmmjoF1RdeERL6WxrhnUXZNDw==}
     engines: {node: ^22.18.0 || >=24.11.0}
     hasBin: true
 
@@ -2352,7 +2352,7 @@ snapshots:
     dependencies:
       react: 19.3.1
 
-  '@miorin/dsh-plugin-shots@0.1.5':
+  '@miorin/dsh-plugin-shots@0.1.6':
     dependencies:
       '@miorin/vitrine-shots': 0.1.0
 

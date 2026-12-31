@@ -15,7 +15,7 @@ minimumReleaseAgeExclude:
   - '@miorin/dsh-interaction-ui@0.1.0'
   - '@miorin/dsh-plugin-knobs-ui@0.1.2 || 0.1.5'
   - '@miorin/dsh-client-micro-ui@0.1.1'
-  - '@miorin/dsh-plugin-shots@0.1.5'
+  - '@miorin/dsh-plugin-shots@0.1.6'
   - '@miorin/dsh-quick-phrases@0.1.4'
   - '@miorin/dsh-session-caesura@0.1.10'
   - '@miorin/dsh-session-rewind@0.1.8'

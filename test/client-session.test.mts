@@ -305,6 +305,7 @@ function mountClient(t, initialState, opts = {}) {
       sessionId,
       useSessions,
       useWorkspaces,
+      ...opts.useSessionRetainInfo ? { useSessionRetainInfo: opts.useSessionRetainInfo } : {},
       useInput: input?.useInput,
       renderFactorySlot: opts.renderFactorySlot,
     }
@@ -355,7 +356,13 @@ function mountClient(t, initialState, opts = {}) {
     const Seat = slots.get('conversation.hero.agentPreset')?.component
     const Options = slots.get('conversation.hero.options')?.component
     const input = sessionInputs.get(sessionId)
-    const shared = { sessionId, useSessions, useWorkspaces, useInput: input?.useInput }
+    const shared = {
+      sessionId,
+      useSessions,
+      useWorkspaces,
+      ...opts.useSessionRetainInfo ? { useSessionRetainInfo: opts.useSessionRetainInfo } : {},
+      useInput: input?.useInput,
+    }
     return h('div', { className: 'hero-shell' },
       Seat ? h(Seat, shared) : null,
       Options ? h(Options, shared) : null,
@@ -1573,6 +1580,251 @@ test('Hero keeps both choices within one blank session and starts the next with 
   await f1.pushState({ ...state, revision: 4, profiles: [] })
   assert.equal(f1.slots.has('conversation.hero.agentPreset'), false)
   assert.equal(f1.slots.has('conversation.hero.options'), false)
+})
+
+test('Hero autoLoad stages once per concrete selection without retry loops after cancel, close, failure, or exit', async t => {
+  const HERO_BLANK_2 = 'session-00000000-0000-4000-8000-000000000002'
+  const profiles = [
+    { id: 'codex', label: 'Codex', autoLoad: true },
+    { id: 'claude', label: 'Claude Code' },
+    { id: 'opencode', label: 'OpenCode', autoLoad: true },
+  ]
+  let rev = 1
+  const makeState = (extra = {}) => ({
+    revision: rev,
+    defaultCwd: '/work',
+    profiles,
+    conversations: [],
+    processes: [],
+    ...extra,
+  })
+
+  let isMain = true
+  let failStage = false
+  let pendingStage = undefined
+  let pendingCreate = undefined
+  let stageCounter = 0
+
+  const f = mountClient(t, makeState(), {
+    byId: {
+      [HERO_BLANK_ID]: { blank: true, cwd: '/work' },
+      [HERO_BLANK_2]: { blank: true, cwd: '/work' },
+    },
+    workspaces: [
+      { workspaceId: 'ws-1', path: '/work', sessionIds: [HERO_BLANK_ID, HERO_BLANK_2] },
+      { workspaceId: 'ws-2', path: '/work-2', sessionIds: [] },
+    ],
+    useSessionRetainInfo: selector => selector({ retainedBy: { mainView: isMain ? 1 : 0 } }),
+    onAction: async body => {
+      if (body.action === 'stage') {
+        if (pendingStage !== undefined) {
+          const deferred = pendingStage
+          pendingStage = undefined
+          await deferred.promise
+        }
+        if (failStage) {
+          return Response.json({ ok: false, error: { code: 'launch', message: 'CLI not signed in' } }, { status: 400 })
+        }
+        stageCounter += 1
+        return Response.json({ ok: true, id: `staged-${stageCounter}` })
+      }
+      if (body.action === 'create' && pendingCreate !== undefined) {
+        const deferred = pendingCreate
+        pendingCreate = undefined
+        await deferred.promise
+      }
+      return undefined
+    },
+  })
+  const input1 = f.ensureSessionInput(HERO_BLANK_ID, '')
+  f.ensureSessionInput(HERO_BLANK_2, '')
+
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+  await f.pushState(makeState())
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+
+  const stageActions = () => f.actions.filter(a => a.action === 'stage')
+  const seat = () => document.querySelector('[data-acp-hero-seat]')
+  const tabs = () => document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')
+  const items = () => [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
+  const click = async el => act(async () => { el.click(); await Promise.resolve() })
+
+  // Native default does not auto-stage.
+  assert.equal(stageActions().length, 0)
+
+  // 1. Switching to ACP tab selects codex (autoLoad: true) -> auto-stages once.
+  await click(seat())
+  await click(tabs()[1])
+  await click(seat())
+  assert.deepEqual(stageActions(), [{ action: 'stage', profileId: 'codex', cwd: '/work' }])
+
+  // Simulate ready staged client arriving via SSE -> no duplicate stage.
+  rev += 1
+  const stagedCodex = {
+    id: 'staged-1', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', status: 'ready', configOptions: [],
+  }
+  await f.pushState(makeState({ staged: stagedCodex }))
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  assert.equal(stageActions().length, 1)
+
+  // 2. Clicking "Close current client" must NOT immediately re-stage.
+  const closeBtn = document.querySelector('[data-acp-hero-stage="loaded"]')
+  assert.ok(closeBtn)
+  await click(closeBtn)
+  assert.equal(f.actions.at(-1)?.action, 'unstage')
+  rev += 1
+  await f.pushState(makeState({ staged: undefined }))
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  assert.equal(stageActions().length, 1)
+
+  // Manual "Load ACP client" retry remains available after closing.
+  const manualLoadBtn = document.querySelector('[data-acp-hero-stage="idle"]')
+  assert.ok(manualLoadBtn)
+  await click(manualLoadBtn)
+  assert.equal(stageActions().length, 2)
+
+  // 3. Selecting claude (autoLoad omitted / false) does NOT auto-stage.
+  await click(seat())
+  await click(items()[1]) // Claude Code
+  assert.equal(stageActions().length, 2)
+
+  // 4. Selecting opencode (autoLoad: true) auto-stages once.
+  await click(seat())
+  await click(items()[2]) // OpenCode
+  assert.equal(stageActions().length, 3)
+  assert.deepEqual(stageActions().at(-1), { action: 'stage', profileId: 'opencode', cwd: '/work' })
+
+  // 5. Staged client crashing / hibernating (SSE clears staged) must NOT retry in a loop.
+  rev += 1
+  await f.pushState(makeState({
+    staged: { id: 'staged-3', profileId: 'opencode', profileLabel: 'OpenCode', cwd: '/work', status: 'ready', configOptions: [] },
+  }))
+  rev += 1
+  await f.pushState(makeState({ staged: undefined }))
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  assert.equal(stageActions().length, 3)
+
+  // 6. Auto-load failure (CLI missing/unauthenticated) must NOT loop.
+  failStage = true
+  await click(seat())
+  await click(items()[0]) // Codex
+  assert.equal(stageActions().length, 4)
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  assert.equal(stageActions().length, 4)
+  failStage = false
+
+  // 7. Switching back to DSH presets and returning to ACP treats it as a fresh selection -> auto-stages.
+  const stageDeferred = Promise.withResolvers()
+  pendingStage = stageDeferred
+  await click(seat())
+  await click(tabs()[0])
+  await click(tabs()[1])
+  await click(seat())
+  assert.equal(stageActions().length, 5)
+  // User manually clicks "Cancel loading ACP client" while staging is in flight -> must NOT immediately re-stage.
+  const cancelLoadBtn = document.querySelector('[data-acp-hero-stage="loading"]')
+  assert.ok(cancelLoadBtn)
+  await click(cancelLoadBtn)
+  assert.equal(f.actions.at(-1)?.action, 'unstage')
+  await act(async () => { stageDeferred.resolve(); await Promise.resolve(); await Promise.resolve() })
+  rev += 1
+  await f.pushState(makeState({ staged: undefined }))
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  assert.equal(stageActions().length, 5)
+
+  // 8. Changing cwd on the same Hero (workspace/worktree switch) auto-stages for the new cwd.
+  await f.setSessionById({
+    [HERO_BLANK_ID]: { blank: true, cwd: '/work-2' },
+    [HERO_BLANK_2]: { blank: true, cwd: '/work' },
+  })
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  assert.equal(stageActions().length, 6)
+  assert.deepEqual(stageActions().at(-1), { action: 'stage', profileId: 'codex', cwd: '/work-2' })
+
+  // 9a. Entering a new blank session without a matching staged client triggers auto-load cleanly.
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_2)) })
+  await click(seat())
+  await click(tabs()[1])
+  await click(seat())
+  assert.equal(stageActions().length, 7)
+  assert.deepEqual(stageActions().at(-1), { action: 'stage', profileId: 'codex', cwd: '/work' })
+
+  // 9b. Entering a new blank session when a matching (profileId, cwd) staged client already exists skips auto-stage,
+  // and closing that staged client must NOT immediately re-stage.
+  const HERO_BLANK_3 = 'session-00000000-0000-4000-8000-000000000003'
+  f.ensureSessionInput(HERO_BLANK_3, '')
+  await f.setSessionById({
+    [HERO_BLANK_ID]: { blank: true, cwd: '/work-2' },
+    [HERO_BLANK_2]: { blank: true, cwd: '/work' },
+    [HERO_BLANK_3]: { blank: true, cwd: '/work' },
+  })
+  rev += 1
+  await f.pushState(makeState({
+    staged: { id: 'staged-pre', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', status: 'ready', configOptions: [] },
+  }))
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_3)) })
+  await click(seat())
+  await click(tabs()[1])
+  await click(seat())
+  assert.equal(stageActions().length, 7, 'skips auto-stage when matching (profileId, cwd) staged client already exists')
+  await click(document.querySelector('[data-acp-hero-stage="loaded"]'))
+  rev += 1
+  await f.pushState(makeState({ staged: undefined }))
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_3)) })
+  assert.equal(stageActions().length, 7)
+
+  // 10. Non-main view (!isMain) must NOT trigger auto-stage even when Hero target is ACP with a new cwd;
+  // returning to main view then triggers it.
+  isMain = false
+  await f.setSessionById({
+    [HERO_BLANK_ID]: { blank: true, cwd: '/work' },
+    [HERO_BLANK_2]: { blank: true, cwd: '/work' },
+    [HERO_BLANK_3]: { blank: true, cwd: '/work-nonmain' },
+  })
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_3)) })
+  assert.equal(stageActions().length, 7)
+  isMain = true
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_3)) })
+  assert.equal(stageActions().length, 8)
+  assert.deepEqual(stageActions().at(-1), { action: 'stage', profileId: 'codex', cwd: '/work-nonmain' })
+
+  // 11. Submitting opening prompt (heroBusy: true) must NOT trigger auto-stage.
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  await click(seat())
+  await click(tabs()[1])
+  await click(seat())
+  const countBeforeCreate = stageActions().length
+  const createDeferred = Promise.withResolvers()
+  pendingCreate = createDeferred
+  await act(async () => { input1.setDraft('Launch now'); f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  const sendBtn = document.querySelector('[data-acp-primary]')
+  await act(async () => { sendBtn.click(); await Promise.resolve() })
+  // Even if cwd shifts while heroBusy is true, auto-stage must stay suppressed.
+  await f.setSessionById({
+    [HERO_BLANK_ID]: { blank: true, cwd: '/work-during-create' },
+    [HERO_BLANK_2]: { blank: true, cwd: '/work' },
+    [HERO_BLANK_3]: { blank: true, cwd: '/work-nonmain' },
+  })
+  await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
+  assert.equal(stageActions().length, countBeforeCreate)
+  await act(async () => { createDeferred.resolve(); await Promise.resolve(); await Promise.resolve() })
+
+  // 12. Empty cwd must NOT trigger auto-stage.
+  const fEmptyCwd = mountClient(t, {
+    revision: 1, defaultCwd: '', profiles, conversations: [], processes: [],
+  }, {
+    byId: { [HERO_BLANK_ID]: { blank: true, cwd: '' } },
+    workspaces: [],
+  })
+  fEmptyCwd.ensureSessionInput(HERO_BLANK_ID, '')
+  await act(async () => { plugin.apply(fEmptyCwd.scope) })
+  await act(async () => { fEmptyCwd.events().dispatchEvent(new Event('open')) })
+  await fEmptyCwd.pushState({ revision: 1, defaultCwd: '', profiles, conversations: [], processes: [] })
+  await act(async () => { fEmptyCwd.root.render(fEmptyCwd.renderHero(HERO_BLANK_ID)) })
+  await click(document.querySelector('[data-acp-hero-seat]'))
+  await click(document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1])
+  assert.equal(fEmptyCwd.actions.filter(a => a.action === 'stage').length, 0)
 })
 
 test('native contextMenus registers icons, header/sidebar/process actions, and shared rename dialog', async t => {

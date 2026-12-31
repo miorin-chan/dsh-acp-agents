@@ -56,6 +56,8 @@ export interface ProfileConfig {
   readonly idleTimeoutMs?: number
   /** Child process teardown mode; defaults to `kill` when omitted. */
   readonly teardownMode?: TeardownMode
+  /** Automatically preload (`stage`) the ACP client when selected on the New Session Hero (defaults to false). */
+  readonly autoLoad?: boolean
 }
 
 /** Normalized plugin configuration. */
@@ -85,6 +87,7 @@ export interface AcpAgentsConfig {
 export const PROFILE_KEYS: ReadonlySet<string> = new Set([
   'id', 'label', 'command', 'args', 'env', 'permission', 'sessionPermission', 'sessionOptions', 'presetMode',
   'mcpServers', 'model', 'effort', 'modelConfigId', 'effortConfigId', 'timeoutMs', 'idleTimeoutMs', 'teardownMode',
+  'autoLoad',
 ])
 const CONFIG_KEYS = new Set([
   'profiles', 'toolName', 'maxDepth', 'timeoutMs', 'maxOutputChars',
@@ -289,6 +292,7 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
     invalid(`${path}.idleTimeoutMs`, `must be no greater than ${String(MAX_TIMER_DELAY_MS)}`)
   }
   const teardown = teardownMode(raw.teardownMode, `${path}.teardownMode`)
+  const autoLoad = optionalBoolean(raw.autoLoad, `${path}.autoLoad`)
   const mcpServers = raw.mcpServers === undefined ? undefined : parseMcpServers(raw.mcpServers, `${path}.mcpServers`)
   return {
     id,
@@ -308,6 +312,7 @@ export function parseProfileConfig(value: unknown, path = 'profile'): ProfileCon
     ...timeoutMs === undefined ? {} : { timeoutMs },
     ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
     ...teardown === undefined ? {} : { teardownMode: teardown },
+    ...autoLoad === undefined ? {} : { autoLoad },
   }
 }
 

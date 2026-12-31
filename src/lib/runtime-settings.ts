@@ -50,7 +50,7 @@ const ALLOWED_TOP_KEYS = new Set([
   'deleteProfile',
   'restoreProfile',
 ])
-const ALLOWED_PROFILE_KEYS = new Set(['enabled', 'permission', 'sessionPermission', 'idleTimeoutMs'])
+const ALLOWED_PROFILE_KEYS = new Set(['enabled', 'permission', 'sessionPermission', 'idleTimeoutMs', 'autoLoad'])
 
 const storedConfigValueSchema = z.union([z.string().min(1), z.boolean()])
 
@@ -80,6 +80,7 @@ const storedProfileOverridesSchema = z.object({
   permission: permissionSchema.optional(),
   sessionPermission: permissionSchema.optional(),
   idleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
+  autoLoad: z.boolean().optional(),
 })
 
 const storedProfileDefinitionSchema = z.object({
@@ -100,6 +101,7 @@ const storedProfileDefinitionSchema = z.object({
   timeoutMs: z.number().int().min(0).optional(),
   idleTimeoutMs: z.number().int().min(0).max(MAX_TIMER_DELAY_MS).optional(),
   teardownMode: z.enum(['kill', 'detach']).optional(),
+  autoLoad: z.boolean().optional(),
   enabled: z.boolean().optional(),
   presetId: z.string().min(1).optional(),
 })
@@ -223,6 +225,7 @@ function cloneProfileCore(source: ProfileConfig): MutableProfileCore {
     ...source.timeoutMs === undefined ? {} : { timeoutMs: source.timeoutMs },
     ...source.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: source.idleTimeoutMs },
     ...source.teardownMode === undefined ? {} : { teardownMode: source.teardownMode },
+    ...source.autoLoad === undefined ? {} : { autoLoad: source.autoLoad },
   }
 }
 
@@ -303,6 +306,7 @@ function hasAnyProfileOverride(entry: StoredProfileOverrides): boolean {
     || entry.permission !== undefined
     || entry.sessionPermission !== undefined
     || entry.idleTimeoutMs !== undefined
+    || entry.autoLoad !== undefined
 }
 
 function foldBaselineProfileOverrides(
@@ -312,6 +316,7 @@ function foldBaselineProfileOverrides(
     readonly permission?: PermissionPolicy
     readonly sessionPermission?: PermissionPolicy
     readonly idleTimeoutMs?: number
+    readonly autoLoad?: boolean
   },
 ): StoredProfileOverrides | undefined {
   const enabled = candidate.enabled === false ? false : undefined
@@ -319,11 +324,16 @@ function foldBaselineProfileOverrides(
   const baselineSessionPerm = baseline.sessionPermission ?? 'ask'
   const sessionPermission = candidate.sessionPermission === baselineSessionPerm ? undefined : candidate.sessionPermission
   const idleTimeoutMs = candidate.idleTimeoutMs === baseline.idleTimeoutMs ? undefined : candidate.idleTimeoutMs
+  const baselineAutoLoad = baseline.autoLoad === true
+  const autoLoad = candidate.autoLoad === undefined || candidate.autoLoad === baselineAutoLoad
+    ? undefined
+    : candidate.autoLoad
   const folded: StoredProfileOverrides = {
     ...enabled === undefined ? {} : { enabled },
     ...permission === undefined ? {} : { permission },
     ...sessionPermission === undefined ? {} : { sessionPermission },
     ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
+    ...autoLoad === undefined ? {} : { autoLoad },
   }
   return hasAnyProfileOverride(folded) ? folded : undefined
 }
@@ -360,22 +370,26 @@ function applyProfileOverridePatch(
     readonly permission: PermissionPolicy
     readonly sessionPermission: PermissionPolicy | undefined
     readonly idleTimeoutMs: number | undefined
+    readonly autoLoad: boolean | undefined
   },
   resetDefaults: {
     readonly permission: PermissionPolicy
     readonly sessionPermission: PermissionPolicy | undefined
     readonly idleTimeoutMs: number | undefined
+    readonly autoLoad: boolean | undefined
   },
 ): {
   readonly enabled: boolean
   readonly permission: PermissionPolicy
   readonly sessionPermission: PermissionPolicy | undefined
   readonly idleTimeoutMs: number | undefined
+  readonly autoLoad: boolean | undefined
 } {
   let enabled = base.enabled
   let permission = base.permission
   let sessionPermission = base.sessionPermission
   let idleTimeoutMs = base.idleTimeoutMs
+  let autoLoad = base.autoLoad
 
   if ('enabled' in rawPatch) {
     const val = rawPatch.enabled
@@ -400,7 +414,13 @@ function applyProfileOverridePatch(
       resetDefaults.idleTimeoutMs,
     )
   }
-  return { enabled, permission, sessionPermission, idleTimeoutMs }
+  if ('autoLoad' in rawPatch) {
+    const val = rawPatch.autoLoad
+    if (val === null) autoLoad = resetDefaults.autoLoad
+    else if (typeof val === 'boolean') autoLoad = val
+    else throw new AcpSettingsValidationError(`profiles.${profileId}.autoLoad must be a boolean or null`)
+  }
+  return { enabled, permission, sessionPermission, idleTimeoutMs, autoLoad }
 }
 
 function readBooleanOverride(
@@ -423,6 +443,7 @@ function withCustomProfileRuntime(
     readonly permission: PermissionPolicy
     readonly sessionPermission: PermissionPolicy | undefined
     readonly idleTimeoutMs: number | undefined
+    readonly autoLoad: boolean | undefined
   },
 ): StoredProfileDefinition {
   const updated: StoredProfileDefinition = {
@@ -434,6 +455,8 @@ function withCustomProfileRuntime(
   else delete updated.sessionPermission
   if (resolved.idleTimeoutMs !== undefined) updated.idleTimeoutMs = resolved.idleTimeoutMs
   else delete updated.idleTimeoutMs
+  if (resolved.autoLoad !== undefined) updated.autoLoad = resolved.autoLoad
+  else delete updated.autoLoad
   return updated
 }
 
@@ -550,6 +573,13 @@ export class AcpRuntimeSettingsStore {
       ?? this.sessionIdleTimeoutMs()
   }
 
+  /** Whether the ACP client should auto-preload when `profile` is selected on the New Session Hero. */
+  autoLoadOf(profile: ProfileConfig): boolean {
+    const custom = this.overrides.customProfiles?.[profile.id]
+    if (custom !== undefined) return custom.autoLoad === true
+    return this.overrides.profiles?.[profile.id]?.autoLoad ?? (profile.autoLoad === true)
+  }
+
   /** All configured ACP profiles (including disabled entries), ordered baseline-first then custom. */
   allProfiles(): readonly ManagedProfileEntry[] {
     return this.resolveManagedProfiles(this.overrides)
@@ -590,6 +620,8 @@ export class AcpRuntimeSettingsStore {
       const defaultSessionPermission: PermissionPolicy = baseline?.sessionPermission ?? 'ask'
       const defaultIdleTimeoutMs = baseline?.idleTimeoutMs ?? null
       const idleTimeoutMs = profile.idleTimeoutMs ?? null
+      const defaultAutoLoad = baseline?.autoLoad === true
+      const autoLoad = profile.autoLoad === true
       return {
         id: profile.id,
         label: profile.label,
@@ -605,6 +637,8 @@ export class AcpRuntimeSettingsStore {
         defaultSessionPermission,
         idleTimeoutMs,
         defaultIdleTimeoutMs,
+        autoLoad,
+        defaultAutoLoad,
       }
     })
     return {
@@ -763,6 +797,7 @@ export class AcpRuntimeSettingsStore {
               permission: activeBaseline?.permission ?? 'reject',
               sessionPermission: activeBaseline?.sessionPermission,
               idleTimeoutMs: activeBaseline?.idleTimeoutMs,
+              autoLoad: activeBaseline?.autoLoad,
             })
           } else {
             delete nextProfiles[profileId]
@@ -787,11 +822,13 @@ export class AcpRuntimeSettingsStore {
               permission: customEntry.permission,
               sessionPermission: customEntry.sessionPermission,
               idleTimeoutMs: customEntry.idleTimeoutMs,
+              autoLoad: customEntry.autoLoad,
             },
             {
               permission: activeBaseline?.permission ?? 'reject',
               sessionPermission: activeBaseline?.sessionPermission,
               idleTimeoutMs: activeBaseline?.idleTimeoutMs,
+              autoLoad: activeBaseline?.autoLoad,
             },
           )
           nextCustom[profileId] = withCustomProfileRuntime(customEntry, resolved)
@@ -808,11 +845,13 @@ export class AcpRuntimeSettingsStore {
             permission: current.permission ?? profile.permission,
             sessionPermission: current.sessionPermission ?? profile.sessionPermission,
             idleTimeoutMs: current.idleTimeoutMs ?? profile.idleTimeoutMs,
+            autoLoad: current.autoLoad ?? profile.autoLoad,
           },
           {
             permission: profile.permission,
             sessionPermission: profile.sessionPermission,
             idleTimeoutMs: profile.idleTimeoutMs,
+            autoLoad: profile.autoLoad,
           },
         )
         const pruned = foldBaselineProfileOverrides(profile, resolved)
@@ -923,11 +962,13 @@ export class AcpRuntimeSettingsStore {
       const permission = ov?.permission ?? baseline.permission
       const sessionPermission = ov?.sessionPermission ?? baseline.sessionPermission
       const idleTimeoutMs = ov?.idleTimeoutMs ?? baseline.idleTimeoutMs
+      const autoLoad = ov?.autoLoad ?? baseline.autoLoad
       const profile: ProfileConfig = {
         ...baseline,
         permission,
         ...sessionPermission === undefined ? {} : { sessionPermission },
         ...idleTimeoutMs === undefined ? {} : { idleTimeoutMs },
+        ...autoLoad === undefined ? {} : { autoLoad },
       }
       entries.push({
         profile,
@@ -985,6 +1026,7 @@ export class AcpRuntimeSettingsStore {
             permission: asConfig.permission,
             sessionPermission: asConfig.sessionPermission ?? 'ask',
             idleTimeoutMs: asConfig.idleTimeoutMs,
+            autoLoad: asConfig.autoLoad ?? false,
           })
           if (folded !== undefined) profiles[id] = folded
         } else {

@@ -117,6 +117,8 @@ Changes take effect live without interrupting active turns:
   per-agent entries override matching names in place.
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
   or override idle hibernation per agent (including `0` to keep one agent connected while others hibernate).
+- Toggle **Auto-load client on select** (`autoLoad`, off by default) per agent so selecting that agent
+  on the New Session Hero automatically preloads its ACP client (with one-click reset when overriding the baseline).
 - Enable or disable each ACP agent individually with its toggle switch; disabled agents stay saved
   and keep their historical sessions readable while disappearing from `ask_acp` and the Hero launcher.
 - Add, edit, restore, or delete ACP agent definitions from built-in pure-data templates (Codex,
@@ -180,6 +182,7 @@ Add an id-targeted row to the profile's `cordis.patch.yml`, or edit the bundle r
 | `timeoutMs` | Optional per-profile cancellation budget in milliseconds; inherits plugin `timeoutMs` when omitted (unlimited by default), or `0` to disable an inherited plugin timeout. |
 | `idleTimeoutMs` | Optional per-profile idle hibernation timeout in milliseconds for resumable (`session/resume` or `session/load`) interactive sessions (`0`–`2147483647`); `0` disables idle hibernation for that profile while omitting inherits `sessionIdleTimeoutMs`. |
 | `teardownMode` | Optional child teardown strategy: `kill` (default EOF-first ladder with `terminate()` escalation) or `detach` (for stdio bridge processes attached to an external daemon: closes `stdin` on idle hibernation, `disconnect`, or `dispose` without escalating to `terminate()`, while forced stop `cancel(id, true)` and delegation timeouts still terminate runaway bridges). |
+| `autoLoad` | Optional boolean (defaults to `false`). When `true`, selecting this profile on the main-view New Session Hero with a non-empty working directory automatically preloads (`stage`) the ACP client once per selection without retry loops after cancel, close, failure, or process exit. |
 
 Plugin-wide fields:
 
@@ -302,7 +305,9 @@ The row disappears on exit and the sidebar keeps the conversation.
 
 - **Launch on first message from the native Hero**.
   Pick a workspace (or Git Worktree) and ACP agent in the native Hero.
-  You can preload the client from the Hero options row to configure it before sending.
+  You can preload the client from the Hero options row to configure it before sending, or enable per-profile `autoLoad`
+  so selecting that profile automatically preloads the client once per selection (never looping
+  after manual cancel/close, failure, or process exit, while manual **Load ACP client** stays available).
   Interactive sessions remember each profile's last selected model and reasoning effort
   for subsequent new sessions (preserving `""` when the agent advertises it, such as `"Provider default"`,
   while static `profile.sessionOptions` continues rejecting empty or whitespace strings;

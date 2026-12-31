@@ -344,11 +344,32 @@ test('validates delegation as an optional boolean', () => {
   }
 })
 
+test('validates per-profile autoLoad as an optional boolean', () => {
+  const valid = normalizeConfig({
+    profiles: [
+      { id: 'auto-on', command: 'x', autoLoad: true },
+      { id: 'auto-off', command: 'x', autoLoad: false },
+      { id: 'auto-default', command: 'x' },
+    ],
+  })
+  assert.equal(valid.profiles[0]?.autoLoad, true)
+  assert.equal(valid.profiles[1]?.autoLoad, false)
+  assert.equal('autoLoad' in (valid.profiles[2] ?? {}), false)
+
+  for (const bad of ['true', 1, null, {}, []]) {
+    assert.throws(
+      () => normalizeConfig({ profiles: [{ id: 'bad', command: 'x', autoLoad: bad }] }),
+      /autoLoad must be a boolean/u,
+    )
+  }
+})
+
 test('exports PROFILE_KEYS matching accepted profile fields and excludes unknown keys', () => {
   assert.equal(PROFILE_KEYS.has('id'), true)
   assert.equal(PROFILE_KEYS.has('command'), true)
   assert.equal(PROFILE_KEYS.has('mcpServers'), true)
   assert.equal(PROFILE_KEYS.has('idleTimeoutMs'), true)
   assert.equal(PROFILE_KEYS.has('teardownMode'), true)
+  assert.equal(PROFILE_KEYS.has('autoLoad'), true)
   assert.equal(PROFILE_KEYS.has('rootOnly'), false)
 })

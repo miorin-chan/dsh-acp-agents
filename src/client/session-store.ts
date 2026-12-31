@@ -73,6 +73,7 @@ export interface SessionStoreSnapshot {
   readonly activeId: string | undefined
   readonly drafts: Readonly<Record<string, string>>
   readonly heroMode: HeroExecutorMode
+  readonly heroSelectionSeq: number
   readonly heroProfileId: string | undefined
   readonly stagedFocus: { readonly profileId: string; readonly cwd: string } | undefined
   readonly heroBusy: boolean
@@ -100,6 +101,7 @@ const EMPTY: SessionStoreSnapshot = {
   activeId: undefined,
   drafts: {},
   heroMode: NATIVE_HERO_MODE,
+  heroSelectionSeq: 0,
   heroProfileId: undefined,
   stagedFocus: undefined,
   heroBusy: false,
@@ -262,6 +264,7 @@ export class AcpSessionStore {
   private conversationRequest: AbortController | undefined
   private visibilityBound = false
   private disposed = false
+  private lastHeroAutoLoadKey: string | undefined
 
   constructor(
     private readonly refreshNativeSessions?: () => Promise<void>,
@@ -389,6 +392,7 @@ export class AcpSessionStore {
     this.disposed = true
     this.totalRefs = 0
     this.watchedIds.clear()
+    this.lastHeroAutoLoadKey = undefined
     this.mainSessionContext = { sessionId: undefined, isBlank: false, cwd: undefined }
     this.stop()
     this.syncActiveSessionSnapshot()
@@ -415,6 +419,7 @@ export class AcpSessionStore {
       this.stateRequest = undefined
       this.conversationRequest?.abort()
       this.conversationRequest = undefined
+      this.lastHeroAutoLoadKey = undefined
       this.update({
         loaded: true,
         unavailable: true,
@@ -444,6 +449,9 @@ export class AcpSessionStore {
   }
 
   setHeroMode(mode: HeroExecutorMode): void {
+    const prevMode = effectiveHeroMode(this.snapshot)
+    const modeChanged = prevMode.kind !== mode.kind
+      || (prevMode.kind === 'acp' && mode.kind === 'acp' && prevMode.profileId !== mode.profileId)
     const staged = this.snapshot.state?.staged
     const { cwd } = this.mainSessionContext
     if (staged && (mode.kind === 'native' || staged.profileId !== mode.profileId || (cwd && staged.cwd !== cwd))) {
@@ -453,7 +461,19 @@ export class AcpSessionStore {
       heroMode: mode,
       heroProfileId: mode.kind === 'acp' ? mode.profileId : this.snapshot.heroProfileId,
       stagedFocus: undefined,
+      ...modeChanged ? { heroSelectionSeq: this.snapshot.heroSelectionSeq + 1 } : {},
     })
+  }
+
+  /**
+   * Claim the single automatic Hero preload budget for `key` (`sessionId`,
+   * selection generation, `profileId`, `cwd`), preventing retry loops after
+   * cancellation, close, failure, or process exit.
+   */
+  claimHeroAutoLoad(key: string): boolean {
+    if (this.disposed || this.lastHeroAutoLoadKey === key) return false
+    this.lastHeroAutoLoadKey = key
+    return true
   }
 
   /** Synchronize the current main-view session id, blank flag, and effective working directory. */
@@ -474,7 +494,15 @@ export class AcpSessionStore {
       isBlank: next.isBlank,
       cwd: cleanCwd,
     }
-    if (leavingHero) return this.update({ heroMode: NATIVE_HERO_MODE, heroProfileId: undefined, stagedFocus: undefined })
+    if (leavingHero) {
+      this.lastHeroAutoLoadKey = undefined
+      return this.update({
+        heroMode: NATIVE_HERO_MODE,
+        heroProfileId: undefined,
+        stagedFocus: undefined,
+        heroSelectionSeq: this.snapshot.heroSelectionSeq + 1,
+      })
+    }
     this.syncActiveSessionSnapshot()
     for (const listener of this.listeners) listener()
   }

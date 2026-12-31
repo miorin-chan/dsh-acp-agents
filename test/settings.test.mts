@@ -224,10 +224,20 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(initialBody.settings.profiles[0]?.sessionPermission, 'ask')
   assert.equal(initialBody.settings.profiles[0]?.idleTimeoutMs, null)
   assert.equal(initialBody.settings.profiles[0]?.defaultIdleTimeoutMs, null)
+  assert.equal(initialBody.settings.profiles[0]?.autoLoad, false)
+  assert.equal(initialBody.settings.profiles[0]?.defaultAutoLoad, false)
+  assert.equal('autoLoad' in (first.manager.state().profiles[0] ?? {}), false)
   assert.equal(initialBody.settings.profiles[1]?.permission, 'allow')
   assert.equal(initialBody.settings.profiles[1]?.sessionPermission, 'allow')
+  assert.equal(initialBody.settings.profiles[1]?.autoLoad, false)
 
-  // Apply valid overrides across global and per-profile fields, including idleTimeoutMs: 0 and mcpServers.
+  const stateChanges: { kind: string; immediate: boolean }[] = []
+  const offManager = first.manager.subscribe(change => {
+    if (change.kind === 'state') stateChanges.push(change)
+  })
+  const revBeforeAutoLoad = first.manager.stateRevision
+
+  // Apply valid overrides across global and per-profile fields, including idleTimeoutMs: 0, autoLoad: true, and mcpServers.
   const patchRes = await first.callRoute(SETTINGS_API_PATH, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -239,10 +249,11 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
         { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer g2' } },
       ],
       profiles: {
-        codex: { permission: 'ask', sessionPermission: 'reject', idleTimeoutMs: 0 },
+        codex: { permission: 'ask', sessionPermission: 'reject', idleTimeoutMs: 0, autoLoad: true },
       },
     }),
   })
+  offManager()
   assert.equal(patchRes.status, 200)
   const patched = (await patchRes.json()) as AcpSettingsResponse
   assert.equal('collapsedNewButton' in patched.settings, false)
@@ -254,6 +265,14 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(patched.settings.profiles[0]?.permission, 'ask')
   assert.equal(patched.settings.profiles[0]?.sessionPermission, 'reject')
   assert.equal(patched.settings.profiles[0]?.idleTimeoutMs, 0)
+  assert.equal(patched.settings.profiles[0]?.autoLoad, true)
+  assert.equal(patched.settings.profiles[0]?.defaultAutoLoad, false)
+  assert.equal(first.settingsStore.autoLoadOf(first.config.profiles[0]!), true)
+  assert.equal(first.settingsStore.autoLoadOf(first.config.profiles[1]!), false)
+  assert.ok(first.manager.stateRevision > revBeforeAutoLoad)
+  assert.ok(stateChanges.some(change => change.kind === 'state' && change.immediate === true))
+  assert.equal(first.manager.state().profiles[0]?.autoLoad, true)
+  assert.equal('autoLoad' in (first.manager.state().profiles[1] ?? {}), false)
   assert.equal(first.settingsStore.idleTimeoutMsOf(first.config.profiles[0]!), 0)
   assert.equal(first.settingsStore.idleTimeoutMsOf(first.config.profiles[1]!), 180_000)
   assert.equal(first.settingsStore.globalMcpServers().length, 2)
@@ -286,8 +305,12 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
     JSON.stringify({ profiles: { codex: { idleTimeoutMs: 1.5 } } }),
     JSON.stringify({ profiles: { codex: { idleTimeoutMs: MAX_IDLE_TIMEOUT_MS + 1 } } }),
     JSON.stringify({ profiles: { codex: { idleTimeoutMs: '0' } } }),
+    JSON.stringify({ profiles: { codex: { autoLoad: 'true' } } }),
+    JSON.stringify({ profiles: { codex: { autoLoad: 1 } } }),
+    JSON.stringify({ profiles: { codex: { autoLoad: {} } } }),
     // Partial valid + invalid in same payload must be rejected atomically.
     JSON.stringify({ sessions: false, profiles: { codex: { permission: 'bogus' } } }),
+    JSON.stringify({ sessions: false, profiles: { codex: { autoLoad: 'yes' } } }),
   ]
 
   for (const body of invalidBodies) {
@@ -325,6 +348,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(reloaded.profiles[0]?.permission, 'ask')
   assert.equal(reloaded.profiles[0]?.sessionPermission, 'reject')
   assert.equal(reloaded.profiles[0]?.idleTimeoutMs, 0)
+  assert.equal(reloaded.profiles[0]?.autoLoad, true)
 
   // Setting individual fields to null restores those fields to baseline.
   const clearIdleRes = await reopened.callRoute(SETTINGS_API_PATH, {
@@ -334,7 +358,7 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
       delegation: null,
       sessionIdleTimeoutMs: null,
       mcpServers: null,
-      profiles: { codex: { permission: null, idleTimeoutMs: null } },
+      profiles: { codex: { permission: null, idleTimeoutMs: null, autoLoad: null } },
     }),
   })
   assert.equal(clearIdleRes.status, 200)
@@ -344,6 +368,8 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.deepEqual(clearedIdle.settings.mcpServers, [])
   assert.equal(clearedIdle.settings.profiles[0]?.permission, 'reject')
   assert.equal(clearedIdle.settings.profiles[0]?.idleTimeoutMs, null)
+  assert.equal(clearedIdle.settings.profiles[0]?.autoLoad, false)
+  assert.equal('autoLoad' in (reopened.manager.state().profiles[0] ?? {}), false)
   assert.equal(clearedIdle.settings.hasOverrides, true)
   assert.deepEqual(reopened.store.domains.get('acp_settings')?.tables.settings?.overrides, {
     profiles: { codex: { sessionPermission: 'reject' } },
@@ -379,6 +405,46 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   await baselineIdle.settingsStore.applyPatch({ profiles: { keepalive: { idleTimeoutMs: 0 } } })
   assert.equal(baselineIdle.settingsStore.view().hasOverrides, false)
   assert.equal(baselineIdle.settingsStore.view().profiles[0]?.idleTimeoutMs, 0)
+
+  // Baseline autoLoad: true can be overridden to false (broadcasting state), reset to true, and edited via upsertProfile.
+  const baselineAuto = makeHarness(t, {
+    profiles: [{ id: 'eager', command: 'fake-eager', autoLoad: true }],
+  })
+  await baselineAuto.ready
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.autoLoad, true)
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.defaultAutoLoad, true)
+  assert.equal(baselineAuto.settingsStore.view().hasOverrides, false)
+  assert.equal(baselineAuto.manager.state().profiles[0]?.autoLoad, true)
+
+  const autoEvents: { kind: string; immediate: boolean }[] = []
+  const offAuto = baselineAuto.manager.subscribe(ev => {
+    if (ev.kind === 'state') autoEvents.push(ev)
+  })
+  const revAuto0 = baselineAuto.manager.stateRevision
+  await baselineAuto.settingsStore.applyPatch({ profiles: { eager: { autoLoad: false } } })
+  assert.equal(baselineAuto.settingsStore.view().hasOverrides, true)
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.autoLoad, false)
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.edited, false)
+  assert.equal('autoLoad' in (baselineAuto.manager.state().profiles[0] ?? {}), false)
+  assert.ok(baselineAuto.manager.stateRevision > revAuto0)
+  assert.ok(autoEvents.some(ev => ev.kind === 'state' && ev.immediate))
+  offAuto()
+
+  await baselineAuto.settingsStore.applyPatch({ profiles: { eager: { autoLoad: true } } })
+  assert.equal(baselineAuto.settingsStore.view().hasOverrides, false)
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.autoLoad, true)
+  assert.equal(baselineAuto.manager.state().profiles[0]?.autoLoad, true)
+
+  // Full definition upsert omitting autoLoad turns off a baseline autoLoad: true cleanly without false edited flag.
+  await baselineAuto.settingsStore.applyPatch({
+    upsertProfile: { id: 'eager', label: 'eager', command: 'fake-eager', args: [], permission: 'reject' },
+  })
+  assert.equal(baselineAuto.settingsStore.view().hasOverrides, true)
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.autoLoad, false)
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.edited, false)
+  await baselineAuto.settingsStore.applyPatch({ profiles: { eager: { autoLoad: null } } })
+  assert.equal(baselineAuto.settingsStore.view().hasOverrides, false)
+  assert.equal(baselineAuto.settingsStore.view().profiles[0]?.autoLoad, true)
 
   // Baseline delegation: true can be overridden to false and reset back to true.
   const baselineDelegation = makeHarness(t, { delegation: true })
@@ -687,6 +753,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
         defaultSessionPermission: 'ask',
         idleTimeoutMs: null,
         defaultIdleTimeoutMs: null,
+        autoLoad: false,
+        defaultAutoLoad: false,
       },
     ],
   }
@@ -715,6 +783,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
             permission: p.defaultPermission,
             sessionPermission: p.defaultSessionPermission,
             idleTimeoutMs: p.defaultIdleTimeoutMs ?? null,
+            autoLoad: p.defaultAutoLoad,
           })),
         }
       } else {
@@ -727,12 +796,18 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
             : pPatch.idleTimeoutMs === null
               ? (p.defaultIdleTimeoutMs ?? null)
               : (pPatch.idleTimeoutMs as number)
+          const nextAutoLoad = pPatch.autoLoad === undefined
+            ? p.autoLoad
+            : pPatch.autoLoad === null
+              ? p.defaultAutoLoad
+              : (pPatch.autoLoad as boolean)
           return {
             ...p,
             enabled: typeof pPatch.enabled === 'boolean' ? pPatch.enabled : p.enabled,
             permission: (pPatch.permission as typeof p.permission | undefined) ?? p.permission,
             sessionPermission: (pPatch.sessionPermission as typeof p.sessionPermission | undefined) ?? p.sessionPermission,
             idleTimeoutMs: nextIdle,
+            autoLoad: nextAutoLoad,
           }
         })
         currentSettings = {
@@ -829,6 +904,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     [settingsLabels.en.sessionsTitle, true],
     [settingsLabels.en.delegationTitle, false],
     [`Codex — ${settingsLabels.en.agentEnabledLabel}`, true],
+    [`Codex — ${settingsLabels.en.profileAutoLoadLabel}`, false],
   ])
   assert.equal(root.findAllByProps({ 'data-dsh-default-view': '' }).length, 0)
   assert.equal(postedPatches.length, 0)
@@ -957,6 +1033,29 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { idleTimeoutMs: null } } })
   assert.equal(findInputs()[1]!.props.value, '')
 
+  // Per-profile autoLoad switch toggles on, reveals its Reset button, and resets back to null.
+  const findAutoLoadResetBtn = () => codexCard.findAll(n =>
+    n.props['data-primitive'] === 'Button'
+    && n.props['aria-label'] === `${settingsLabels.en.idleTimeoutReset} · Codex — ${settingsLabels.en.profileAutoLoadLabel}`,
+  )
+  assert.equal(findAutoLoadResetBtn().length, 0)
+  const autoLoadSwitch = () => root.find(n =>
+    n.props['data-primitive'] === 'Switch'
+    && n.props['aria-label'] === `Codex — ${settingsLabels.en.profileAutoLoadLabel}`,
+  )
+  await act(async () => {
+    ;(autoLoadSwitch().props.onClick as () => void)()
+  })
+  assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { autoLoad: true } } })
+  assert.equal(autoLoadSwitch().props['aria-checked'], true)
+  assert.equal(findAutoLoadResetBtn().length, 1)
+  await act(async () => {
+    ;(findAutoLoadResetBtn()[0]!.props.onClick as () => void)()
+  })
+  assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { autoLoad: null } } })
+  assert.equal(autoLoadSwitch().props['aria-checked'], false)
+  assert.equal(findAutoLoadResetBtn().length, 0)
+
   // Toggle interactive sessions switch off.
   await act(async () => {
     ;(findSwitches()[0]!.props.onClick as () => void)()
@@ -975,6 +1074,7 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   assert.equal(findSwitches()[0]!.props['aria-checked'], true)
   assert.equal(findSwitches()[1]!.props['aria-checked'], false)
   assert.equal(findSwitches()[2]!.props['aria-checked'], true)
+  assert.equal(findSwitches()[3]!.props['aria-checked'], false)
   assert.equal(local.getItem('dsh.acp-agents.default-expanded.v1'), null)
   assert.equal(findInputs()[0]!.props.value, '15')
 
@@ -1054,6 +1154,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
         sessionOptions: { mode: 'code' },
         env: { CUSTOM_FLAG: '1' },
         teardownMode: 'detach',
+        autoLoad: true,
         presetId: opencodePreset.id,
       },
     }),
@@ -1066,6 +1167,10 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
   assert.equal(addedEntry.enabled, true)
   assert.equal(addedEntry.presetId, 'opencode')
   assert.equal(addedEntry.definition.teardownMode, 'detach')
+  assert.equal(addedEntry.definition.autoLoad, true)
+  assert.equal(addedEntry.autoLoad, true)
+  assert.equal(addedEntry.defaultAutoLoad, false)
+  assert.equal(first.manager.state().profiles.find(p => p.id === 'opencode')?.autoLoad, true)
   assert.deepEqual(first.manager.state().profiles.map(p => p.id), ['claude', 'opencode'])
 
   // Edit baseline claude launch args, verify edited flag, then restore baseline.
@@ -1127,6 +1232,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
     { upsertProfile: { id: 'valid-id', command: 'cmd', sessionOptions: { mode: '' } } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', presetMode: 'bypassPermissions' } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', teardownMode: 'orphan' } },
+    { upsertProfile: { id: 'valid-id', command: 'cmd', autoLoad: 'yes' } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', timeoutMs: -1 } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', enabled: 'yes' } },
     { upsertProfile: { id: 'valid-id', command: 'cmd', presetId: '' } },
@@ -1157,6 +1263,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
   assert.equal(reloadedView.profiles[1]?.source, 'custom')
   assert.equal(reloadedView.profiles[1]?.permission, 'ask')
   assert.equal(reloadedView.profiles[1]?.idleTimeoutMs, 0)
+  assert.equal(reloadedView.profiles[1]?.autoLoad, true)
 
   // Restore baseline claude and codex cleanly.
   const restoreClaudeRes = await reopened.callRoute(SETTINGS_API_PATH, {
@@ -1316,6 +1423,7 @@ test('agent editor allows JSON import from a blank form and rejects invalid JSON
   for (const [invalid, error] of [
     ['{broken', labels.errJsonInvalid],
     ['{"id":"new","command":"run","timeoutMs":-1}', labels.errTimeoutInvalid],
+    ['{"id":"new","command":"run","autoLoad":"yes"}', `${labels.errJsonInvalid} (autoLoad)`],
   ]) {
     await change(labels.jsonEditorLabel, invalid)
     await copy()
@@ -1413,6 +1521,7 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
       { type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer mcp-hdr-secret' } },
     ],
     permission: 'ask',
+    autoLoad: true,
   }, null, 2)
   await act(async () => {
     ;(jsonArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: validJson } })
@@ -1433,17 +1542,23 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   assert.equal(sessionOptArea.props.value, 'fast=true\nliteral="true"')
   const profileMcpArea = modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldMcpServers)
   assert.match(String(profileMcpArea.props.value), /"name": "fs"/u)
+  const editorAutoLoadSwitch = modal.find(n =>
+    n.props['data-primitive'] === 'Switch' && n.props['aria-label'] === settingsLabels.en.fieldAutoLoad,
+  )
+  assert.equal(editorAutoLoadSwitch.props['aria-checked'], true)
 
-  // Return to JSON tab and confirm lossless round-trip of boolean true vs string "true" and shareable JSON redaction.
+  // Return to JSON tab and confirm lossless round-trip of boolean true vs string "true", autoLoad, and shareable JSON redaction.
   await act(async () => {
     ;(jsonTabBtn.props.onClick as () => void)()
   })
   const roundTripped = JSON.parse(String(modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel).props.value)) as {
     permission: string
+    autoLoad?: boolean
     sessionOptions: Record<string, unknown>
     mcpServers: { name: string }[]
   }
   assert.equal(roundTripped.permission, 'ask')
+  assert.equal(roundTripped.autoLoad, true)
   assert.deepEqual(roundTripped.sessionOptions, { fast: true, literal: 'true' })
   assert.deepEqual(roundTripped.mcpServers.map(s => s.name), ['fs', 'docs'])
 
@@ -1452,6 +1567,7 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
     ;(copyBtn.props.onClick as () => void)()
   })
   assert.equal(copiedTexts.length, 1)
+  assert.equal(JSON.parse(copiedTexts[0]!).autoLoad, true)
   assert.equal(copiedTexts[0]!.includes('top-secret'), false, 'shareable JSON copy must omit env values')
   assert.equal(copiedTexts[0]!.includes('"env"'), false, 'shareable JSON copy must omit env block')
   assert.equal(copiedTexts[0]!.includes('mcp-env-secret'), false, 'shareable JSON copy must omit MCP env values')
@@ -1468,8 +1584,11 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   assert.ok(opencodeCard !== undefined)
   assert.equal(host.settingsStore.activeProfiles().some(p => p.id === 'opencode'), true)
 
-  // Toggle OpenCode off -> collapses inline controls and disables on Host.
-  const opencodeSwitch = opencodeCard.find(n => n.props['data-primitive'] === 'Switch')
+  // Toggle OpenCode off -> collapses inline controls (including autoLoad) and disables on Host.
+  const opencodeSwitch = opencodeCard.find(n =>
+    n.props['data-primitive'] === 'Switch'
+    && n.props['aria-label'] === `OpenCode Local — ${settingsLabels.en.agentEnabledLabel}`,
+  )
   await act(async () => {
     ;(opencodeSwitch.props.onClick as () => void)()
   })
@@ -1477,6 +1596,7 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   const opencodeCardDisabled = root.find(n => n.props['data-acp-profile-settings'] === 'opencode')
   assert.equal(opencodeCardDisabled.props['data-acp-profile-disabled'], 'true')
   assert.equal(opencodeCardDisabled.findAll(n => n.props['data-primitive'] === 'SegmentedControl').length, 0)
+  assert.equal(opencodeCardDisabled.findAll(n => n.props['data-primitive'] === 'Switch').length, 1)
 
   // Delete OpenCode via confirm modal.
   const deleteBtn = opencodeCardDisabled.find(n =>

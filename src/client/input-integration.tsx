@@ -415,6 +415,7 @@ type ResolvedTarget =
       readonly kind: 'hero'
       readonly profileId: string
       readonly profileLabel: string
+      readonly autoLoad: boolean
       readonly cwd: string
       readonly workspaceId: string | undefined
       readonly staged: NonNullable<SessionStoreSnapshot['state']>['staged']
@@ -460,6 +461,7 @@ function resolveComposerTarget(
     kind: 'hero',
     profileId: profile.id,
     profileLabel: profile.label,
+    autoLoad: profile.autoLoad === true,
     cwd,
     workspaceId: workspace?.workspaceId,
     staged: activeStaged,
@@ -919,6 +921,46 @@ export function attachNativeInputIntegration(
       if (!isActive || !isMain) return
       store.setMainSessionContext({ sessionId, isBlank: false, cwd: activeCwd })
     }, [activeCwd, isActive, isMain, sessionId])
+
+    const heroAutoLoadEligible = isMain
+      && target.kind === 'hero'
+      && target.cwd !== ''
+      && target.autoLoad
+      && snapshot.loaded
+      && !snapshot.unavailable
+      && !snapshot.heroBusy
+    const heroAutoLoadKey = heroAutoLoadEligible
+      ? `${sessionId}\0${String(snapshot.heroSelectionSeq)}\0${target.profileId}\0${target.cwd}`
+      : undefined
+    const heroHasMatchingStaged = target.kind === 'hero' && target.staged !== undefined
+    const heroProfileId = target.kind === 'hero' ? target.profileId : undefined
+    const heroCwd = target.kind === 'hero' ? target.cwd : undefined
+
+    useEffect(() => {
+      if (heroAutoLoadKey === undefined || heroProfileId === undefined || heroCwd === undefined) return
+      // Re-read the live store snapshot because a sibling Hero seat cleanup on
+      // session transition may have just reset `heroMode` back to `native`.
+      const liveSnapshot = store.getSnapshot()
+      const liveMode = effectiveHeroMode(liveSnapshot)
+      if (
+        !liveSnapshot.loaded
+        || liveSnapshot.unavailable
+        || liveSnapshot.heroBusy
+        || liveSnapshot.heroSelectionSeq !== snapshot.heroSelectionSeq
+        || liveMode.kind !== 'acp'
+        || liveMode.profileId !== heroProfileId
+      ) {
+        return
+      }
+      const liveStaged = liveSnapshot.state?.staged
+      if (liveStaged !== undefined && liveStaged.profileId === heroProfileId && liveStaged.cwd === heroCwd) {
+        store.claimHeroAutoLoad(heroAutoLoadKey)
+        return
+      }
+      if (liveSnapshot.heroStageBusy) return
+      if (!store.claimHeroAutoLoad(heroAutoLoadKey)) return
+      void store.stageHero(heroProfileId, heroCwd)
+    }, [heroAutoLoadKey, heroCwd, heroHasMatchingStaged, heroProfileId, snapshot.heroSelectionSeq, snapshot.heroStageBusy])
 
     const handleEnter = useCallback((accelerated: boolean, editor: HTMLElement, card: HTMLElement): boolean => {
       const latestSnapshot = store.getSnapshot()

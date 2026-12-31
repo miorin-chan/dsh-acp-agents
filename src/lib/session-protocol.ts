@@ -328,6 +328,8 @@ export interface AcpConversationView extends AcpConversationSummary {
 export interface AcpProfileView {
   readonly id: string
   readonly label: string
+  /** Emitted when `true` so the New Session Hero auto-stages this profile on selection. */
+  readonly autoLoad?: boolean
 }
 
 /** Lifecycle status of an explicitly pre-loaded ACP client staged on the Hero page. */
@@ -488,6 +490,7 @@ export interface AcpProfileDefinitionView {
   readonly timeoutMs?: number
   readonly idleTimeoutMs?: number
   readonly teardownMode?: 'kill' | 'detach'
+  readonly autoLoad?: boolean
 }
 
 /** Pure-data template entry advertised to the settings UI for one-click prefill. */
@@ -513,6 +516,10 @@ export interface AcpProfileSettingsView {
   readonly idleTimeoutMs?: number | null
   /** Baseline `profile.idleTimeoutMs` from `cordis.patch.yml`, or `null` when omitted (inherits global). */
   readonly defaultIdleTimeoutMs?: number | null
+  /** Effective auto-preload flag when this profile is selected on the New Session Hero. */
+  readonly autoLoad: boolean
+  /** Baseline `profile.autoLoad` from `cordis.patch.yml` (defaults to `false`). */
+  readonly defaultAutoLoad: boolean
 }
 
 /** Effective runtime settings returned by `GET` / `POST /api/acp-agents/settings`. */
@@ -543,6 +550,7 @@ export interface AcpProfileSettingsPatch {
   readonly permission?: PermissionPolicy | null
   readonly sessionPermission?: PermissionPolicy | null
   readonly idleTimeoutMs?: number | null
+  readonly autoLoad?: boolean | null
 }
 
 /** Full editable agent definition submitted to create or update a profile. */
@@ -564,6 +572,7 @@ export interface AcpProfileDefinitionInput {
   readonly timeoutMs?: number
   readonly idleTimeoutMs?: number
   readonly teardownMode?: 'kill' | 'detach'
+  readonly autoLoad?: boolean
   readonly enabled?: boolean
   readonly presetId?: string
 }

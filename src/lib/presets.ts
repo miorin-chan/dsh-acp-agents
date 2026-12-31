@@ -34,6 +34,7 @@ export interface AcpPresetDefinition {
   readonly timeoutMs?: number
   readonly idleTimeoutMs?: number
   readonly teardownMode?: TeardownMode
+  readonly autoLoad?: boolean
   readonly loginHintKey: AcpPresetLoginHintKey
 }
 

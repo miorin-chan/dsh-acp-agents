@@ -473,6 +473,7 @@ interface ProfilePendingEntry {
   readonly permission?: PermissionPolicy
   readonly sessionPermission?: PermissionPolicy
   readonly idleTimeoutMs?: number | null
+  readonly autoLoad?: boolean
 }
 
 interface ProfileFailedEntry {
@@ -480,6 +481,7 @@ interface ProfileFailedEntry {
   readonly permission?: boolean
   readonly sessionPermission?: boolean
   readonly idleTimeoutMs?: boolean
+  readonly autoLoad?: boolean
 }
 
 type EditorDialogState =
@@ -491,6 +493,7 @@ function hasPendingEntry(entry: ProfilePendingEntry): boolean {
     || entry.permission !== undefined
     || entry.sessionPermission !== undefined
     || entry.idleTimeoutMs !== undefined
+    || entry.autoLoad !== undefined
 }
 
 function AcpSettingsPanelBody({
@@ -897,10 +900,12 @@ function AcpSettingsPanelBody({
             const activeEnabled = pending?.enabled ?? (profile.enabled !== false)
             const delegationValue = pending?.permission ?? profile.permission
             const sessionValue = pending?.sessionPermission ?? profile.sessionPermission
+            const autoLoadValue = pending?.autoLoad ?? profile.autoLoad
             const enabledBusy = pending?.enabled !== undefined
             const delegationBusy = pending?.permission !== undefined
             const sessionBusy = pending?.sessionPermission !== undefined
             const idleBusy = pending?.idleTimeoutMs !== undefined
+            const autoLoadBusy = pending?.autoLoad !== undefined
             const effectiveProfileIdleMs = profile.idleTimeoutMs ?? null
             const defaultProfileIdleMs = profile.defaultIdleTimeoutMs ?? null
             const currentProfileIdleDraft = profileIdleDrafts[profile.id]
@@ -915,10 +920,12 @@ function AcpSettingsPanelBody({
                   ? sessionBusy
                   : failed?.idleTimeoutMs
                     ? idleBusy
-                    : undefined
+                    : failed?.autoLoad
+                      ? autoLoadBusy
+                      : undefined
             const activeFeedback = failedBusy !== undefined
               ? feedbackOf(failedBusy, true)
-              : feedbackOf(enabledBusy || delegationBusy || sessionBusy || idleBusy, false)
+              : feedbackOf(enabledBusy || delegationBusy || sessionBusy || idleBusy || autoLoadBusy, false)
 
             const commitProfileIdleDraft = (): void => {
               if (currentProfileIdleDraft.trim() === '' && defaultProfileIdleMs === null) {
@@ -1073,6 +1080,33 @@ function AcpSettingsPanelBody({
                               [profile.id]: defaultProfileIdleMs === null ? '' : msToMinutesString(defaultProfileIdleMs),
                             }))
                             void commitProfileField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="acp-settings-profile-line">
+                      <span className="acp-settings-profile-label">
+                        {t('profileAutoLoadLabel')}
+                        {autoLoadBusy && <StateDot state="ongoing" size={10} />}
+                      </span>
+                      <div className={KNOBS_INPUT_GROUP_CLASS}>
+                        {profile.autoLoad !== profile.defaultAutoLoad && (
+                          <Button
+                            {...knobResetButtonProps(t('idleTimeoutReset'), `${profile.label} — ${t('profileAutoLoadLabel')}`)}
+                            icon={<IconRefreshOutlineRegular />}
+                            disabled={!canEdit || autoLoadBusy}
+                            onClick={() => {
+                              void commitProfileField(profile.id, 'autoLoad', profile.defaultAutoLoad, { autoLoad: null })
+                            }}
+                          />
+                        )}
+                        <Switch
+                          checked={autoLoadValue}
+                          label={`${profile.label} — ${t('profileAutoLoadLabel')}`}
+                          disabled={!canEdit || autoLoadBusy}
+                          onChange={next => {
+                            if (!canEdit || next === profile.autoLoad) return
+                            void commitProfileField(profile.id, 'autoLoad', next, { autoLoad: next })
                           }}
                         />
                       </div>

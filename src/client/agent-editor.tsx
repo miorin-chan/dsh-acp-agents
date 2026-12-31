@@ -17,6 +17,7 @@ import {
   Input,
   Modal,
   SegmentedControl,
+  Switch,
   writeClipboard,
   type SegmentedControlOption,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -71,6 +72,7 @@ export interface AgentEditorDraft {
   readonly timeoutMsText: string
   readonly idleTimeoutMs?: number
   readonly teardownMode: TeardownMode
+  readonly autoLoad: boolean
   readonly presetId?: string
 }
 
@@ -229,6 +231,7 @@ export function emptyAgentDraft(): AgentEditorDraft {
     effortConfigId: '',
     timeoutMsText: '',
     teardownMode: 'kill',
+    autoLoad: false,
   }
 }
 
@@ -256,6 +259,7 @@ function definitionToDraft(
     timeoutMsText: definition.timeoutMs !== undefined ? String(definition.timeoutMs) : '',
     ...definition.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: definition.idleTimeoutMs },
     teardownMode: definition.teardownMode ?? 'kill',
+    autoLoad: definition.autoLoad === true,
     ...presetId === undefined ? {} : { presetId },
   }
 }
@@ -394,6 +398,7 @@ function parseFormDraft(
       ...timeoutMs === undefined ? {} : { timeoutMs },
       ...draft.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: draft.idleTimeoutMs },
       ...draft.teardownMode === 'kill' ? {} : { teardownMode: draft.teardownMode },
+      ...draft.autoLoad ? { autoLoad: true } : {},
       ...draft.presetId === undefined ? {} : { presetId: draft.presetId },
     },
   }
@@ -412,6 +417,7 @@ function mapProfileConfigError(error: unknown, t: SettingsT): string {
   if (detail.startsWith('profile.sessionPermission ')) return `${t('errJsonInvalid')} (sessionPermission)`
   if (detail.startsWith('profile.presetMode ')) return `${t('errJsonInvalid')} (presetMode)`
   if (detail.startsWith('profile.teardownMode ')) return `${t('errJsonInvalid')} (teardownMode)`
+  if (detail.startsWith('profile.autoLoad ')) return `${t('errJsonInvalid')} (autoLoad)`
   const fieldMatch = /^profile\.((?:env|sessionOptions)(?:\.[^\s]+)?)\s/u.exec(detail)
   if (fieldMatch !== null) return `${t('errJsonInvalid')} (${fieldMatch[1]})`
   return t('errJsonInvalid')
@@ -482,12 +488,14 @@ export function parseJsonDefinition(
     ...profile.timeoutMs === undefined ? {} : { timeoutMs: profile.timeoutMs },
     ...profile.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: profile.idleTimeoutMs },
     ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
+    ...profile.autoLoad === undefined ? {} : { autoLoad: profile.autoLoad },
   }
-  const { sessionPermission, teardownMode, ...rest } = normalized
+  const { sessionPermission, teardownMode, autoLoad, ...rest } = normalized
   const input: AcpProfileDefinitionInput = {
     ...rest,
     ...sessionPermission !== undefined && sessionPermission !== 'ask' ? { sessionPermission } : {},
     ...teardownMode !== undefined && teardownMode !== 'kill' ? { teardownMode } : {},
+    ...autoLoad === true ? { autoLoad: true } : {},
     ...presetId === undefined ? {} : { presetId },
   }
   return { ok: true, value: { draft: draftFromDefinition(normalized, presetId), input } }
@@ -608,6 +616,7 @@ export function AcpAgentEditorModal({
       || nextDraft.effortConfigId !== ''
       || nextDraft.timeoutMsText !== ''
       || nextDraft.teardownMode !== 'kill'
+      || nextDraft.autoLoad
     setShowAdvanced(nextDraft.presetMode !== undefined || (mode === 'edit' && hasAdvanced))
   }, [open, mode, editingProfile, initialPreset, existingIds])
 
@@ -998,6 +1007,20 @@ export function AcpAgentEditorModal({
                   disabled={saving}
                   onChange={next => setDraft(prev => ({ ...prev, teardownMode: next }))}
                 />
+
+                <div className="acp-editor-field">
+                  <div className="acp-editor-inline-row">
+                    <span className="acp-editor-label">{t('fieldAutoLoad')}</span>
+                    <Switch
+                      checked={draft.autoLoad}
+                      label={t('fieldAutoLoad')}
+                      describedBy={`${baseId}-autoload-hint`}
+                      disabled={saving}
+                      onChange={next => setDraft(prev => ({ ...prev, autoLoad: next }))}
+                    />
+                  </div>
+                  <span id={`${baseId}-autoload-hint`} className="acp-editor-hint">{t('fieldAutoLoadHint')}</span>
+                </div>
 
                 <div className="acp-editor-grid">
                   <EditorField

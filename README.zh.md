@@ -101,6 +101,8 @@ Claude Code 和 Antigravity 首选 `auto`，不可用时改用 `default`。
 - 配置全局 `mcpServers`（`stdio`、`http`、`sse` JSON 数组）并转发给所有外部 ACP 智能体；单智能体条目按 `name` 原位覆盖。
 - 以分钟为单位设置全局可恢复会话的空闲休眠时长（`0`–`1440`，`0` 表示关闭自动休眠），
   并支持按智能体单独覆写空闲休眠时长（例如将常驻型设为 `0` 常驻，其余照常休眠）。
+- 按智能体开关「选中时自动加载客户端」（`autoLoad`，默认关闭），
+  开启后在新会话 Hero 选中该智能体时自动预加载客户端（偏离基线时支持一键重置）。
 - 按智能体独立启用或停用（`enabled` 开关），停用后立即从 `ask_acp` 与新建会话选择器隐藏，同时保留配置与历史会话。
 - 从内置纯数据模板（Codex、Claude Code、Antigravity、OpenCode）预填，
   或通过**表单（stdio 命令，含无损布尔/字符串 `sessionOptions` 与单智能体 `mcpServers`）**与**JSON 定义** 新增、
@@ -161,6 +163,7 @@ Claude Code 和 Antigravity 首选 `auto`，不可用时改用 `default`。
 | `timeoutMs` | 可选，每个 profile 的取消预算（毫秒）；省略时沿用插件 `timeoutMs`（默认不限时），设为 `0` 可关闭继承的插件时限。 |
 | `idleTimeoutMs` | 可选，按 profile 覆写可恢复（`session/resume` 或 `session/load`）交互式会话的空闲自动休眠时长（毫秒，`0`–`2147483647`）；`0` 表示该 profile 禁用空闲休眠，省略时继承全局 `sessionIdleTimeoutMs`。 |
 | `teardownMode` | 可选，子进程收尾策略：`kill`（默认，EOF 优先并在超时后升级强杀）或 `detach`（适用于附着到外部常驻守护进程的 stdio 桥接器：正常休眠、`disconnect` 与插件 `dispose` 时仅关闭 `stdin` 等待桥接退出而不调用 `terminate()`，但界面二次强制停止 `cancel(id, true)` 与单次委派超时仍会终止失控子进程）。 |
+| `autoLoad` | 可选布尔值（默认 `false`）。设为 `true` 时，在主视图原生「新会话」Hero 选中该配置档且工作目录非空时自动预加载（`stage`）一次 ACP 客户端；手动取消、关闭、加载失败或进程退出后不循环重试。 |
 
 插件级字段：
 
@@ -261,8 +264,9 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
 点击预加载行会直接回到 DSH 原生「新会话」Hero 的 ACP 模式。
 进程退出后该行消失，会话仍在侧栏。
 
-- **首条消息启动与配置记忆**。
-  在原生 Hero 选择工作区（或 Git Worktree）与 ACP 智能体，也可从选项行预加载客户端先调整设置。
+- **首条消息启动与配置记忆**。在原生 Hero 选择工作区（或 Git Worktree）与 ACP 智能体，
+  也可从选项行预加载客户端先调整设置，或按配置档开启 `autoLoad` 在选中时自动预加载一次（手动取消/关闭、
+  启动失败或进程退出后不循环重试，随时可手动点击「加载 ACP 客户端」重试）。
   交互式会话按配置档记住上次选择的模型与推理等级供后续新会话自动沿用（若 agent 广告 `""` 作为有效选项，
   如「Provider default」，交互式偏好会保留 `""`，而静态 `profile.sessionOptions` 仍拒绝空字符串或纯空白；
   权限模式与其他选项仍遵循配置档设置，单次委派不受影响）。

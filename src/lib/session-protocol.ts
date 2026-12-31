@@ -16,6 +16,18 @@ export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 /** One selectable ACP session configuration value. */
 export type AcpConfigValue = string | boolean
 
+/** A missing effort leaves the agent’s choice intact. The empty string is an explicit value. */
+export interface AcpModelChoice {
+  readonly model: string
+  readonly effort?: string
+}
+
+export interface AcpObservedCatalog {
+  readonly models: readonly { id: string; name: string; group?: string }[]
+  /** Absent keys have never been observed. An empty array means no selectable effort. */
+  readonly effortsByModel: Readonly<Record<string, readonly { id: string; name: string }[]>>
+}
+
 export type AcpModeFallback =
   | { readonly preferred: 'agent'; readonly selected: 'workspace-write' | 'read-only' }
   | { readonly preferred: 'auto'; readonly selected: 'default' }
@@ -272,6 +284,8 @@ export interface AcpQueuedPrompt {
 /** Thin binding summary shared by the native composer takeover and activity hub. */
 export interface AcpConversationSummary {
   readonly id: string
+  readonly lastUsed?: AcpModelChoice
+  readonly modelConfigConflict?: string
   readonly workspaceId?: string
   /** True once ownership has been released in place to DSH's native agent loop. */
   readonly released?: true
@@ -328,6 +342,8 @@ export interface AcpConversationView extends AcpConversationSummary {
 export interface AcpProfileView {
   readonly id: string
   readonly label: string
+  readonly modelConfigId?: string
+  readonly effortConfigId?: string
   /** Emitted when `true` so the New Session Hero auto-stages this profile on selection. */
   readonly autoLoad?: boolean
 }
@@ -337,6 +353,7 @@ export type AcpStagedStatus = 'starting' | 'ready'
 
 /** Pre-loaded ACP client staged on the Hero page before the first prompt is sent. */
 export interface AcpStagedSessionView {
+  readonly modelConfigConflict?: string
   readonly modeFallback?: AcpModeFallback
   readonly id: string
   readonly profileId: string
@@ -360,6 +377,7 @@ export interface AcpProcessView {
 /** The whole interactive session catalog state. */
 export interface AcpStateView {
   readonly revision: number
+  readonly observedCatalogs?: Readonly<Record<string, AcpObservedCatalog>>
   readonly defaultCwd: string
   readonly defaultProfileId?: string | undefined
   readonly profiles: readonly AcpProfileView[]
@@ -408,7 +426,11 @@ export type AcpActionRequest =
   | { readonly action: 'stop_process'; readonly id: string }
   | { readonly action: 'unstage'; readonly id?: string }
   | { readonly action: 'stage_config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
+  | ({ readonly action: 'stage_config_model'; readonly id: string } & AcpModelChoice)
+  | { readonly action: 'stage_config_confirm'; readonly id: string }
   | ({ readonly id: string } & (
+    | { readonly action: 'config_confirm' }
+    | ({ readonly action: 'config_model' } & AcpModelChoice)
     | { readonly action: 'prompt'; readonly text: string; readonly attachments?: readonly AcpPromptAttachment[] }
     | { readonly action: 'steer'; readonly text: string; readonly attachments?: readonly AcpPromptAttachment[] }
     | {

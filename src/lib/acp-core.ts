@@ -11,6 +11,8 @@ import { isAbsolute, resolve as resolvePath } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { WindowsLaunchError, windowsAcpArgv } from './windows-launch.js'
+import { findOption } from './model-catalog.js'
+export { findOption } from './model-catalog.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { PresetMode } from './config.js'
@@ -633,17 +635,6 @@ export function optionValues(option: {
   readonly groups?: readonly AcpConfigOptionGroup[]
 }): string[] {
   return optionChoices(option).map(choice => choice.value)
-}
-
-export function findOption<T extends { readonly id: string; readonly category?: string }>(
-  options: readonly T[],
-  explicitId: string | undefined,
-  category: string,
-  fallbackIds: readonly string[],
-): T | undefined {
-  if (explicitId !== undefined) return options.find((option) => option.id === explicitId)
-  return options.find((option) => option.category === category)
-    ?? fallbackIds.map((id) => options.find((option) => option.id === id)).find((option) => option !== undefined)
 }
 
 /** Truncate text to at most `limit` UTF-16 units without splitting a surrogate pair. */

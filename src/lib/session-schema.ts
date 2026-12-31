@@ -70,8 +70,22 @@ const configOptionSchema = z.object({
   })).optional(),
 })
 
+const modelChoice = {
+  model: z.string().regex(/\S/u),
+  effort: z.string().optional(),
+}
+
+const observedChoice = z.object({ id: z.string(), name: z.string() })
+const observedCatalogSchema = z.object({
+  models: z.array(observedChoice.extend({ group: z.string().optional() })),
+  effortsByModel: z.record(z.string(), z.array(observedChoice)),
+})
+export type ObservedCatalogRecord = z.infer<typeof observedCatalogSchema>
+
 const conversationSchema = z.object({
   id: z.string().min(1),
+  lastUsed: z.object(modelChoice).optional(),
+  modelConfigConflict: z.string().min(1).optional(),
   workspaceId: z.string().min(1).optional(),
   released: z.literal(true).optional(),
   handoffPrepared: z.literal(true).optional(),
@@ -141,6 +155,7 @@ export const conversationDomain = {
   tables: {
     conversations: conversationsTable,
     preferences: preferencesTable,
+    observed_catalog: { valueSchema: observedCatalogSchema },
     queued_prompts: queuedPromptsTable,
   },
 } as const satisfies DomainSpec
@@ -172,6 +187,10 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('stop_process'), id: z.uuid() }),
   z.object({ action: z.literal('unstage'), id: z.string().min(1).optional() }),
   z.object({ action: z.literal('stage_config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
+  z.strictObject({ action: z.literal('stage_config_model'), id: z.string().min(1), ...modelChoice }),
+  z.strictObject({ action: z.literal('config_model'), id: z.string().min(1), ...modelChoice }),
+  z.strictObject({ action: z.literal('stage_config_confirm'), id: z.string().min(1) }),
+  z.strictObject({ action: z.literal('config_confirm'), id: z.string().min(1) }),
   z.object({
     action: z.literal('prompt'),
     id: z.string().min(1),

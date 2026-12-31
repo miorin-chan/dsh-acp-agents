@@ -188,6 +188,8 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
       'data-primitive': 'DisclosureRow',
       'data-open': Boolean(props.open),
       'data-expandable': Boolean(props.expandable),
+      'data-running': Boolean(props.running),
+      className: typeof props.rowClassName === 'string' ? props.rowClassName : undefined,
     },
     createElement(
       'button',
@@ -202,6 +204,17 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
       props.collapsedContent as ReactNode,
     ),
     props.open ? props.children : null,
+  )
+
+  const InspectButton: ComponentType<AnyProps> = props => createElement(
+    'button',
+    {
+      type: 'button',
+      'data-primitive': 'InspectButton',
+      className: typeof props.className === 'string' ? props.className : undefined,
+      onClick: typeof props.onClick === 'function' ? props.onClick : undefined,
+    },
+    typeof props.label === 'string' ? props.label : '',
   )
 
   const DiffBlock: ComponentType<AnyProps> = props => {
@@ -460,6 +473,7 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     SegmentedTabs,
     SegmentedControl,
     DisclosureRow,
+    InspectButton,
     DiffBlock,
     TerminalBlock,
     JsonTree,

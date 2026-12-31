@@ -368,9 +368,13 @@ The row disappears on exit and the sidebar keeps the conversation.
   the Host splits cumulative multi-step `PromptResponse.usage` across `assistant/attempt`
   and `assistant/message` against `usage_update.used`, and the Client bridges live `usage_update` (`used / size`)
   into the session's `contextPressure` projection (restoring the native projection on release or unload).
-  `NativeSessionBridge` defers empty `pending` `acp_tool` advertisements until `tool_call_update`,
-  `elicitation/create`, or turn settlement supplies arguments (classifying SDK 1.4.0 `ToolCall.name`),
-  and projects `resource`, `resource_link`, and media `ContentBlock`s into readable text via `contentBlockText`.
+  `NativeSessionBridge` defers empty `pending` tool advertisements until `tool_call_update`, `elicitation/create`,
+  or turn settlement supplies arguments (reading `ToolCall.name` and optional `_meta` hints),
+  maps step/todo, patch, code, web search, glob, skill, subagent, plan submission,
+  and multi-dialect file/edit/command calls onto native DSH tool cards (keeping `todo/write` after `tool/call`),
+  and registers a dedicated `tool.call.toolview` renderer (`key: 'acp_tool'`) covering all 10 standard ACP `ToolKind`s,
+  8-locale titles, `update_focus` denoising, prettified MCP names, `locations` links, `meta.diffs`, and unwrapped I/O.
+  `contentBlockText` projects `resource`, `resource_link`, and media `ContentBlock`s into readable text.
   Follow-up queues and read-only takeover banners dock in `conversation.input.dock`,
   synchronizing with `ui-chat` session-detail preferences (`transcriptView`, `collapseTiming`, and `foldedReplies`),
   `ui-conversation` `busyEnter`, and conversation column width.

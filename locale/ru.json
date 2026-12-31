@@ -148,7 +148,21 @@
     "takeover.blockerPendingPermissions": "Остаются ожидающие запросы разрешений",
     "takeover.blockerPendingQuestions": "Остаются вопросы без ответа",
     "takeover.blockerQueuedPrompts": "Остаются вопросы в очереди",
-    "takeover.blockerRequestInFlight": "Выполняется другое действие с диалогом"
+    "takeover.blockerRequestInFlight": "Выполняется другое действие с диалогом",
+    "toolKind.read": "Чтение",
+    "toolKind.edit": "Изменение",
+    "toolKind.delete": "Удаление",
+    "toolKind.move": "Перемещение",
+    "toolKind.search": "Поиск",
+    "toolKind.execute": "Выполнение",
+    "toolKind.think": "Размышление",
+    "toolKind.fetch": "Получение",
+    "toolKind.switch_mode": "Смена режима",
+    "toolKind.other": "Инструмент",
+    "toolInput": "Ввод",
+    "toolOutput": "Вывод",
+    "toolInspect": "Просмотр",
+    "toolStopped": "Прервано"
   },
   "settings": {
     "settingsHeading": "Параметры выполнения",

@@ -149,7 +149,21 @@
     "takeover.blockerPendingPermissions": "仍有待审批的权限请求",
     "takeover.blockerPendingQuestions": "仍有待回答的问题",
     "takeover.blockerQueuedPrompts": "仍有待发送的追问",
-    "takeover.blockerRequestInFlight": "会话正在处理另一项操作"
+    "takeover.blockerRequestInFlight": "会话正在处理另一项操作",
+    "toolKind.read": "读取",
+    "toolKind.edit": "编辑",
+    "toolKind.delete": "删除",
+    "toolKind.move": "移动",
+    "toolKind.search": "搜索",
+    "toolKind.execute": "执行",
+    "toolKind.think": "思考",
+    "toolKind.fetch": "获取",
+    "toolKind.switch_mode": "切换模式",
+    "toolKind.other": "调用工具",
+    "toolInput": "输入",
+    "toolOutput": "输出",
+    "toolInspect": "查看记录",
+    "toolStopped": "已中断"
   },
   "settings": {
     "settingsHeading": "运行时设置",

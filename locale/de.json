@@ -148,7 +148,21 @@
     "takeover.blockerPendingPermissions": "Es stehen noch Berechtigungsanfragen aus",
     "takeover.blockerPendingQuestions": "Es warten noch Fragen auf Ihre Antwort",
     "takeover.blockerQueuedPrompts": "Es sind noch Nachfragen in der Warteschlange",
-    "takeover.blockerRequestInFlight": "Eine andere Unterhaltungsaktion läuft gerade"
+    "takeover.blockerRequestInFlight": "Eine andere Unterhaltungsaktion läuft gerade",
+    "toolKind.read": "Lesen",
+    "toolKind.edit": "Bearbeiten",
+    "toolKind.delete": "Löschen",
+    "toolKind.move": "Verschieben",
+    "toolKind.search": "Suchen",
+    "toolKind.execute": "Ausführen",
+    "toolKind.think": "Denken",
+    "toolKind.fetch": "Abrufen",
+    "toolKind.switch_mode": "Modus wechseln",
+    "toolKind.other": "Tool",
+    "toolInput": "Eingabe",
+    "toolOutput": "Ausgabe",
+    "toolInspect": "Untersuchen",
+    "toolStopped": "Unterbrochen"
   },
   "settings": {
     "settingsHeading": "Laufzeiteinstellungen",

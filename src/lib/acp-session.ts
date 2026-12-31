@@ -221,6 +221,19 @@ function commandOf(rawInput: unknown): string | undefined {
     const val = rawInput[key]
     if (typeof val === 'string' && val.trim() !== '') return val.trim()
   }
+  if (Array.isArray(rawInput.command) && rawInput.command.every((item): item is string => typeof item === 'string')) {
+    const cmd = rawInput.command
+    if (
+      cmd.length === 3
+      && (cmd[1] === '-c' || cmd[1] === '-lc')
+      && /^(?:.*[/\\])?(?:ba|z|da|a|k)?sh(?:\.exe)?$/i.test(cmd[0]!)
+      && cmd[2]!.trim() !== ''
+    ) {
+      return cmd[2]!.trim()
+    }
+    const joined = cmd.join(' ').trim()
+    if (joined !== '') return joined
+  }
   if (Array.isArray(rawInput.argv) && rawInput.argv.every(item => typeof item === 'string')) {
     const joined = rawInput.argv.join(' ').trim()
     if (joined !== '') return joined
@@ -244,7 +257,16 @@ function boundJsonValue(value: unknown, preview: (text: string, limit: number) =
 /** Extract diffs, command/output, locations, rawInput, and fallback detail from an ACP tool payload. */
 export function extractToolFields(payload: Record<string, unknown>): ExtractedToolFields {
   const title = typeof payload.title === 'string' && payload.title.trim() !== '' ? payload.title : undefined
-  const toolName = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : undefined
+  const directName = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : undefined
+  const meta = isRecord(payload._meta) ? payload._meta : undefined
+  const metaToolName = meta !== undefined && typeof meta.toolName === 'string' && meta.toolName.trim() !== ''
+    ? meta.toolName.trim()
+    : undefined
+  const claudeMeta = meta !== undefined && isRecord(meta.claudeCode) ? meta.claudeCode : undefined
+  const claudeToolName = claudeMeta !== undefined && typeof claudeMeta.toolName === 'string' && claudeMeta.toolName.trim() !== ''
+    ? claudeMeta.toolName.trim()
+    : undefined
+  const toolName = directName ?? metaToolName ?? claudeToolName
   const toolKind = typeof payload.kind === 'string' && payload.kind.trim() !== '' ? payload.kind : undefined
 
   const diffs: AcpToolDiff[] = []

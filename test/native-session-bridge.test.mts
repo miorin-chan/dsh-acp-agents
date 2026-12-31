@@ -1383,3 +1383,244 @@ test('NativeSessionBridge mounts owned AgentHandles via agents.create/resume to 
   minimalNoLifecycleCtx.provide('agents', { get: () => undefined })
   assert.equal(new NativeSessionBridge(minimalNoLifecycleCtx).available, false)
 })
+
+test('NativeSessionBridge maps step/todo dialects to todo_write before todo/write and deduplicates identical plan snapshots', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-71717171-1111-4111-8111-111111111111'
+  await bridge.createSession({
+    sessionId,
+    cwd: process.cwd(),
+    title: 'Todo dialects',
+    prompt: 'Track steps',
+    profileId: 'antigravity',
+  })
+  const session = native.stored.get(sessionId)!
+
+  // Empty pending update_steps must stay deferred until steps array arrives.
+  bridge.upsertTool(sessionId, 'ag-steps', { toolName: 'update_steps', title: 'update_steps', rawInput: {} }, 'pending')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, 0)
+
+  bridge.upsertTool(sessionId, 'ag-steps', {
+    rawInput: {
+      steps: [
+        { title: 'Inspect', status: 'done' },
+        { title: 'Inspect', status: 'skipped' },
+        { title: 'Edit', status: 'in_progress' },
+        { title: 'Verify', status: 'failed' },
+      ],
+    },
+  }, 'completed')
+
+  // Adjacent identical plan snapshot must be deduplicated against the todo/write just emitted.
+  bridge.writeTodos(sessionId, [
+    { content: 'Inspect', status: 'completed' },
+    { content: 'Inspect (2)', status: 'completed' },
+    { content: 'Edit', status: 'in_progress' },
+    { content: 'Verify', status: 'pending' },
+  ])
+
+  // Claude TodoWrite and Codex update_plan map to native todo_write as well.
+  bridge.upsertTool(sessionId, 'cc-todo', {
+    toolName: 'TodoWrite',
+    title: 'TodoWrite',
+    rawInput: { todos: [{ content: 'Read', status: 'completed' }, { content: 'Ship', status: 'pending' }] },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'cx-plan', {
+    toolName: 'update_plan',
+    title: 'update_plan',
+    rawInput: { plan: [{ step: 'Check tests', status: 'in_progress' }] },
+  }, 'completed')
+
+  // Invalid todo payload falls back cleanly to acp_tool.
+  bridge.upsertTool(sessionId, 'bad-todo', {
+    toolName: 'update_steps',
+    title: 'update_steps',
+    rawInput: { steps: [{ status: 'done' }] },
+  }, 'completed')
+
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+
+  const todoCalls = session.events.filter(ev => ev.type === 'tool/call' && ev.data.name === 'todo_write')
+  assert.equal(todoCalls.length, 3)
+
+  const agCallIdx = session.events.indexOf(todoCalls[0]!)
+  const firstTodoWrite = session.events.find(ev => ev.type === 'todo/write')!
+  assert.ok(agCallIdx < session.events.indexOf(firstTodoWrite))
+  assert.deepEqual(firstTodoWrite.data.todos, [
+    { content: 'Inspect', status: 'completed' },
+    { content: 'Inspect (2)', status: 'completed' },
+    { content: 'Edit', status: 'in_progress' },
+    { content: 'Verify', status: 'pending' },
+  ])
+  const agResult = session.events.find(
+    ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === todoCalls[0]!.data.callId,
+  )!
+  assert.match((agResult.data.message as { content: { text: string }[] }).content[0]!.text, /1 pending, 1 in progress, 2 completed/)
+
+  // Deduplication leaves exactly 3 todo/write events (one per distinct todo_write call).
+  assert.equal(session.events.filter(ev => ev.type === 'todo/write').length, 3)
+
+  const badCall = session.events.filter(ev => ev.type === 'tool/call').at(-1)!
+  assert.equal(badCall.data.name, 'acp_tool')
+})
+
+test('NativeSessionBridge handles multi-dialect file, edit, search, code, skill, subagent, plan, and acp_tool fallback payloads', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+
+  const sessionId = 'session-72727272-2222-4222-8222-222222222222'
+  const cwd = process.cwd()
+  await bridge.createSession({
+    sessionId,
+    cwd,
+    title: 'Multi-dialect tools',
+    prompt: 'Exercise tool coverage',
+    profileId: 'antigravity',
+  })
+  const session = native.stored.get(sessionId)!
+
+  // PascalCase read_file with StartLine/EndLine computes limit and totalLines >= last line number.
+  bridge.upsertTool(sessionId, 'r1', {
+    toolName: 'read_file',
+    rawInput: { Path: `${cwd}/big.ts`, StartLine: 50, EndLine: 52 },
+    detail: 'line a\nline b\nline c',
+  }, 'completed')
+
+  // write_file preserves leading and trailing whitespace in Content.
+  bridge.upsertTool(sessionId, 'w1', {
+    toolName: 'write_file',
+    rawInput: { Path: `${cwd}/ws.txt`, Content: '\n  hello  \n' },
+  }, 'completed')
+
+  // edit_file synthesizes meta.diffs from Target/Replacement and Edits arrays when ACP diffs are absent.
+  bridge.upsertTool(sessionId, 'e1', {
+    toolName: 'edit_file',
+    rawInput: { Path: `${cwd}/one.ts`, Target: 'const x = 1', Replacement: 'const x = 2' },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'e2', {
+    toolName: 'edit_file',
+    rawInput: {
+      Path: `${cwd}/two.ts`,
+      Edits: [
+        { Target: 'a = 1', Replacement: 'a = 2' },
+        { old_string: 'b = 1', new_string: 'b = 2' },
+      ],
+    },
+  }, 'completed')
+
+  // Pending empty bash/grep stay deferred until populated.
+  bridge.upsertTool(sessionId, 'b-defer', { toolName: 'run_command', title: 'Run', rawInput: {} }, 'pending')
+  bridge.upsertTool(sessionId, 'g-defer', { toolKind: 'search', title: 'Search', rawInput: {} }, 'pending')
+  assert.equal(session.events.filter(ev => ev.type === 'tool/call').length, 4)
+  bridge.upsertTool(sessionId, 'b-defer', { command: 'echo ok', output: 'ok', exitCode: 0 }, 'completed')
+  bridge.upsertTool(sessionId, 'g-defer', { rawInput: { Query: 'needle', SearchPath: cwd } }, 'completed')
+
+  bridge.upsertTool(sessionId, 'patch-1', {
+    toolName: 'apply_patch',
+    rawInput: { input: '*** Begin Patch\n*** End Patch\n' },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'code-1', {
+    toolName: 'execute_code',
+    rawInput: { code: 'console.log(1)', description: 'Quick calc' },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'ws-1', {
+    toolName: 'search_web',
+    rawInput: { query: 'ACP tool spec' },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'glob-1', {
+    toolName: 'find_by_name',
+    rawInput: { Pattern: '*.mts', SearchDirectory: cwd },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'skill-1', {
+    toolName: 'activate_skill',
+    rawInput: { name: 'dsh-plugin-dev' },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'sub-1', {
+    toolName: 'invoke_subagent',
+    rawInput: { Role: 'Code Reviewer', Prompt: 'Check diffs' },
+    locations: [{ path: 'src/index.ts', line: 1 }],
+    output: 'Looks good.',
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'plan-full', {
+    toolName: 'ExitPlanMode',
+    rawInput: { plan: '# Rollout\n\nShip carefully.' },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'plan-short', {
+    toolName: 'exit_plan_mode',
+    title: 'exit_plan_mode',
+    rawInput: { plan: 'Proceed without heading' },
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'focus-1', {
+    toolName: 'update_focus',
+    title: 'update_focus',
+    toolKind: 'other',
+    rawInput: { focus: 'Checking tests' },
+    output: 'OK',
+  }, 'completed')
+  bridge.upsertTool(sessionId, 'del-1', {
+    toolName: 'delete_file',
+    title: 'delete_file',
+    locations: [{ path: 'old.ts', line: 3 }],
+  }, 'completed')
+
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+  assertV4ToolInvariants(session.events)
+  assertDeepSeekMessagesInvariants(session.events)
+
+  const calls = session.events.filter(ev => ev.type === 'tool/call')
+  assert.deepEqual(
+    calls.map(ev => ev.data.name),
+    [
+      'read', 'write', 'edit', 'edit', 'bash', 'grep',
+      'apply_patch', 'run_code', 'web_search', 'glob', 'skill', 'subagent',
+      'exit_plan_mode', 'acp_tool', 'acp_tool', 'acp_tool',
+    ],
+  )
+
+  const readArgs = JSON.parse(calls[0]!.data.arguments as string) as { offset?: number; limit?: number }
+  assert.deepEqual([readArgs.offset, readArgs.limit], [50, 3])
+  const readResult = session.events.find(
+    ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === calls[0]!.data.callId,
+  )!
+  assert.equal((readResult.data.meta as { totalLines: number }).totalLines, 52)
+
+  const writeArgs = JSON.parse(calls[1]!.data.arguments as string) as { content?: string }
+  assert.equal(writeArgs.content, '\n  hello  \n')
+
+  const edit1Result = session.events.find(
+    ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === calls[2]!.data.callId,
+  )!
+  assert.deepEqual((edit1Result.data.meta as { diffs: unknown[] }).diffs, [
+    { path: `${cwd}/one.ts`, oldText: 'const x = 1', newText: 'const x = 2' },
+  ])
+  const edit2Result = session.events.find(
+    ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === calls[3]!.data.callId,
+  )!
+  assert.equal((edit2Result.data.meta as { diffs: unknown[] }).diffs.length, 2)
+
+  const subResult = session.events.find(
+    ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === calls[11]!.data.callId,
+  )!
+  assert.equal(subResult.data.meta, undefined)
+
+  const shortPlanArgs = JSON.parse(calls[13]!.data.arguments as string) as { kind?: string; name?: string }
+  assert.equal(shortPlanArgs.kind, 'switch_mode')
+  assert.equal(shortPlanArgs.name, 'exit_plan_mode')
+
+  const focusArgs = JSON.parse(calls[14]!.data.arguments as string) as { kind?: string }
+  assert.equal(focusArgs.kind, 'think')
+
+  const delArgs = JSON.parse(calls[15]!.data.arguments as string) as { kind?: string; locations?: { path: string; line?: number }[] }
+  assert.equal(delArgs.kind, 'delete')
+  assert.deepEqual(delArgs.locations, [{ path: `${cwd}/old.ts`, line: 3 }])
+  const delResult = session.events.find(
+    ev => ev.type === 'tool/result' && (ev.data.message as { toolCallId: string }).toolCallId === calls[15]!.data.callId,
+  )!
+  assert.equal((delResult.data.meta as { syntheticOutput?: boolean }).syntheticOutput, true)
+})

@@ -1,5 +1,11 @@
-import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {
+  OpenFileOptions,
+  PreparingToolCall,
+  StartedToolCall,
+  ToolResultNode,
+  UseDisclosure,
+} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { EmptyWorkspaceOwnerProps, MessageImageLoader } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import de from '../../locale/de.json' with { type: 'json' }
 import en from '../../locale/en.json' with { type: 'json' }
@@ -17,10 +23,32 @@ type ActivityLabels = typeof en.activity
 export type SessionLocaleKey = keyof typeof en.session
 type SessionLabels = typeof en.session
 
+/** Owner props supplied by DSH's `tool.call.toolview` keyed slot. */
+export interface AcpToolCallOwnerProps {
+  readonly useDisclosure: UseDisclosure
+  readonly callId: string
+  readonly toolName: string
+  readonly cwd?: string | undefined
+  readonly home?: string | undefined
+  readonly openFile: (path: string, options?: OpenFileOptions) => void
+  readonly loadImage: MessageImageLoader
+  readonly inspect?: (() => void) | undefined
+  readonly phase: 'preparing' | 'start' | 'result'
+  readonly block: PreparingToolCall | StartedToolCall | ToolResultNode
+}
+
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
     acpAgents: keyof ActivityLabels
     acpSessions: SessionLocaleKey
+  }
+
+  interface SlotMap {
+    'tool.call.toolview': {
+      kind: 'keyed'
+      scope: 'session'
+      owner: AcpToolCallOwnerProps
+    }
   }
 
   interface SlotFactoryMap {

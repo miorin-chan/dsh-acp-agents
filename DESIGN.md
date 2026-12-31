@@ -291,11 +291,15 @@ Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管
   了 `usage_update.used` 且小于累计输入，则将超出部分拆至带 `finish` 标记的 `assistant/attempt`，
   确保 `tokenUsage` 与 `TurnUsagePanel` 保持精确累计计费与缓存命中率，
   而持久化 `contextPressure` 记录单窗占用；残缺或矛盾计数严格丢弃、绝不伪造）。
-  对于初始参数为空的 `pending` `acp_tool` 调用，
-  `NativeSessionBridge` 推迟发布 `tool/call`，直到后续 `tool_call_update`、
-  `elicitation/create` 或回合收尾补齐参数与语义（并识别 SDK 1.4.0 的 `ToolCall.name` 分类），
-  避免过早落盘为无信息的泛型工具卡片；`contentBlockText` 将 `resource`、
-  `resource_link` 与媒体 `ContentBlock` 投影为可读文本，不在流式回复或工具输出中静默丢弃。
+  对于初始参数为空的 `pending` 工具调用，`NativeSessionBridge` 推迟发布 `tool/call`，直到后续 `tool_call_update`、
+  `elicitation/create` 或回合收尾补齐参数与语义（兼容 `ToolCall.name` 与 `_meta.claudeCode.toolName`
+  / `_meta.toolName`）；将步骤/待办（`update_steps`、`TodoWrite`、`update_plan` 等）、
+  补丁、代码执行、网页搜索、文件匹配、技能、子智能体与计划提交归一为 DSH 原生工具事件（补齐多方言参数键名、
+  修复 `read` 的 `totalLines`，并保证 `todo/write` 晚于对应 `tool/call` 且去重相邻相同清单）；其余未映射调
+  用由客户端注册的 `tool.call.toolview`（`key: 'acp_tool'`）专属视图 `AcpToolRow` 覆盖全部 10 种标准 `ToolKind`、
+  8 语标题、`update_focus` 单行降噪、MCP 名称美化、`locations` 跳转、`meta.diffs` 与去壳输入/输出展示。
+  `contentBlockText` 将 `resource`、`resource_link` 与媒体 `ContentBlock` 投影为可读文本，
+  不在流式回复或工具输出中静默丢弃。
   运行中的 ACP 会话在对话与输入区域内拦截 `Esc Esc`（跟随 `shortcuts.stopSequenceMs`，
   避免触发 DSH 原生 `session/cancel` 报错），首组双按优雅取消、运行中已取消态再次双按升级强杀，非 ACP、空闲、
   待审批与弹窗打开时原样透传；Session Panel 内联运行详情（`AcpActivityItemContent`）使用原生 `StateDot` 展示状态点。
@@ -586,7 +590,7 @@ Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管
 | 独立启用 ACP 或与常驻、归档插件组合使用 | 任意加载顺序下只有一份侧栏会话列表与一个原生「新会话」入口。停用中控台后，用户仍可查找、打开和管理全部 ACP 会话。中控台启用时只将存活的 ACP 进程计入各来源总数，标题栏无多余 ACP 专属控件。 |
 | 协议握手、超时取消与启动期入站请求 | `initialize` 声明 `clientCapabilities.session.configOptions.boolean: {}` 并解析 `agentCapabilities.promptCapabilities`；出站 RPC 超时发出 `$/cancel_request` 并清理 `pending`；`session/resume` 始终发送 `mcpServers`（含 `[]`）；启动期入站 `elicitation/create` 与 `session/request_permission` 直接拒答/取消而非返回 `-32601` |
 | 结构化提问 schema 校验 | 空 `properties` 仍按 `empty-confirm` 渲染；未知非空属性类型或缺少选择项约束的数组以 `unsupported-property` 拒答；畸形 schema 返回 `-32602`（`bad-schema`） |
-| 延迟 `acp_tool` 发布与内容块投影 | 初始参数为空的 `pending` `acp_tool` 推迟至 `tool_call_update`、`elicitation/create` 或回合收尾补齐参数与语义后发布（并识别 SDK 1.4.0 `ToolCall.name`）；`resource`、`resource_link` 与媒体 `ContentBlock` 由 `contentBlockText` 投影为可读文本而非静默丢弃 |
+| 延迟 `acp_tool` 发布、多方言映射与专属视图 | 初始参数为空的 `pending` 工具推迟至 `tool_call_update`、`elicitation/create` 或回合收尾补齐参数与语义后发布；`update_steps`、`TodoWrite`、`update_plan` 等归一为原生 `todo_write`（`tool/call` 先于 `todo/write` 且相邻相同快照去重），补齐多方言参数键名与 `read` 的 `totalLines`；客户端 `tool.call.toolview`（`key: 'acp_tool'`）覆盖全部 10 种 `ToolKind`、8 语标题、`update_focus` 降噪、MCP 名称美化、`locations` 跳转、`meta.diffs` 与去壳输入/输出；`contentBlockText` 将 `resource`、`resource_link` 与媒体 `ContentBlock` 投影为可读文本 |
 | 接管确认与远端删除提示 | 只有编号有效且智能体明确支持删除时，弹窗才单独用红字和垃圾桶图标提示删除风险。取消、缺少确认、删除目标变化、接管失败或归属保存失败均不发送 `session/delete`。未显示删除提示时，不为删除启动进程。 |
 | 确认接管成功后尝试删除 | 仅对已确认的远端编号发送 `session/delete`。空闲会话在断开前复用现有连接，其余在后台尝试，`dispose()` 等待在途请求。即使删除失败，DSH 仍在原对话中续聊，历史完整且无法切回 ACP。 |
 | 升级旧版设置 | 详情页无接管或归档删除开关。旧 `acp_settings` 中的 `deleteRemoteOnReleaseOrArchive` 被忽略，其余有效设置保留。手动在基线配置或设置请求中提交该字段时，按未知键拒绝。 |

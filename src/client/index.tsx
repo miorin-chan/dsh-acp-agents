@@ -66,6 +66,7 @@ import { SESSION_STYLES } from './session-styles.js'
 import type { AcpSettingsPanelProps } from './settings.js'
 import type { SETTINGS_NS as SettingsNsType } from './settings-locales.js'
 import { attachAcpStopShortcut } from './shortcut.js'
+import { AcpToolRow } from './tool-row.js'
 
 type SettingsChunk = typeof import('./settings-chunk.js')
 declare const __DSH_LOAD_SETTINGS__: () => Promise<SettingsChunk>
@@ -291,7 +292,16 @@ export function apply(ctx: PluginContext): void {
   }, LazyAcpSettingsPanel)), 'acp-agents: detail-page settings')
 
   const tActivity = ctx.locale.bind?.(NS)
+  const tConv: ConversationT = ctx.locale.bind
+    ? ctx.locale.bind('conversation')
+    : ((key: string) => key) as ConversationT
   const activityHeading = (): string => (tActivity ? tActivity('heading') : 'ACP run details')
+
+  ctx.effect(() => ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+    name: 'tool.call.toolview',
+    key: 'acp_tool',
+    locale: SESSION_NS,
+  }, props => <AcpToolRow {...props} tConv={tConv} />)), 'acp-agents: acp_tool view')
 
   ctx.effect(() => ctx.slots.inject(SESSION_ACTIVITY_CONTENT, () => ctx.slots.register({
     name: SESSION_ACTIVITY_CONTENT, key: ACP_ACTIVITY_ID, locale: NS,
@@ -321,9 +331,6 @@ export function apply(ctx: PluginContext): void {
   })
 
   const tSession = ctx.locale.bind?.(SESSION_NS)
-  const tConv: ConversationT = ctx.locale.bind
-    ? ctx.locale.bind('conversation')
-    : ((key: string) => key) as ConversationT
   const tQuestion = bindQuestionLocale(ctx.locale as { bind?(ns: string): (key: string, vars?: Record<string, unknown>) => string })
 
   ctx.inject(['layout'], (scope: PluginContext & Pick<Context, 'layout' | 'get' | 'provide'>) => {

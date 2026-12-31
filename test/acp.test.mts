@@ -1603,4 +1603,36 @@ test('extractToolFields extracts trimmed toolName and renders ACP content blocks
 
   const blankName = extractToolFields({ name: '   ', title: 'Untitled' })
   assert.equal('toolName' in blankName, false)
+
+  const fromClaudeMeta = extractToolFields({
+    title: 'Read file',
+    _meta: { claudeCode: { toolName: '  Read  ' } },
+  })
+  assert.equal(fromClaudeMeta.toolName, 'Read')
+
+  const fromTopMeta = extractToolFields({
+    title: 'Custom',
+    _meta: { toolName: 'update_steps' },
+  })
+  assert.equal(fromTopMeta.toolName, 'update_steps')
+
+  const codexArrayCmd = extractToolFields({
+    title: 'Run tests',
+    kind: 'execute',
+    rawInput: { command: ['/bin/bash', '-lc', 'npm test'] },
+  })
+  assert.equal(codexArrayCmd.command, 'npm test')
+
+  const plainArrayCmd = extractToolFields({
+    title: 'Echo',
+    kind: 'execute',
+    rawInput: { command: ['echo', 'hello', 'world'] },
+  })
+  assert.equal(plainArrayCmd.command, 'echo hello world')
+
+  const invalidMeta = extractToolFields({
+    title: 'Broken meta',
+    _meta: { claudeCode: { toolName: 123 } },
+  })
+  assert.equal('toolName' in invalidMeta, false)
 })

@@ -1,5 +1,32 @@
 # 实现与验证
 
+## 2026-12-31 ACP 工具规范映射与 `acp_tool` 专属视图
+
+- **范围**：在 `plugins/dsh-acp-agents` 内落地三层覆盖方案（不修改 DSH 本体）：宿主侧多方言参数提取与原生工具映射、
+  `update_focus` 等状态元工具降噪，以及客户端 `tool.call.toolview`（`key: 'acp_tool'`）专属视图。
+- **实现**：
+  - [acp-session.ts](../src/lib/acp-session.ts)：`extractToolFields` 新增 `_meta.toolName` /
+    `_meta.claudeCode.toolName` 回退与数组形式 `command`（含 Codex `["bash", "-lc", "..."]`）提取。
+  - [native-session-bridge.ts](../src/lib/native-session-bridge.ts)：
+    修复 `buildReadPayload` 在 `offset > 1` 时的 `totalLines` 与行号严格递增校验；
+    新增 `todo_write`（兼容 `update_steps`、`TodoWrite`、`update_plan` 并自动消歧重复标题，
+    确保 `tool/call` 严格先于 `todo/write` 且相邻相同 `plan` 快照去重）、`apply_patch`、`run_code`、`web_search`、
+    `glob`、`skill`、`subagent`（不写 `meta`）、`exit_plan_mode` 及 PascalCase 键名与 `edit` 合成 `meta.diffs`；
+    `acp_tool` 兜底携带 `name`、推断 `kind`、解析后的 `locations` 与 `meta.syntheticOutput: true`。
+  - [tool-row.tsx](../src/client/tool-row.tsx)、[locale.ts](../src/client/locale.ts)、
+    [session-styles.ts](../src/client/session-styles.ts)、[index.tsx](../src/client/index.tsx)、
+    `package.json`（`dsh.client.inject` 新增 `@deepseek-ai/dsh-client-ui-tool`）与 8 语词典：
+    覆盖全部 10 种标准 `ToolKind` 原生图标与标题、`update_focus` 单行不可展开降噪、MCP 名称美化、
+    `locations` 点击跳转、`meta.diffs` 与去壳输入/输出展示。
+- **验证**：
+  - `pnpm test` 与 `pnpm run check`（`DSH_INSTALL_DIR` / `DSH_NODE_EXECUTABLE` 指向本机 DSH 桌面版）：
+    **445/445** 项单元测试与组件测试通过，`tsc`（client/host/test）零错误，
+    产物一致性与类型钉住检查通过（匹配 DSH `0.4.1-alpha.1` / cordis `4.3.1-alpha.1`）。
+  - `sync-template.mts --check dsh-acp-agents`、`dsh-notices/cli.mts --check dsh-acp-agents`、
+    `new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`、`check-md-links.mts plugins/dsh-acp-agents`、
+    `reflow md --check` 与 `pnpm pack --dry-run --json`（57 个包内文件）均零问题通过。
+  - 未执行真实外部厂商 CLI 或无头浏览器目视验收。
+
 ## 2026-12-31 模型预设与发送保护
 
 - `pnpm run check` 通过 438 项测试。明确返回空选项列表时，旧实现会把已撤销的模型重新放回菜单。

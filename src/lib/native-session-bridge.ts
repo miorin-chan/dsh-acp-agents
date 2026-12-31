@@ -208,10 +208,16 @@ interface ToolState {
   offset?: number
   limit?: number
   advertisedQuestions?: readonly DshLoggedQuestion[]
+  advertisedTodos?: readonly LoggedTodoItem[]
   questionAnswers?: DshLoggedAnswer[]
   questionVerdict?: 'accepted' | 'declined' | 'cancelled'
   sawAcpToolUpdate?: boolean
   cwd: string
+}
+
+interface LoggedTodoItem {
+  readonly content: string
+  readonly status: 'pending' | 'in_progress' | 'completed'
 }
 
 type ElicitationOutcome =
@@ -254,6 +260,7 @@ interface TurnState {
   pendingResults: ToolState[]
   pendingSteers: { readonly text: string; readonly content?: readonly Record<string, unknown>[] }[]
   pendingDeferredElicitations: string[]
+  lastWrittenTodosKey?: string
   readonly elicitationBindings: Map<string, ElicitationBinding>
   readonly tools: Map<string, ToolState>
   closed: boolean
@@ -356,13 +363,147 @@ function formatAttachmentFallback(attachment: AcpPromptAttachment): string {
     : `[File: ${attachment.name}]`
 }
 
-function normalizeTodoStatus(raw: string): 'pending' | 'in_progress' | 'completed' {
+function normalizeTodoStatus(raw: string, allowSkippedAsCompleted = false): 'pending' | 'in_progress' | 'completed' {
   const lowered = raw.trim().toLowerCase()
-  if (lowered === 'completed' || lowered === 'done' || lowered === 'finished') return 'completed'
+  if (lowered === 'completed' || lowered === 'done' || lowered === 'finished' || (allowSkippedAsCompleted && lowered === 'skipped')) {
+    return 'completed'
+  }
   if (lowered === 'in_progress' || lowered === 'in-progress' || lowered === 'running' || lowered === 'active') {
     return 'in_progress'
   }
   return 'pending'
+}
+
+const TODO_TOOL_NAMES = new Set([
+  'update_steps',
+  'todo_write',
+  'todowrite',
+  'update_plan',
+  'write_todos',
+  'update todo list',
+])
+
+const FILE_PATH_KEYS = ['file_path', 'path', 'filePath', 'Path', 'target_file', 'file', 'notebook_path'] as const
+const STANDARD_TOOL_KINDS = new Set([
+  'read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other',
+])
+
+function isEmptyRecordInput(rawInput: unknown): boolean {
+  return isRecord(rawInput) && Object.keys(rawInput).length === 0
+}
+
+function parseTodoToolInput(
+  title: string,
+  toolName: string | undefined,
+  rawInput: unknown,
+): readonly LoggedTodoItem[] | undefined {
+  const normalizedName = toolName?.trim().toLowerCase()
+  const normalizedTitle = title.trim().toLowerCase()
+  const nameMatched = (normalizedName !== undefined && TODO_TOOL_NAMES.has(normalizedName))
+    || TODO_TOOL_NAMES.has(normalizedTitle)
+
+  let rawEntries: unknown
+  if (isRecord(rawInput)) {
+    if (Array.isArray(rawInput.steps)) rawEntries = rawInput.steps
+    else if (Array.isArray(rawInput.todos)) rawEntries = rawInput.todos
+    else if (Array.isArray(rawInput.plan)) rawEntries = rawInput.plan
+  } else if (nameMatched && Array.isArray(rawInput)) {
+    rawEntries = rawInput
+  }
+
+  if (!Array.isArray(rawEntries)) return undefined
+  // Reject record inputs carrying `steps`/`todos`/`plan` without matching name unless the item shape is unambiguous.
+  if (!nameMatched && isRecord(rawInput) && !Array.isArray(rawInput.steps) && !Array.isArray(rawInput.todos)) {
+    return undefined
+  }
+
+  const seen = new Set<string>()
+  const todos: LoggedTodoItem[] = []
+  for (const item of rawEntries) {
+    if (!isRecord(item)) return undefined
+    const rawText = typeof item.content === 'string' ? item.content
+      : typeof item.title === 'string' ? item.title
+        : typeof item.step === 'string' ? item.step
+          : typeof item.text === 'string' ? item.text
+            : typeof item.description === 'string' ? item.description
+              : undefined
+    const base = rawText?.trim()
+    if (base === undefined || base === '') return undefined
+    let content = base
+    if (seen.has(content)) {
+      let suffix = 2
+      while (seen.has(`${base} (${String(suffix)})`)) suffix += 1
+      content = `${base} (${String(suffix)})`
+    }
+    seen.add(content)
+    const rawStatus = typeof item.status === 'string' ? item.status : 'pending'
+    todos.push({ content, status: normalizeTodoStatus(rawStatus, true) })
+  }
+  return todos
+}
+
+function synthesizeInputDiffs(filePath: string, rawInput: unknown): AcpToolDiff[] | undefined {
+  if (!isRecord(rawInput)) return undefined
+  const pairs: readonly (readonly [string, string])[] = [
+    ['old_string', 'new_string'],
+    ['old_str', 'new_str'],
+    ['oldText', 'newText'],
+    ['Target', 'Replacement'],
+  ]
+  for (const [oldKey, newKey] of pairs) {
+    const oldVal = rawInput[oldKey]
+    const newVal = rawInput[newKey]
+    if (typeof oldVal === 'string' && typeof newVal === 'string') {
+      return [{ path: filePath, oldText: oldVal === '' ? null : oldVal, newText: newVal }]
+    }
+  }
+  const rawEdits = Array.isArray(rawInput.Edits) ? rawInput.Edits
+    : Array.isArray(rawInput.edits) ? rawInput.edits
+      : undefined
+  if (rawEdits !== undefined && rawEdits.length > 0) {
+    const hunks: AcpToolDiff[] = []
+    for (const entry of rawEdits) {
+      if (!isRecord(entry)) return undefined
+      let matched = false
+      for (const [oldKey, newKey] of [['Target', 'Replacement'], ['oldText', 'newText'], ['old_string', 'new_string']] as const) {
+        const oldVal = entry[oldKey]
+        const newVal = entry[newKey]
+        if (typeof oldVal === 'string' && typeof newVal === 'string') {
+          hunks.push({ path: filePath, oldText: oldVal === '' ? null : oldVal, newText: newVal })
+          matched = true
+          break
+        }
+      }
+      if (!matched) return undefined
+    }
+    return hunks
+  }
+  return undefined
+}
+
+function inferEffectiveToolKind(
+  toolKind: string | undefined,
+  toolName: string | undefined,
+  title: string,
+): string | undefined {
+  const loweredKind = toolKind?.trim().toLowerCase()
+  if (loweredKind !== undefined && loweredKind !== 'other' && STANDARD_TOOL_KINDS.has(loweredKind)) {
+    return loweredKind
+  }
+  const candidate = (toolName ?? title).trim().toLowerCase()
+  if (candidate === 'update_focus' || candidate === 'think' || candidate === 'thinking') return 'think'
+  if (
+    candidate === 'exit_plan_mode'
+    || candidate === 'exitplanmode'
+    || candidate === 'enter_plan_mode'
+    || candidate === 'enterplanmode'
+    || candidate === 'switch_mode'
+  ) {
+    return 'switch_mode'
+  }
+  if (candidate === 'delete_file' || candidate === 'remove_file') return 'delete'
+  if (candidate === 'move_file' || candidate === 'rename_file') return 'move'
+  return loweredKind !== undefined && STANDARD_TOOL_KINDS.has(loweredKind) ? loweredKind : toolKind
 }
 
 function resolveFilePath(raw: string | undefined, cwd: string): string | undefined {
@@ -376,6 +517,15 @@ function rawInputString(rawInput: unknown, keys: readonly string[]): string | un
   for (const key of keys) {
     const value = rawInput[key]
     if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return undefined
+}
+
+function rawInputExactString(rawInput: unknown, keys: readonly string[]): string | undefined {
+  if (!isRecord(rawInput)) return undefined
+  for (const key of keys) {
+    const value = rawInput[key]
+    if (typeof value === 'string' && value !== '') return value
   }
   return undefined
 }
@@ -406,12 +556,28 @@ function buildReadPayload(filePath: string, offset: number | undefined, text: st
   const startOffset = offset !== undefined && offset >= 1 ? offset : 1
   const clean = stripReadEnvelope(text)
   const rawLines = clean === '' ? [] : clean.split(/\r?\n/)
-  // Preserve real line numbers when the agent already sent tab-numbered lines.
-  const numbered = rawLines.map((line, index) => {
+  // Adopt embedded line numbers only when every line matches and numbers strictly ascend.
+  let previous = 0
+  let embeddedValid = rawLines.length > 0
+  const embedded: { number: number; text: string }[] = []
+  for (const line of rawLines) {
     const tabMatch = line.match(/^(\d+)\t([\s\S]*)$/)
-    if (tabMatch) return { number: Number(tabMatch[1]), text: tabMatch[2] }
-    return { number: startOffset + index, text: line }
-  })
+    if (!tabMatch) {
+      embeddedValid = false
+      break
+    }
+    const num = Number(tabMatch[1])
+    if (!Number.isSafeInteger(num) || num < 1 || num <= previous) {
+      embeddedValid = false
+      break
+    }
+    previous = num
+    embedded.push({ number: num, text: tabMatch[2]! })
+  }
+  const numbered = embeddedValid
+    ? embedded
+    : rawLines.map((line, index) => ({ number: startOffset + index, text: line }))
+  const lastNumber = numbered.at(-1)?.number ?? 0
   const lang = langForPath(filePath)
   const contentLines = numbered.map(line => `${line.number}\t${line.text}`).join('\n')
   const body = `<path>${filePath}</path>\n<type>file</type>\n<content>\n${contentLines}\n</content>`
@@ -419,7 +585,7 @@ function buildReadPayload(filePath: string, offset: number | undefined, text: st
     path: filePath,
     offset: numbered[0]?.number ?? startOffset,
     lines: numbered,
-    totalLines: numbered.length,
+    totalLines: Math.max(numbered.length, lastNumber),
     ...lang === undefined ? {} : { lang },
   }
   return { meta, body }
@@ -1114,7 +1280,7 @@ export class NativeSessionBridge {
     this.applyElicitationOutcome(handle.session, turn, state, outcome)
   }
 
-  /** Record a plan update as a native `todo/write` event. */
+  /** Record a plan update as a native `todo/write` event, deduplicating adjacent identical snapshots. */
   writeTodos(sessionId: string, entries: readonly AcpPlanItem[]): void {
     if (this.deferIfOpening(sessionId, () => { this.writeTodos(sessionId, entries) })) return
     const handle = this.handles.get(sessionId)
@@ -1124,6 +1290,9 @@ export class NativeSessionBridge {
       content: entry.content,
       status: normalizeTodoStatus(entry.status),
     }))
+    const key = safeJsonStringify(todos)
+    if (turn.lastWrittenTodosKey === key) return
+    turn.lastWrittenTodosKey = key
     handle.session.append([['todo/write', { todos }]])
   }
 
@@ -1884,9 +2053,10 @@ export class NativeSessionBridge {
   } {
     const kind = state.toolKind?.toLowerCase()
     const rawName = state.toolName?.trim().toLowerCase()
+    const isPending = state.status === 'pending' || state.status === undefined
     const locPath = resolveFilePath(state.locations?.[0]?.path, state.cwd)
     const inputPath = resolveFilePath(
-      rawInputString(state.rawInput, ['file_path', 'path', 'filePath']),
+      rawInputString(state.rawInput, FILE_PATH_KEYS),
       state.cwd,
     )
     const diffPath = resolveFilePath(state.diffs?.[0]?.path, state.cwd)
@@ -1904,11 +2074,33 @@ export class NativeSessionBridge {
       }
     }
 
-    const isWriteName = rawName === 'write' || rawName === 'write_file'
+    const todos = parseTodoToolInput(state.title, state.toolName, state.rawInput)
+    if (todos !== undefined) {
+      state.advertisedTodos = todos
+      return {
+        name: 'todo_write',
+        arguments: safeJsonStringify({ todos }),
+      }
+    }
+
+    if (rawName === 'apply_patch') {
+      const patchInput = rawInputExactString(state.rawInput, ['input', 'patch'])
+      if (patchInput !== undefined && patchInput.trimStart().startsWith('*** Begin Patch')) {
+        return {
+          name: 'apply_patch',
+          arguments: safeJsonStringify({ input: patchInput }),
+        }
+      }
+    }
+
+    const isWriteName = rawName === 'write' || rawName === 'write_file' || rawName === 'create_file'
     const isEditOrWrite = kind === 'edit'
       || (state.diffs !== undefined && state.diffs.length > 0)
       || rawName === 'edit'
       || rawName === 'edit_file'
+      || rawName === 'replace_file_content'
+      || rawName === 'multi_replace_file_content'
+      || rawName === 'str_replace_editor'
       || isWriteName
     if (isEditOrWrite && filePath !== undefined) {
       const firstDiff = state.diffs?.[0]
@@ -1920,10 +2112,7 @@ export class NativeSessionBridge {
         }
       }
       if (isWriteName) {
-        const rawContent = isRecord(state.rawInput) && typeof state.rawInput.content === 'string'
-          ? state.rawInput.content
-          : undefined
-        const content = firstDiff?.newText ?? rawContent
+        const content = firstDiff?.newText ?? rawInputExactString(state.rawInput, ['content', 'Content', 'file_text'])
         return {
           name: 'write',
           arguments: safeJsonStringify({
@@ -1942,12 +2131,20 @@ export class NativeSessionBridge {
       }
     }
 
-    if ((kind === 'read' || rawName === 'read' || rawName === 'read_file') && filePath !== undefined) {
-      const offset = rawInputNumber(state.rawInput, ['offset', 'startLine', 'start_line'])
+    if ((kind === 'read' || rawName === 'read' || rawName === 'read_file' || rawName === 'view_file') && filePath !== undefined) {
+      const rawOffset = rawInputNumber(state.rawInput, ['offset', 'startLine', 'start_line', 'StartLine'])
         ?? state.locations?.[0]?.line
-      const limit = rawInputNumber(state.rawInput, ['limit', 'lineCount'])
+      const offset = rawOffset !== undefined && rawOffset >= 1 ? rawOffset : undefined
+      let limit = rawInputNumber(state.rawInput, ['limit', 'lineCount', 'line_count'])
+      if (limit === undefined) {
+        const endLine = rawInputNumber(state.rawInput, ['endLine', 'end_line', 'EndLine'])
+        const start = offset ?? 1
+        if (endLine !== undefined && endLine >= start && endLine >= 1) {
+          limit = endLine - start + 1
+        }
+      }
       const args: Record<string, unknown> = { file_path: filePath }
-      if (offset !== undefined && offset >= 1) args.offset = offset
+      if (offset !== undefined) args.offset = offset
       if (limit !== undefined && limit >= 1) args.limit = limit
       return {
         name: 'read',
@@ -1958,33 +2155,70 @@ export class NativeSessionBridge {
       }
     }
 
-    if (kind === 'execute' || state.command !== undefined || rawName === 'bash' || rawName === 'run_command') {
-      const command = state.command ?? state.title
-      const description = state.title.trim() !== '' ? state.title.trim() : command
-      const workdir = resolveFilePath(
-        rawInputString(state.rawInput, ['workdir', 'cwd']),
-        state.cwd,
-      ) ?? state.cwd
-      return {
-        name: 'bash',
-        arguments: safeJsonStringify({ command, description, workdir }),
+    const isShellName = rawName === 'bash' || rawName === 'run_command' || rawName === 'exec_command' || rawName === 'shell'
+    const isCodeName = rawName === 'run_code' || rawName === 'execute_code' || rawName === 'repl' || rawName === 'python'
+    if (isCodeName || (kind === 'execute' && state.command === undefined && !isShellName)) {
+      const code = rawInputExactString(state.rawInput, ['code', 'Code', 'script', 'Script'])
+      if (code !== undefined) {
+        const description = rawInputString(state.rawInput, ['description', 'toolSummary'])
+        return {
+          name: 'run_code',
+          arguments: safeJsonStringify({
+            code,
+            ...description === undefined ? {} : { description },
+          }),
+        }
       }
     }
 
-    if (kind === 'search' || rawName === 'grep' || rawName === 'search') {
-      const pattern = rawInputString(state.rawInput, ['pattern', 'query', 'regex']) ?? state.title
-      const searchPath = resolveFilePath(rawInputString(state.rawInput, ['path', 'dir', 'directory']), state.cwd)
-      return {
-        name: 'grep',
-        arguments: safeJsonStringify({
-          pattern,
-          ...searchPath === undefined ? {} : { path: searchPath },
-        }),
+    if (kind === 'execute' || state.command !== undefined || isShellName) {
+      if (!(isPending && state.command === undefined && isEmptyRecordInput(state.rawInput))) {
+        const command = state.command ?? state.title
+        const description = rawInputString(state.rawInput, ['description', 'toolSummary'])
+          ?? (state.title.trim() !== '' ? state.title.trim() : command)
+        const workdir = resolveFilePath(
+          rawInputString(state.rawInput, ['workdir', 'cwd', 'Workdir', 'Cwd', 'DirectoryPath']),
+          state.cwd,
+        ) ?? state.cwd
+        return {
+          name: 'bash',
+          arguments: safeJsonStringify({ command, description, workdir }),
+        }
       }
     }
 
-    if (kind === 'fetch' || rawName === 'web_fetch' || rawName === 'fetch') {
-      const url = rawInputString(state.rawInput, ['url', 'uri'])
+    if (rawName === 'web_search' || rawName === 'websearch' || rawName === 'search_web' || rawName === 'google_web_search') {
+      let queries: string[] | undefined
+      if (isRecord(state.rawInput) && Array.isArray(state.rawInput.queries)) {
+        const list = state.rawInput.queries.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+          .map(item => item.trim())
+        if (list.length > 0) queries = list
+      }
+      if (queries === undefined) {
+        const single = rawInputString(state.rawInput, ['query', 'Query', 'q', 'search_query'])
+        if (single !== undefined) queries = [single]
+        else if (!isPending && state.rawInput === undefined && state.title.trim() !== '') queries = [state.title.trim()]
+      }
+      if (queries !== undefined) {
+        return {
+          name: 'web_search',
+          arguments: safeJsonStringify({ queries }),
+        }
+      }
+    }
+
+    if (
+      kind === 'fetch'
+      || rawName === 'web_fetch'
+      || rawName === 'webfetch'
+      || rawName === 'fetch'
+      || rawName === 'fetch_url'
+      || rawName === 'read_url_content'
+    ) {
+      let url = rawInputString(state.rawInput, ['url', 'uri', 'Url', 'URI', 'href'])
+      if (url === undefined && !isPending) {
+        url = state.title.match(/https?:\/\/\S+/)?.[0]
+      }
       if (url !== undefined) {
         return {
           name: 'web_fetch',
@@ -1993,11 +2227,102 @@ export class NativeSessionBridge {
       }
     }
 
+    const hasGlobOnlyInput = isRecord(state.rawInput)
+      && (state.rawInput.glob !== undefined || state.rawInput.file_pattern !== undefined)
+      && state.rawInput.pattern === undefined
+      && state.rawInput.query === undefined
+      && state.rawInput.regex === undefined
+    if (
+      rawName === 'glob'
+      || rawName === 'find_by_name'
+      || rawName === 'find_files'
+      || (kind === 'search' && hasGlobOnlyInput)
+    ) {
+      const pattern = rawInputString(state.rawInput, ['pattern', 'Pattern', 'glob', 'file_pattern', 'query'])
+        ?? (!isPending && !isEmptyRecordInput(state.rawInput) && state.title.trim() !== '' ? state.title.trim() : undefined)
+      if (pattern !== undefined) {
+        const searchPath = resolveFilePath(
+          rawInputString(state.rawInput, ['path', 'Path', 'SearchDirectory', 'dir', 'directory']),
+          state.cwd,
+        )
+        return {
+          name: 'glob',
+          arguments: safeJsonStringify({
+            pattern,
+            ...searchPath === undefined ? {} : { path: searchPath },
+          }),
+        }
+      }
+    }
+
+    if (
+      kind === 'search'
+      || rawName === 'grep'
+      || rawName === 'grep_search'
+      || rawName === 'search'
+      || rawName === 'ripgrep'
+      || rawName === 'rg'
+    ) {
+      if (!(isPending && isEmptyRecordInput(state.rawInput))) {
+        const pattern = rawInputString(state.rawInput, ['pattern', 'Pattern', 'query', 'Query', 'regex']) ?? state.title
+        const searchPath = resolveFilePath(
+          rawInputString(state.rawInput, ['path', 'Path', 'SearchPath', 'SearchDirectory', 'dir', 'directory']),
+          state.cwd,
+        )
+        return {
+          name: 'grep',
+          arguments: safeJsonStringify({
+            pattern,
+            ...searchPath === undefined ? {} : { path: searchPath },
+          }),
+        }
+      }
+    }
+
+    if (rawName === 'skill' || rawName === 'use_skill' || rawName === 'activate_skill') {
+      const skillName = rawInputString(state.rawInput, ['name', 'Name', 'skill', 'skill_name'])
+      if (skillName !== undefined) {
+        return {
+          name: 'skill',
+          arguments: safeJsonStringify({ name: skillName }),
+        }
+      }
+    }
+
+    if (rawName === 'subagent' || rawName === 'invoke_subagent' || rawName === 'task' || rawName === 'spawn_agent') {
+      const prompt = rawInputString(state.rawInput, ['prompt', 'Prompt', 'task', 'message'])
+      if (prompt !== undefined) {
+        const description = rawInputString(state.rawInput, ['description', 'Role', 'role', 'TypeName', 'subagent_type'])
+          ?? state.title
+        return {
+          name: 'subagent',
+          arguments: safeJsonStringify({ description, prompt }),
+        }
+      }
+    }
+
+    if (rawName === 'exit_plan_mode' || rawName === 'exitplanmode') {
+      const plan = rawInputExactString(state.rawInput, ['plan', 'markdown'])
+      if (plan !== undefined && /^#\s+\S/.test(plan.trim())) {
+        return {
+          name: 'exit_plan_mode',
+          arguments: safeJsonStringify({ plan }),
+        }
+      }
+    }
+
+    const effectiveKind = inferEffectiveToolKind(state.toolKind, state.toolName, state.title)
+    const resolvedLocations = state.locations?.map(loc => ({
+      path: resolveFilePath(loc.path, state.cwd) ?? loc.path,
+      ...loc.line === undefined ? {} : { line: loc.line },
+    })) ?? []
     return {
       name: 'acp_tool',
       arguments: safeJsonStringify({
         title: state.title,
-        ...state.toolKind === undefined ? {} : { kind: state.toolKind },
+        ...state.toolName === undefined ? {} : { name: state.toolName },
+        ...effectiveKind === undefined ? {} : { kind: effectiveKind },
+        ...resolvedLocations.length === 0 ? {} : { locations: resolvedLocations },
         ...state.rawInput === undefined ? {} : { input: toJsonSafe(state.rawInput) },
       }),
     }
@@ -2025,10 +2350,30 @@ export class NativeSessionBridge {
       } else {
         text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
       }
+    } else if (state.name === 'todo_write') {
+      const todos = state.advertisedTodos
+      if (!failed && todos !== undefined) {
+        const todosKey = safeJsonStringify(todos)
+        if (turn.lastWrittenTodosKey !== todosKey) {
+          turn.lastWrittenTodosKey = todosKey
+          session.append([['todo/write', { todos: [...todos] }]])
+        }
+      }
+      const rawText = state.output ?? state.detail
+      if (rawText !== undefined && rawText !== 'OK' && rawText !== `${state.title} completed`) {
+        text = rawText
+      } else if (todos !== undefined) {
+        const pending = todos.filter(item => item.status === 'pending').length
+        const inProgress = todos.filter(item => item.status === 'in_progress').length
+        const completed = todos.filter(item => item.status === 'completed').length
+        text = `Updated todo list: ${pending} pending, ${inProgress} in progress, ${completed} completed.`
+      } else {
+        text = failed ? `${state.title} failed` : `${state.title} completed`
+      }
     } else if (state.name === 'bash') {
       // terminalCardModel requires isError: false and parses trailing `[exit code: N]`.
       isError = false
-      const workdir = resolveFilePath(rawInputString(state.rawInput, ['workdir', 'cwd']), state.cwd) ?? state.cwd
+      const workdir = resolveFilePath(rawInputString(state.rawInput, ['workdir', 'cwd', 'Workdir', 'Cwd', 'DirectoryPath']), state.cwd) ?? state.cwd
       meta = { cwd: workdir }
       const rawOutput = state.output ?? state.detail ?? ''
       const exitSuffix = state.exitCode !== undefined && state.exitCode !== null && state.exitCode !== 0
@@ -2038,28 +2383,64 @@ export class NativeSessionBridge {
           : ''
       text = `${rawOutput}${exitSuffix}`.trimStart()
       if (text === '') text = failed ? '[exit code: 1]' : '(no output)'
-    } else if ((state.name === 'edit' || state.name === 'write') && state.diffs !== undefined && state.diffs.length > 0) {
-      const targetPath = resolveFilePath(state.filePath ?? state.diffs[0]?.path, state.cwd) ?? state.diffs[0]!.path
-      isError = false
-      meta = {
-        path: targetPath,
-        diffs: state.diffs.map(diff => ({
-          path: resolveFilePath(diff.path, state.cwd) ?? diff.path,
-          oldText: diff.oldText,
-          newText: diff.newText,
-        })),
+    } else if (state.name === 'edit' || state.name === 'write' || state.name === 'apply_patch') {
+      const effectiveDiffs = state.diffs !== undefined && state.diffs.length > 0
+        ? state.diffs
+        : (!failed && state.name === 'edit' && state.filePath !== undefined
+            ? synthesizeInputDiffs(state.filePath, state.rawInput)
+            : undefined)
+      if (effectiveDiffs !== undefined && effectiveDiffs.length > 0) {
+        const targetPath = resolveFilePath(state.filePath ?? effectiveDiffs[0]?.path, state.cwd) ?? effectiveDiffs[0]!.path
+        isError = false
+        meta = {
+          path: targetPath,
+          diffs: effectiveDiffs.map(diff => ({
+            path: resolveFilePath(diff.path, state.cwd) ?? diff.path,
+            oldText: diff.oldText,
+            newText: diff.newText,
+          })),
+        }
+        text = state.detail ?? state.output ?? `Updated ${targetPath}`
+      } else {
+        text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+        if (state.locations !== undefined && state.locations.length > 0) {
+          meta = {
+            locations: state.locations.map(loc => ({
+              path: resolveFilePath(loc.path, state.cwd) ?? loc.path,
+              ...loc.line === undefined ? {} : { line: loc.line },
+            })),
+          }
+        }
       }
-      text = state.detail ?? state.output ?? `Updated ${targetPath}`
     } else if (state.name === 'read' && state.filePath !== undefined && !failed) {
       const rawText = state.detail ?? state.output ?? ''
       const payload = buildReadPayload(state.filePath, state.offset, rawText)
       meta = payload.meta
       text = payload.body
-    } else {
+    } else if (state.name === 'subagent') {
+      // Omit meta so subagentDetails renders the Markdown reply and task prompt card.
       text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+    } else {
+      const hasExplicitOutput = state.output !== undefined || state.detail !== undefined
+      text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+      const extraMeta: Record<string, unknown> = {}
       if (state.locations !== undefined && state.locations.length > 0) {
-        meta = { locations: state.locations.map(loc => ({ path: loc.path, ...loc.line === undefined ? {} : { line: loc.line } })) }
+        extraMeta.locations = state.locations.map(loc => ({
+          path: resolveFilePath(loc.path, state.cwd) ?? loc.path,
+          ...loc.line === undefined ? {} : { line: loc.line },
+        }))
       }
+      if (!failed && state.diffs !== undefined && state.diffs.length > 0) {
+        extraMeta.diffs = state.diffs.map(diff => ({
+          path: resolveFilePath(diff.path, state.cwd) ?? diff.path,
+          oldText: diff.oldText,
+          newText: diff.newText,
+        }))
+      }
+      if (!failed && !hasExplicitOutput) {
+        extraMeta.syntheticOutput = true
+      }
+      if (Object.keys(extraMeta).length > 0) meta = extraMeta
     }
 
     this.appendToolResultEvent(session, turn, state, {

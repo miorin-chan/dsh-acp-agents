@@ -16,6 +16,7 @@ const appRequire = createRequire(import.meta.url)
 const ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
 const ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const CONFIG_SLOT = 'plugins.bundle.config'
+const TOOL_VIEW_SLOT = 'tool.call.toolview'
 const globals = globalThis as Record<string, unknown>
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
 
@@ -87,7 +88,10 @@ function page(testCase: TestContext, withSessionActivities = true) {
   })
   const origSlotInject = ctx.slots.inject
   ctx.slots.inject = (name: string, install: () => unknown) => {
-    assert.ok(name === ACTIVITY_CONTENT || name === ACTIVITY_ICON || name === CONFIG_SLOT, `unexpected slot ${name}`)
+    assert.ok(
+      name === ACTIVITY_CONTENT || name === ACTIVITY_ICON || name === CONFIG_SLOT || name === TOOL_VIEW_SLOT,
+      `unexpected slot ${name}`,
+    )
     return origSlotInject(name, install as () => void | (() => void))
   }
   const origSlotRegister = ctx.slots.register
@@ -172,7 +176,10 @@ function row(id: string, state: ActivityRow['state']): ActivityRow {
 
 test('registers native activity item content and icon slots without a custom panel section, and all eight locale contracts match', t => {
   const p = page(t, false)
-  assert.deepEqual(p.slots.map(slot => slot.name), [CONFIG_SLOT, ACTIVITY_CONTENT, ACTIVITY_ICON])
+  assert.deepEqual(p.slots.map(slot => slot.name), [CONFIG_SLOT, TOOL_VIEW_SLOT, ACTIVITY_CONTENT, ACTIVITY_ICON])
+  const toolView = p.slots.find(slot => slot.name === TOOL_VIEW_SLOT)!
+  assert.equal(toolView.options.key, 'acp_tool')
+  assert.equal(toolView.options.locale, 'acpSessions')
   const content = p.slots.find(slot => slot.name === ACTIVITY_CONTENT)!
   assert.equal(content.options.key, 'acp-activity')
   assert.equal(content.options.locale, 'acpAgents')

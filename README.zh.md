@@ -311,9 +311,13 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   计划进度直接由原生 `TodoPanel` 渲染 `todo/write`（移除 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染：
   Host 按当轮 `usage_update.used` 将多步累计 `PromptResponse.usage` 拆至 `assistant/attempt` 与 `assistant/message`，
   Client 在 ACP 托管期间将实时 `usage_update`（`used / size`）同步到 `contextPressure` 投影，接管或卸载时恢复原生投影。
-  `NativeSessionBridge` 会推迟参数为空的 `pending` `acp_tool` 发布，直至 `tool_call_update`、
-  `elicitation/create` 或回合收尾补齐参数（并识别 SDK 1.4.0 `ToolCall.name`），
-  并通过 `contentBlockText` 将 `resource`、`resource_link` 与媒体 `ContentBlock` 投影为可读文本。
+  `NativeSessionBridge` 会推迟参数为空的 `pending` 工具发布，直至 `tool_call_update`、
+  `elicitation/create` 或回合收尾补齐参数（识别 `ToolCall.name` 与可选 `_meta` 提示），
+  将步骤/待办、补丁、代码执行、网页搜索、文件匹配、技能、子智能体、
+  计划提交及多方言文件/编辑/命令调用映射到 DSH 原生工具卡片（并确保 `todo/write` 晚于 `tool/call`）；
+  未映射调用由客户端注册的 `tool.call.toolview`（`key: 'acp_tool'`）专属视图覆盖全部 10 种标准 `ToolKind`、
+  8 语标题、`update_focus` 单行降噪、MCP 名称美化、`locations` 跳转、`meta.diffs` 与去壳输入/输出。
+  `contentBlockText` 会将 `resource`、`resource_link` 与媒体 `ContentBlock` 投影为可读文本。
   追问队列与只读接管横幅停靠在 `conversation.input.dock`，并实时同步 `ui-chat` 会话细节偏好（`transcriptView`、
   `collapseTiming`、`foldedReplies`）、`ui-conversation` `busyEnter` 与对话列宽。
 - **语音输入**。启用 DSH 语音输入后，新建页和已有会话都能点麦克风听写。

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Map ACP tool dialects (`update_steps`, `TodoWrite`, `update_plan`, `apply_patch`, `run_code`, `web_search`,
+  `glob`, `skill`, `subagent`, `exit_plan_mode`, and PascalCase/multi-dialect file, edit,
+  and command inputs) onto native DSH tool cards, fix `read` `totalLines` for non-1 offsets,
+  and emit `todo/write` after `tool/call`.
+- Register a dedicated `tool.call.toolview` (`key: 'acp_tool'`) renderer covering all 10 standard ACP `ToolKind`s
+  across 8 locales, denoising `update_focus`, prettifying MCP tool labels, opening `locations` links,
+  and rendering `meta.diffs` plus unwrapped input/output payloads.
 - Save and apply per-agent model presets with the optional Model presets plugin.
 - Pause sending when the agent rejects or changes a model or reasoning effort.
   Keep drafts, attachments, and queued follow-ups available for retry.

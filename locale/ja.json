@@ -148,7 +148,21 @@
     "takeover.blockerPendingPermissions": "承認待ちの権限リクエストがあります",
     "takeover.blockerPendingQuestions": "回答待ちの質問があります",
     "takeover.blockerQueuedPrompts": "送信待ちの追加質問があります",
-    "takeover.blockerRequestInFlight": "別の会話操作を処理中です"
+    "takeover.blockerRequestInFlight": "別の会話操作を処理中です",
+    "toolKind.read": "読み取り",
+    "toolKind.edit": "編集",
+    "toolKind.delete": "削除",
+    "toolKind.move": "移動",
+    "toolKind.search": "検索",
+    "toolKind.execute": "実行",
+    "toolKind.think": "思考",
+    "toolKind.fetch": "取得",
+    "toolKind.switch_mode": "モード切替",
+    "toolKind.other": "ツール",
+    "toolInput": "入力",
+    "toolOutput": "出力",
+    "toolInspect": "詳細を表示",
+    "toolStopped": "中断"
   },
   "settings": {
     "settingsHeading": "ランタイム設定",

@@ -149,7 +149,21 @@
     "takeover.blockerPendingPermissions": "Permission requests are still pending",
     "takeover.blockerPendingQuestions": "Questions are still waiting for your reply",
     "takeover.blockerQueuedPrompts": "Follow-up prompts are still queued",
-    "takeover.blockerRequestInFlight": "Another conversation action is in flight"
+    "takeover.blockerRequestInFlight": "Another conversation action is in flight",
+    "toolKind.read": "Read",
+    "toolKind.edit": "Edit",
+    "toolKind.delete": "Delete",
+    "toolKind.move": "Move",
+    "toolKind.search": "Search",
+    "toolKind.execute": "Run",
+    "toolKind.think": "Think",
+    "toolKind.fetch": "Fetch",
+    "toolKind.switch_mode": "Switch mode",
+    "toolKind.other": "Tool",
+    "toolInput": "Input",
+    "toolOutput": "Output",
+    "toolInspect": "Inspect",
+    "toolStopped": "Interrupted"
   },
   "settings": {
     "settingsHeading": "Runtime settings",

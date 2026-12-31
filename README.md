@@ -110,6 +110,8 @@ Open **Plugins → ACP agent profiles** to manage host settings and ACP agents
 without restarting DSH or editing `cordis.patch.yml`.
 Changes take effect live without interrupting active turns:
 
+- Set **New session mode** (**DSH preset** / **ACP agent** / **Last used**, default **DSH preset**)
+  and **Default agent** for new blank sessions.
 - Toggle interactive multi-turn sessions (`sessions`, on by default)
   and the one-shot `ask_acp` delegation tool (`delegation`, off by default; turning it off hides the tool
   without interrupting running tasks or pending approvals) live.
@@ -283,13 +285,19 @@ If an option disappears or changes, startup reports which selection failed.
 
 ### Interactive ACP sessions (native New Session Hero & composer)
 
-New sessions start with the default DSH preset.
-Choose a **Default agent** in the ACP plugin settings.
+Set **New session mode** (**DSH preset** / **ACP agent** / **Last used**,
+default **DSH preset**) and **Default agent** in the ACP plugin settings.
 With `@miorin/dsh-workspace-default-preset` installed, right-click a workspace
-and choose an agent in the **ACP agents** group under **Default**.
-The first switch to ACP uses the workspace choice, then the global choice,
+and choose **New session mode** or an agent under **Default**.
+New blank sessions resolve workspace mode before global mode (falling back
+to **DSH preset** when no ACP agent is enabled).
+When starting in ACP mode, the selected agent uses the workspace choice, then the last used agent (only
+when global **New session mode** is **Last used**), then the global default agent,
 then the first enabled agent, skipping unavailable entries.
-Switching between **DSH presets** and **ACP agents** keeps both choices and your draft on that New Session page.
+Each blank session retains its mode, selected agent, and temporary options
+across **DSH presets** / **ACP agents** tab switches and navigation to other conversations and back.
+Switching workspaces from the Hero workspace chip carries the current blank session's selection and temporary options
+to the target blank session, whereas opening a new session from the sidebar uses that workspace's defaults.
 There is no separate ACP panel, sidebar launcher, collapsed-sidebar quick button, or `acp.session.new` shortcut;
 when interactive sessions are disabled or no ACP profile is enabled, the native preset picker takes over cleanly.
 Interactive conversations are real DSH native sessions (`session-<uuid>`), so sidebar search, pinning, watching,
@@ -308,10 +316,13 @@ The row disappears on exit and the sidebar keeps the conversation.
   You can preload the client from the Hero options row to configure it before sending, or enable per-profile `autoLoad`
   so selecting that profile automatically preloads the client once per selection (never looping
   after manual cancel/close, failure, or process exit, while manual **Load ACP client** stays available).
-  Interactive sessions remember each profile's last selected model and reasoning effort
-  for subsequent new sessions (preserving `""` when the agent advertises it, such as `"Provider default"`,
-  while static `profile.sessionOptions` continues rejecting empty or whitespace strings;
-  permission mode and one-shot delegation defaults stay governed by profile settings).
+  Switching back to **DSH presets** on the same blank session keeps an already preloaded client warm;
+  switching agents, clicking refresh, or changing `cwd` without `autoLoad` closes it.
+  Before preloading, the Hero composer renders offline controls from previously observed options and catalogs:
+  model and reasoning effort changes persist per profile across sessions (preserving `""` when the agent advertises it,
+  such as `"Provider default"`, while static `profile.sessionOptions` continues rejecting empty
+  or whitespace strings), and permission mode or extra options apply only to the current blank session
+  without overwriting the observed baseline.
   The first message inherits the blank session's workspace and effective `cwd`
   (including worktree checkouts): agentless blank sessions are adopted in place,
   while live `Agent`-owned blank sessions trigger a fresh ACP-owned native V4 `Session`
@@ -457,7 +468,7 @@ The row disappears on exit and the sidebar keeps the conversation.
   On the Client, `acpActiveSession` tracks the current view, conversation, profile, and workspace.
   `getHeroTarget()` reports the current selection for new chats.
   The choice at send time determines the recipient.
-  `getAgentRoster()` returns the enabled agents and the global default selection.
+  `getAgentRoster()` returns the enabled agents, global `defaultMode`, and global default agent selection.
 
 All 8 UI locales live in `locale/*.json` as a single source of truth; the browser bundle trims host-only keys
 and enables syntax/whitespace minification.

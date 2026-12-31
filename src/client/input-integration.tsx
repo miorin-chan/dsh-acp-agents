@@ -70,6 +70,8 @@ import {
   type AcpConfigOption,
   type AcpConfigValue,
   type AcpConversationView,
+  type AcpObservedCatalog,
+  type AcpProfilePreference,
   type AcpProfileView,
   type AcpPromptAttachment,
 } from '../lib/session-protocol.js'
@@ -99,9 +101,10 @@ import {
 } from './session-composer.js'
 import {
   canSteerConversation,
-  effectiveHeroMode,
   hasPendingInteraction,
   readConversationState,
+  resolveHeroModeForBlank,
+  resolveHeroSelectionSeq,
   type AcpSessionStore,
   type SessionStoreSnapshot,
 } from './session-store.js'
@@ -409,6 +412,154 @@ function sameBinding(before: AcpConversationView, after: AcpConversationView | u
     && (before.acpSessionId === after.acpSessionId || (before.status === 'starting' && !before.hasSession))
 }
 
+function optionChoicesOf(option: AcpConfigOption) {
+  return [
+    ...(option.options ?? []),
+    ...(option.groups ?? []).flatMap(group => group.options),
+  ]
+}
+
+function buildModelOptionFromCatalog(
+  optionId: string,
+  catalog: AcpObservedCatalog,
+  currentValue: string,
+): AcpConfigOption {
+  const ungrouped: { value: string; name: string }[] = []
+  const groupMap = new Map<string, { value: string; name: string }[]>()
+  for (const item of catalog.models) {
+    if (item.group !== undefined && item.group !== '') {
+      let bucket = groupMap.get(item.group)
+      if (bucket === undefined) {
+        bucket = []
+        groupMap.set(item.group, bucket)
+      }
+      bucket.push({ value: item.id, name: item.name })
+    } else {
+      ungrouped.push({ value: item.id, name: item.name })
+    }
+  }
+  const groups = [...groupMap.entries()].map(([name, options]) => ({ name, options }))
+  return {
+    id: optionId,
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue,
+    ...ungrouped.length === 0 ? {} : { options: ungrouped },
+    ...groups.length === 0 ? {} : { groups },
+  }
+}
+
+/** Synthesize offline Hero config options from cached schemas/catalogs, persisted preferences, and draft overrides. */
+export function buildOfflineHeroOptions(
+  profile: AcpProfileView,
+  catalog: AcpObservedCatalog | undefined,
+  observedOptions: readonly AcpConfigOption[] | undefined,
+  preference: AcpProfilePreference | undefined,
+  draftOptions: Readonly<Record<string, AcpConfigValue>> | undefined,
+): readonly AcpConfigOption[] {
+  const base = observedOptions !== undefined && observedOptions.length > 0
+    ? observedOptions.map(option => ({ ...option }))
+    : []
+
+  if (base.length === 0 && catalog !== undefined && catalog.models.length > 0) {
+    const preferredModel = preference?.model ?? profile.model
+    const selectedModel = preferredModel !== undefined && catalog.models.some(item => item.id === preferredModel)
+      ? preferredModel
+      : catalog.models[0]!.id
+    const modelId = profile.modelConfigId ?? 'model'
+    base.push(buildModelOptionFromCatalog(modelId, catalog, selectedModel))
+    const efforts = catalog.effortsByModel[selectedModel]
+    if (efforts !== undefined && efforts.length > 0) {
+      const preferredEffort = preference?.effort ?? profile.effort
+      const selectedEffort = preferredEffort !== undefined && efforts.some(item => item.id === preferredEffort)
+        ? preferredEffort
+        : efforts[0]!.id
+      base.push({
+        id: profile.effortConfigId ?? 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: selectedEffort,
+        options: efforts.map(item => ({ value: item.id, name: item.name })),
+      })
+    }
+    return base
+  }
+
+  if (base.length === 0) return []
+  const { model: modelOpt, effort: effortOpt } = modelOptions(base, profile)
+  let selectedModel: string | undefined = typeof modelOpt?.currentValue === 'string' ? modelOpt.currentValue : undefined
+  const modelId = modelOpt?.id
+  const effortId = effortOpt?.id
+
+  const result: AcpConfigOption[] = []
+  for (const option of base) {
+    if (option.id === modelId && option.type === 'select') {
+      const choices = optionChoicesOf(option)
+      const preferred = preference?.model ?? profile.model
+      const nextValue = preferred !== undefined && (choices.length === 0 || choices.some(c => c.value === preferred))
+        ? preferred
+        : option.currentValue
+      if (typeof nextValue === 'string') selectedModel = nextValue
+      result.push(nextValue === option.currentValue ? option : { ...option, currentValue: nextValue })
+      continue
+    }
+    if (option.id === effortId) {
+      if (option.type !== 'select') {
+        result.push(option)
+        continue
+      }
+      const observedEfforts = selectedModel !== undefined && catalog !== undefined && Object.hasOwn(catalog.effortsByModel, selectedModel)
+        ? catalog.effortsByModel[selectedModel]
+        : undefined
+      if (observedEfforts !== undefined && observedEfforts.length === 0) continue
+      const nextOptions = observedEfforts !== undefined
+        ? observedEfforts.map(item => ({ value: item.id, name: item.name }))
+        : undefined
+      const choices = nextOptions ?? optionChoicesOf(option)
+      const preferred = preference?.effort ?? profile.effort
+      const currentValid = typeof option.currentValue === 'string'
+        && (choices.length === 0 || choices.some(c => c.value === option.currentValue))
+      const nextValue = preferred !== undefined && (choices.length === 0 || choices.some(c => c.value === preferred))
+        ? preferred
+        : currentValid
+          ? option.currentValue
+          : (choices[0]?.value ?? option.currentValue)
+      result.push({
+        ...option,
+        ...nextOptions !== undefined ? { options: nextOptions, groups: undefined } : {},
+        currentValue: nextValue,
+      })
+      continue
+    }
+
+    const draftVal = draftOptions !== undefined && Object.hasOwn(draftOptions, option.id)
+      ? draftOptions[option.id]
+      : undefined
+    const staticVal = profile.sessionOptions !== undefined && Object.hasOwn(profile.sessionOptions, option.id)
+      ? profile.sessionOptions[option.id]
+      : undefined
+    const modeFallbackVal = isModeOption(option) ? profile.presetMode : undefined
+    const candidate = draftVal ?? staticVal ?? modeFallbackVal
+    if (candidate === undefined) {
+      result.push(option)
+      continue
+    }
+    if (option.type === 'boolean') {
+      result.push(typeof candidate === 'boolean' ? { ...option, currentValue: candidate } : option)
+      continue
+    }
+    const choices = optionChoicesOf(option)
+    if (typeof candidate === 'string' && (choices.length === 0 || choices.some(c => c.value === candidate))) {
+      result.push({ ...option, currentValue: candidate })
+    } else {
+      result.push(option)
+    }
+  }
+  return result
+}
+
 type ResolvedTarget =
   | { readonly kind: 'native' }
   | {
@@ -419,6 +570,9 @@ type ResolvedTarget =
       readonly cwd: string
       readonly workspaceId: string | undefined
       readonly staged: NonNullable<SessionStoreSnapshot['state']>['staged']
+      readonly draftOptions: Readonly<Record<string, AcpConfigValue>> | undefined
+      readonly offlineOptions: readonly AcpConfigOption[]
+      readonly workspaceDefaultsReady: boolean
     }
   | {
       readonly kind: 'active'
@@ -431,6 +585,7 @@ function resolveComposerTarget(
   sessionId: string,
   session: SessionSummaryLike | undefined,
   workspaces: readonly WorkspaceItemLike[],
+  workspaceDefaultsReady: boolean,
 ): ResolvedTarget {
   if (snapshot.unavailable) return { kind: 'native' }
   const state = readConversationState(snapshot, sessionId)
@@ -439,12 +594,13 @@ function resolveComposerTarget(
   }
   const isBlank = session?.blank === true
   if (!isBlank) return { kind: 'native' }
-  const heroMode = effectiveHeroMode(snapshot)
+  const sessionCwd = session?.cwd?.trim()
+  const workspace = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
+    ?? workspaces.find(item => sessionCwd !== undefined && sessionCwd !== '' && item.path === sessionCwd)
+  const heroMode = resolveHeroModeForBlank(snapshot, sessionId, workspace?.workspaceId)
   if (heroMode.kind !== 'acp') return { kind: 'native' }
   const profile = snapshot.state?.profiles.find(item => item.id === heroMode.profileId)
   if (profile === undefined) return { kind: 'native' }
-  const workspace = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
-  const sessionCwd = session?.cwd?.trim()
   const cwd = snapshot.stagedFocus?.cwd
     ?? (sessionCwd !== undefined && sessionCwd !== '' ? sessionCwd : undefined)
     ?? workspace?.path?.trim()
@@ -457,6 +613,14 @@ function resolveComposerTarget(
     && candidateStaged.cwd === cwd
     ? candidateStaged
     : undefined
+  const draftOptions = snapshot.blankSessions[sessionId]?.draftOptions[profile.id]
+  const offlineOptions = buildOfflineHeroOptions(
+    profile,
+    snapshot.state?.observedCatalogs?.[profile.id],
+    snapshot.state?.observedOptions?.[profile.id],
+    snapshot.state?.preferences?.[profile.id],
+    draftOptions,
+  )
   return {
     kind: 'hero',
     profileId: profile.id,
@@ -465,6 +629,9 @@ function resolveComposerTarget(
     cwd,
     workspaceId: workspace?.workspaceId,
     staged: activeStaged,
+    draftOptions,
+    offlineOptions,
+    workspaceDefaultsReady,
   }
 }
 
@@ -826,7 +993,9 @@ export function attachNativeInputIntegration(
       if (!bound || conversation.input.for(bound.ctx) !== shell || shell.state.getSnapshot().phase !== 'plain') return
       const snapshot = store.getSnapshot()
       const latest = readConversationState(snapshot, sessionId)
-      const hero = store.activeSessionService.getHeroTarget()
+      const hero = target.kind === 'hero'
+        ? store.resolveHeroMode(sessionId, target.workspaceId)
+        : store.activeSessionService.getHeroTarget()
       if (target.kind === 'active'
         ? !sameBinding(target.view, latest?.view) || latest?.readOnlyHint !== undefined
           || (mode === 'queue' && latest?.view.status !== 'running' && latest?.view.status !== 'starting')
@@ -847,6 +1016,7 @@ export function attachNativeInputIntegration(
           stagedId: target.staged?.id,
           workspaceId: target.workspaceId,
           attachments: encoded,
+          preferredOptions: target.draftOptions,
           onAccepted: acceptedId => {
             if (card !== null && editorEl !== null && motion !== undefined) {
               cancelMotion = motion.fly({ card, field: editorEl, sessionId: acceptedId })
@@ -909,7 +1079,9 @@ export function attachNativeInputIntegration(
     const attachEnter = useContext(ComposerEnterContext)
     const markerRef = useRef<HTMLSpanElement>(null)
 
-    const target = resolveComposerTarget(snapshot, sessionId, session, workspaces)
+    const workspace = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
+      ?? workspaces.find(item => session?.cwd?.trim() && item.path === session.cwd.trim())
+    const target = resolveComposerTarget(snapshot, sessionId, session, workspaces, store.isWorkspaceDefaultsReady(workspace?.workspaceId))
     const isActive = target.kind === 'active'
 
     useEffect(() => {
@@ -918,36 +1090,39 @@ export function attachNativeInputIntegration(
     }, [isActive, sessionId])
 
     const activeCwd = isActive ? target.view.cwd : undefined
+    const activeWorkspaceId = isActive ? target.view.workspaceId : undefined
     useEffect(() => {
       if (!isActive || !isMain) return
-      store.setMainSessionContext({ sessionId, isBlank: false, cwd: activeCwd })
-    }, [activeCwd, isActive, isMain, sessionId])
+      store.setMainSessionContext({ sessionId, isBlank: false, cwd: activeCwd, workspaceId: activeWorkspaceId })
+    }, [activeCwd, activeWorkspaceId, isActive, isMain, sessionId])
 
+    const heroSelectionSeq = resolveHeroSelectionSeq(snapshot, sessionId)
     const heroAutoLoadEligible = isMain
       && target.kind === 'hero'
+      && target.workspaceDefaultsReady
       && target.cwd !== ''
       && target.autoLoad
       && snapshot.loaded
       && !snapshot.unavailable
       && !snapshot.heroBusy
     const heroAutoLoadKey = heroAutoLoadEligible
-      ? `${sessionId}\0${String(snapshot.heroSelectionSeq)}\0${target.profileId}\0${target.cwd}`
+      ? `${sessionId}\0${String(heroSelectionSeq)}\0${target.profileId}\0${target.cwd}`
       : undefined
     const heroHasMatchingStaged = target.kind === 'hero' && target.staged !== undefined
     const heroProfileId = target.kind === 'hero' ? target.profileId : undefined
     const heroCwd = target.kind === 'hero' ? target.cwd : undefined
+    const heroWorkspaceId = target.kind === 'hero' ? target.workspaceId : undefined
+    const heroDraftOptions = target.kind === 'hero' ? target.draftOptions : undefined
 
     useEffect(() => {
       if (heroAutoLoadKey === undefined || heroProfileId === undefined || heroCwd === undefined) return
-      // Re-read the live store snapshot because a sibling Hero seat cleanup on
-      // session transition may have just reset `heroMode` back to `native`.
       const liveSnapshot = store.getSnapshot()
-      const liveMode = effectiveHeroMode(liveSnapshot)
+      const liveMode = resolveHeroModeForBlank(liveSnapshot, sessionId, heroWorkspaceId)
       if (
         !liveSnapshot.loaded
         || liveSnapshot.unavailable
         || liveSnapshot.heroBusy
-        || liveSnapshot.heroSelectionSeq !== snapshot.heroSelectionSeq
+        || resolveHeroSelectionSeq(liveSnapshot, sessionId) !== heroSelectionSeq
         || liveMode.kind !== 'acp'
         || liveMode.profileId !== heroProfileId
       ) {
@@ -960,12 +1135,14 @@ export function attachNativeInputIntegration(
       }
       if (liveSnapshot.heroStageBusy) return
       if (!store.claimHeroAutoLoad(heroAutoLoadKey)) return
-      void store.stageHero(heroProfileId, heroCwd)
-    }, [heroAutoLoadKey, heroCwd, heroHasMatchingStaged, heroProfileId, snapshot.heroSelectionSeq, snapshot.heroStageBusy])
+      void store.stageHero(heroProfileId, heroCwd, heroDraftOptions)
+    }, [heroAutoLoadKey, heroCwd, heroDraftOptions, heroHasMatchingStaged, heroProfileId, heroSelectionSeq, heroWorkspaceId, sessionId, snapshot.heroStageBusy])
 
     const handleEnter = useCallback((accelerated: boolean, editor: HTMLElement, card: HTMLElement): boolean => {
       const latestSnapshot = store.getSnapshot()
-      const latestTarget = resolveComposerTarget(latestSnapshot, sessionId, session, workspaces)
+      const latestWs = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
+        ?? workspaces.find(item => session?.cwd?.trim() && item.path === session.cwd.trim())
+      const latestTarget = resolveComposerTarget(latestSnapshot, sessionId, session, workspaces, store.isWorkspaceDefaultsReady(latestWs?.workspaceId))
       if (latestTarget.kind === 'native') return false
       if (latestTarget.kind === 'active' && latestTarget.readOnly) return true
 
@@ -1015,39 +1192,57 @@ export function attachNativeInputIntegration(
       const stagedReady = target.staged?.status === 'ready'
       const stagedLoading = target.staged?.status === 'starting' || (snapshot.heroStageBusy && !stagedReady)
       const stageButtonLabel = stagedLoading ? t('cancelLoadingClient') : t('loadClient')
+      const profile = snapshot.state?.profiles.find(p => p.id === target.profileId)
       return (
         <>
           <span ref={markerRef} data-acp-composer="hero" hidden />
           {!stagedReady ? (
-            <Tooltip label={stageButtonLabel} side="top" portal>
-              <button
-                type="button"
-                className="acp-chip-btn"
-                data-acp-hero-stage={stagedLoading ? 'loading' : 'idle'}
-                disabled={snapshot.heroBusy || target.cwd === ''}
-                aria-label={stageButtonLabel}
-                onClick={() => {
-                  if (stagedLoading) void store.unstageHero(target.staged?.id)
-                  else if (target.cwd !== '') void store.stageHero(target.profileId, target.cwd)
-                }}
-              >
-                <span className="acp-chip-icon" aria-hidden="true">
-                  {stagedLoading
-                    ? <IconLoadingOutlineRegular size={14} className="acp-spin-icon" />
-                    : <IconPlayOutlineRegular size={14} />}
-                </span>
-                <span className="acp-chip-label">{stageButtonLabel}</span>
-              </button>
-            </Tooltip>
+            <>
+              <Tooltip label={stageButtonLabel} side="top" portal>
+                <button
+                  type="button"
+                  className="acp-chip-btn"
+                  data-acp-hero-stage={stagedLoading ? 'loading' : 'idle'}
+                  disabled={snapshot.heroBusy || target.cwd === ''}
+                  aria-label={stageButtonLabel}
+                  onClick={() => {
+                    if (stagedLoading) void store.unstageHero(target.staged?.id)
+                    else if (target.cwd !== '') void store.stageHero(target.profileId, target.cwd, target.draftOptions)
+                  }}
+                >
+                  <span className="acp-chip-icon" aria-hidden="true">
+                    {stagedLoading
+                      ? <IconLoadingOutlineRegular size={14} className="acp-spin-icon" />
+                      : <IconPlayOutlineRegular size={14} />}
+                  </span>
+                  <span className="acp-chip-label">{stageButtonLabel}</span>
+                </button>
+              </Tooltip>
+              {target.offlineOptions.length > 0 ? (
+                <AcpExtraConfigControls
+                  scopeKey={`offline:${sessionId}:${target.profileId}`}
+                  profile={profile}
+                  configOptions={target.offlineOptions}
+                  modeFallback={undefined}
+                  disabled={snapshot.heroBusy || snapshot.heroConfigBusy || stagedLoading}
+                  onSelectValue={(optionId, value) => {
+                    store.setHeroDraftOption(sessionId, target.profileId, optionId, value)
+                  }}
+                  t={t}
+                />
+              ) : null}
+            </>
           ) : target.staged !== undefined ? (
             <AcpExtraConfigControls
               scopeKey={`staged:${target.staged.id}`}
-              profile={snapshot.state?.profiles.find(p => p.id === target.profileId)}
+              profile={profile}
               configOptions={target.staged.configOptions}
               modeFallback={target.staged.modeFallback}
               disabled={snapshot.heroBusy || snapshot.heroConfigBusy}
               onSelectValue={(optionId, value) => {
-                if (target.staged !== undefined) void store.setHeroConfig(target.staged.id, optionId, value)
+                if (target.staged !== undefined) {
+                  void store.setHeroConfig(target.staged.id, optionId, value, { sessionId, profileId: target.profileId })
+                }
               }}
               t={t}
             />
@@ -1113,7 +1308,9 @@ export function attachNativeInputIntegration(
     const anchorRef = useRef<HTMLSpanElement>(null)
     const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null)
 
-    const target = resolveComposerTarget(snapshot, sessionId, session, workspaces)
+    const workspace = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
+      ?? workspaces.find(item => session?.cwd?.trim() && item.path === session.cwd.trim())
+    const target = resolveComposerTarget(snapshot, sessionId, session, workspaces, store.isWorkspaceDefaultsReady(workspace?.workspaceId))
 
     useLayoutEffect(() => {
       const anchor = anchorRef.current
@@ -1128,23 +1325,41 @@ export function attachNativeInputIntegration(
 
     if (target.kind === 'native') return null
 
+    const heroStagedReady = target.kind === 'hero' && target.staged?.status === 'ready'
+    const heroStagedLoading = target.kind === 'hero'
+      && (target.staged?.status === 'starting' || (snapshot.heroStageBusy && !heroStagedReady))
     const configOptions = target.kind === 'hero'
-      ? (target.staged?.status === 'ready' ? target.staged.configOptions : [])
+      ? (heroStagedReady && target.staged !== undefined ? target.staged.configOptions : target.offlineOptions)
       : target.view.configOptions
-    const binding = target.kind === 'hero' ? target.staged : target.view
-    const profile = snapshot.state?.profiles.find(p => p.id === binding?.profileId)
+    const profileId = target.kind === 'hero' ? target.profileId : target.view.profileId
+    const profileLabel = target.kind === 'hero' ? target.profileLabel : target.view.profileLabel
+    const bindingId = target.kind === 'hero'
+      ? (heroStagedReady && target.staged !== undefined ? target.staged.id : `offline:${target.profileId}`)
+      : target.view.id
+    const bindingConflict = target.kind === 'hero'
+      ? (heroStagedReady ? target.staged?.modelConfigConflict : undefined)
+      : target.view.modelConfigConflict
+    const hasSelectorBinding = target.kind === 'active' || heroStagedReady || configOptions.length > 0
+    const profile = snapshot.state?.profiles.find(p => p.id === profileId)
     const { model: rawModelOpt, effort: rawEffortOpt } = modelOptions(configOptions, profile)
     const modelSelectOpt = rawModelOpt?.type === 'select' ? rawModelOpt : undefined
     const effortSelectOpt = rawEffortOpt?.type === 'select' ? rawEffortOpt : undefined
     const modelBoolOpt = rawModelOpt?.type === 'boolean' ? rawModelOpt : undefined
     const effortBoolOpt = rawEffortOpt?.type === 'boolean' ? rawEffortOpt : undefined
     const pending = target.kind === 'hero' ? snapshot.heroConfigBusy : snapshot.busyIds.includes(sessionId)
-    const controlsDisabled = pending || (target.kind === 'hero' ? snapshot.heroBusy
+    const controlsDisabled = pending || (target.kind === 'hero'
+      ? (snapshot.heroBusy || (!heroStagedReady && heroStagedLoading))
       : target.readOnly || target.view.status === 'running' || target.view.status === 'starting'
         || snapshot.sendingIds.includes(sessionId) || snapshot.steeringIds.includes(sessionId))
     const onSelectConfig = (optionId: string, value: AcpConfigValue): void => {
       if (target.kind === 'hero') {
-        if (target.staged !== undefined) void store.setHeroConfig(target.staged.id, optionId, value)
+        if (heroStagedReady && target.staged !== undefined) {
+          void store.setHeroConfig(target.staged.id, optionId, value, { sessionId, profileId: target.profileId })
+        } else if (optionId === rawModelOpt?.id || optionId === rawEffortOpt?.id) {
+          void store.setOfflineProfileConfig(target.profileId, optionId, value)
+        } else {
+          store.setHeroDraftOption(sessionId, target.profileId, optionId, value)
+        }
       } else {
         void store.setConfig(optionId, value, sessionId)
       }
@@ -1172,26 +1387,34 @@ export function attachNativeInputIntegration(
         {modelBoolOpt !== undefined ? (
           <ToolbarSelector option={modelBoolOpt} disabled={controlsDisabled} onSelectValue={onSelectConfig} t={t} />
         ) : null}
-        {binding && <AcpModelEffortSelector
-          key={binding.id}
+        {hasSelectorBinding && <AcpModelEffortSelector
+          key={bindingId}
           modelOption={modelSelectOpt}
           effortOption={effortSelectOpt}
-          conflict={binding.modelConfigConflict}
+          conflict={bindingConflict}
           pending={pending}
           confirm={() => {
             const toggle = modelBoolOpt ?? effortBoolOpt
             if (toggle) onSelectConfig(toggle.id, toggle.currentValue)
-            else void store.confirmConfig(target.kind === 'hero' ? 'stage_config_confirm' : 'config_confirm', binding.id)
+            else if (target.kind === 'hero' && heroStagedReady && target.staged !== undefined) {
+              void store.confirmConfig('stage_config_confirm', target.staged.id)
+            } else if (target.kind === 'active') {
+              void store.confirmConfig('config_confirm', target.view.id)
+            }
           }}
           presets={snapshot.modelPresets && modelSelectOpt ? {
             service: snapshot.modelPresets,
-            profileId: binding.profileId,
-            profileLabel: binding.profileLabel,
+            profileId,
+            profileLabel,
             profile,
             configOptions,
-            catalog: snapshot.state?.observedCatalogs?.[binding.profileId],
+            catalog: snapshot.state?.observedCatalogs?.[profileId],
             lastUsed: target.kind === 'active' ? target.view.lastUsed : undefined,
-            apply: choice => store.applyModel(target.kind === 'hero' ? 'stage_config_model' : 'config_model', binding.id, choice),
+            apply: choice => target.kind === 'hero'
+              ? (heroStagedReady && target.staged !== undefined
+                  ? store.applyModel('stage_config_model', target.staged.id, choice)
+                  : store.applyOfflineModel(target.profileId, choice))
+              : store.applyModel('config_model', target.view.id, choice),
           } : undefined}
           disabled={controlsDisabled}
           onSelectValue={onSelectConfig}
@@ -1305,7 +1528,9 @@ export function attachNativeInputIntegration(
     const inputDraft = typeof useInput === 'function' ? useInput(state => state.draft) : ''
     const attachmentCount = typeof useInput === 'function' ? useInput(state => state.attachmentIds.length) : 0
 
-    const target = resolveComposerTarget(snapshot, sessionId, session, workspaces)
+    const workspace = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
+      ?? workspaces.find(item => session?.cwd?.trim() && item.path === session.cwd.trim())
+    const target = resolveComposerTarget(snapshot, sessionId, session, workspaces, store.isWorkspaceDefaultsReady(workspace?.workspaceId))
     if (target.kind === 'hero') {
       return t('heroPlaceholder', { agent: target.profileLabel })
     }
@@ -1340,7 +1565,7 @@ export function attachNativeInputIntegration(
         if (!conv.released) desired.add(conv.id)
       }
       const mainCtx = store.getMainSessionContext()
-      const heroMode = effectiveHeroMode(snapshot)
+      const heroMode = resolveHeroModeForBlank(snapshot, mainCtx.sessionId, mainCtx.workspaceId)
       if (
         mainCtx.isBlank
         && mainCtx.sessionId !== undefined
@@ -1443,7 +1668,7 @@ export function attachNativeInputIntegration(
       const main = store.getMainSessionContext()
       if (!main.isBlank || main.sessionId !== sessionId) return undefined
       const snapshot = store.getSnapshot()
-      const hero = store.activeSessionService.getHeroTarget()
+      const hero = store.resolveHeroMode(sessionId, main.workspaceId)
       if (hero.kind !== 'acp') return undefined
       const staged = snapshot.state?.staged
       const cwd = snapshot.stagedFocus?.cwd ?? main.cwd ?? snapshot.state?.defaultCwd

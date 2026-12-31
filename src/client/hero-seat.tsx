@@ -29,7 +29,13 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SESSION_NS, type SessionT } from './locale.js'
-import { effectiveHeroMode, type AcpSessionStore, type HeroExecutorMode } from './session-store.js'
+import {
+  resolveAcpProfileForBlank,
+  resolveHeroModeForBlank,
+  type AcpSessionStore,
+  type HeroExecutorMode,
+  type WorkspacePresetDefaultsLike,
+} from './session-store.js'
 
 type PresetRow = AgentPresetRoster['presets'][number]
 
@@ -255,13 +261,19 @@ export function AcpUnifiedHeroAgentSeat({
 
   useEffect(() => {
     if (!isMain) return
-    store.setMainSessionContext({ sessionId, isBlank, cwd: effectiveCwd })
-  }, [effectiveCwd, isBlank, isMain, sessionId, store])
+    store.setMainSessionContext({ sessionId, isBlank, cwd: effectiveCwd, workspaceId })
+  }, [effectiveCwd, isBlank, isMain, sessionId, store, workspaceId])
+
+  useEffect(() => {
+    if (!isMain || !isBlank || workspaceId === undefined || workspaceId === '') return
+    const defaults = scope.get('workspacePresetDefaults') as WorkspacePresetDefaultsLike | undefined
+    void store.ensureWorkspaceDefaults(workspaceId, defaults)
+  }, [isBlank, isMain, scope, store, workspaceId])
 
   useEffect(() => () => {
     const current = store.getMainSessionContext()
     if (current.sessionId === sessionId && current.isBlank) {
-      store.setMainSessionContext({ sessionId: undefined, isBlank: false, cwd: undefined })
+      store.setMainSessionContext({ sessionId: undefined, isBlank: false, cwd: undefined, workspaceId: undefined })
     }
   }, [sessionId, store])
 
@@ -313,7 +325,7 @@ export function AcpUnifiedHeroAgentSeat({
   }, [agentPresets, recordedPresetId, sessionId])
 
   const profiles = snapshot.state?.profiles ?? []
-  const rawMode = effectiveHeroMode(snapshot)
+  const rawMode = resolveHeroModeForBlank(snapshot, sessionId, workspaceId)
   const selectedProfile = rawMode.kind === 'acp'
     ? profiles.find(profile => profile.id === rawMode.profileId)
     : undefined
@@ -358,17 +370,18 @@ export function AcpUnifiedHeroAgentSeat({
 
   async function switchTab(next: HeroExecutorMode['kind']) {
     if (next === tab) return
-    if (next === 'native') return store.setHeroMode({ kind: 'native' })
-    const current = profiles.find(p => p.id === snapshot.heroProfileId)
-    if (current) return store.setHeroMode({ kind: 'acp', profileId: current.id })
-
-    const defaults = scope.get('workspacePresetDefaults') as WorkspacePresetDefaults | undefined
-    const override = defaults && workspaceId ? await defaults.getAcpProfileId(workspaceId) : null
-    if (store.getMainSessionContext().sessionId !== sessionId) return
-    const profile = profiles.find(p => p.id === override)
-      ?? profiles.find(p => p.id === snapshot.state?.defaultProfileId)
-      ?? profiles[0]
-    store.setHeroMode({ kind: 'acp', profileId: profile.id })
+    if (next === 'native') {
+      store.setHeroMode({ kind: 'native' }, { sessionId, workspaceId, userInitiated: true })
+      return
+    }
+    const defaults = scope.get('workspacePresetDefaults') as WorkspacePresetDefaultsLike | undefined
+    if (defaults !== undefined && workspaceId !== undefined && workspaceId !== '') {
+      await store.ensureWorkspaceDefaults(workspaceId, defaults, typeof defaults.subscribe !== 'function')
+      if (store.getMainSessionContext().sessionId !== sessionId) return
+    }
+    const profileId = resolveAcpProfileForBlank(store.getSnapshot(), sessionId, workspaceId)
+    if (profileId === undefined) return
+    store.setHeroMode({ kind: 'acp', profileId }, { sessionId, workspaceId, userInitiated: true })
   }
 
   const hasPresets = presets.length > 0
@@ -452,7 +465,10 @@ export function AcpUnifiedHeroAgentSeat({
                 name={profile.label}
                 selected={selectedProfile?.id === profile.id}
                 disabled={busy || snapshot.heroBusy}
-                onSelect={() => { closeMenu(); store.setHeroMode({ kind: 'acp', profileId: profile.id }) }}
+                onSelect={() => {
+                  closeMenu()
+                  store.setHeroMode({ kind: 'acp', profileId: profile.id }, { sessionId, workspaceId, userInitiated: true })
+                }}
               />
             ))}
           </div>
@@ -497,7 +513,8 @@ export function AcpHeroOptions({
     : []
 
   if (snapshot.unavailable) return null
-  const mode = effectiveHeroMode(snapshot)
+  const { workspaceId } = resolveSessionLocation(session, workspaces, sessionId)
+  const mode = resolveHeroModeForBlank(snapshot, sessionId, workspaceId)
   if (mode.kind !== 'acp') return null
 
   const profiles = snapshot.state?.profiles ?? []

@@ -81,7 +81,12 @@ import {
   type AcpWakeMeta,
 } from './session-protocol.js'
 import {
-  conversationDomain, type ActionRequest, type ConversationRecord, type ObservedCatalogRecord, type ProfilePreference,
+  conversationDomain,
+  type ActionRequest,
+  type ConversationRecord,
+  type HeroPreferenceRecord,
+  type ObservedCatalogRecord,
+  type ProfilePreference,
 } from './session-schema.js'
 
 type ConfigChange = Extract<ActionRequest, {
@@ -365,6 +370,10 @@ export class AcpSessionManager {
   private readonly preferences = new Map<string, ProfilePreference>()
   private readonly applying = new WeakSet<ConfigTarget>()
   private readonly catalogs = new Map<string, ObservedCatalogRecord>()
+  private readonly observedOptions = new Map<string, ConversationRecord['configOptions']>()
+  private readonly mutatedObservedOptions = new Set<string>()
+  private lastExecutor: HeroPreferenceRecord | undefined
+  private mutatedLastExecutor = false
   private readonly profileWrites = new Map<string, Promise<void>>()
   private readonly mutatedPreferences = new Set<string>()
   private readonly slots = new Map<string, SessionRuntimeSlot>()
@@ -609,6 +618,23 @@ export class AcpSessionManager {
         } : saved)
         loadedAny = true
       }
+      const optionsTable = domain.table('observed_options')
+      for (const [id, saved] of optionsTable.entries()) {
+        if (!this.mutatedObservedOptions.has(id) && !this.observedOptions.has(id) && saved.length > 0) {
+          this.observedOptions.set(id, cloneConfigOptions(saved))
+          loadedAny = true
+        }
+      }
+      const pendingOptionIds = [...this.mutatedObservedOptions]
+      this.mutatedObservedOptions.clear()
+      const uiStateTable = domain.table('ui_state')
+      const savedHero = uiStateTable.get('hero')
+      if (!this.mutatedLastExecutor && savedHero !== undefined) {
+        this.lastExecutor = savedHero
+        loadedAny = true
+      }
+      const persistLastExecutor = this.mutatedLastExecutor
+      this.mutatedLastExecutor = false
       // Older bindings already contain advertised options. They reveal no actual request history.
       const legacyOptions: ConversationRecord[] = []
       for (const [id, stored] of this.table.entries()) {
@@ -654,10 +680,12 @@ export class AcpSessionManager {
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
       }
-      if (toPersist.size > 0 || pendingPrefIds.length > 0) {
+      if (toPersist.size > 0 || pendingPrefIds.length > 0 || pendingOptionIds.length > 0 || persistLastExecutor) {
         await Promise.all([
           ...[...toPersist].map(id => this.persist(id)),
           ...pendingPrefIds.map(profileId => this.persistPreference(profileId)),
+          ...pendingOptionIds.map(profileId => this.persistObservedOptions(profileId)),
+          ...persistLastExecutor ? [this.persistLastExecutor()] : [],
         ])
       }
     } catch (error) {
@@ -676,9 +704,12 @@ export class AcpSessionManager {
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .map(record => this.summaryOf(record))
     const staged = this.stagedView()
+    const defaultMode = this.runtimeSettings?.defaultMode
     return {
       revision: this.catalogRevision,
       defaultCwd: this.defaultDirectory,
+      ...defaultMode !== undefined && defaultMode !== 'native' ? { defaultMode } : {},
+      ...this.lastExecutor === undefined ? {} : { lastExecutor: this.lastExecutor },
       defaultProfileId: this.runtimeSettings?.defaultProfileId,
       profiles: this.activeProfiles().map(profile => ({
         id: profile.id,
@@ -686,8 +717,14 @@ export class AcpSessionManager {
         ...profile.autoLoad === true ? { autoLoad: true } : {},
         ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
         ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
+        ...profile.model === undefined ? {} : { model: profile.model },
+        ...profile.effort === undefined ? {} : { effort: profile.effort },
+        ...profile.presetMode === undefined ? {} : { presetMode: profile.presetMode },
+        ...Object.keys(profile.sessionOptions).length === 0 ? {} : { sessionOptions: { ...profile.sessionOptions } },
       })),
       ...this.catalogs.size ? { observedCatalogs: Object.fromEntries(this.catalogs) } : {},
+      ...this.observedOptions.size ? { observedOptions: Object.fromEntries(this.observedOptions) } : {},
+      ...this.preferences.size ? { preferences: Object.fromEntries(this.preferences) } : {},
       conversations,
       processes: [...this.children.values()].map(child => this.processView(child)),
       ...staged === undefined ? {} : { staged },
@@ -765,10 +802,23 @@ export class AcpSessionManager {
           request.workspaceId,
           request.sessionId,
           request.attachments,
+          request.preferredOptions,
         )
       case 'attach_external':
         return this.attachExternalSession(request)
-      case 'stage': return this.stage(request.profileId, request.cwd)
+      case 'stage': return this.stage(request.profileId, request.cwd, request.preferredOptions)
+      case 'hero_select':
+        if (request.target.kind === 'acp') this.profileOf(request.target.profileId)
+        this.setLastExecutor(request.target)
+        this.catalogRevision += 1
+        this.emit({ kind: 'state', immediate: true })
+        return undefined
+      case 'profile_config':
+        this.applyOfflineProfileConfig(request.profileId, request.optionId, request.value)
+        return undefined
+      case 'profile_model':
+        this.applyOfflineProfileModel(request.profileId, request.model, request.effort)
+        return undefined
       case 'stop_process': await this.stopChild(request.id); return undefined
       case 'unstage': await this.unstage(request.id); return undefined
       case 'stage_config':
@@ -1413,6 +1463,149 @@ export class AcpSessionManager {
     this.setPreference(profileId, nextModel, nextEffort)
   }
 
+  private setLastExecutor(target: HeroPreferenceRecord | undefined): void {
+    if (
+      this.lastExecutor?.kind === target?.kind
+      && (this.lastExecutor?.kind !== 'acp' || (target?.kind === 'acp' && this.lastExecutor.profileId === target.profileId))
+    ) {
+      return
+    }
+    this.lastExecutor = target
+    void this.persistLastExecutor()
+  }
+
+  private persistLastExecutor(): Promise<void> {
+    if (this.disposal !== undefined) return Promise.resolve()
+    const table = this.domain?.table('ui_state')
+    if (table === undefined) {
+      this.mutatedLastExecutor = true
+      return Promise.resolve()
+    }
+    const snapshot = this.lastExecutor
+    return this.writeProfile('__ui_state__', async () => {
+      if (this.lastExecutor !== snapshot) return
+      if (snapshot === undefined) await table.delete('hero')
+      else await table.put('hero', snapshot)
+    })
+  }
+
+  private recordObservedOptions(
+    profileId: string,
+    options: readonly AcpConfigOption[],
+    isInitialBaseline: boolean,
+  ): void {
+    if (options.length === 0) return
+    const prev = this.observedOptions.get(profileId)
+    const cloned = cloneConfigOptions(options)
+    const next = isInitialBaseline || prev === undefined
+      ? cloned
+      : cloned.map(opt => {
+          const prior = prev.find(candidate => candidate.id === opt.id && candidate.type === opt.type)
+          if (prior === undefined) return opt
+          if (opt.type === 'boolean') return { ...opt, currentValue: prior.currentValue }
+          const values = optionValues(opt)
+          if (typeof prior.currentValue === 'string' && (values.length === 0 || values.includes(prior.currentValue))) {
+            return { ...opt, currentValue: prior.currentValue }
+          }
+          return opt
+        })
+    if (prev !== undefined && JSON.stringify(prev) === JSON.stringify(next)) return
+    this.observedOptions.set(profileId, next)
+    void this.persistObservedOptions(profileId)
+  }
+
+  private persistObservedOptions(profileId: string): Promise<void> {
+    if (this.disposal !== undefined) return Promise.resolve()
+    const table = this.domain?.table('observed_options')
+    if (table === undefined) {
+      this.mutatedObservedOptions.add(profileId)
+      return Promise.resolve()
+    }
+    const snapshot = this.observedOptions.get(profileId)
+    return this.writeProfile(profileId, async () => {
+      if (this.observedOptions.get(profileId) !== snapshot) return
+      if (snapshot === undefined || snapshot.length === 0) await table.delete(profileId)
+      else await table.put(profileId, snapshot)
+    })
+  }
+
+  private applyOfflineProfileConfig(profileId: string, optionId: string, value: AcpConfigValue): void {
+    const profile = this.profileOf(profileId)
+    if (typeof value !== 'string') {
+      throw new AcpError('configuration', `option "${optionId}" is not a persisted profile model/effort preference`)
+    }
+    const baseOptions = this.observedOptions.get(profile.id) ?? []
+    const catalog = this.catalogs.get(profile.id)
+    const { model: modelOpt, effort: effortOpt } = modelOptions(baseOptions, profile)
+    const modelId = modelOpt?.id ?? profile.modelConfigId ?? 'model'
+    const effortId = effortOpt?.id ?? profile.effortConfigId ?? 'effort'
+    const isModel = optionId === modelId
+    const isEffort = !isModel && optionId === effortId
+    if (!isModel && !isEffort) {
+      throw new AcpError('configuration', `option "${optionId}" is not a persisted profile model/effort preference`)
+    }
+
+    const prev = this.preferences.get(profile.id)
+    if (isModel) {
+      if (value.trim() === '') throw new AcpError('configuration', `Model "${value}" is unavailable`)
+      if (catalog !== undefined && catalog.models.length > 0 && !catalog.models.some(item => item.id === value)) {
+        throw new AcpError('configuration', `Model "${value}" is unavailable`)
+      }
+      if ((catalog === undefined || catalog.models.length === 0) && modelOpt?.type === 'select') {
+        validateConfigOptionValue(modelOpt, value)
+      }
+      let nextEffort = prev?.effort
+      const knownEfforts = catalog !== undefined && Object.hasOwn(catalog.effortsByModel, value)
+        ? catalog.effortsByModel[value]
+        : undefined
+      if (nextEffort !== undefined && knownEfforts !== undefined && !knownEfforts.some(item => item.id === nextEffort)) {
+        nextEffort = undefined
+      }
+      this.setPreference(profile.id, value, nextEffort)
+    } else {
+      const currentModel = prev?.model
+        ?? profile.model
+        ?? (typeof modelOpt?.currentValue === 'string' && modelOpt.currentValue.trim() !== '' ? modelOpt.currentValue : undefined)
+      const knownEfforts = currentModel !== undefined && catalog !== undefined && Object.hasOwn(catalog.effortsByModel, currentModel)
+        ? catalog.effortsByModel[currentModel]
+        : undefined
+      const fallbackChoices = effortOpt?.type === 'select' ? optionValues(effortOpt) : []
+      if (knownEfforts !== undefined) {
+        if (!knownEfforts.some(item => item.id === value)) {
+          throw new AcpError('configuration', `Model "${currentModel}" offers no reasoning effort "${value}"`)
+        }
+      } else if (fallbackChoices.length > 0) {
+        if (!fallbackChoices.includes(value)) {
+          throw new AcpError('configuration', `Reasoning effort "${value}" is unavailable`)
+        }
+      } else if (value.trim() === '') {
+        throw new AcpError('configuration', `Reasoning effort "${value}" is unavailable`)
+      }
+      this.setPreference(profile.id, prev?.model, value)
+    }
+    this.catalogRevision += 1
+    this.emit({ kind: 'state', immediate: true })
+  }
+
+  private applyOfflineProfileModel(profileId: string, model: string, effort: string | undefined): void {
+    const profile = this.profileOf(profileId)
+    const catalog = this.catalogs.get(profile.id)
+    if (catalog !== undefined && catalog.models.length > 0 && !catalog.models.some(item => item.id === model)) {
+      throw new AcpError('configuration', `Model "${model}" is unavailable`)
+    }
+    if (effort !== undefined) {
+      const knownEfforts = catalog !== undefined && Object.hasOwn(catalog.effortsByModel, model)
+        ? catalog.effortsByModel[model]
+        : undefined
+      if (knownEfforts !== undefined && !knownEfforts.some(item => item.id === effort)) {
+        throw new AcpError('configuration', `Model "${model}" offers no reasoning effort "${effort}"`)
+      }
+    }
+    this.setPreference(profile.id, model, effort)
+    this.catalogRevision += 1
+    this.emit({ kind: 'state', immediate: true })
+  }
+
   private persistPreference(profileId: string): Promise<void> {
     if (this.disposal !== undefined) return Promise.resolve()
     const table = this.preferencesTable
@@ -1452,6 +1645,15 @@ export class AcpSessionManager {
     if (this.disposal !== undefined || this.runtimeSettings === undefined) return
     const nextProfiles = this.snapshotProfiles()
     if (source === 'patch') {
+      if (this.lastExecutor?.kind === 'acp' && !nextProfiles.has(this.lastExecutor.profileId)) {
+        this.setLastExecutor(undefined)
+      }
+      for (const profileId of [...this.observedOptions.keys()]) {
+        if (!nextProfiles.has(profileId)) {
+          this.observedOptions.delete(profileId)
+          void this.persistObservedOptions(profileId)
+        }
+      }
       for (const [profileId, pref] of [...this.preferences.entries()]) {
         const prev = this.knownProfiles.get(profileId)
         const next = nextProfiles.get(profileId)
@@ -1769,6 +1971,7 @@ export class AcpSessionManager {
       | 'restoreConfigOptions'
       | 'preferredModel'
       | 'preferredEffort'
+      | 'preferredOptions'
       | 'onStalePreference'
     >>
     readonly onDetachedUpdate?: (process: AcpSessionProcess, update: Record<string, unknown>) => void
@@ -1801,6 +2004,7 @@ export class AcpSessionManager {
       ...launchOverrides?.restoreConfigOptions === undefined ? {} : { restoreConfigOptions: launchOverrides.restoreConfigOptions },
       ...launchOverrides?.preferredModel === undefined ? {} : { preferredModel: launchOverrides.preferredModel },
       ...launchOverrides?.preferredEffort === undefined ? {} : { preferredEffort: launchOverrides.preferredEffort },
+      ...launchOverrides?.preferredOptions === undefined ? {} : { preferredOptions: launchOverrides.preferredOptions },
       ...launchOverrides?.onStalePreference === undefined ? {} : { onStalePreference: launchOverrides.onStalePreference },
       ...profile.model === undefined ? {} : { model: profile.model },
       ...profile.effort === undefined ? {} : { effort: profile.effort },
@@ -1868,7 +2072,11 @@ export class AcpSessionManager {
     })
   }
 
-  private async stage(profileId: string, cwd: string): Promise<string> {
+  private async stage(
+    profileId: string,
+    cwd: string,
+    preferredOptions?: Readonly<Record<string, AcpConfigValue>>,
+  ): Promise<string> {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
     while (this.staged !== undefined) {
@@ -1912,6 +2120,7 @@ export class AcpSessionManager {
           launchOverrides: {
             mcpServers: effectiveMcpServers,
             ...this.launchPreferenceArgs(profile.id),
+            ...preferredOptions === undefined || Object.keys(preferredOptions).length === 0 ? {} : { preferredOptions },
           },
           onDetachedUpdate: (proc, update) => {
             if (this.staged !== staged || staged.process !== proc) return
@@ -1944,6 +2153,7 @@ export class AcpSessionManager {
         }
         staged.process = process
         staged.status = 'ready'
+        this.recordObservedOptions(profile.id, process.baselineConfigOptions ?? process.configOptions, true)
         this.refreshOptions(staged, process, false)
         staged.modelConfigConflict ??= process.modelConfigConflict
         this.scheduleStagedIdleTimer(staged)
@@ -2000,6 +2210,7 @@ export class AcpSessionManager {
       this.catalogs.set(profileId, catalog)
       this.persistCatalog(profileId, catalog)
     }
+    this.recordObservedOptions(profileId, target.configOptions, false)
     target.modelConfigConflict ??= modelConflict(target.configOptions, profile)
     if (unsolicited) {
       for (const field of ['model', 'effort'] as const) {
@@ -2118,6 +2329,7 @@ export class AcpSessionManager {
     workspaceId?: string,
     requestedSessionId?: string,
     attachments?: readonly AcpPromptAttachment[],
+    preferredOptions?: Readonly<Record<string, AcpConfigValue>>,
   ): Promise<string> {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
@@ -2224,6 +2436,7 @@ export class AcpSessionManager {
       this.bindProcessToRecord(record, process)
       // A selection in the Hero may already have resolved the original startup conflict.
       record.modelConfigConflict = staged.modelConfigConflict
+      this.setLastExecutor({ kind: 'acp', profileId: profile.id })
       this.catalogRevision += 1
       this.emit({ kind: 'state', immediate: true })
       try {
@@ -2236,10 +2449,11 @@ export class AcpSessionManager {
     }
 
     this.records.set(record.id, record)
+    this.setLastExecutor({ kind: 'acp', profileId: profile.id })
     this.catalogRevision += 1
     this.emit({ kind: 'state', immediate: true })
     void this.persist(record.id)
-    void this.launchInitialRuntime(record, profile, firstPrompt, normalizedAttachments)
+    void this.launchInitialRuntime(record, profile, firstPrompt, normalizedAttachments, preferredOptions)
     return record.id
   }
 
@@ -2248,12 +2462,13 @@ export class AcpSessionManager {
     profile: ProfileConfig,
     firstPrompt: string,
     attachments?: readonly AcpPromptAttachment[],
+    preferredOptions?: Readonly<Record<string, AcpConfigValue>>,
   ): Promise<void> {
     const id = record.id
     const slot = this.slot(id)
     slot.waking = true
     try {
-      const process = await this.startRuntime(record, profile, { kind: 'create' })
+      const process = await this.startRuntime(record, profile, { kind: 'create', preferredOptions })
       if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         return
       }
@@ -2304,7 +2519,9 @@ export class AcpSessionManager {
   private startRuntime(
     record: ConversationRecord,
     profile: ProfileConfig,
-    launch: { readonly kind: 'create' } | { readonly kind: 'resume'; readonly sessionId: string },
+    launch:
+      | { readonly kind: 'create'; readonly preferredOptions?: Readonly<Record<string, AcpConfigValue>> | undefined }
+      | { readonly kind: 'resume'; readonly sessionId: string },
   ): Promise<AcpSessionProcess> {
     this.assertStarting(record)
     const id = record.id
@@ -2324,7 +2541,12 @@ export class AcpSessionManager {
           signal,
           getRecord: () => record,
           launchOverrides: launch.kind === 'create'
-            ? this.launchPreferenceArgs(profile.id)
+            ? {
+                ...this.launchPreferenceArgs(profile.id),
+                ...launch.preferredOptions === undefined || Object.keys(launch.preferredOptions).length === 0
+                  ? {}
+                  : { preferredOptions: launch.preferredOptions },
+              }
             : { resumeSessionId: launch.sessionId, restoreConfigOptions: cloneConfigOptions(record.configOptions) },
           onExitObserved: error => { startupFailure = error },
         })
@@ -2333,6 +2555,9 @@ export class AcpSessionManager {
         if (startupFailure !== undefined) throw startupFailure
         this.assertStarting(record)
         slot.runtime = process
+        if (launch.kind === 'create') {
+          this.recordObservedOptions(profile.id, process.baselineConfigOptions ?? process.configOptions, true)
+        }
         this.bindProcessToRecord(record, process, launch.kind === 'resume')
         this.syncBridgeModelAndContext(record, process)
         return process

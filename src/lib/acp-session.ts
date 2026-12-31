@@ -52,7 +52,7 @@ import {
   type Respond,
 } from './acp-core.js'
 import { scheduleLongTimeout } from './deadline.js'
-import { modelOptions } from './model-catalog.js'
+import { findOption, modelOptions } from './model-catalog.js'
 import type { PresetMode } from './config.js'
 import {
   parseFormElicitationRequest,
@@ -179,6 +179,8 @@ export interface AcpSessionLaunch {
   readonly preferredModel?: string
   /** Best-effort remembered interactive effort; takes precedence over `effort` when offered, skipping cleanly if stale. */
   readonly preferredEffort?: string
+  /** Explicit Hero draft options (`mode` strict, extra options best-effort) applied after profile defaults on new sessions. */
+  readonly preferredOptions?: Readonly<Record<string, AcpConfigValue>>
   readonly modelConfigId?: string
   readonly effortConfigId?: string
   readonly sessionOptions?: Readonly<Record<string, AcpConfigValue>>
@@ -634,6 +636,8 @@ export class AcpSessionProcess {
     private readonly onDiagnostic?: (message: string) => void,
     /** Startup only. The manager owns subsequent repairs and conflict state. */
     readonly modelConfigConflict?: string,
+    /** Snapshot captured right before applying per-session Hero `preferredOptions`. */
+    readonly baselineConfigOptions?: readonly AcpConfigOption[],
   ) {
     this.optionEntries = [...optionEntries]
     this.usingTopLevelModes = usingTopLevelModes
@@ -1176,6 +1180,7 @@ export class AcpSessionProcess {
 
       let modelConfigConflict: string | undefined
       let modeFallback: AcpModeFallback | undefined
+      let baselineConfigOptions: readonly AcpConfigOption[] | undefined
       if (!resumed) {
         startupStage = 'configuration'
         const currentOptions = () => (strictReceipt ? optionEntries.map(toRawConfigOption) : optionEntries)
@@ -1243,6 +1248,11 @@ export class AcpSessionProcess {
           ? launch.sessionOptions
           : Object.fromEntries(Object.entries(launch.sessionOptions).filter(([id]) => !excluded.has(id)))
 
+        const liveMode = findOption(currentOptions(), undefined, 'mode', ['mode'])
+        const hasPreferredMode = liveMode !== undefined
+          && launch.preferredOptions !== undefined
+          && Object.hasOwn(launch.preferredOptions, liveMode.id)
+
         modeFallback = await negotiateSessionOptions({
           getOptions: currentOptions,
           applyOption: async (option, value) => { await applyOptionRpc(option.id, value) },
@@ -1251,9 +1261,46 @@ export class AcpSessionProcess {
           modelConfigId: launch.modelConfigId,
           effortConfigId: launch.effortConfigId,
           sessionOptions,
-          presetMode: launch.presetMode,
+          presetMode: hasPreferredMode ? undefined : launch.presetMode,
         })
         if (modeFallback) launch.onDiagnostic?.(modeFallbackMessage(modeFallback))
+        baselineConfigOptions = optionEntries.map(toNormalizedConfigOption)
+
+        if (launch.preferredOptions !== undefined) {
+          for (const [optId, value] of Object.entries(launch.preferredOptions)) {
+            if (excluded.has(optId)) continue
+            const liveOpt = currentOptions().find(opt => opt.id === optId)
+            if (liveOpt === undefined) {
+              if (optId === 'mode') {
+                throw new AcpError('configuration', 'this agent does not advertise a "mode" session option')
+              }
+              launch.onDiagnostic?.(`skipped Hero option "${optId}": option is no longer advertised`)
+              continue
+            }
+            if (liveOpt.currentValue === value) continue
+            if (isModeConfigOption(liveOpt)) {
+              validateConfigOptionValue(liveOpt, value)
+              await applyOptionRpc(liveOpt.id, value)
+              const actual = currentOptions().find(opt => opt.id === liveOpt.id)
+              if (actual?.currentValue !== value) {
+                throw new AcpError('configuration', `session option "${liveOpt.id}" requested "${String(value)}", final state: ${actual === undefined ? 'not advertised' : `"${String(actual.currentValue)}"`}`)
+              }
+              continue
+            }
+            try {
+              validateConfigOptionValue(liveOpt, value)
+              await applyOptionRpc(liveOpt.id, value)
+            } catch (error) {
+              if (
+                signal.aborted
+                || !(error instanceof AcpRpcError || (error instanceof AcpError && error.stage === 'configuration'))
+              ) {
+                throw error
+              }
+              launch.onDiagnostic?.(`skipped Hero option "${optId}": ${error.message}`)
+            }
+          }
+        }
       } else {
         const saved = launch.restoreConfigOptions ?? []
         // An explicit empty catalog retires the old options. Only omission permits replay.
@@ -1368,6 +1415,7 @@ export class AcpSessionProcess {
         { modelConfigId: launch.modelConfigId, effortConfigId: launch.effortConfigId },
         launch.onDiagnostic,
         modelConfigConflict,
+        baselineConfigOptions,
       )
       if (pendingStartupUsageUpdate !== undefined) {
         const pending = pendingStartupUsageUpdate

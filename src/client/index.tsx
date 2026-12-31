@@ -61,7 +61,7 @@ import {
   registerSessionContextMenus,
 } from './session-actions.js'
 import { attachActivityHub } from './session-hub.js'
-import { AcpSessionStore } from './session-store.js'
+import { AcpSessionStore, type WorkspacePresetDefaultsLike } from './session-store.js'
 import { SESSION_STYLES } from './session-styles.js'
 import type { AcpSettingsPanelProps } from './settings.js'
 import type { SETTINGS_NS as SettingsNsType } from './settings-locales.js'
@@ -381,6 +381,74 @@ export function apply(ctx: PluginContext): void {
 
     injectOptional([MODEL_PRESETS_SERVICE], (typed: OptionalServiceScope) => {
       typed.effect(() => connectModelPresets(store, typed.get?.(MODEL_PRESETS_SERVICE)), 'acp-agents: model presets')
+    })
+
+    const initialDefaults = scope.get('workspacePresetDefaults') as WorkspacePresetDefaultsLike | undefined
+    if (initialDefaults !== undefined) {
+      scope.effect(() => store.bindWorkspaceDefaults(initialDefaults), 'acp-agents: initial workspace defaults')
+    }
+    injectOptional(['workspacePresetDefaults'], (typed: OptionalServiceScope) => {
+      const defaults = typed.get?.('workspacePresetDefaults') as WorkspacePresetDefaultsLike | undefined
+      if (defaults === undefined) return
+      typed.effect(() => store.bindWorkspaceDefaults(defaults), 'acp-agents: workspace defaults')
+    })
+
+    injectOptional(['uiWorkspace'], (typed: OptionalServiceScope) => {
+      const uiWorkspace = typed.get?.('uiWorkspace') as
+        | {
+            startSession?: (...args: unknown[]) => unknown
+            openWorkspace?: (workspaceId: unknown, beforeOpen?: (sessionId: SessionId) => void, options?: unknown) => unknown
+          }
+        | undefined
+      if (!uiWorkspace || !Object.isExtensible(uiWorkspace)) return
+      const restores: (() => void)[] = []
+      let startSessionDepth = 0
+      const patch = (key: 'startSession' | 'openWorkspace', create: (orig: (...args: unknown[]) => unknown) => unknown): void => {
+        const own = Object.getOwnPropertyDescriptor(uiWorkspace, key)
+        const current = uiWorkspace[key]
+        if (typeof current !== 'function') return
+        const wrapped = create(current as (...args: unknown[]) => unknown)
+        try {
+          Object.defineProperty(uiWorkspace, key, { value: wrapped, configurable: true, writable: true })
+          restores.push(() => {
+            if (own !== undefined) Object.defineProperty(uiWorkspace, key, own)
+            else delete (uiWorkspace as Record<string, unknown>)[key]
+          })
+        } catch {
+          // Leave non-configurable service methods untouched.
+        }
+      }
+      patch('startSession', original => function wrappedStartSession(this: unknown, ...args: unknown[]) {
+        startSessionDepth += 1
+        try {
+          return original.apply(this, args)
+        } finally {
+          startSessionDepth -= 1
+        }
+      })
+      patch('openWorkspace', original => function wrappedOpenWorkspace(
+        this: unknown,
+        workspaceId: unknown,
+        beforeOpen?: unknown,
+        options?: unknown,
+      ) {
+        if (startSessionDepth === 0 && typeof beforeOpen === 'function') {
+          const main = store.getMainSessionContext()
+          if (main.isBlank && main.sessionId !== undefined) {
+            const fromSessionId = main.sessionId
+            const fromWorkspaceId = main.workspaceId
+            const wrappedBeforeOpen = (nextId: SessionId): void => {
+              store.transferHeroSession(fromSessionId, nextId, fromWorkspaceId)
+              ;(beforeOpen as (sessionId: SessionId) => void)(nextId)
+            }
+            return original.call(this, workspaceId, wrappedBeforeOpen, options)
+          }
+        }
+        return original.call(this, workspaceId, beforeOpen, options)
+      })
+      typed.effect(() => () => {
+        for (const restore of restores.splice(0).reverse()) restore()
+      }, 'acp-agents: hero workspace transfer')
     })
 
     let activeFirstMessageMotion: FirstMessageMotionLike | undefined

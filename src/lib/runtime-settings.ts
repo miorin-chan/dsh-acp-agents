@@ -28,8 +28,10 @@ import {
 } from './config.js'
 import { ACP_PRESETS } from './presets.js'
 import {
+  ACP_DEFAULT_MODES,
   DEFAULT_IDLE_TIMEOUT_MS,
   MAX_IDLE_TIMEOUT_MS,
+  type AcpDefaultMode,
   type AcpEffectiveSettingsView,
   type AcpMcpServerConfig,
   type AcpPresetView,
@@ -42,6 +44,7 @@ const ALLOWED_TOP_KEYS = new Set([
   'reset',
   'delegation',
   'sessions',
+  'defaultMode',
   'defaultProfileId',
   'sessionIdleTimeoutMs',
   'mcpServers',
@@ -109,6 +112,7 @@ const storedProfileDefinitionSchema = z.object({
 const storedOverridesSchema = z.object({
   delegation: z.boolean().optional(),
   sessions: z.boolean().optional(),
+  defaultMode: z.enum(ACP_DEFAULT_MODES).optional(),
   defaultProfileId: z.string().regex(PROFILE_ID_PATTERN).optional(),
   sessionIdleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
   mcpServers: z.array(storedMcpServerSchema).optional(),
@@ -292,6 +296,7 @@ function cloneOverrides(source: StoredSettingsOverrides): StoredSettingsOverride
   return {
     ...source.delegation === undefined ? {} : { delegation: source.delegation },
     ...source.sessions === undefined ? {} : { sessions: source.sessions },
+    ...source.defaultMode === undefined ? {} : { defaultMode: source.defaultMode },
     ...source.defaultProfileId === undefined ? {} : { defaultProfileId: source.defaultProfileId },
     ...source.sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs: source.sessionIdleTimeoutMs },
     ...source.mcpServers === undefined ? {} : { mcpServers: source.mcpServers.map(cloneMcpServer) },
@@ -463,6 +468,7 @@ function withCustomProfileRuntime(
 function hasAnyOverride(overrides: StoredSettingsOverrides): boolean {
   if (overrides.delegation !== undefined) return true
   if (overrides.sessions !== undefined) return true
+  if (overrides.defaultMode !== undefined) return true
   if (overrides.defaultProfileId !== undefined) return true
   if (overrides.sessionIdleTimeoutMs !== undefined) return true
   if (overrides.mcpServers !== undefined) return true
@@ -533,6 +539,11 @@ export class AcpRuntimeSettingsStore {
   /** Whether interactive multi-turn sessions are currently enabled. */
   sessionsEnabled(): boolean {
     return this.overrides.sessions ?? this.defaultSessions
+  }
+
+  /** Effective global default new-session executor mode. */
+  get defaultMode(): AcpDefaultMode {
+    return this.overrides.defaultMode ?? 'native'
   }
 
   /** Unset means the first enabled profile in catalog order. */
@@ -646,6 +657,8 @@ export class AcpRuntimeSettingsStore {
       defaultDelegation: this.defaultDelegation,
       sessions: this.sessionsEnabled(),
       defaultSessions: this.defaultSessions,
+      defaultMode: this.defaultMode,
+      defaultDefaultMode: 'native',
       defaultProfileId: this.defaultProfileId,
       sessionIdleTimeoutMs: this.sessionIdleTimeoutMs(),
       defaultSessionIdleTimeoutMs: this.defaultSessionIdleTimeoutMs,
@@ -863,9 +876,21 @@ export class AcpRuntimeSettingsStore {
       }
     }
 
+    let nextDefaultMode = base.defaultMode
+    if ('defaultMode' in raw) {
+      if (raw.defaultMode === null) {
+        nextDefaultMode = undefined
+      } else if (typeof raw.defaultMode === 'string' && (ACP_DEFAULT_MODES as readonly string[]).includes(raw.defaultMode)) {
+        nextDefaultMode = raw.defaultMode as AcpDefaultMode
+      } else {
+        throw new AcpSettingsValidationError('defaultMode must be "native", "acp", "last", or null')
+      }
+    }
+
     const next = this.pruneOverrides({
       ...nextDelegation === undefined ? {} : { delegation: nextDelegation },
       ...nextSessions === undefined ? {} : { sessions: nextSessions },
+      ...nextDefaultMode === undefined ? {} : { defaultMode: nextDefaultMode },
       defaultProfileId: 'defaultProfileId' in raw
         ? raw.defaultProfileId === null ? undefined : requireProfileId(raw, 'defaultProfileId')
         : base.defaultProfileId,
@@ -1048,12 +1073,16 @@ export class AcpRuntimeSettingsStore {
     }
 
     const removedProfiles = [...removed].sort()
+    const defaultMode = candidate.defaultMode === 'acp' || candidate.defaultMode === 'last'
+      ? candidate.defaultMode
+      : undefined
     const { defaultProfileId } = candidate
     const validDefault = defaultProfileId !== undefined && this.resolveManagedProfiles(candidate)
       .some(entry => entry.enabled && entry.profile.id === defaultProfileId)
     return {
       ...delegation === undefined ? {} : { delegation },
       ...sessions === undefined ? {} : { sessions },
+      ...defaultMode === undefined ? {} : { defaultMode },
       ...validDefault ? { defaultProfileId } : {},
       ...sessionIdleTimeoutMs === undefined ? {} : { sessionIdleTimeoutMs },
       ...mcpServers === undefined ? {} : { mcpServers },

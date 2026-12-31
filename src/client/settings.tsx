@@ -48,9 +48,11 @@ import {
 import type { PermissionPolicy } from '../lib/config.js'
 import { ACP_PRESETS } from '../lib/presets.js'
 import {
+  ACP_DEFAULT_MODES,
   DEFAULT_IDLE_TIMEOUT_MS,
   MAX_IDLE_TIMEOUT_MINUTES,
   SETTINGS_API_PATH,
+  type AcpDefaultMode,
   type AcpEffectiveSettingsView,
   type AcpMcpServerConfig,
   type AcpPresetView,
@@ -97,6 +99,8 @@ const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
   defaultDelegation: false,
   sessions: true,
   defaultSessions: true,
+  defaultMode: 'native',
+  defaultDefaultMode: 'native',
   sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   defaultSessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   mcpServers: [],
@@ -503,6 +507,7 @@ function AcpSettingsPanelBody({
 }: Omit<AcpSettingsPanelProps, 'view'>) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [settings, setSettings] = useState<AcpEffectiveSettingsView>(DEFAULT_SETTINGS)
+  const [defaultModeOpen, setDefaultModeOpen] = useState(false)
   const [defaultProfileOpen, setDefaultProfileOpen] = useState(false)
   const [globalMcpDraft, setGlobalMcpDraft] = useState<string>('')
   const [globalMcpError, setGlobalMcpError] = useState<string | undefined>(undefined)
@@ -517,6 +522,7 @@ function AcpSettingsPanelBody({
 
   const delegationId = useId()
   const sessionsId = useId()
+  const defaultModeControlId = useId()
   const defaultProfileControlId = useId()
   const idleId = useId()
   const globalMcpId = useId()
@@ -580,6 +586,16 @@ function AcpSettingsPanelBody({
     writable: true,
     save: next => persistPatch({ sessions: next }),
   })
+  const defaultMode = useKnobField<AcpDefaultMode>({
+    value: settings.defaultMode ?? 'native',
+    status: sourceStatus,
+    writable: true,
+    save: next => persistPatch({ defaultMode: next === 'native' ? null : next }),
+  })
+  const defaultModeLabelFor = (mode: AcpDefaultMode): string => (
+    mode === 'acp' ? t('defaultModeAcp') : mode === 'last' ? t('defaultModeLast') : t('defaultModeNative')
+  )
+  const defaultModeLabel = defaultModeLabelFor(defaultMode.value)
   const defaultProfile = useKnobField({
     value: settings.defaultProfileId ?? '',
     status: sourceStatus,
@@ -742,6 +758,39 @@ function AcpSettingsPanelBody({
           onChange={next => {
             void sessionsField.commit(next)
           }}
+        />
+
+        <KnobRow
+          icon={<IconAgentPresetOutlineRegular size={16} />}
+          title={t('defaultModeTitle')}
+          titleFor={defaultModeControlId}
+          description={t('defaultModeDesc')}
+          aria-busy={defaultMode.busy}
+          feedback={defaultMode.rowFeedback(t, `${defaultModeControlId}-status`)}
+          control={
+            <Menu
+              portal align="end" open={defaultModeOpen} onClose={() => setDefaultModeOpen(false)}
+              items={ACP_DEFAULT_MODES.map(mode => ({ id: mode, label: defaultModeLabelFor(mode) }))}
+              selectedId={defaultMode.value}
+              onSelect={id => {
+                setDefaultModeOpen(false)
+                if (id === 'native' || id === 'acp' || id === 'last') {
+                  void defaultMode.commit(id)
+                }
+              }}
+              anchor={
+                <Button
+                  id={defaultModeControlId} variant="outline" size="sm" title={defaultModeLabel}
+                  aria-label={t('defaultModeTitle')} aria-haspopup="menu" aria-expanded={defaultModeOpen}
+                  disabled={defaultMode.disabled}
+                  onClick={() => setDefaultModeOpen(open => !open)}
+                >
+                  <span className="acp-settings-default-label">{defaultModeLabel}</span>
+                  <IconChevronDownOutlineRegular size={12} />
+                </Button>
+              }
+            />
+          }
         />
 
         <KnobRow

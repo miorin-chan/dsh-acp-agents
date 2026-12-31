@@ -264,3 +264,50 @@ test('steering that starts a new turn records the newly advertised effort only u
   assert.deepEqual(h.manager.conversation(id)?.lastUsed, { model: 'm1', effort: 'low' })
   finish.resolve('end_turn')
 })
+
+test('observed options, offline preferences, lastExecutor, and preferredOptions persist across restarts', async t => {
+  const mode = select('mode', 'default', 'default', 'plan')
+  const h = makeHarness(t, { ...agent, presetMode: 'auto', configOptions: [...first, mode] })
+  await h.ready
+
+  // Stage with an explicit Hero mode override; baseline observed_options keeps the agent default, not 'plan'.
+  const stagedId = await h.manager.act({ action: 'stage', ...hero, preferredOptions: { mode: 'plan' } })
+  assert.ok(stagedId)
+  assert.equal(h.manager.state().staged?.configOptions.find(o => o.id === 'mode')?.currentValue, 'plan')
+  await h.manager.act({ action: 'unstage', id: stagedId })
+
+  // Offline profile_config and profile_model validate against observed catalog and update preferences.
+  await h.manager.act({ action: 'profile_config', profileId: 'codex', optionId: 'model', value: 'm2' })
+  assert.deepEqual(h.manager.state().preferences?.codex, { model: 'm2' })
+  await assert.rejects(
+    h.manager.act({ action: 'profile_config', profileId: 'codex', optionId: 'mode', value: 'plan' }),
+    /not a persisted/,
+  )
+  await assert.rejects(
+    h.manager.act({ action: 'profile_model', profileId: 'codex', model: 'ghost' }),
+    /unavailable/,
+  )
+  await h.manager.act({ action: 'profile_model', profileId: 'codex', model: 'm1', effort: 'medium' })
+  assert.deepEqual(h.manager.state().preferences?.codex, { model: 'm1', effort: 'medium' })
+
+  await h.manager.act({ action: 'hero_select', target: { kind: 'acp', profileId: 'codex' } })
+  assert.deepEqual(h.manager.state().lastExecutor, { kind: 'acp', profileId: 'codex' })
+  await assert.rejects(
+    h.manager.act({ action: 'hero_select', target: { kind: 'acp', profileId: 'missing' } }),
+    /unknown ACP profile/,
+  )
+
+  await h.manager.dispose()
+  const reopened = makeHarness(t, { ...agent, configOptions: [...first, mode] }, {}, {}, h.domains)
+  await reopened.ready
+  assert.deepEqual(reopened.manager.state().lastExecutor, { kind: 'acp', profileId: 'codex' })
+  assert.deepEqual(reopened.manager.state().preferences?.codex, { model: 'm1', effort: 'medium' })
+  assert.equal(reopened.manager.state().observedOptions?.codex.length, 3)
+
+  // Creating with preferredOptions applies mode strictly and ignores stale extra options.
+  const id = await reopened.manager.act({ ...create, preferredOptions: { mode: 'plan', removed_opt: 'x' } })
+  assert.ok(id)
+  await waitUntil(() => reopened.manager.conversation(id)?.status === 'idle')
+  assert.equal(reopened.manager.conversation(id)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'plan')
+  assert.equal(reopened.manager.state().observedOptions?.codex.find(o => o.id === 'mode')?.currentValue, 'default')
+})

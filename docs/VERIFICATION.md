@@ -1,5 +1,30 @@
 # 实现与验证
 
+## 2026-12-31 新会话默认执行模式、空白会话状态保持与离线选项记忆
+
+- **范围**：统一 DSH 原生与 ACP 新空白会话的默认模式解析、状态保留、工作区切换迁移及离线选项交互，
+  不修改 DSH 本体，也不变更包版本号。
+  - `dsh-workspace-default-preset`（提交 `1ef10bd`）：在 `<workspace>/.dsh/agent-preset.json` 中新增工作区级
+    `defaultMode: 'native' | 'acp' | null`，为 `workspacePresetDefaults` 提供 `getDefaults()` 与 `subscribe()`，
+    并仅在存在启用 ACP 智能体时于工作区**默认**子菜单显示**新会话模式**。
+  - `dsh-acp-agents`：在 `acp_settings` 中新增全局 `defaultMode`（`'native' | 'acp' | 'last'`，
+    默认 `'native'`）并在详情页提供下拉选择；
+    在 `conversationDomain`（`v2`）新增 `observed_options` 与 `ui_state`（`'hero'`）表，
+    支持 `hero_select`、`profile_config`、`profile_model` 与 `preferredOptions`；
+    `session-store.ts` / `hero-seat.tsx` / `input-integration.tsx` / `index.tsx` 实现按空白 `sessionId` 状态保持、
+    Hero 工作区芯片切换迁移（区分侧栏 `startSession`）、切回 DSH 预设时保留预加载 `staged` 客户端以及离线 Hero 选择器；
+    `acp-session.ts` 在应用 `preferredOptions` 前记录 `baselineConfigOptions`，避免首次启动污染观测基线。
+- **验证**：
+  - `dsh-workspace-default-preset`：`pnpm run build`、`pnpm run check`（**38/38** 项通过，
+    含 `sync-types.mjs --check`）、`pnpm pack --dry-run`、
+    `sync-template.mts --check` 与 `new-dsh-plugin/cli.mts --check` 均通过。
+  - `dsh-acp-agents`：`pnpm test` 与 `pnpm run check` 通过 **447/447** 项单元测试与组件测试（新增或更新工作区芯片迁移、
+    离线选择器、`defaultMode` 持久化与 `baselineConfigOptions` 基线回归），`typecheck`、
+    `build.mjs --check`、`sync-types.mjs --check`、`pnpm pack --dry-run`、`sync-template.mts --check`、
+    `check-inject.mts`、`dsh-notices/cli.mts --check`、`new-dsh-plugin/cli.mts --check`、
+    `check-md-links.mts`（13 个文件，0 问题）与 `reflow md --check` 均通过。
+  - 未执行真实外部厂商 CLI 或无头浏览器目视验收。
+
 ## 2026-12-31 ACP 工具规范映射与 `acp_tool` 专属视图
 
 - **范围**：在 `plugins/dsh-acp-agents` 内落地三层覆盖方案（不修改 DSH 本体）：宿主侧多方言参数提取与原生工具映射、

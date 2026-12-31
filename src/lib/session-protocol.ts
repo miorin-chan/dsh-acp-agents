@@ -16,6 +16,21 @@ export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 /** One selectable ACP session configuration value. */
 export type AcpConfigValue = string | boolean
 
+/** Global default new-session executor mode owned by `dsh-acp-agents`. */
+export const ACP_DEFAULT_MODES = ['native', 'acp', 'last'] as const
+export type AcpDefaultMode = (typeof ACP_DEFAULT_MODES)[number]
+
+/** Effective executor target for a blank New Session Hero. */
+export type AcpHeroTarget =
+  | { readonly kind: 'native' }
+  | { readonly kind: 'acp'; readonly profileId: string }
+
+/** Remembered per-profile interactive model and reasoning effort preference. */
+export interface AcpProfilePreference {
+  readonly model?: string
+  readonly effort?: string
+}
+
 /** A missing effort leaves the agent’s choice intact. The empty string is an explicit value. */
 export interface AcpModelChoice {
   readonly model: string
@@ -344,6 +359,10 @@ export interface AcpProfileView {
   readonly label: string
   readonly modelConfigId?: string
   readonly effortConfigId?: string
+  readonly model?: string
+  readonly effort?: string
+  readonly presetMode?: PresetMode
+  readonly sessionOptions?: Readonly<Record<string, AcpConfigValue>>
   /** Emitted when `true` so the New Session Hero auto-stages this profile on selection. */
   readonly autoLoad?: boolean
 }
@@ -378,7 +397,11 @@ export interface AcpProcessView {
 export interface AcpStateView {
   readonly revision: number
   readonly observedCatalogs?: Readonly<Record<string, AcpObservedCatalog>>
+  readonly observedOptions?: Readonly<Record<string, readonly AcpConfigOption[]>> | undefined
+  readonly preferences?: Readonly<Record<string, AcpProfilePreference>> | undefined
   readonly defaultCwd: string
+  readonly defaultMode?: AcpDefaultMode | undefined
+  readonly lastExecutor?: AcpHeroTarget | undefined
   readonly defaultProfileId?: string | undefined
   readonly profiles: readonly AcpProfileView[]
   readonly conversations: readonly AcpConversationSummary[]
@@ -413,6 +436,7 @@ export type AcpActionRequest =
       readonly initialPrompt: string
       readonly attachments?: readonly AcpPromptAttachment[]
       readonly stagedId?: string
+      readonly preferredOptions?: Readonly<Record<string, AcpConfigValue>>
     }
   | {
       readonly action: 'attach_external'
@@ -422,7 +446,15 @@ export type AcpActionRequest =
       readonly workspaceId?: string
       readonly title?: string
     }
-  | { readonly action: 'stage'; readonly profileId: string; readonly cwd: string }
+  | {
+      readonly action: 'stage'
+      readonly profileId: string
+      readonly cwd: string
+      readonly preferredOptions?: Readonly<Record<string, AcpConfigValue>>
+    }
+  | { readonly action: 'hero_select'; readonly target: AcpHeroTarget }
+  | { readonly action: 'profile_config'; readonly profileId: string; readonly optionId: string; readonly value: AcpConfigValue }
+  | ({ readonly action: 'profile_model'; readonly profileId: string } & AcpModelChoice)
   | { readonly action: 'stop_process'; readonly id: string }
   | { readonly action: 'unstage'; readonly id?: string }
   | { readonly action: 'stage_config'; readonly id: string; readonly optionId: string; readonly value: AcpConfigValue }
@@ -550,6 +582,8 @@ export interface AcpEffectiveSettingsView {
   readonly defaultDelegation: boolean
   readonly sessions: boolean
   readonly defaultSessions: boolean
+  readonly defaultMode: AcpDefaultMode
+  readonly defaultDefaultMode: AcpDefaultMode
   readonly defaultProfileId?: string | undefined
   readonly sessionIdleTimeoutMs: number
   readonly defaultSessionIdleTimeoutMs: number
@@ -604,6 +638,7 @@ export interface AcpSettingsPatch {
   readonly reset?: boolean
   readonly delegation?: boolean | null
   readonly sessions?: boolean | null
+  readonly defaultMode?: AcpDefaultMode | null
   readonly defaultProfileId?: string | null
   readonly sessionIdleTimeoutMs?: number | null
   readonly mcpServers?: readonly AcpMcpServerConfig[] | null

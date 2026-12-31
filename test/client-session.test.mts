@@ -1550,16 +1550,22 @@ test('refuses an oversized image before reading it, keeps the draft, and sends o
 test('Hero resolves the workspace, global and first enabled ACP agent only on first entry', async t => {
   const profiles = ['first', 'global', 'project'].map(id => ({ id, label: id }))
   const state = { revision: 1, defaultCwd: '/work', profiles, defaultProfileId: 'global', conversations: [], processes: [] }
+  const blankIds = [
+    'session-00000000-0000-4000-8000-000000000011',
+    'session-00000000-0000-4000-8000-000000000012',
+    'session-00000000-0000-4000-8000-000000000013',
+    'session-00000000-0000-4000-8000-000000000014',
+  ]
   const f = mountClient(t, state, {
-    byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work/tree' } },
-    workspaces: [{ workspaceId: 'other', path: '/work/tree' }, { workspaceId: 'project', path: '/work', sessionIds: [HERO_BLANK_ID] }],
+    byId: Object.fromEntries(blankIds.map(id => [id, { blank: true, cwd: '/work/tree' }])),
+    workspaces: [{ workspaceId: 'other', path: '/work/tree' }, { workspaceId: 'project', path: '/work', sessionIds: blankIds }],
   })
-  f.ensureSessionInput(HERO_BLANK_ID, '')
+  for (const id of blankIds) f.ensureSessionInput(id, '')
   await act(async () => { plugin.apply(f.scope) })
   await f.pushState(state)
   const companion = f.scope.get('acpActiveSession')
-  const open = async expected => {
-    await act(async () => { f.root.render(f.renderHero()) })
+  const open = async (expected, blankId) => {
+    await act(async () => { f.root.render(f.renderHero(blankId)) })
     assert.deepEqual(companion.getHeroTarget(), { kind: 'native' })
     await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
     await act(async () => { document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1].click() })
@@ -1567,15 +1573,15 @@ test('Hero resolves the workspace, global and first enabled ACP agent only on fi
     assert.equal(document.querySelector('[data-acp-hero-menu] [data-current="true"]').textContent, expected)
     await act(async () => { f.root.render(null) })
   }
-  await open('global')
+  await open('global', blankIds[0])
   assert.deepEqual(companion.getAgentRoster(), { profiles, defaultProfileId: 'global' })
   let override = 'project'
   f.scope.provide('workspacePresetDefaults', { getAcpProfileId: async id => id === 'project' ? override : null })
-  await open('project')
+  await open('project', blankIds[1])
   override = 'missing'
-  await open('global')
+  await open('global', blankIds[2])
   await f.pushState({ ...state, revision: 2, profiles: profiles.slice(0, 1) })
-  await open('first')
+  await open('first', blankIds[3])
   assert.deepEqual(f.actions, [])
 })
 
@@ -1602,6 +1608,7 @@ test('Hero displays the preset roster offered by DSH with localized agent mode a
 })
 
 test('Hero keeps both choices within one blank session and starts the next with defaults', async t => {
+  const HERO_BLANK_2 = 'session-00000000-0000-4000-8000-000000000002'
   const failedId = 'session-abababab-abab-4bab-8bab-abababababab'
   const stoppedId = 'session-cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
   const state = {
@@ -1627,9 +1634,13 @@ test('Hero keeps both choices within one blank session and starts the next with 
   }
 
   const f1 = mountClient(t, state, {
-    byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work' } },
+    byId: {
+      [HERO_BLANK_ID]: { blank: true, cwd: '/work' },
+      [HERO_BLANK_2]: { blank: true, cwd: '/work' },
+    },
   })
   f1.ensureSessionInput(HERO_BLANK_ID, '')
+  f1.ensureSessionInput(HERO_BLANK_2, '')
   f1.ensureSessionInput(failedId, '')
   f1.ensureSessionInput(stoppedId, '')
   await act(async () => { plugin.apply(f1.scope) })
@@ -1695,7 +1706,7 @@ test('Hero keeps both choices within one blank session and starts the next with 
   assert.equal(tabs()[1].getAttribute('aria-selected'), 'true')
   assert.equal(items()[1].getAttribute('data-current'), 'true')
   await click(tabs()[0])
-  assert.equal(f1.actions.at(-1)?.action, 'unstage')
+  assert.ok(!f1.actions.some(a => a.action === 'unstage'), 'switching to DSH presets keeps the warm staged client alive')
   f1.scope.get('remote').agentPresets.select = async () => ({ ok: false, error: { message: 'preset locked' } })
   await click(items()[0])
   assert.match(document.querySelector('[data-primitive="Toast"]').textContent, /preset locked/)
@@ -1716,7 +1727,13 @@ test('Hero keeps both choices within one blank session and starts the next with 
   await act(async () => { stripButtons[0].click() })
   assert.ok(document.querySelector('[data-acp-release-confirm]'))
 
-  await act(async () => { f1.root.render(f1.renderHero()) })
+  // Returning to the same blank session retains its ACP selection.
+  await act(async () => { f1.root.render(f1.renderHero(HERO_BLANK_ID)) })
+  assert.equal(seat().dataset.acpHeroSeat, 'acp')
+  assert.match(seat().textContent, /Claude Code/)
+
+  // Opening a brand-new blank session starts fresh with defaults.
+  await act(async () => { f1.root.render(f1.renderHero(HERO_BLANK_2)) })
   assert.equal(seat().dataset.acpHeroSeat, 'native')
   await click(seat())
   assert.equal(items()[0].getAttribute('data-current'), 'true')
@@ -2405,6 +2422,174 @@ test('bridges live ACP usage_update into native contextPressure projection and r
   unsub()
   assert.notEqual(face.getSnapshot, undefined)
   assert.ok(typeof origGetSnapshot === 'function')
+})
+
+test('Hero workspace chip transfers ACP selection and draft options while startSession uses target workspace defaults', async t => {
+  const WS1_BLANK = 'session-00000000-0000-4000-8000-000000000101'
+  const WS2_BLANK = 'session-00000000-0000-4000-8000-000000000102'
+  const WS3_BLANK = 'session-00000000-0000-4000-8000-000000000103'
+  const modeOpt = {
+    id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }],
+  }
+  const modelOpt = {
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gpt-5',
+    options: [{ value: 'gpt-5', name: 'GPT-5' }, { value: 'gpt-5-mini', name: 'GPT-5 Mini' }],
+  }
+  const effortOpt = {
+    id: 'reasoning_effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'low',
+    options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+  }
+  const state = {
+    revision: 1,
+    defaultCwd: '/ws-1',
+    defaultMode: 'last',
+    defaultProfileId: 'codex',
+    profiles: [
+      { id: 'codex', label: 'Codex' },
+      { id: 'claude', label: 'Claude Code' },
+    ],
+    observedOptions: {
+      claude: [modeOpt, modelOpt, effortOpt],
+    },
+    observedCatalogs: {
+      claude: {
+        models: [{ id: 'gpt-5', name: 'GPT-5' }, { id: 'gpt-5-mini', name: 'GPT-5 Mini' }],
+        effortsByModel: {
+          'gpt-5': [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+          'gpt-5-mini': [{ id: 'low', name: 'Low' }],
+        },
+      },
+    },
+    preferences: {
+      claude: { model: 'gpt-5', effort: 'high' },
+    },
+    conversations: [],
+    processes: [],
+  }
+  const wsDefaults = new Map([
+    ['ws-1', { defaultMode: null, agentPreset: null, acpProfileId: null }],
+    ['ws-2', { defaultMode: 'native', agentPreset: null, acpProfileId: 'codex' }],
+    ['ws-3', { defaultMode: 'acp', agentPreset: null, acpProfileId: 'codex' }],
+  ])
+  const wsListeners = new Set()
+  const f = mountClient(t, state, {
+    byId: {
+      [WS1_BLANK]: { blank: true, cwd: '/ws-1' },
+      [WS2_BLANK]: { blank: true, cwd: '/ws-2' },
+      [WS3_BLANK]: { blank: true, cwd: '/ws-3' },
+    },
+    workspaces: [
+      { workspaceId: 'ws-1', path: '/ws-1', sessionIds: [WS1_BLANK] },
+      { workspaceId: 'ws-2', path: '/ws-2', sessionIds: [WS2_BLANK] },
+      { workspaceId: 'ws-3', path: '/ws-3', sessionIds: [WS3_BLANK] },
+    ],
+  })
+  f.scope.provide('workspacePresetDefaults', {
+    getAcpProfileId: async id => wsDefaults.get(id)?.acpProfileId ?? null,
+    getDefaults: async id => wsDefaults.get(id) ?? { defaultMode: null, agentPreset: null, acpProfileId: null },
+    subscribe: listener => {
+      wsListeners.add(listener)
+      return () => { wsListeners.delete(listener) }
+    },
+  })
+  const uiWorkspace = f.scope.get('uiWorkspace')
+  uiWorkspace.openWorkspace = (wsId, beforeOpen) => {
+    const targetBlank = wsId === 'ws-2' ? WS2_BLANK : wsId === 'ws-3' ? WS3_BLANK : WS1_BLANK
+    beforeOpen?.(targetBlank)
+    return Promise.resolve()
+  }
+  uiWorkspace.startSession = wsId => {
+    uiWorkspace.openWorkspace(wsId, () => {})
+  }
+  f.ensureSessionInput(WS1_BLANK, '')
+  f.ensureSessionInput(WS2_BLANK, '')
+  f.ensureSessionInput(WS3_BLANK, '')
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.events().dispatchEvent(new Event('open')) })
+  await f.pushState(state)
+  await act(async () => { f.root.render(f.renderHero(WS1_BLANK)) })
+
+  const seat = () => document.querySelector('[data-acp-hero-seat]')
+  const tabs = () => document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')
+  const items = () => [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
+  const click = async el => act(async () => { el.click(); await Promise.resolve() })
+
+  // Switch to ACP -> Claude Code on ws-1.
+  await click(seat())
+  await click(tabs()[1])
+  await click(items()[1]) // Claude Code
+  assert.equal(seat().dataset.acpHeroSeat, 'acp')
+  assert.match(seat().textContent, /Claude Code/)
+  assert.deepEqual(f.actions.filter(a => a.action === 'hero_select').at(-1), {
+    action: 'hero_select',
+    target: { kind: 'acp', profileId: 'claude' },
+  })
+
+  // Offline controls appear without preloading any subprocess.
+  assert.ok(document.querySelector('[data-slot="conversation.input.left"] [data-acp-hero-stage="idle"]'))
+  const modelTrigger = () => document.querySelector('[data-slot="conversation.input.right"] [data-acp-model-trigger]')
+  assert.ok(modelTrigger())
+  assert.match(modelTrigger().getAttribute('title'), /GPT-5.*High/)
+
+  const byAttr = (attr, value) => [...document.querySelectorAll(`[${attr}]`)].find(el => el.getAttribute(attr) === value)
+  // Pick offline mode 'plan' (per-blank-session draft) and offline model 'gpt-5-mini' (persisted preference).
+  const modeBtn = [...document.querySelectorAll('[data-slot="conversation.input.left"] button.acp-chip-btn')]
+    .find(el => el.getAttribute('aria-label')?.includes('默认') || el.textContent?.includes('默认'))
+  assert.ok(modeBtn)
+  await click(modeBtn)
+  await click(byAttr('data-menu-item', 'mode\u0000plan'))
+  assert.equal(f.actions.some(a => a.action === 'stage'), false)
+
+  await click(modelTrigger())
+  await click(document.querySelector('[data-acp-model-drill="model"]'))
+  await click(byAttr('data-menu-item', 'model\u0000gpt-5-mini'))
+  assert.deepEqual(f.actions.at(-1), {
+    action: 'profile_config', profileId: 'claude', optionId: 'model', value: 'gpt-5-mini',
+  })
+
+  // Simulate Hero workspace chip switch from ws-1 -> ws-2 (passing moveDraft as beforeOpen).
+  let moved = false
+  await act(async () => {
+    await uiWorkspace.openWorkspace('ws-2', () => { moved = true })
+  })
+  assert.equal(moved, true)
+  await act(async () => { f.root.render(f.renderHero(WS2_BLANK)) })
+  assert.equal(seat().dataset.acpHeroSeat, 'acp')
+  assert.match(seat().textContent, /Claude Code/, 'Hero workspace switch keeps ACP Claude Code selected')
+  const modeBtnWs2 = [...document.querySelectorAll('[data-slot="conversation.input.left"] button.acp-chip-btn')]
+    .find(el => el.textContent?.includes('计划'))
+  assert.ok(modeBtnWs2, 'Hero workspace switch carries temporary mode selection')
+
+  // Switching ACP -> DSH presets -> ACP on WS2 keeps the temporary mode selection.
+  await click(seat())
+  await click(tabs()[0])
+  await click(tabs()[1])
+  await click(seat())
+  assert.ok([...document.querySelectorAll('[data-slot="conversation.input.left"] button.acp-chip-btn')]
+    .some(el => el.textContent?.includes('计划')))
+
+  // Sending the opening prompt forwards preferredOptions: { mode: 'plan' }.
+  const input2 = f.ensureSessionInput(WS2_BLANK, 'Hello from ws-2')
+  input2.setDraft('Hello from ws-2')
+  await act(async () => { f.root.render(f.renderHero(WS2_BLANK)) })
+  await click(document.querySelector('[data-acp-primary]'))
+  const created = f.actions.find(a => a.action === 'create')
+  assert.equal(created?.profileId, 'claude')
+  assert.deepEqual(created?.preferredOptions, { mode: 'plan' })
+  assert.equal(input2.getDraft(), '')
+
+  // A brand-new blank session in ws-3 uses ws-3's own defaults (acp · codex) and live subscription updates it.
+  await act(async () => { uiWorkspace.startSession('ws-3') })
+  await act(async () => { f.root.render(f.renderHero(WS3_BLANK)) })
+  assert.equal(seat().dataset.acpHeroSeat, 'acp')
+  assert.match(seat().textContent, /Codex/)
+  await act(async () => {
+    const next = { defaultMode: 'native', agentPreset: null, acpProfileId: 'codex' }
+    wsDefaults.set('ws-3', next)
+    for (const listener of wsListeners) listener({ workspaceId: 'ws-3', field: 'defaultMode', value: next })
+  })
+  assert.equal(seat().dataset.acpHeroSeat, 'native')
 })
 
 test('SSE automatic reconnect resets first-frame markers so restarted Host state and detail replace stale snapshots', async t => {

@@ -15,6 +15,7 @@ import type {
   AcpConversationSummary,
   AcpConversationView,
   AcpExternalSessionListResult,
+  AcpHeroTarget,
   AcpStateView,
 } from './session-protocol.js'
 
@@ -63,10 +64,10 @@ export interface AcpActiveSessionSnapshot {
 /** Optional Client-side Cordis service (`acpActiveSession`) compatible with `useSyncExternalStore`. */
 export interface AcpActiveSessionService {
   getSnapshot(): AcpActiveSessionSnapshot
-  /** Enabled agents and the global choice for workspace menus. */
-  getAgentRoster(): Pick<AcpStateView, 'profiles' | 'defaultProfileId'>
+  /** Enabled agents and the global defaults for workspace menus. */
+  getAgentRoster(): Pick<AcpStateView, 'profiles' | 'defaultProfileId' | 'defaultMode'>
   /** The current selection for a blank session, even while the user is viewing a non-blank chat. */
-  getHeroTarget(): { readonly kind: 'native' } | { readonly kind: 'acp'; readonly profileId: string }
+  getHeroTarget(): AcpHeroTarget
   subscribe(listener: () => void): () => void
 }
 

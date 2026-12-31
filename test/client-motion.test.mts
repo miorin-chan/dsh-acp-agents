@@ -154,8 +154,11 @@ async function mountHome(t, {
   // Allow SSE microtask to deliver initial state and portal mount to settle.
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   await render()
-  await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
-  await act(async () => { document.querySelector('[data-acp-hero-menu] [role="menuitem"]').click() })
+  const selectAcp = async () => {
+    await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
+    await act(async () => { document.querySelector('[data-acp-hero-menu] [role="menuitem"]').click() })
+  }
+  await selectAcp()
 
   t.after(async () => {
     await act(async () => { root.unmount() })
@@ -166,6 +169,7 @@ async function mountHome(t, {
   return {
     log,
     field,
+    selectAcp,
     draft: () => draft,
     enableMotion,
     disableMotion,
@@ -277,6 +281,7 @@ test('turning the motion plugin off honors explicit disablement and re-enabling 
   assert.equal(motion.calls.length, 0)
 
   home.enableMotion(motion)
+  await home.selectAcp()
   await home.send()
   assert.equal(motion.calls.length, 1)
   assert.deepEqual(home.log, ['host:create', 'motion:fly', `open:${CREATED}`, 'panel:null'])

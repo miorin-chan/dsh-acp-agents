@@ -146,6 +146,15 @@ const preferencesTable: DomainTableSpec<string, ProfilePreference> = {
   valueSchema: profilePreferenceSchema,
 }
 
+const observedOptionsSchema = z.array(configOptionSchema)
+export type ObservedOptionsRecord = z.infer<typeof observedOptionsSchema>
+
+const heroPreferenceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('native') }),
+  z.object({ kind: z.literal('acp'), profileId: z.string().min(1) }),
+])
+export type HeroPreferenceRecord = z.infer<typeof heroPreferenceSchema>
+
 /** Large, temporary prompt bodies are kept out of frequently checkpointed binding records. */
 export const conversationDomain = {
   name: 'acp_session',
@@ -156,6 +165,8 @@ export const conversationDomain = {
     conversations: conversationsTable,
     preferences: preferencesTable,
     observed_catalog: { valueSchema: observedCatalogSchema },
+    observed_options: { valueSchema: observedOptionsSchema },
+    ui_state: { valueSchema: heroPreferenceSchema },
     queued_prompts: queuedPromptsTable,
   },
 } as const satisfies DomainSpec
@@ -174,6 +185,7 @@ export const actionSchema = z.discriminatedUnion('action', [
     initialPrompt: z.string().max(200_000),
     attachments: z.array(promptAttachmentSchema).max(32).optional(),
     stagedId: z.string().min(1).optional(),
+    preferredOptions: z.record(z.string().min(1), configValue).optional(),
   }),
   z.object({
     action: z.literal('attach_external'),
@@ -183,7 +195,15 @@ export const actionSchema = z.discriminatedUnion('action', [
     workspaceId: z.string().min(1).optional(),
     title: z.string().max(200).optional(),
   }),
-  z.object({ action: z.literal('stage'), profileId: z.string().min(1), cwd: z.string().min(1) }),
+  z.object({
+    action: z.literal('stage'),
+    profileId: z.string().min(1),
+    cwd: z.string().min(1),
+    preferredOptions: z.record(z.string().min(1), configValue).optional(),
+  }),
+  z.strictObject({ action: z.literal('hero_select'), target: heroPreferenceSchema }),
+  z.strictObject({ action: z.literal('profile_config'), profileId: z.string().min(1), optionId: z.string().min(1), value: configValue }),
+  z.strictObject({ action: z.literal('profile_model'), profileId: z.string().min(1), ...modelChoice }),
   z.strictObject({ action: z.literal('stop_process'), id: z.uuid() }),
   z.object({ action: z.literal('unstage'), id: z.string().min(1).optional() }),
   z.object({ action: z.literal('stage_config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),

@@ -20,11 +20,14 @@ import type {
 } from '../lib/companion.js'
 import type {
   AcpActionRequest,
+  AcpConfigOption,
   AcpConfigValue,
   AcpConversationDetail,
   AcpConversationStatus,
   AcpConversationSummary,
   AcpConversationView,
+  AcpDefaultMode,
+  AcpHeroTarget,
   AcpModelChoice,
   AcpPendingPermission,
   AcpPendingQuestionSummary,
@@ -33,6 +36,7 @@ import type {
   AcpQuestionAnswerItem,
   AcpStateView,
 } from '../lib/session-protocol.js'
+import { modelOptions } from '../lib/model-catalog.js'
 import {
   AcpApiError,
   eventsUrl,
@@ -43,17 +47,52 @@ import {
 
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 15_000
+const HERO_FALLBACK_KEY = '__hero__'
+const LAST_EXECUTOR_STORAGE_KEY = 'dsh.acp-agents.lastExecutor'
 
 /** Which backend will own Turn 1 submitted from DSH's unified New Session Hero. */
-export type HeroExecutorMode =
-  | { readonly kind: 'native' }
-  | { readonly kind: 'acp'; readonly profileId: string }
+export type HeroExecutorMode = AcpHeroTarget
+
+/** Workspace-scoped defaults supplied by optional `dsh-workspace-default-preset`. */
+export interface WorkspaceHeroDefaults {
+  readonly defaultMode: 'native' | 'acp' | null
+  readonly acpProfileId: string | null
+}
+
+/** Change event emitted by optional `dsh-workspace-default-preset`. */
+export interface WorkspaceDefaultChangeEvent {
+  readonly workspaceId: string
+  readonly field: 'defaultMode' | 'agentPreset' | 'acpProfileId'
+  readonly value: {
+    readonly defaultMode?: 'native' | 'acp' | null
+    readonly agentPreset?: string | null
+    readonly acpProfileId?: string | null
+  }
+}
+
+/** Optional `workspacePresetDefaults` Client service contract. */
+export interface WorkspacePresetDefaultsLike {
+  getAcpProfileId(workspaceId: string): Promise<string | null>
+  getDefaults?(workspaceId: string): Promise<WorkspaceHeroDefaults>
+  subscribe?(listener: (event: WorkspaceDefaultChangeEvent) => void): () => void
+}
+
+/** Per-blank-session Hero selection and draft non-model options. */
+export interface BlankSessionHeroEntry {
+  readonly mode?: HeroExecutorMode | undefined
+  readonly explicitMode: boolean
+  readonly acpProfileId?: string | undefined
+  readonly explicitProfile: boolean
+  readonly draftOptions: Readonly<Record<string, Readonly<Record<string, AcpConfigValue>>>>
+  readonly selectionSeq: number
+}
 
 /** Active main-view session context synchronized from Hero and composer seats. */
 export interface MainSessionContext {
   readonly sessionId: string | undefined
   readonly isBlank: boolean
   readonly cwd: string | undefined
+  readonly workspaceId?: string | undefined
 }
 
 /** Options accepted by {@link AcpSessionStore.create}. */
@@ -63,6 +102,7 @@ export interface AcpCreateOptions {
   readonly stagedId?: string | undefined
   readonly workspaceId?: string | undefined
   readonly attachments?: readonly AcpPromptAttachment[] | undefined
+  readonly preferredOptions?: Readonly<Record<string, AcpConfigValue>> | undefined
   readonly onAccepted?: ((id: string) => void) | undefined
 }
 
@@ -75,6 +115,10 @@ export interface SessionStoreSnapshot {
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
   readonly drafts: Readonly<Record<string, string>>
+  readonly blankSessions: Readonly<Record<string, BlankSessionHeroEntry>>
+  readonly workspaceDefaults: Readonly<Record<string, WorkspaceHeroDefaults>>
+  readonly loadedWorkspaces: Readonly<Record<string, true>>
+  readonly localLastExecutor: HeroExecutorMode | undefined
   readonly heroMode: HeroExecutorMode
   readonly heroSelectionSeq: number
   readonly heroProfileId: string | undefined
@@ -96,6 +140,13 @@ export interface SessionStoreSnapshot {
 
 const NATIVE_HERO_MODE: HeroExecutorMode = Object.freeze({ kind: 'native' })
 
+const EMPTY_BLANK_ENTRY: BlankSessionHeroEntry = Object.freeze({
+  explicitMode: false,
+  explicitProfile: false,
+  draftOptions: Object.freeze({}),
+  selectionSeq: 0,
+})
+
 const EMPTY: SessionStoreSnapshot = {
   loaded: false,
   unavailable: false,
@@ -103,6 +154,10 @@ const EMPTY: SessionStoreSnapshot = {
   active: undefined,
   activeId: undefined,
   drafts: {},
+  blankSessions: {},
+  workspaceDefaults: {},
+  loadedWorkspaces: {},
+  localLastExecutor: undefined,
   heroMode: NATIVE_HERO_MODE,
   heroSelectionSeq: 0,
   heroProfileId: undefined,
@@ -120,6 +175,42 @@ const EMPTY: SessionStoreSnapshot = {
   answeringPermissions: [],
   answeringQuestions: [],
   activityHub: false,
+}
+
+function heroKeyOf(sessionId: string | undefined): string {
+  return sessionId !== undefined && sessionId !== '' ? sessionId : HERO_FALLBACK_KEY
+}
+
+function readStoredLastExecutor(): HeroExecutorMode | undefined {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(LAST_EXECUTOR_STORAGE_KEY)
+    if (raw === null || raw === '') return undefined
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    const kind = (parsed as { kind?: unknown }).kind
+    if (kind === 'native') return NATIVE_HERO_MODE
+    if (kind === 'acp') {
+      const profileId = (parsed as { profileId?: unknown }).profileId
+      if (typeof profileId === 'string' && profileId !== '') return { kind: 'acp', profileId }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeStoredLastExecutor(mode: HeroExecutorMode): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(LAST_EXECUTOR_STORAGE_KEY, JSON.stringify(mode))
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
+
+function sameHeroMode(left: HeroExecutorMode, right: HeroExecutorMode): boolean {
+  if (left.kind !== right.kind) return false
+  return left.kind === 'native' || (right.kind === 'acp' && left.profileId === right.profileId)
 }
 
 /** Web Crypto exposes randomUUID only in secure contexts. LAN clients also have getRandomValues. */
@@ -209,6 +300,75 @@ export function readConversationState(snapshot: SessionStoreSnapshot, session: s
   return { view, readOnlyHint: readOnlyHint(snapshot, view) }
 }
 
+/** Resolve the ACP profile that a blank session would use when entering or switching to ACP. */
+export function resolveAcpProfileForBlank(
+  snapshot: SessionStoreSnapshot,
+  sessionId?: string,
+  workspaceId?: string,
+): string | undefined {
+  const profiles = snapshot.state?.profiles ?? []
+  if (profiles.length === 0) return undefined
+  const entry = snapshot.blankSessions[heroKeyOf(sessionId)]
+  if (entry?.explicitProfile && entry.acpProfileId !== undefined && profiles.some(p => p.id === entry.acpProfileId)) {
+    return entry.acpProfileId
+  }
+  const ws = workspaceId !== undefined && workspaceId !== '' ? snapshot.workspaceDefaults[workspaceId] : undefined
+  if (ws?.acpProfileId && profiles.some(p => p.id === ws.acpProfileId)) {
+    return ws.acpProfileId
+  }
+  const globalMode: AcpDefaultMode = snapshot.state?.defaultMode ?? 'native'
+  const last = snapshot.localLastExecutor ?? snapshot.state?.lastExecutor
+  if (globalMode === 'last' && last?.kind === 'acp' && profiles.some(p => p.id === last.profileId)) {
+    return last.profileId
+  }
+  const globalProfileId = snapshot.state?.defaultProfileId
+  if (globalProfileId !== undefined && profiles.some(p => p.id === globalProfileId)) {
+    return globalProfileId
+  }
+  return profiles[0]?.id
+}
+
+/** Resolve the effective Hero executor mode for a blank session, respecting staged focus and defaults. */
+export function resolveHeroModeForBlank(
+  snapshot: SessionStoreSnapshot,
+  sessionId?: string,
+  workspaceId?: string,
+): HeroExecutorMode {
+  const profiles = snapshot.state?.profiles ?? []
+  if (snapshot.unavailable || profiles.length === 0) return NATIVE_HERO_MODE
+  if (
+    snapshot.stagedFocus !== undefined
+    && snapshot.stagedFocus.profileId !== ''
+    && profiles.some(p => p.id === snapshot.stagedFocus?.profileId)
+  ) {
+    return { kind: 'acp', profileId: snapshot.stagedFocus.profileId }
+  }
+  const entry = snapshot.blankSessions[heroKeyOf(sessionId)]
+  if (entry?.explicitMode && entry.mode !== undefined) {
+    if (entry.mode.kind === 'native') return NATIVE_HERO_MODE
+    if (entry.explicitProfile) return entry.mode
+    const profileId = resolveAcpProfileForBlank(snapshot, sessionId, workspaceId)
+    return profileId !== undefined ? { kind: 'acp', profileId } : NATIVE_HERO_MODE
+  }
+  const ws = workspaceId !== undefined && workspaceId !== '' ? snapshot.workspaceDefaults[workspaceId] : undefined
+  let desiredKind: 'native' | 'acp'
+  if (ws?.defaultMode === 'native' || ws?.defaultMode === 'acp') {
+    desiredKind = ws.defaultMode
+  } else {
+    const globalMode: AcpDefaultMode = snapshot.state?.defaultMode ?? 'native'
+    const last = snapshot.localLastExecutor ?? snapshot.state?.lastExecutor
+    desiredKind = globalMode === 'acp' ? 'acp' : globalMode === 'last' ? (last?.kind ?? 'native') : 'native'
+  }
+  if (desiredKind !== 'acp') return NATIVE_HERO_MODE
+  const profileId = resolveAcpProfileForBlank(snapshot, sessionId, workspaceId)
+  return profileId !== undefined ? { kind: 'acp', profileId } : NATIVE_HERO_MODE
+}
+
+/** Resolve the selection generation for a blank session (used to gate Hero `autoLoad`). */
+export function resolveHeroSelectionSeq(snapshot: SessionStoreSnapshot, sessionId?: string): number {
+  return snapshot.blankSessions[heroKeyOf(sessionId)]?.selectionSeq ?? 0
+}
+
 /** Resolve the effective Hero executor mode, honoring a temporary staged-client focus. */
 export function effectiveHeroMode(snapshot: SessionStoreSnapshot): HeroExecutorMode {
   if (snapshot.stagedFocus !== undefined && snapshot.stagedFocus.profileId !== '') {
@@ -255,9 +415,14 @@ export class AcpSessionStore {
     sessionId: undefined,
     isBlank: false,
     cwd: undefined,
+    workspaceId: undefined,
   }
   private readonly listeners = new Set<() => void>()
   private readonly activeSessionListeners = new Set<() => void>()
+  private readonly blankSessionWorkspaces = new Map<string, string>()
+  private readonly workspaceLoads = new Map<string, Promise<void>>()
+  private workspaceDefaultsProvider: WorkspacePresetDefaultsLike | undefined
+  private unsubWorkspaceDefaults: (() => void) | undefined
   private totalRefs = 0
   private watchedIds = new Map<string, number>()
   private streamSubscription: SseSubscription | undefined
@@ -273,7 +438,12 @@ export class AcpSessionStore {
     private readonly refreshNativeSessions?: () => Promise<void>,
     private readonly syncNativeDraft?: (id: string, text: string) => void,
     private readonly t?: SessionT,
-  ) {}
+  ) {
+    const stored = readStoredLastExecutor()
+    if (stored !== undefined) {
+      this.snapshot = { ...this.snapshot, localLastExecutor: stored }
+    }
+  }
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -288,11 +458,15 @@ export class AcpSessionStore {
   readonly activeSessionService: AcpActiveSessionService = {
     getSnapshot: () => this.activeSessionSnapshot,
     getAgentRoster: () => {
-      const { profiles = [], defaultProfileId } = this.snapshot.state ?? {}
-      return { profiles, defaultProfileId }
+      const { profiles = [], defaultProfileId, defaultMode } = this.snapshot.state ?? {}
+      return {
+        profiles,
+        defaultProfileId,
+        ...defaultMode === undefined ? {} : { defaultMode },
+      }
     },
     getHeroTarget: () => {
-      const mode = effectiveHeroMode(this.snapshot)
+      const mode = this.resolveHeroMode(this.mainSessionContext.sessionId, this.mainSessionContext.workspaceId)
       if (!this.disposed && !this.snapshot.unavailable && mode.kind === 'acp'
         && this.snapshot.state?.profiles.some(p => p.id === mode.profileId)) return { ...mode }
       return { kind: 'native' }
@@ -315,6 +489,110 @@ export class AcpSessionStore {
   /** Return the latest synchronized main-view session context. */
   getMainSessionContext(): MainSessionContext {
     return this.mainSessionContext
+  }
+
+  /** Resolve the effective Hero mode for the given blank session and workspace. */
+  resolveHeroMode(sessionId?: string, workspaceId?: string): HeroExecutorMode {
+    return resolveHeroModeForBlank(this.snapshot, sessionId, workspaceId)
+  }
+
+  /** Whether workspace defaults for `workspaceId` are known (or no provider is installed). */
+  isWorkspaceDefaultsReady(workspaceId?: string): boolean {
+    if (workspaceId === undefined || workspaceId === '') return true
+    if (this.workspaceDefaultsProvider === undefined) return true
+    return this.snapshot.loadedWorkspaces[workspaceId] === true
+  }
+
+  /** Bind the optional `workspacePresetDefaults` Client service and keep blank sessions synced. */
+  bindWorkspaceDefaults(provider: WorkspacePresetDefaultsLike | undefined): () => void {
+    this.unsubWorkspaceDefaults?.()
+    this.unsubWorkspaceDefaults = undefined
+    this.workspaceDefaultsProvider = provider
+    if (provider === undefined) return () => {}
+    if (typeof provider.subscribe === 'function') {
+      this.unsubWorkspaceDefaults = provider.subscribe(event => {
+        if (this.disposed) return
+        const prev = this.snapshot.workspaceDefaults[event.workspaceId] ?? { defaultMode: null, acpProfileId: null }
+        const nextDefaults: WorkspaceHeroDefaults = {
+          defaultMode: event.value.defaultMode === undefined ? prev.defaultMode : event.value.defaultMode,
+          acpProfileId: event.value.acpProfileId === undefined ? prev.acpProfileId : event.value.acpProfileId,
+        }
+        const nextBlankSessions: Record<string, BlankSessionHeroEntry> = { ...this.snapshot.blankSessions }
+        for (const [blankId, wsId] of this.blankSessionWorkspaces) {
+          if (wsId !== event.workspaceId) continue
+          const existing = nextBlankSessions[blankId]
+          if (existing === undefined) continue
+          if (event.field === 'defaultMode') {
+            nextBlankSessions[blankId] = {
+              ...existing,
+              explicitMode: false,
+              mode: undefined,
+              selectionSeq: existing.selectionSeq + 1,
+            }
+          } else if (event.field === 'acpProfileId') {
+            nextBlankSessions[blankId] = {
+              ...existing,
+              explicitProfile: false,
+              acpProfileId: undefined,
+              selectionSeq: existing.selectionSeq + 1,
+            }
+          }
+        }
+        this.update({
+          workspaceDefaults: { ...this.snapshot.workspaceDefaults, [event.workspaceId]: nextDefaults },
+          loadedWorkspaces: { ...this.snapshot.loadedWorkspaces, [event.workspaceId]: true },
+          blankSessions: nextBlankSessions,
+        })
+      })
+    }
+    return () => {
+      if (this.workspaceDefaultsProvider !== provider) return
+      this.unsubWorkspaceDefaults?.()
+      this.unsubWorkspaceDefaults = undefined
+      this.workspaceDefaultsProvider = undefined
+    }
+  }
+
+  /** Fetch workspace defaults once (or force-refresh when a provider lacks `subscribe`). */
+  async ensureWorkspaceDefaults(
+    workspaceId: string | undefined,
+    fallbackProvider?: WorkspacePresetDefaultsLike,
+    force = false,
+  ): Promise<void> {
+    if (this.disposed || workspaceId === undefined || workspaceId === '') return
+    const provider = this.workspaceDefaultsProvider ?? fallbackProvider
+    if (provider === undefined) return
+    if (!force && this.snapshot.loadedWorkspaces[workspaceId] === true && typeof provider.subscribe === 'function') return
+    const inflight = this.workspaceLoads.get(workspaceId)
+    if (inflight !== undefined) return inflight
+    let load!: Promise<void>
+    load = (async () => {
+      try {
+        const fetched: WorkspaceHeroDefaults = typeof provider.getDefaults === 'function'
+          ? await provider.getDefaults(workspaceId)
+          : { defaultMode: null, acpProfileId: await provider.getAcpProfileId(workspaceId) }
+        if (this.disposed) return
+        const nextDefaults: WorkspaceHeroDefaults = {
+          defaultMode: fetched.defaultMode === 'native' || fetched.defaultMode === 'acp' ? fetched.defaultMode : null,
+          acpProfileId: typeof fetched.acpProfileId === 'string' && fetched.acpProfileId !== '' ? fetched.acpProfileId : null,
+        }
+        this.update({
+          workspaceDefaults: { ...this.snapshot.workspaceDefaults, [workspaceId]: nextDefaults },
+          loadedWorkspaces: { ...this.snapshot.loadedWorkspaces, [workspaceId]: true },
+        })
+      } catch {
+        if (this.disposed) return
+        if (this.snapshot.loadedWorkspaces[workspaceId] !== true) {
+          this.update({
+            loadedWorkspaces: { ...this.snapshot.loadedWorkspaces, [workspaceId]: true },
+          })
+        }
+      } finally {
+        if (this.workspaceLoads.get(workspaceId) === load) this.workspaceLoads.delete(workspaceId)
+      }
+    })()
+    this.workspaceLoads.set(workspaceId, load)
+    return load
   }
 
   /** Retain the store while a UI surface is mounted. */
@@ -395,8 +673,13 @@ export class AcpSessionStore {
     this.disposed = true
     this.totalRefs = 0
     this.watchedIds.clear()
+    this.blankSessionWorkspaces.clear()
+    this.workspaceLoads.clear()
+    this.unsubWorkspaceDefaults?.()
+    this.unsubWorkspaceDefaults = undefined
+    this.workspaceDefaultsProvider = undefined
     this.lastHeroAutoLoadKey = undefined
-    this.mainSessionContext = { sessionId: undefined, isBlank: false, cwd: undefined }
+    this.mainSessionContext = { sessionId: undefined, isBlank: false, cwd: undefined, workspaceId: undefined }
     this.stop()
     this.syncActiveSessionSnapshot()
     this.listeners.clear()
@@ -451,20 +734,114 @@ export class AcpSessionStore {
     if (syncNative) this.syncNativeDraft?.(id, text)
   }
 
-  setHeroMode(mode: HeroExecutorMode): void {
-    const prevMode = effectiveHeroMode(this.snapshot)
-    const modeChanged = prevMode.kind !== mode.kind
-      || (prevMode.kind === 'acp' && mode.kind === 'acp' && prevMode.profileId !== mode.profileId)
+  private recordLastExecutor(mode: HeroExecutorMode): void {
+    writeStoredLastExecutor(mode)
+    if ((this.snapshot.state?.defaultMode ?? 'native') === 'last') {
+      void runAction({ action: 'hero_select', target: mode }, new AbortController().signal).catch(() => {})
+    }
+  }
+
+  setHeroMode(
+    mode: HeroExecutorMode,
+    options?: {
+      readonly sessionId?: string | undefined
+      readonly workspaceId?: string | undefined
+      readonly userInitiated?: boolean | undefined
+    },
+  ): void {
+    const targetSessionId = options?.sessionId ?? this.mainSessionContext.sessionId
+    const targetWorkspaceId = options?.workspaceId ?? this.mainSessionContext.workspaceId
+    const key = heroKeyOf(targetSessionId)
+    const prevEntry = this.snapshot.blankSessions[key] ?? EMPTY_BLANK_ENTRY
+    const prevMode = resolveHeroModeForBlank(this.snapshot, targetSessionId, targetWorkspaceId)
+    const modeChanged = !sameHeroMode(prevMode, mode)
     const staged = this.snapshot.state?.staged
     const { cwd } = this.mainSessionContext
-    if (staged && (mode.kind === 'native' || staged.profileId !== mode.profileId || (cwd && staged.cwd !== cwd))) {
+    // Keep warm staged clients alive across ACP <-> native tab switches; only tear
+    // down when switching to a different ACP profile or a mismatched directory.
+    if (
+      mode.kind === 'acp'
+      && staged !== undefined
+      && (staged.profileId !== mode.profileId || (cwd !== undefined && cwd !== '' && staged.cwd !== cwd))
+    ) {
       void this.unstageHero(staged.id)
     }
+    const nextAcpProfileId = mode.kind === 'acp'
+      ? mode.profileId
+      : (prevEntry.acpProfileId ?? resolveAcpProfileForBlank(this.snapshot, targetSessionId, targetWorkspaceId))
+    const nextEntry: BlankSessionHeroEntry = {
+      mode,
+      explicitMode: true,
+      acpProfileId: nextAcpProfileId,
+      explicitProfile: mode.kind === 'acp' ? true : prevEntry.explicitProfile,
+      draftOptions: prevEntry.draftOptions,
+      selectionSeq: modeChanged ? prevEntry.selectionSeq + 1 : prevEntry.selectionSeq,
+    }
+    const recordLocal = options?.userInitiated === true
+    if (recordLocal) {
+      this.recordLastExecutor(mode)
+    }
     this.update({
-      heroMode: mode,
-      heroProfileId: mode.kind === 'acp' ? mode.profileId : this.snapshot.heroProfileId,
+      blankSessions: { ...this.snapshot.blankSessions, [key]: nextEntry },
       stagedFocus: undefined,
-      ...modeChanged ? { heroSelectionSeq: this.snapshot.heroSelectionSeq + 1 } : {},
+      ...recordLocal ? { localLastExecutor: mode } : {},
+    })
+  }
+
+  /** Transfer a blank session's Hero executor selection and draft options when switching workspaces on Hero. */
+  transferHeroSession(fromSessionId: string, toSessionId: string, fromWorkspaceId?: string): void {
+    if (this.disposed || fromSessionId === '' || toSessionId === '' || fromSessionId === toSessionId) return
+    const fromKey = heroKeyOf(fromSessionId)
+    const toKey = heroKeyOf(toSessionId)
+    const fromEntry = this.snapshot.blankSessions[fromKey]
+    const effectiveMode = resolveHeroModeForBlank(this.snapshot, fromSessionId, fromWorkspaceId)
+    const draftOptions = fromEntry?.draftOptions ?? {}
+    if (
+      effectiveMode.kind !== 'acp'
+      && !fromEntry?.explicitMode
+      && !fromEntry?.explicitProfile
+      && Object.keys(draftOptions).length === 0
+    ) {
+      return
+    }
+    const acpProfileId = effectiveMode.kind === 'acp'
+      ? effectiveMode.profileId
+      : (fromEntry?.acpProfileId ?? resolveAcpProfileForBlank(this.snapshot, fromSessionId, fromWorkspaceId))
+    const prevTo = this.snapshot.blankSessions[toKey]
+    const nextTo: BlankSessionHeroEntry = {
+      mode: effectiveMode,
+      explicitMode: true,
+      acpProfileId,
+      explicitProfile: acpProfileId !== undefined && (effectiveMode.kind === 'acp' || fromEntry?.explicitProfile === true),
+      draftOptions,
+      selectionSeq: (prevTo?.selectionSeq ?? 0) + 1,
+    }
+    this.update({
+      blankSessions: { ...this.snapshot.blankSessions, [toKey]: nextTo },
+    })
+  }
+
+  /** Record a temporary non-model Hero draft option (`mode`, extra options) for a blank session and profile. */
+  setHeroDraftOption(
+    sessionId: string | undefined,
+    profileId: string,
+    optionId: string,
+    value: AcpConfigValue,
+  ): void {
+    if (this.disposed || profileId === '' || optionId === '') return
+    const key = heroKeyOf(sessionId)
+    const prevEntry = this.snapshot.blankSessions[key] ?? EMPTY_BLANK_ENTRY
+    const prevProfileDraft = prevEntry.draftOptions[profileId] ?? {}
+    if (prevProfileDraft[optionId] === value) return
+    const nextEntry: BlankSessionHeroEntry = {
+      ...prevEntry,
+      draftOptions: {
+        ...prevEntry.draftOptions,
+        [profileId]: { ...prevProfileDraft, [optionId]: value },
+      },
+    }
+    this.update({
+      blankSessions: { ...this.snapshot.blankSessions, [key]: nextEntry },
     })
   }
 
@@ -479,35 +856,63 @@ export class AcpSessionStore {
     return true
   }
 
-  /** Synchronize the current main-view session id, blank flag, and effective working directory. */
+  /** Synchronize the current main-view session id, blank flag, workspace id, and working directory. */
   setMainSessionContext(next: MainSessionContext): void {
     if (this.disposed) return
     const cleanId = next.sessionId !== undefined && next.sessionId !== '' ? next.sessionId : undefined
     const cleanCwd = next.cwd !== undefined && next.cwd !== '' ? next.cwd : undefined
+    const cleanWorkspaceId = next.workspaceId !== undefined && next.workspaceId !== '' ? next.workspaceId : undefined
     if (
       this.mainSessionContext.sessionId === cleanId
       && this.mainSessionContext.isBlank === next.isBlank
       && this.mainSessionContext.cwd === cleanCwd
+      && this.mainSessionContext.workspaceId === cleanWorkspaceId
     ) {
       return
     }
-    const leavingHero = this.mainSessionContext.isBlank && (!next.isBlank || cleanId !== this.mainSessionContext.sessionId)
+    const prev = this.mainSessionContext
     this.mainSessionContext = {
       sessionId: cleanId,
       isBlank: next.isBlank,
       cwd: cleanCwd,
+      workspaceId: cleanWorkspaceId,
     }
-    if (leavingHero) {
-      this.lastHeroAutoLoadKey = undefined
-      return this.update({
-        heroMode: NATIVE_HERO_MODE,
-        heroProfileId: undefined,
+    if (next.isBlank && cleanId !== undefined && cleanWorkspaceId !== undefined) {
+      this.blankSessionWorkspaces.set(cleanId, cleanWorkspaceId)
+    }
+
+    // The exact blank session transitioned to a started conversation.
+    if (prev.sessionId !== undefined && prev.sessionId === cleanId && prev.isBlank && !next.isBlank) {
+      this.blankSessionWorkspaces.delete(cleanId)
+      const nextBlankSessions = omitRecordKey(this.snapshot.blankSessions, cleanId)
+      const startedNative = !this.isAcpOwned(cleanId)
+      if (startedNative) {
+        this.recordLastExecutor(NATIVE_HERO_MODE)
+        const staged = this.snapshot.state?.staged
+        if (staged !== undefined && (prev.cwd === undefined || staged.cwd === prev.cwd)) {
+          void this.unstageHero(staged.id)
+        }
+      }
+      this.update({
+        blankSessions: nextBlankSessions,
         stagedFocus: undefined,
-        heroSelectionSeq: this.snapshot.heroSelectionSeq + 1,
+        ...startedNative ? { localLastExecutor: NATIVE_HERO_MODE } : {},
       })
+      return
     }
-    this.syncActiveSessionSnapshot()
-    for (const listener of this.listeners) listener()
+
+    if (next.isBlank && cleanCwd !== undefined) {
+      const activeMode = resolveHeroModeForBlank(this.snapshot, cleanId, cleanWorkspaceId)
+      const staged = this.snapshot.state?.staged
+      if (activeMode.kind === 'acp' && staged !== undefined && staged.profileId === activeMode.profileId && staged.cwd !== cleanCwd) {
+        const profile = this.snapshot.state?.profiles.find(p => p.id === activeMode.profileId)
+        if (profile?.autoLoad !== true) {
+          void this.unstageHero(staged.id)
+        }
+      }
+    }
+
+    this.update({})
   }
 
   /** Temporarily point Hero at a live preloaded ACP client. */
@@ -519,11 +924,20 @@ export class AcpSessionStore {
   }
 
   /** Explicitly pre-load an ACP client on the Hero page to inspect and configure options before sending. */
-  async stageHero(profileId: string, cwd: string): Promise<boolean> {
+  async stageHero(
+    profileId: string,
+    cwd: string,
+    preferredOptions?: Readonly<Record<string, AcpConfigValue>>,
+  ): Promise<boolean> {
     if (profileId === '' || cwd === '') return false
     this.update({ heroStageBusy: true, error: undefined })
     try {
-      await runAction({ action: 'stage', profileId, cwd }, new AbortController().signal)
+      await runAction({
+        action: 'stage',
+        profileId,
+        cwd,
+        ...preferredOptions === undefined || Object.keys(preferredOptions).length === 0 ? {} : { preferredOptions },
+      }, new AbortController().signal)
       if (!this.hasLiveStream) await this.refreshState(true)
       return true
     } catch (error) {
@@ -545,8 +959,52 @@ export class AcpSessionStore {
     }
   }
 
-  async setHeroConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
+  async setHeroConfig(
+    id: string,
+    optionId: string,
+    value: AcpConfigValue,
+    context?: { readonly sessionId?: string | undefined; readonly profileId?: string | undefined },
+  ): Promise<void> {
+    if (context?.profileId !== undefined) {
+      const profile = this.snapshot.state?.profiles.find(p => p.id === context.profileId)
+      const options = this.snapshot.state?.staged?.id === id ? this.snapshot.state.staged.configOptions : []
+      const { model, effort } = modelOptions(options, profile)
+      if (optionId !== model?.id && optionId !== effort?.id) {
+        this.setHeroDraftOption(context.sessionId, context.profileId, optionId, value)
+      }
+    }
     await this.configure({ action: 'stage_config', id, optionId, value }).catch(error => this.handleFailure(error))
+  }
+
+  async setOfflineProfileConfig(profileId: string, optionId: string, value: AcpConfigValue): Promise<void> {
+    if (this.disposed || this.snapshot.heroBusy || this.snapshot.heroConfigBusy) return
+    this.update({ heroConfigBusy: true, error: undefined })
+    try {
+      await runAction({ action: 'profile_config', profileId, optionId, value }, new AbortController().signal)
+      if (!this.hasLiveStream) await this.refreshState(true)
+    } catch (error) {
+      this.handleFailure(error)
+    } finally {
+      this.update({ heroConfigBusy: false })
+    }
+  }
+
+  async applyOfflineModel(profileId: string, choice: AcpModelChoice): Promise<void> {
+    if (this.disposed || this.snapshot.heroBusy || this.snapshot.heroConfigBusy) {
+      throw new Error(this.t?.('modelConfigPending') ?? 'ACP configuration is in progress')
+    }
+    this.update({ heroConfigBusy: true, error: undefined })
+    try {
+      await runAction({
+        action: 'profile_model',
+        profileId,
+        model: choice.model,
+        ...choice.effort === undefined ? {} : { effort: choice.effort },
+      }, new AbortController().signal)
+      if (!this.hasLiveStream) await this.refreshState(true)
+    } finally {
+      this.update({ heroConfigBusy: false })
+    }
   }
 
   async applyModel(action: 'config_model' | 'stage_config_model', id: string, choice: AcpModelChoice): Promise<void> {
@@ -752,8 +1210,20 @@ export class AcpSessionStore {
         ...cleanTitle === undefined || cleanTitle === '' ? {} : { title: cleanTitle },
         ...matching ? { stagedId: matching.id } : {},
         ...hasAttachments ? { attachments: options.attachments } : {},
+        ...options?.preferredOptions === undefined || Object.keys(options.preferredOptions).length === 0
+          ? {}
+          : { preferredOptions: options.preferredOptions },
       }, new AbortController().signal)
       if (id !== undefined) {
+        const nextMode: HeroExecutorMode = { kind: 'acp', profileId }
+        writeStoredLastExecutor(nextMode)
+        let nextBlankSessions = omitRecordKey(this.snapshot.blankSessions, id)
+        if (options?.sessionId !== undefined && options.sessionId !== '') {
+          nextBlankSessions = omitRecordKey(nextBlankSessions, options.sessionId)
+          this.blankSessionWorkspaces.delete(options.sessionId)
+        }
+        this.blankSessionWorkspaces.delete(id)
+        this.update({ localLastExecutor: nextMode, blankSessions: nextBlankSessions })
         options?.onAccepted?.(id)
         await this.refresh()
         void this.refreshNativeSessions?.().catch(() => {})
@@ -1134,11 +1604,19 @@ export class AcpSessionStore {
       const answeringQuestions = this.snapshot.answeringQuestions.filter(requestId => state.conversations.some(conv =>
         !conv.released && !conv.cancelling && conv.pendingQuestions?.some(q => q.requestId === requestId),
       ))
+      let nextBlankSessions = this.snapshot.blankSessions
+      for (const conv of state.conversations) {
+        if (!conv.released && conv.id in nextBlankSessions) {
+          nextBlankSessions = omitRecordKey(nextBlankSessions, conv.id)
+          this.blankSessionWorkspaces.delete(conv.id)
+        }
+      }
       this.update({
         loaded: true,
         unavailable: false,
         state,
         stagedFocus,
+        blankSessions: nextBlankSessions,
         answeringPermissions,
         answeringQuestions,
         ...clearingInitialError ? { error: undefined } : {},
@@ -1273,7 +1751,7 @@ export class AcpSessionStore {
       })
     }
     if (this.mainSessionContext.isBlank) {
-      const mode = effectiveHeroMode(this.snapshot)
+      const mode = resolveHeroModeForBlank(this.snapshot, this.mainSessionContext.sessionId, this.mainSessionContext.workspaceId)
       const profiles = this.snapshot.state?.profiles ?? []
       if (mode.kind !== 'acp') return INACTIVE_SESSION_SNAPSHOT
       if (profiles.length > 0 && !profiles.some(p => p.id === mode.profileId)) {
@@ -1330,11 +1808,23 @@ export class AcpSessionStore {
       )
       ? undefined
       : candidateFocus
-    this.snapshot = {
+    const merged: SessionStoreSnapshot = {
       ...this.snapshot,
       ...patch,
       stagedFocus,
       ...bumpErrorSeq ? { errorSeq: this.snapshot.errorSeq + 1 } : {},
+    }
+    const mainId = this.mainSessionContext.sessionId
+    const mainWs = this.mainSessionContext.workspaceId
+    const mainEntry = merged.blankSessions[heroKeyOf(mainId)]
+    const derivedHeroMode = resolveHeroModeForBlank(merged, mainId, mainWs)
+    const derivedProfileId = derivedHeroMode.kind === 'acp' ? derivedHeroMode.profileId : mainEntry?.acpProfileId
+    const derivedSelectionSeq = mainEntry?.selectionSeq ?? 0
+    this.snapshot = {
+      ...merged,
+      heroMode: derivedHeroMode,
+      heroProfileId: derivedProfileId,
+      heroSelectionSeq: derivedSelectionSeq,
     }
     this.syncActiveSessionSnapshot()
     for (const listener of this.listeners) listener()

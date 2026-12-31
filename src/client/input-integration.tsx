@@ -64,11 +64,13 @@ import {
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { modelOptions } from '../lib/model-catalog.js'
 import {
   MAX_IMAGE_BASE64_LENGTH,
   type AcpConfigOption,
   type AcpConfigValue,
   type AcpConversationView,
+  type AcpProfileView,
   type AcpPromptAttachment,
 } from '../lib/session-protocol.js'
 import { OWNED_COMPOSER, useAncestorFlag } from './ancestor-flag.js'
@@ -89,9 +91,7 @@ import type { SessionDialogRequest } from './session-actions.js'
 import {
   AcpModelEffortSelector,
   currentDisplayName,
-  isEffortOption,
   isModeOption,
-  isModelOption,
   menuEntriesForOption,
   OPTION_VALUE_SEP,
   optionLabel,
@@ -479,6 +479,7 @@ function readScopeServices(scope: Pick<Context, 'get'>) {
 
 function AcpExtraConfigControls({
   scopeKey,
+  profile,
   configOptions,
   modeFallback,
   disabled,
@@ -486,6 +487,7 @@ function AcpExtraConfigControls({
   t,
 }: {
   readonly scopeKey: string
+  readonly profile: AcpProfileView | undefined
   readonly configOptions: readonly AcpConfigOption[]
   readonly modeFallback: AcpConversationView['modeFallback']
   readonly disabled: boolean
@@ -495,8 +497,7 @@ function AcpExtraConfigControls({
   const [extraOpen, setExtraOpen] = useState(false)
   useEffect(() => { setExtraOpen(false) }, [scopeKey])
 
-  const rawModelOpt = configOptions.find(isModelOption)
-  const rawEffortOpt = configOptions.find(isEffortOption)
+  const { model: rawModelOpt, effort: rawEffortOpt } = modelOptions(configOptions, profile)
   const modeOpt = configOptions.find(isModeOption)
   const primaryIds = new Set(
     [rawModelOpt?.id, rawEffortOpt?.id, modeOpt?.id].filter((id): id is string => id !== undefined),
@@ -1041,6 +1042,7 @@ export function attachNativeInputIntegration(
           ) : target.staged !== undefined ? (
             <AcpExtraConfigControls
               scopeKey={`staged:${target.staged.id}`}
+              profile={snapshot.state?.profiles.find(p => p.id === target.profileId)}
               configOptions={target.staged.configOptions}
               modeFallback={target.staged.modeFallback}
               disabled={snapshot.heroBusy || snapshot.heroConfigBusy}
@@ -1070,9 +1072,10 @@ export function attachNativeInputIntegration(
         <span ref={markerRef} data-acp-composer="active" hidden />
         <AcpExtraConfigControls
           scopeKey={sessionId}
+          profile={snapshot.state?.profiles.find(p => p.id === view.profileId)}
           configOptions={view.configOptions}
           modeFallback={view.modeFallback}
-          disabled={readOnly || running}
+          disabled={readOnly || running || convBusy || sending || steering}
           onSelectValue={(optionId, value) => { void store.setConfig(optionId, value, sessionId) }}
           t={t}
         />
@@ -1128,15 +1131,17 @@ export function attachNativeInputIntegration(
     const configOptions = target.kind === 'hero'
       ? (target.staged?.status === 'ready' ? target.staged.configOptions : [])
       : target.view.configOptions
-    const rawModelOpt = configOptions.find(isModelOption)
-    const rawEffortOpt = configOptions.find(isEffortOption)
+    const binding = target.kind === 'hero' ? target.staged : target.view
+    const profile = snapshot.state?.profiles.find(p => p.id === binding?.profileId)
+    const { model: rawModelOpt, effort: rawEffortOpt } = modelOptions(configOptions, profile)
     const modelSelectOpt = rawModelOpt?.type === 'select' ? rawModelOpt : undefined
     const effortSelectOpt = rawEffortOpt?.type === 'select' ? rawEffortOpt : undefined
     const modelBoolOpt = rawModelOpt?.type === 'boolean' ? rawModelOpt : undefined
     const effortBoolOpt = rawEffortOpt?.type === 'boolean' ? rawEffortOpt : undefined
-    const controlsDisabled = target.kind === 'hero'
-      ? (snapshot.heroBusy || snapshot.heroConfigBusy)
-      : (target.readOnly || target.view.status === 'running' || target.view.status === 'starting')
+    const pending = target.kind === 'hero' ? snapshot.heroConfigBusy : snapshot.busyIds.includes(sessionId)
+    const controlsDisabled = pending || (target.kind === 'hero' ? snapshot.heroBusy
+      : target.readOnly || target.view.status === 'running' || target.view.status === 'starting'
+        || snapshot.sendingIds.includes(sessionId) || snapshot.steeringIds.includes(sessionId))
     const onSelectConfig = (optionId: string, value: AcpConfigValue): void => {
       if (target.kind === 'hero') {
         if (target.staged !== undefined) void store.setHeroConfig(target.staged.id, optionId, value)
@@ -1167,13 +1172,31 @@ export function attachNativeInputIntegration(
         {modelBoolOpt !== undefined ? (
           <ToolbarSelector option={modelBoolOpt} disabled={controlsDisabled} onSelectValue={onSelectConfig} t={t} />
         ) : null}
-        <AcpModelEffortSelector
+        {binding && <AcpModelEffortSelector
+          key={binding.id}
           modelOption={modelSelectOpt}
           effortOption={effortSelectOpt}
+          conflict={binding.modelConfigConflict}
+          pending={pending}
+          confirm={() => {
+            const toggle = modelBoolOpt ?? effortBoolOpt
+            if (toggle) onSelectConfig(toggle.id, toggle.currentValue)
+            else void store.confirmConfig(target.kind === 'hero' ? 'stage_config_confirm' : 'config_confirm', binding.id)
+          }}
+          presets={snapshot.modelPresets && modelSelectOpt ? {
+            service: snapshot.modelPresets,
+            profileId: binding.profileId,
+            profileLabel: binding.profileLabel,
+            profile,
+            configOptions,
+            catalog: snapshot.state?.observedCatalogs?.[binding.profileId],
+            lastUsed: target.kind === 'active' ? target.view.lastUsed : undefined,
+            apply: choice => store.applyModel(target.kind === 'hero' ? 'stage_config_model' : 'config_model', binding.id, choice),
+          } : undefined}
           disabled={controlsDisabled}
           onSelectValue={onSelectConfig}
           t={t}
-        />
+        />}
         {portalTarget !== null
           ? createPortal(
               <AcpPrimaryActionButtons
@@ -1415,6 +1438,21 @@ export function attachNativeInputIntegration(
       }
     }
 
+    // Native programmatic submit can target a blank Hero before its ACP binding exists.
+    const heroModelBlock = (sessionId: SessionId): string | undefined => {
+      const main = store.getMainSessionContext()
+      if (!main.isBlank || main.sessionId !== sessionId) return undefined
+      const snapshot = store.getSnapshot()
+      const hero = store.activeSessionService.getHeroTarget()
+      if (hero.kind !== 'acp') return undefined
+      const staged = snapshot.state?.staged
+      const cwd = snapshot.stagedFocus?.cwd ?? main.cwd ?? snapshot.state?.defaultCwd
+      if (staged?.profileId === hero.profileId && staged.cwd === cwd && staged.modelConfigConflict) {
+        return t('modelConfigConflict', { reason: staged.modelConfigConflict })
+      }
+      return snapshot.heroBusy || snapshot.heroConfigBusy || snapshot.heroStageBusy ? t('modelConfigPending') : undefined
+    }
+
     patchMethod('sendSession', original => async function wrappedSendSession(
       this: ConversationServiceLike,
       session: { readonly sessionId: SessionId },
@@ -1428,6 +1466,8 @@ export function attachNativeInputIntegration(
       const snapshot = store.getSnapshot()
       const initial = readConversationState(snapshot, sessionId)
       if (!initial) {
+        const block = heroModelBlock(sessionId)
+        if (block) return { kind: 'error' as const, text: block }
         // An outstanding or failed initial lookup cannot authorize a native send.
         if (!snapshot.state && !snapshot.unavailable) return { kind: 'error' as const }
         return original.call(this, session as never, text as never, attachmentIds as never, mode as never, signal as never, accept as never)
@@ -1457,7 +1497,10 @@ export function attachNativeInputIntegration(
       } else {
         ok = await store.send(text, sessionId, encoded)
       }
-      if (!ok) return { kind: 'error' as const }
+      if (!ok) {
+        const error = store.getSnapshot().error
+        return { kind: 'error' as const, ...error ? { text: error } : {} }
+      }
       accept?.()
       if (attachmentsMeta.length > 0) this.releaseDraftAttachments?.(attachmentsMeta)
       return { kind: 'success' as const }
@@ -1470,6 +1513,8 @@ export function attachNativeInputIntegration(
       const targetCtx = this.ctx ?? scope
       const sessionId = sessions?.scopeOf?.(targetCtx)
       if (sessionId === undefined || !store.isAcpOwned(sessionId)) {
+        const block = sessionId && heroModelBlock(sessionId)
+        if (block) throw new Error(block)
         return original.call(this, text as never)
       }
       const reason = readOnlyMessage(readConversationState(store.getSnapshot(), sessionId), t)

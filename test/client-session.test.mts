@@ -1090,6 +1090,153 @@ async function withQueue(t, rows, opts = {}) {
 
 const row = { id: crypto.randomUUID(), version: 1, state: 'pending', text: 'Earlier', attachmentNames: [] }
 
+const modelField = { id: 'vendor_model', name: 'Model', type: 'select', currentValue: 'one',
+  options: [{ value: 'one', name: 'One' }, { value: 'two', name: 'Two' }] }
+const effortField = { id: 'vendor_effort', name: 'Effort', type: 'select', currentValue: '',
+  options: [{ value: '', name: 'Auto' }, { value: 'low', name: 'Low' }] }
+
+function presetService() {
+  const api = {
+    registerAcp(source) {
+      api.source = source
+      return () => { delete api.source }
+    },
+    Menu(props) {
+      api.target = props
+      return h('button', { 'data-test-preset': '', role: 'menuitem', onClick: props.openPane }, 'Slider')
+    },
+    Pane(props) {
+      api.target = props
+      return h('button', { 'data-test-pane': '', onClick: props.back }, 'Back')
+    },
+  }
+  return api
+}
+
+const clickModel = selector => act(async () => { document.querySelector(selector).click() })
+
+test('optional model presets follow the live custom fields, reject busy writes and detach on an open pane', async t => {
+  const receipt = Promise.withResolvers()
+  const lastUsed = { model: 'two', effort: 'high' }
+  const f = await withQueue(t, [], {
+    draft: 'Keep', summary: { lastUsed },
+    onAction: body => body.action === 'config_model' ? receipt.promise : undefined,
+  })
+  const configOptions = [modelField, effortField]
+  const profile = { id: 'codex', label: 'Codex', modelConfigId: modelField.id, effortConfigId: effortField.id }
+  const state = { ...f.state, revision: 2, profiles: [profile], observedCatalogs: { codex: {
+    models: [], effortsByModel: { one: [], two: [{ id: 'high', name: 'High' }] },
+  } } }
+  await f.pushState(state)
+  const conversation = { ...f.details[f.id], revision: 2, configOptions }
+  await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
+  const api = presetService()
+  await act(async () => { f.scope.provide('modelPresets', api) })
+  const snapshot = api.source.getSnapshot()
+  assert.deepEqual(snapshot.profiles, [{ id: 'codex', label: 'Codex' }])
+  assert.deepEqual(snapshot.conversations, [{ id: f.id, profileId: 'codex', updatedAt: 10, lastUsed }])
+  await clickModel('[data-acp-model-trigger]')
+  const menu = document.querySelector('[data-model-menu]')
+  assert.ok(menu)
+  assert.deepEqual(api.target.current, { model: 'one', effort: '' })
+  assert.deepEqual(api.target.lastUsed, lastUsed)
+  assert.deepEqual(api.target.catalog.effortsByModel.one.map(e => e.id), ['', 'low'])
+  assert.deepEqual(api.target.catalog.effortsByModel.two, state.observedCatalogs.codex.effortsByModel.two)
+  await clickModel('[data-test-preset]')
+  assert.ok(menu.contains(document.querySelector('[data-test-pane]')))
+  let pending
+  await act(async () => { pending = api.target.apply(lastUsed) })
+  assert.equal(api.target.pending, true)
+  assert.equal(api.target.locked, true)
+  assert.ok(api.source.getSnapshot() === snapshot)
+  await assert.rejects(api.target.apply(lastUsed), /模型配置正在更新/)
+  assert.deepEqual(f.actions, [{ action: 'config_model', id: f.id, ...lastUsed }])
+  await act(async () => {
+    receipt.resolve(Response.json({ ok: false, error: { code: 'configuration', message: 'high unavailable' } }, { status: 400 }))
+    await assert.rejects(pending, /high unavailable/)
+  })
+  assert.equal(api.target.pending, false)
+  await act(async () => { f.scope.removeService('modelPresets') })
+  assert.ok(!api.source)
+  assert.ok(!document.querySelector('[data-test-pane]'))
+  await clickModel('[data-acp-model-drill="effort"]')
+  assert.ok(document.querySelector('.acp-model-option'))
+  await act(async () => { menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  assert.equal(menu.dataset.acpModelPane, 'root')
+})
+
+test('staged presets preserve an explicit empty effort and keep conflicting Hero submissions editable', async t => {
+  const state = { revision: 1, defaultCwd: '/work', conversations: [], processes: [],
+    profiles: [{ id: 'codex', label: 'Codex', modelConfigId: modelField.id }] }
+  const f = mountClient(t, state, {
+    byId: { [HERO_BLANK_ID]: { blank: true, cwd: '/work' } },
+    conversation: { ctx: { sessionId: HERO_BLANK_ID }, sendSession: async () => ({ kind: 'native' }),
+      send: async () => assert.fail('bypassed staged model conflict') },
+  })
+  const input = f.ensureSessionInput(HERO_BLANK_ID, 'Opening')
+  const api = presetService()
+  f.scope.provide('modelPresets', api)
+  await act(async () => { plugin.apply(f.scope) })
+  await act(async () => { f.root.render(f.renderHero()) })
+  await clickModel('[data-acp-hero-seat]')
+  await act(async () => { document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1].click() })
+  await clickModel('[data-acp-hero-seat]')
+  const staged = { id: 'staged', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', status: 'ready',
+    configOptions: [modelField] }
+  await f.pushState({ ...state, staged, revision: 2 })
+  await clickModel('[data-acp-model-trigger]')
+  await act(async () => { await api.target.apply({ model: 'two', effort: '' }) })
+  assert.deepEqual(f.actions, [{ action: 'stage_config_model', id: staged.id, model: 'two', effort: '' }])
+  await f.pushState({ ...state, revision: 3, staged: { ...staged, modelConfigConflict: 'invalid level' } })
+  const conversation = f.scope.get('conversation')
+  await assert.rejects(conversation.send('Try native'), /invalid level/)
+  assert.match((await conversation.sendSession({ sessionId: HERO_BLANK_ID }, 'Try native', [], 'queue')).text, /invalid level/)
+  assert.equal((await conversation.sendSession({ sessionId: CREATED_ID }, 'Other', [], 'queue')).kind, 'native')
+  await clickModel('[data-acp-primary]')
+  assert.match(input.lastNotice.text, /模型.*invalid level/)
+  assert.equal(input.getDraft(), 'Opening')
+  assert.equal(f.actions.length, 1)
+  await clickModel('[data-acp-model-drill]')
+  await clickModel('.acp-model-option[aria-checked="true"]')
+  assert.deepEqual(f.actions.at(-1), { action: 'stage_config', id: staged.id, optionId: modelField.id, value: 'one' })
+  await f.pushState({ ...state, revision: 4, staged })
+  f.failNextAction('create', 'settings changed again')
+  await clickModel('[data-acp-primary]')
+  assert.equal(f.actions.at(-1).stagedId, staged.id)
+  assert.equal(input.getDraft(), 'Opening')
+  assert.match(input.lastNotice.text, /settings changed again/)
+  assert.equal(f.openedSessions.length, 0)
+})
+
+test('a wake conflict keeps the draft, attachments and queue until explicit repair even without advertised options', async t => {
+  const f = await withQueue(t, [row], {
+    draft: 'Keep draft', summary: { live: false, canLoadSession: true },
+    conversation: {
+      sendSession: () => assert.fail('native send'),
+      releaseDraftAttachments: () => assert.fail('released rejected attachment'),
+      fileUploads: { getSnapshot: () => ({ a: { status: 'ready', file: { uri: 'file:///draft.txt' } } }) },
+    },
+    onAction: body => body.action === 'prompt' ? Response.json({ ok: false, error: { code: 'model-conflict',
+      message: 'unknown model' } }, { status: 409 }) : undefined,
+  })
+  f.setAttachments([{ kind: 'file', id: 'a', file: { name: 'draft.txt', type: 'text/plain' } }])
+  await clickModel('[data-acp-primary]')
+  assert.match(document.querySelector('[data-primitive="Toast"]').textContent, /模型.*unknown model/)
+  await f.pushState({ ...f.state, revision: 2, conversations: [{ ...f.conv, revision: 2, live: true, modelConfigConflict: 'unknown model' }] })
+  await clickModel('[data-acp-primary]')
+  await act(async () => {
+    const result = await f.scope.get('conversation').sendSession({ sessionId: f.id }, 'Note', ['a'], 'queue')
+    assert.equal(result.kind, 'error')
+    assert.match(result.text, /unknown model/)
+  })
+  assert.equal(f.input.getDraft(), 'Keep draft')
+  assert.deepEqual(f.input.state.getSnapshot().attachmentIds, ['a'])
+  assert.equal(document.querySelector('.acp-queue-preview').textContent, row.text)
+  await clickModel('[data-acp-model-conflict]')
+  await clickModel('.acp-model-cell')
+  assert.deepEqual(f.actions.map(a => a.action), ['prompt', 'config_confirm'])
+})
+
 test('a changed queue of the same size needs fresh force confirmation before discarding it', async t => {
   const f = await withQueue(t, [row])
   await f.runMenuAction('sessionHeader', { sessionId: f.id }, 'release')

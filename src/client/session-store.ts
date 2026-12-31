@@ -13,6 +13,7 @@
 
 import { subscribeSse, type SseSubscription } from '@miorin/dsh-http-bridge/client'
 import type { SessionT } from './locale.js'
+import type { ModelPresetsService } from './model-presets.js'
 import type {
   AcpActiveSessionService,
   AcpActiveSessionSnapshot,
@@ -24,6 +25,7 @@ import type {
   AcpConversationStatus,
   AcpConversationSummary,
   AcpConversationView,
+  AcpModelChoice,
   AcpPendingPermission,
   AcpPendingQuestionSummary,
   AcpPromptAttachment,
@@ -66,6 +68,7 @@ export interface AcpCreateOptions {
 
 /** Observable UI snapshot for all interactive session surfaces. */
 export interface SessionStoreSnapshot {
+  readonly modelPresets?: ModelPresetsService | undefined
   readonly loaded: boolean
   readonly unavailable: boolean
   readonly state: AcpStateView | undefined
@@ -542,14 +545,46 @@ export class AcpSessionStore {
     }
   }
 
-  /** Apply one ACP config option to the pre-loaded Hero client. */
   async setHeroConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
-    this.update({ heroConfigBusy: true, error: undefined })
+    await this.configure({ action: 'stage_config', id, optionId, value }).catch(error => this.handleFailure(error))
+  }
+
+  async applyModel(action: 'config_model' | 'stage_config_model', id: string, choice: AcpModelChoice): Promise<void> {
+    // Send a single operation, even when the choice matches the current, conflicted values.
+    const { model, effort } = choice
+    await this.configure({ action, id, model, ...effort === undefined ? {} : { effort } })
+  }
+
+  async confirmConfig(action: 'config_confirm' | 'stage_config_confirm', id: string): Promise<void> {
+    await this.configure({ action, id }).catch(error => this.handleFailure(error))
+  }
+
+  private async configure(request: Extract<AcpActionRequest, {
+    action: 'config' | 'stage_config' | 'config_model' | 'stage_config_model' | 'config_confirm' | 'stage_config_confirm'
+  }>): Promise<void> {
+    const { id } = request
+    const staged = request.action.startsWith('stage_')
+    const state = this.snapshot
+    const blocked = staged
+      ? state.heroBusy || state.heroConfigBusy || state.state?.staged?.id !== id || state.state.staged.status !== 'ready'
+      : !this.canPrompt(id) || state.busyIds.includes(id) || state.sendingIds.includes(id) || state.steeringIds.includes(id)
+    if (this.disposed || blocked) {
+      const pending = staged ? state.heroConfigBusy : state.busyIds.includes(id)
+      throw new Error(this.t?.(pending ? 'modelConfigPending' : 'queueChanged'))
+    }
+    const run = async () => {
+      this.clearError()
+      try {
+        await runAction(request, new AbortController().signal)
+      } finally {
+        // A rejected effort may have changed the model. Fetch both values on failure too if SSE is down.
+        if (!this.hasLiveStream) await this.refresh()
+      }
+    }
+    if (!staged) return this.withBusyId('busyIds', id, run)
+    this.update({ heroConfigBusy: true })
     try {
-      await runAction({ action: 'stage_config', id, optionId, value }, new AbortController().signal)
-      if (!this.hasLiveStream) await this.refreshState(true)
-    } catch (error) {
-      this.update({ error: messageOf(error) })
+      await run()
     } finally {
       this.update({ heroConfigBusy: false })
     }
@@ -582,7 +617,7 @@ export class AcpSessionStore {
     const trimmed = text.trim()
     const hasAttachments = attachments !== undefined && attachments.length > 0
     const field = action === 'prompt' ? 'sendingIds' : 'steeringIds'
-    if (!id || (!trimmed && !hasAttachments) || !this.canPrompt(id) || this.snapshot[field].includes(id)) return false
+    if (!id || (!trimmed && !hasAttachments) || !this.canSend(id) || this.snapshot[field].includes(id)) return false
     this.update({ error: undefined })
     return this.withBusyId(field, id, async () => {
       try {
@@ -609,7 +644,7 @@ export class AcpSessionStore {
     attachments?: readonly AcpPromptAttachment[],
   ): Promise<boolean> {
     const trimmed = text.trim()
-    if (!id || (!trimmed && !attachments?.length) || !this.canPrompt(id) || this.snapshot.sendingIds.includes(id)) return false
+    if (!id || (!trimmed && !attachments?.length) || !this.canSend(id) || this.snapshot.sendingIds.includes(id)) return false
     const target = currentConversation(this.snapshot, id)
     if (!target || (target.status !== 'running' && target.status !== 'starting')) return false
     const itemId = newQueueId()
@@ -646,7 +681,7 @@ export class AcpSessionStore {
   }
 
   async sendQueuedNow(item: AcpQueuedPrompt, id: string): Promise<boolean> {
-    if (!this.canPrompt(id) || this.snapshot.sendingIds.includes(id) || item.state === 'sending') return false
+    if (!this.canSend(id) || this.snapshot.sendingIds.includes(id) || item.state === 'sending') return false
     const view = readConversationState(this.snapshot, id)?.view
     if (!view || view.status === 'running' || view.status === 'starting' || view.cancelling
       || this.snapshot.cancellingIds.includes(id) || hasPendingInteraction(view)) return false
@@ -654,7 +689,7 @@ export class AcpSessionStore {
   }
 
   async steerQueued(item: AcpQueuedPrompt, id: string): Promise<boolean> {
-    if (!this.canPrompt(id) || this.snapshot.steeringIds.includes(id) || item.state !== 'pending') return false
+    if (!this.canSend(id) || this.snapshot.steeringIds.includes(id) || item.state !== 'pending') return false
     const view = readConversationState(this.snapshot, id)?.view
     if (!view || !canSteerConversation(view, view.cancelling || this.snapshot.cancellingIds.includes(id))) return false
     return this.dispatchQueued('steer', id, item)
@@ -689,6 +724,14 @@ export class AcpSessionStore {
   ): Promise<string | undefined> {
     // The binding can arrive while the Hero is still encoding the opening draft.
     if (this.isAcpOwned(options?.sessionId)) return undefined
+    const staged = this.snapshot.state?.staged
+    const matching = staged?.profileId === profileId && staged.cwd === cwd ? staged : undefined
+    if (this.snapshot.heroBusy || !this.checkModel(matching?.modelConfigConflict, this.snapshot.heroConfigBusy
+      || (this.snapshot.heroStageBusy && !matching))) return undefined
+    if (options?.stagedId && options.stagedId !== matching?.id) {
+      this.update({ error: this.t?.('queueChanged') })
+      return undefined
+    }
     const cleanPrompt = initialPrompt.trim()
     const hasAttachments = options?.attachments !== undefined && options.attachments.length > 0
     if (cleanPrompt === '' && !hasAttachments) return undefined
@@ -707,7 +750,7 @@ export class AcpSessionStore {
         ...options?.sessionId === undefined || options.sessionId === '' ? {} : { sessionId: options.sessionId },
         ...options?.workspaceId === undefined || options.workspaceId === '' ? {} : { workspaceId: options.workspaceId },
         ...cleanTitle === undefined || cleanTitle === '' ? {} : { title: cleanTitle },
-        ...options?.stagedId === undefined || options.stagedId === '' ? {} : { stagedId: options.stagedId },
+        ...matching ? { stagedId: matching.id } : {},
         ...hasAttachments ? { attachments: options.attachments } : {},
       }, new AbortController().signal)
       if (id !== undefined) {
@@ -717,7 +760,7 @@ export class AcpSessionStore {
       }
       return id
     } catch (error) {
-      this.update({ error: messageOf(error) })
+      this.handleFailure(error)
       return undefined
     } finally {
       this.update({ heroBusy: false, creatingSessionId: undefined })
@@ -779,7 +822,11 @@ export class AcpSessionStore {
 
   async setConfig(optionId: string, value: AcpConfigValue, id = this.snapshot.activeId): Promise<void> {
     if (!id || !this.canPrompt(id)) return
-    await this.withBusyId('busyIds', id, () => this.act({ action: 'config', id, optionId, value }))
+    await this.configure({ action: 'config', id, optionId, value }).catch(error => this.handleFailure(error))
+  }
+
+  setModelPresets(modelPresets: ModelPresetsService | undefined): void {
+    this.update({ modelPresets })
   }
 
   setActivityHub(activityHub: boolean): void {
@@ -890,15 +937,27 @@ export class AcpSessionStore {
     return !!source && !source.released && this.canMutate(id) && readOnlyHint(this.snapshot, source) === undefined
   }
 
+  private checkModel(reason: string | undefined, pending: boolean): boolean {
+    if (!reason && !pending) return true
+    this.update({ error: reason ? this.t?.('modelConfigConflict', { reason }) ?? reason : this.t?.('modelConfigPending') })
+    return false
+  }
+
+  private canSend(id: string): boolean {
+    return this.canPrompt(id) && this.checkModel(currentConversation(this.snapshot, id)?.modelConfigConflict,
+      this.snapshot.busyIds.includes(id))
+  }
+
   private handleFailure(error: unknown, onError?: (message: string) => void): void {
     const code = error instanceof AcpApiError ? error.code : undefined
     const key = code === 'handoff-storage' ? 'handoffStorageHint'
       : code === 'queue-storage' ? 'queueStorageHint'
         : code === 'queue-changed' ? 'queueChanged' : undefined
-    const message = key && this.t ? this.t(key) : messageOf(error)
+    const message = code === 'model-conflict' && this.t ? this.t('modelConfigConflict', { reason: messageOf(error) })
+      : key && this.t ? this.t(key) : messageOf(error)
     if (onError !== undefined) onError(message)
     else this.update({ error: message })
-    if (code === 'released' || key) void this.refresh()
+    if (code === 'released' || key || (code === 'model-conflict' && !this.hasLiveStream)) void this.refresh()
   }
 
   private async act(

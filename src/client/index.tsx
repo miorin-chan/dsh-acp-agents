@@ -46,6 +46,7 @@ import { attachUnifiedHeroSeat } from './hero-seat.js'
 import { attachNativeInputIntegration } from './input-integration.js'
 import { bindQuestionLocale, labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
 import { MESSAGE_MOTION_SERVICE, readFirstMessageMotion, type FirstMessageMotionLike } from './message-motion.js'
+import { connectModelPresets, MODEL_PRESETS_SERVICE } from './model-presets.js'
 import { attachNativeTakeover, syncNativeDraft } from './native-takeover.js'
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
@@ -369,6 +370,10 @@ export function apply(ctx: PluginContext): void {
         openConversation: id => { void openNativeSession(id as SessionId, new AbortController().signal) },
         t: tSession,
       }), 'acp-agents: native context menus')
+    })
+
+    injectOptional([MODEL_PRESETS_SERVICE], (typed: OptionalServiceScope) => {
+      typed.effect(() => connectModelPresets(store, typed.get?.(MODEL_PRESETS_SERVICE)), 'acp-agents: model presets')
     })
 
     let activeFirstMessageMotion: FirstMessageMotionLike | undefined

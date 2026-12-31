@@ -706,18 +706,54 @@ button[data-acp-hero-seat]:disabled,
   color: var(--dsw-alias-label-caption);
 }
 
-/* Doubled class outranks the host menu card width on body-portaled menus. */
-.acp-model-menu.acp-model-menu {
+.acp-model-menu[data-model-menu] {
+  box-sizing: border-box;
+  position: fixed;
+  position-area: top span-all;
+  position-try-fallbacks: flip-block;
+  align-self: safe end;
+  justify-self: anchor-center;
+  --acp-menu-top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  margin: var(--acp-menu-top) 12px 8px;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  height: fit-content;
   min-width: min(240px, calc(100vw - 24px));
   max-width: min(400px, calc(100vw - 24px));
+  max-height: min(360px, 100% - var(--acp-menu-top) - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--dsw-alias-label-primary);
   padding: 4px;
 }
 
-.acp-model-sheet {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  max-height: min(340px, calc(100dvh - 96px));
+.acp-model-menu button:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.acp-model-menu:is([data-acp-presets], :has(.acp-model-conflict)) {
+  width: min(272px, calc(100vw - 24px));
+}
+
+.acp-model-trigger[data-acp-model-conflict] .acp-chip-icon, .acp-model-conflict {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.acp-model-conflict {
+  order: -2;
+  flex: none;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .acp-model-menu[data-model-menu] { width: min(344px, calc(100vw - 24px)); }
+  .acp-model-menu :is(.acp-model-cell, .acp-model-back, .acp-model-option) { min-height: 44px; }
 }
 
 .acp-model-cell {

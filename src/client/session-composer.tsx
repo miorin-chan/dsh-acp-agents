@@ -10,7 +10,10 @@
  * @module @miorin/dsh-acp-agents/client/session-composer
  */
 
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import {
+  useId, useLayoutEffect, useRef, useState,
+  type FocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
+} from 'react'
 import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -30,9 +33,16 @@ import {
   PermissionIconReadOnlyRegular,
   PermissionIconWorkspaceWriteRegular,
   Toast,
+  MenuSurface,
+  StateDot,
+  IconWarningOutlineRegular,
+  useDismissOnOutsidePointer,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AcpConfigOption, AcpConfigValue, AcpModeFallback } from '../lib/session-protocol.js'
+import { createPortal } from '@miorin/dsh-client-micro-ui/portal'
+import { modelChoice, observeCatalog } from '../lib/model-catalog.js'
+import type { AcpTarget, ModelPresetsService } from './model-presets.js'
+import type { AcpConfigOption, AcpConfigValue, AcpModeFallback, AcpProfileView } from '../lib/session-protocol.js'
 import type { SessionLocaleKey, SessionT } from './locale.js'
 
 export const OPTION_VALUE_SEP = '\u0000'
@@ -249,22 +259,26 @@ export function ToolbarSelector({
   )
 }
 
-type ModelEffortPane = 'root' | 'model' | 'effort'
+type ModelEffortPane = 'root' | 'model' | 'effort' | 'detail'
 
-/**
- * Combined native `ModelSelect`-style trigger and two-level dropdown for ACP
- * `model` and `effort` (`thought_level` / `reasoning_effort`) options.
- */
+interface PresetBinding extends Pick<AcpTarget, 'profileId' | 'profileLabel' | 'lastUsed' | 'apply'> {
+  readonly service: ModelPresetsService
+  readonly profile: AcpProfileView | undefined
+  readonly configOptions: readonly AcpConfigOption[]
+  readonly catalog: AcpTarget['catalog'] | undefined
+}
+
+/** One anchored surface keeps the preset slider, manual choices and Back on the same menu. */
 export function AcpModelEffortSelector({
-  modelOption,
-  effortOption,
-  disabled,
-  onSelectValue,
-  t,
+  modelOption, effortOption, disabled, pending, conflict, confirm, presets, onSelectValue, t,
 }: {
   readonly modelOption: AcpConfigOption | undefined
   readonly effortOption: AcpConfigOption | undefined
   readonly disabled: boolean
+  readonly pending: boolean
+  readonly conflict: string | undefined
+  readonly confirm: () => void
+  readonly presets: PresetBinding | undefined
   readonly onSelectValue: (optionId: string, value: AcpConfigValue) => void
   readonly t: SessionT
 }) {
@@ -272,33 +286,60 @@ export function AcpModelEffortSelector({
   const effortChoices = effortOption !== undefined ? allChoicesOf(effortOption) : []
   const hasModel = modelOption !== undefined && modelChoices.length > 0
   const hasEffort = effortOption !== undefined && effortChoices.length > 0
-  const defaultPane: ModelEffortPane = hasModel && hasEffort ? 'root' : hasModel ? 'model' : 'effort'
-
+  const enhanced = hasModel && presets !== undefined
+  const defaultPane = enhanced || hasModel === hasEffort ? 'root' : hasModel ? 'model' : 'effort'
   const [open, setOpen] = useState(false)
   const [pane, setPane] = useState<ModelEffortPane>(defaultPane)
   const [query, setQuery] = useState('')
+  const [failure, reportFailure] = useState<string>()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const anchor = `--acp-model-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
+  useDismissOnOutsidePointer(trigger, open, setOpen, menu)
 
-  useEffect(() => {
-    if (!open) {
+  const closeMenu = () => { setOpen(false); trigger.current?.focus() }
+  const back = () => { setQuery(''); setPane(defaultPane); trigger.current?.focus() }
+  const leaveMenu = (event: FocusEvent<HTMLElement>) => {
+    const next = event.relatedTarget
+    if (next && next !== trigger.current && !menu.current?.contains(next)) setOpen(false)
+  }
+  useLayoutEffect(() => {
+    if (!open) return
+    if ((pane === 'detail' && !enhanced) || (pane === 'root' && defaultPane !== 'root')
+      || (pane === 'model' && !hasModel) || (pane === 'effort' && !hasEffort)) {
       setPane(defaultPane)
       setQuery('')
+      trigger.current?.focus()
+      return
     }
-  }, [defaultPane, open])
+    if (pane === 'model' || pane === 'effort') {
+      const field = menu.current?.querySelector<HTMLInputElement>('input')
+      if (field && !window.matchMedia?.('(pointer: coarse)').matches) field.focus()
+      else {
+        const current = menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')
+        ;(current ?? menu.current?.querySelector<HTMLElement>('.acp-model-option'))?.focus()
+      }
+    }
+  }, [open, pane, defaultPane, hasModel, hasEffort, enhanced])
 
-  if (!hasModel && !hasEffort) return null
-
+  if (!hasModel && !hasEffort && !conflict) return null
   const modelText = hasModel ? currentDisplayName(modelOption, t) : undefined
   const effortText = hasEffort ? currentDisplayName(effortOption, t) : undefined
-  const triggerTitle = hasModel && hasEffort
-    ? `${t('model')}: ${modelText!} · ${t('effort')}: ${effortText!}`
-    : hasModel
-      ? `${t('model')}: ${modelText!}`
-      : `${t('effort')}: ${effortText!}`
+  const notice = conflict && t('modelConfigConflict', { reason: conflict })
+  const triggerTitle = [
+    hasModel && `${t('model')}: ${modelText}`, hasEffort && `${t('effort')}: ${effortText}`, notice,
+  ].filter(Boolean).join(' · ')
 
-  const closeMenu = (): void => {
-    setOpen(false)
-    setPane(defaultPane)
-    setQuery('')
+  let presetPane: ReactNode
+  if (open && enhanced && (pane === 'root' || pane === 'detail')) {
+    const { profileId, profileLabel, configOptions, profile, catalog, service, lastUsed, apply } = presets
+    const Component = pane === 'root' ? service.Menu : service.Pane
+    const live = observeCatalog(configOptions, profile, catalog) ?? catalog
+    if (live) presetPane = <Component
+      profileId={profileId} profileLabel={profileLabel} current={modelChoice(configOptions, profile)}
+      catalog={live} lastUsed={lastUsed} locked={disabled} pending={pending} conflict={conflict}
+      apply={apply} dismiss={closeMenu} openPane={() => setPane('detail')} back={back} reportFailure={reportFailure}
+    />
   }
 
   const normalizedQuery = query.trim().toLowerCase()
@@ -318,12 +359,31 @@ export function AcpModelEffortSelector({
   const hasFilteredModels = filteredTopChoices.length > 0 || filteredGroups.length > 0
   const showModelSearch = modelChoices.length > 4
 
-  const onPaneKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape' && hasModel && hasEffort && pane !== 'root') {
+  const onPaneKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
+    if (!open || event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (event.key === 'Escape' || (event.key === 'Tab' && (event.shiftKey || pane === 'detail'))) {
       event.preventDefault()
       event.stopPropagation()
-      setQuery('')
-      setPane('root')
+      if (pane === defaultPane || (event.key === 'Tab' && pane === 'detail')) closeMenu()
+      else back()
+      return
+    }
+    if (pane === 'detail') return
+    const rows = [...menu.current?.querySelectorAll<HTMLButtonElement>('button:enabled[role^=menuitem]') ?? []]
+    if (!rows.length) return
+    const active = event.target as HTMLElement
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      event.stopPropagation()
+      const index = rows.findIndex(row => row === active)
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      rows[index < 0 ? (step === 1 ? 0 : rows.length - 1) : (index + step + rows.length) % rows.length]?.focus()
+    } else if (event.key === 'Tab' || (event.key === 'Enter' && active.tagName === 'INPUT')) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (active === trigger.current) (rows.find(row => row.getAttribute('aria-checked') === 'true') ?? rows[0])?.focus()
+      else if (active.tagName === 'INPUT') rows[0]?.click()
+      else active.click()
     }
   }
 
@@ -338,6 +398,7 @@ export function AcpModelEffortSelector({
         key={key}
         type="button"
         role="menuitemradio"
+        disabled={disabled}
         aria-checked={selected}
         data-menu-item={`${option.id}${OPTION_VALUE_SEP}${choice.value}`}
         className={selected ? 'acp-model-option acp-model-option-selected' : 'acp-model-option'}
@@ -355,49 +416,52 @@ export function AcpModelEffortSelector({
   }
 
   return (
-    <Menu
-      open={open}
-      onClose={closeMenu}
-      portal
-      align="end"
-      side="top"
-      listClassName="acp-model-menu"
-      anchor={(
-        <button
-          type="button"
-          className="acp-chip-btn acp-model-trigger"
-          data-acp-model-trigger=""
-          disabled={disabled}
-          aria-label={triggerTitle}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          title={triggerTitle}
-          onClick={() => {
-            if (open) closeMenu()
-            else {
-              setPane(defaultPane)
-              setQuery('')
-              setOpen(true)
-            }
-          }}
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="acp-chip-btn acp-model-trigger"
+        data-acp-model-trigger=""
+        data-acp-model-conflict={notice ? '' : undefined}
+        style={{ anchorName: anchor }}
+        disabled={disabled}
+        aria-label={triggerTitle}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-busy={pending}
+        title={triggerTitle}
+        onKeyDown={onPaneKeyDown}
+        onBlur={leaveMenu}
+        onClick={() => {
+          if (open) closeMenu()
+          else {
+            trigger.current?.focus({ preventScroll: true })
+            setPane(defaultPane)
+            setQuery('')
+            setOpen(true)
+          }
+        }}
+      >
+        <span className="acp-chip-icon" aria-hidden="true">
+          {pending ? <StateDot state="ongoing" /> : notice ? <IconWarningOutlineRegular size={15} />
+            : hasModel ? <IconDataOutlineRegular size={15} /> : <IconThinkOutlineRegular size={15} />}
+        </span>
+        <span className="acp-chip-label">{modelText ?? effortText ?? t('model')}</span>
+        {hasModel && hasEffort && <span className="acp-model-trigger-effort">{effortText}</span>}
+        <IconChevronDownOutlineRegular size={12} className={open ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'} />
+      </button>
+      {failure && <Toast text={failure} onDone={() => reportFailure(undefined)} />}
+      {open && createPortal(
+        <MenuSurface ref={menu} role="menu" data-model-menu="" className="acp-model-menu"
+          data-acp-presets={enhanced ? '' : undefined} data-acp-model-pane={pane}
+          onKeyDown={onPaneKeyDown} onBlur={leaveMenu} style={{ positionAnchor: anchor }}
         >
-          <span className="acp-chip-icon" aria-hidden="true">
-            {hasModel ? <IconDataOutlineRegular size={15} /> : <IconThinkOutlineRegular size={15} />}
-          </span>
-          <span className="acp-chip-label">{hasModel ? modelText : effortText}</span>
-          {hasModel && hasEffort ? (
-            <span className="acp-model-trigger-effort">{effortText}</span>
-          ) : null}
-          <IconChevronDownOutlineRegular
-            size={12}
-            className={open ? 'acp-chip-chevron acp-chip-chevron-open' : 'acp-chip-chevron'}
-          />
-        </button>
-      )}
-    >
-      <div className="acp-model-sheet" data-acp-model-pane={pane} onKeyDownCapture={onPaneKeyDown}>
-        {pane === 'root' && hasModel && hasEffort ? (
-          <>
+          {notice && <div role="alert" className="acp-model-conflict">{notice}</div>}
+          {notice && !hasModel && !hasEffort && (
+            <button type="button" role="menuitem" className="acp-model-cell" disabled={disabled}
+              onClick={() => { closeMenu(); confirm() }}>{t('confirmAgentConfig')}</button>
+          )}
+          {pane === 'root' && hasModel && (
             <button
               type="button"
               role="menuitem"
@@ -412,6 +476,8 @@ export function AcpModelEffortSelector({
               <span className="acp-model-cell-value">{modelText}</span>
               <IconChevronRightOutlineRegular size={14} className="acp-model-cell-chevron" />
             </button>
+          )}
+          {pane === 'root' && hasEffort && (
             <button
               type="button"
               role="menuitem"
@@ -426,84 +492,83 @@ export function AcpModelEffortSelector({
               <span className="acp-model-cell-value">{effortText}</span>
               <IconChevronRightOutlineRegular size={14} className="acp-model-cell-chevron" />
             </button>
-          </>
-        ) : null}
+          )}
+          {presetPane}
 
-        {pane === 'model' && hasModel ? (
-          <>
-            {hasEffort ? (
-              <button
-                type="button"
-                className="acp-model-back"
-                data-acp-model-back=""
-                aria-label={t('back')}
-                onClick={() => {
-                  setQuery('')
-                  setPane('root')
-                }}
-              >
-                <IconChevronLeftOutlineRegular size={14} />
-                <span>{t('model')}</span>
-              </button>
-            ) : null}
-            {showModelSearch ? (
-              <div className="acp-model-search-row">
-                <Input
-                  value={query}
-                  placeholder={t('searchModels')}
-                  aria-label={t('searchModels')}
-                  className="acp-model-search"
-                  onChange={event => setQuery(event.target.value)}
-                />
-                {query !== '' ? (
-                  <button
-                    type="button"
-                    className="acp-model-search-clear"
-                    aria-label={t('clearSearch')}
-                    onClick={() => setQuery('')}
-                  >
-                    <IconCloseFillRegular size={14} />
-                  </button>
+          {pane === 'model' && hasModel ? (
+            <>
+              {defaultPane === 'root' ? (
+                <button
+                  type="button"
+                  className="acp-model-back"
+                  data-acp-model-back=""
+                  aria-label={t('back')}
+                  onClick={back}
+                >
+                  <IconChevronLeftOutlineRegular size={14} />
+                  <span>{t('model')}</span>
+                </button>
+              ) : null}
+              {showModelSearch ? (
+                <div className="acp-model-search-row">
+                  <Input
+                    value={query}
+                    placeholder={t('searchModels')}
+                    aria-label={t('searchModels')}
+                    className="acp-model-search"
+                    onChange={event => setQuery(event.target.value)}
+                  />
+                  {query !== '' ? (
+                    <button
+                      type="button"
+                      className="acp-model-search-clear"
+                      aria-label={t('clearSearch')}
+                      onClick={() => setQuery('')}
+                    >
+                      <IconCloseFillRegular size={14} />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className="acp-model-options">
+                {filteredTopChoices.map(choice => renderOptionChoice(modelOption, choice))}
+                {filteredGroups.map(group => (
+                  <div key={group.key} className="acp-model-group">
+                    {group.name !== '' ? (
+                      <div className="acp-model-group-label">{group.name}</div>
+                    ) : null}
+                    {group.options.map(choice => renderOptionChoice(modelOption, choice, `${group.key}-${choice.value}`))}
+                  </div>
+                ))}
+                {!hasFilteredModels ? (
+                  <div className="acp-model-empty" role="status">{t('noMatchingModels')}</div>
                 ) : null}
               </div>
-            ) : null}
-            <div className="acp-model-options">
-              {filteredTopChoices.map(choice => renderOptionChoice(modelOption, choice))}
-              {filteredGroups.map(group => (
-                <div key={group.key} className="acp-model-group">
-                  {group.name !== '' ? (
-                    <div className="acp-model-group-label">{group.name}</div>
-                  ) : null}
-                  {group.options.map(choice => renderOptionChoice(modelOption, choice, `${group.key}-${choice.value}`))}
-                </div>
-              ))}
-              {!hasFilteredModels ? (
-                <div className="acp-model-empty" role="status">{t('noMatchingModels')}</div>
-              ) : null}
-            </div>
-          </>
-        ) : null}
+            </>
+          ) : null}
 
-        {pane === 'effort' && hasEffort ? (
-          <>
-            {hasModel ? (
-              <button
-                type="button"
-                className="acp-model-back"
-                data-acp-model-back=""
-                aria-label={t('back')}
-                onClick={() => setPane('root')}
-              >
-                <IconChevronLeftOutlineRegular size={14} />
-                <span>{t('effort')}</span>
-              </button>
-            ) : null}
-            <div className="acp-model-options">
-              {effortChoices.map(choice => renderOptionChoice(effortOption, choice))}
-            </div>
-          </>
-        ) : null}
-      </div>
-    </Menu>
+          {pane === 'effort' && hasEffort ? (
+            <>
+              {defaultPane === 'root' ? (
+                <button
+                  type="button"
+                  className="acp-model-back"
+                  data-acp-model-back=""
+                  aria-label={t('back')}
+                  onClick={back}
+                >
+                  <IconChevronLeftOutlineRegular size={14} />
+                  <span>{t('effort')}</span>
+                </button>
+              ) : null}
+              <div className="acp-model-options">
+                {effortChoices.map(choice => renderOptionChoice(effortOption, choice))}
+              </div>
+            </>
+          ) : null}
+        </MenuSurface>,
+        trigger.current?.ownerDocument.body ?? document.body,
+      )}
+    </>
   )
 }

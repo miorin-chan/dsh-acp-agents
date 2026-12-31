@@ -415,6 +415,11 @@ export function createUiPrimitivesStub(): Record<string, unknown> {
     'div',
     {
       'data-primitive': 'MenuSurface',
+      ref: props.ref,
+      'data-model-menu': props['data-model-menu'],
+      'data-acp-model-pane': props['data-acp-model-pane'],
+      onKeyDown: props.onKeyDown,
+      onBlur: props.onBlur,
       className: typeof props.className === 'string' ? props.className : undefined,
       role: typeof props.role === 'string' ? props.role : undefined,
       'aria-label': typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,

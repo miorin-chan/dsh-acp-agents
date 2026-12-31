@@ -275,6 +275,14 @@ DSH 在根会话的菜单中展示该会话直接委派的任务。有目录条�
   原生 V4 `Session` 并平滑切换至 `main.conversation`（保留原 `0` 回合空白会话供复用，
   确保「由 DSH 接管」时新 `Agent` 从 `lastTurn === N` 续聊且无重复 `turn: 1`），复用已加载的客户端或启动新进程。
   启用可选的「输入消息转场」插件后，原生输入框会直接移动到首条消息在对话里的位置。
+- **模型预设**。启用 [`@miorin/dsh-model-presets`](https://www.npmjs.com/package/@miorin/dsh-model-presets) 后，
+  从已加载的智能体或已有会话的模型菜单保存、切换和管理预设。
+  每个智能体有自己的列表与最近使用记录。
+  在「模型预设」设置页可用已见过的模型和等级编辑组合，无需启动智能体。
+  切换或恢复时若智能体不接受原组合，菜单会显示实际配置和原因。
+  草稿、附件和队列会保留，重新选好后请再次发送。
+  如果智能体已撤掉所有选项，请先确认使用其当前配置。
+  停用预设插件仍可手动选择。
 - **ACP 审批与结构化提问**。交互式会话在握手中声明 `clientCapabilities.elicitation.form: {}` 与
   `clientCapabilities.session.configOptions.boolean: {}`，并解析 `agentCapabilities.promptCapabilities`（`image`、
   `audio`、`embeddedContext`）。

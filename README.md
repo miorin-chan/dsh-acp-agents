@@ -318,6 +318,16 @@ The row disappears on exit and the sidebar keeps the conversation.
   and switch `main.conversation` seamlessly (leaving the `0`-turn blank session clean for reuse
   and ensuring **Let DSH take over** starts a fresh native `Agent` at `lastTurn === N`).
   With the optional Sent message motion plugin on, the native input box moves to that message's place in the chat.
+- **Model presets**.
+  With [`@miorin/dsh-model-presets`](https://www.npmjs.com/package/@miorin/dsh-model-presets) enabled,
+  open the model menu of a preloaded client or an existing conversation to save, apply, and manage presets.
+  Each profile has its own list and recent choices.
+  Edit previously seen models and effort levels in Model presets settings without starting the agent.
+  If a switch or restore fails, the menu shows the actual selection and reason.
+  The draft, attachments, and queue stay in place.
+  Choose a valid combination, then send again.
+  If all choices disappear, confirm the agent’s current configuration first.
+  Manual selection works without the plugin.
 - **ACP approval & structured questions**. Interactive sessions advertise `clientCapabilities.elicitation.form: {}`
   and `clientCapabilities.session.configOptions.boolean: {}`,
   and parse `agentCapabilities.promptCapabilities` (`image`, `audio`, `embeddedContext`).

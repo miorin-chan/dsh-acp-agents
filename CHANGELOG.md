@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Save and apply per-agent model presets with the optional Model presets plugin.
+- Pause sending when the agent rejects or changes a model or reasoning effort.
+  Keep drafts, attachments, and queued follow-ups available for retry.
+
 ## 0.2.12 — 2026-12-30
 
 - Run the standalone Web checks with all four companion plugins built for DSH 0.4.1.

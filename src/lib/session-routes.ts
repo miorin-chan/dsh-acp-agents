@@ -13,7 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { AcpError } from './acp-core.js'
-import { AcpQueueChangedError, AcpQueueStorageError } from './prompt-queue.js'
+import { AcpModelConflictError, AcpQueueChangedError, AcpQueueStorageError } from './prompt-queue.js'
 import {
   emptyResponse,
   encodeSseComment,
@@ -316,6 +316,7 @@ export function registerSessionRoutes(
           return json({ ok: true, ...id === undefined ? {} : { id } })
         } catch (error) {
           if (error instanceof AcpOwnershipError) return failure('released', error.message, 409)
+          if (error instanceof AcpModelConflictError) return failure('model-conflict', error.message, 409)
           if (error instanceof AcpHandoffStorageError) return failure('handoff-storage', error.message, 409)
           if (error instanceof AcpQueueStorageError) return failure('queue-storage', error.message, 409)
           if (error instanceof AcpQueueChangedError) return failure('queue-changed', error.message, 409)

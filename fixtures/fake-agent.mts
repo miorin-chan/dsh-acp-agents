@@ -123,6 +123,8 @@ export interface FakeAgentOptions {
   readonly onSteer?: (params: Message, api: FakeAgentApi) => Promise<Message> | Message
   /** Scripted JSON-RPC error returned for `_session/steering`. */
   readonly steerError?: { readonly code: number, readonly message: string }
+  /** Omit the catalog in the load reply but keep it available for set_config_option. */
+  readonly omitLoadOptions?: boolean
   /** Scripted JSON-RPC error returned for `session/load`. */
   readonly loadSessionError?: { readonly code: number, readonly message: string }
   /** `session/update` notifications emitted while servicing `session/load` (history replay). */
@@ -377,7 +379,7 @@ export function createFakeAcp(options: FakeAgentOptions = {}): FakeAcp {
               write({
                 id: requestId,
                 result: {
-                  configOptions: pendingOptions,
+                  configOptions: options.omitLoadOptions ? undefined : pendingOptions,
                   ...pendingModes === undefined ? {} : { modes: pendingModes },
                   models: options.models,
                 },

@@ -103,6 +103,28 @@ test('NativeSessionBridge creates a V4-valid live session, streams deltas, and s
   assert.equal(streamTypes.at(-1), 'end')
 })
 
+test('a model conflict during native admission leaves the draft outside the session log', async () => {
+  const ctx = new Context()
+  const native = createMemoryNativeSessions(ctx)
+  const bridge = new NativeSessionBridge(ctx)
+  const sessionId = 'session-55555555-5555-4555-8555-555555555555'
+  const request = { sessionId, cwd: process.cwd(), title: 'Guard', prompt: 'Preserve me', profileId: 'codex' }
+  const beforeTurn = () => { throw new AcpError('configuration', 'model changed during admission') }
+  await assert.rejects(bridge.createSession({ ...request, beforeTurn }), /model changed during admission/)
+  assert.ok(!native.stored.has(sessionId))
+  await bridge.createSession(request)
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+  const session = native.stored.get(sessionId)!
+  const size = session.events.length
+  await assert.rejects(bridge.openTurn({ ...request, beforeTurn }), /model changed during admission/)
+  assert.equal(session.events.length, size)
+  assert.equal(bridge.hasOpenTurn(sessionId), false)
+  await bridge.openTurn(request)
+  assert.equal(session.events.filter(event => event.type === 'turn/start').length, 2)
+  await bridge.settleTurn(sessionId, { kind: 'completed' })
+  await bridge.hibernate(sessionId)
+})
+
 test('NativeSessionBridge repairs unsettled tools on cancel and buffers synchronous autonomous updates during openTurn', async () => {
   const ctx = new Context()
   const native = createMemoryNativeSessions(ctx)

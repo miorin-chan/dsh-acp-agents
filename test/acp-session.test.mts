@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { createFakeAcp, type FakeAgentApi } from '../fixtures/fake-agent.mts'
+import { createFakeAcp, type FakeAgentApi, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { normalizeConfig } from '../lib/config.js'
 import { AcpError } from '../lib/acp-core.js'
@@ -1199,6 +1199,114 @@ test('cancelling a running turn resolves pending elicitations with cancel action
   await h.manager.act({ action: 'cancel', id })
   await waitUntil(() => outcome !== undefined && h.manager.conversation(id)?.pendingQuestion === false)
   assert.deepEqual(outcome, { action: 'cancel' })
+})
+
+function selectOption(id: string, currentValue: string, ...values: string[]) {
+  return { id, name: id, type: 'select' as const, currentValue, options: values.map(value => ({ value, name: value })) }
+}
+
+async function resumeOptions(
+  t: test.TestContext,
+  saved: ReturnType<typeof selectOption>[],
+  options: FakeAgentOptions,
+) {
+  const fake = createFakeAcp({ loadSession: true, ...options })
+  const proc = await AcpSessionProcess.start({
+    command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws', spawn: fake.spawn,
+    disposeEofGraceMs: 40, disposeGraceMs: 25, resumeSessionId: 'sess-test',
+    restoreConfigOptions: saved, modelConfigId: 'engine', effortConfigId: 'depth',
+  }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
+  t.after(() => proc.dispose())
+  return { proc, fake }
+}
+
+test('restore retries saved choices only when the agent omits the catalog, never after explicit removal', async t => {
+  const saved = [selectOption('engine', 'old', 'old')]
+  const omitted = await resumeOptions(t, saved, { omitLoadOptions: true, configOptions: saved })
+  assert.equal(omitted.proc.modelConfigConflict, undefined)
+  assert.equal(omitted.fake.recorded.filter(r => r.method === 'session/set_config_option').length, 1)
+  const cleared = await resumeOptions(t, saved, { configOptions: [], setConfigError: { code: -32601, message: 'removed' } })
+  assert.match(cleared.proc.modelConfigConflict ?? '', /engine/)
+  assert.deepEqual(cleared.proc.configOptions, [])
+  assert.ok(!cleared.fake.recorded.some(r => r.method === 'session/set_config_option'))
+})
+
+test('resuming a stale model keeps live choices for repair and restores unrelated settings only', async t => {
+  const { proc, fake } = await resumeOptions(t, [
+    selectOption('engine', 'old'), selectOption('depth', 'high'), selectOption('style', 'short'),
+  ], { configOptions: [
+    selectOption('engine', 'new', 'new', 'other'), selectOption('depth', 'low', 'low', 'high'),
+    selectOption('style', 'long', 'short', 'long'),
+  ] })
+  assert.match(proc.modelConfigConflict ?? '', /old.*engine/)
+  const settings = fake.recorded.filter(r => r.method === 'session/set_config_option')
+  assert.deepEqual(settings.map(r => (r.params as { configId: string }).configId), ['style'])
+  await proc.setConfigOption('engine', 'other')
+  assert.equal(proc.configOptions[0]?.currentValue, 'other')
+})
+
+test('resuming a model that removed the saved effort leaves the new model available', async t => {
+  const model = selectOption('engine', 'new', 'new', 'other')
+  const { proc } = await resumeOptions(t, [model, selectOption('depth', '')], {
+    sessionCapabilities: { resume: true }, configOptions: [{ ...model, currentValue: 'other' }, selectOption('depth', '')],
+    onSetConfig: () => [model],
+  })
+  assert.match(proc.modelConfigConflict ?? '', /depth/)
+  assert.deepEqual(proc.configOptions, [model])
+})
+
+test('resuming an explicit empty effort requires confirmation, including when omitted by the agent', async t => {
+  const depth = selectOption('depth', 'low', '', 'low')
+  const saved = [{ ...depth, currentValue: '' }]
+  const { proc: ok } = await resumeOptions(t, saved, { configOptions: [depth] })
+  assert.equal(ok.modelConfigConflict, undefined)
+  assert.equal(ok.configOptions[0]?.currentValue, '')
+  for (const behavior of [
+    { setConfigError: { code: -32602, message: 'invalid' } },
+    { setConfigResult: {} },
+    { onSetConfig: () => [depth] },
+    { onSetConfig: () => [{ ...depth, currentValue: undefined }] },
+  ]) {
+    const { proc } = await resumeOptions(t, saved, { configOptions: [depth], ...behavior })
+    assert.match(proc.modelConfigConflict ?? '', /depth/)
+    await assert.rejects(proc.setConfigOption('depth', ''), AcpError)
+  }
+})
+
+test('resuming checks the final model even after an unrelated option changed it', async t => {
+  const model = selectOption('engine', 'first', 'first', 'second')
+  const style = selectOption('style', 'short', 'long', 'short')
+  const configOptions = [model, { ...style, currentValue: 'long' }]
+  const { proc } = await resumeOptions(t, [model, style], {
+    configOptions, onSetConfig: () => [{ ...model, currentValue: 'second' }, style],
+  })
+  assert.match(proc.modelConfigConflict ?? '', /engine.*first.*second/)
+  await assert.rejects(resumeOptions(t, [model, style], { configOptions, onSetConfig: () => configOptions }), /style.*short.*long/)
+})
+
+test('live option updates after a receipt supersede it, including an empty snapshot', async t => {
+  const model = selectOption('engine', 'first', 'first', 'second')
+  const { proc } = await resumeOptions(t, [model], {
+    configOptions: [model],
+    afterConfigResponse(api, selection) {
+      if (selection) api.update({ sessionUpdate: 'config_option_update', configOptions: [] })
+    },
+  })
+  await assert.rejects(proc.setConfigOption('engine', 'second'), /engine/)
+  assert.deepEqual(proc.configOptions, [])
+})
+
+test('a mode notification keeps the model selected by the preceding live receipt', async t => {
+  const model = selectOption('engine', 'first', 'first', 'second')
+  let agent!: FakeAgentApi
+  const { proc } = await resumeOptions(t, [model], {
+    configOptions: [model, selectOption('mode', 'plan', 'plan', 'ask')],
+    onSessionReady(api) { agent = api },
+  })
+  await proc.setConfigOption('engine', 'second')
+  agent.update({ sessionUpdate: 'current_mode_update', currentModeId: 'ask' })
+  await waitUntil(() => proc.configOptions[1]?.currentValue === 'ask')
+  assert.equal(proc.configOptions[0]?.currentValue, 'second')
 })
 
 test('sends type:boolean on strictBooleanConfig for startup and live setConfigOption', async t => {

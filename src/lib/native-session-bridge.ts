@@ -267,6 +267,8 @@ export type NativeTurnEndReason =
   | { readonly kind: 'error'; readonly message: string; readonly code?: string }
 
 export interface CreateNativeSessionInput {
+  /** Recheck after async admission and mounting, before appending any turn events. */
+  readonly beforeTurn?: () => void
   readonly sessionId: string
   readonly cwd: string
   readonly workspaceId?: string
@@ -278,6 +280,7 @@ export interface CreateNativeSessionInput {
 }
 
 export interface OpenNativeTurnInput {
+  readonly beforeTurn?: () => void
   readonly sessionId: string
   readonly cwd: string
   readonly profileId: string
@@ -684,6 +687,7 @@ export class NativeSessionBridge {
     if (sessions === undefined) return false
 
     const userContent = await this.admitUserContent(input.prompt, input.attachments)
+    input.beforeTurn?.()
     const agents = getService<NativeAgentsService>(this.ctx, 'agents')
     const live = !this.handles.has(input.sessionId) ? sessions.get(input.sessionId) : undefined
     let handle: NativeHandle
@@ -704,6 +708,12 @@ export class NativeSessionBridge {
       this.handles.set(input.sessionId, handle)
     } else {
       handle = await this.mountOwnedHandle(input.sessionId, 'create', input.cwd)
+      try {
+        input.beforeTurn?.()
+      } catch (error) {
+        await this.hibernate(input.sessionId, false)
+        throw error
+      }
     }
     this.turns.set(input.sessionId, this.createTurnState(1, input.profileId, input.model, handle.cwd))
 
@@ -836,6 +846,7 @@ export class NativeSessionBridge {
         await this.settleTurn(input.sessionId, { kind: 'interrupted' }, true)
       }
 
+      input.beforeTurn?.()
       const lastTurn = this.lastTurnOf(handle.session)
       const turn = lastTurn + 1
       this.turns.set(input.sessionId, this.createTurnState(turn, input.profileId, input.model, handle.cwd))

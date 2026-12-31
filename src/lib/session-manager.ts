@@ -21,11 +21,10 @@ import {
   AcpError,
   buildAcpPromptBlocks,
   contentBlockText,
-  findOption,
   findPermissionOption,
   isRecord,
   optionValues,
-  parseConfigOptions,
+  validateConfigOptionValue,
   readTokenUsage,
   readUsage,
   readWorkspaceAdditionalDirectories,
@@ -49,8 +48,9 @@ import type {
 import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.js'
 import { resolveTimeoutMs } from './deadline.js'
 import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
+import { modelChoice, modelConflict, modelOptions, observeCatalog } from './model-catalog.js'
 import { NativeSessionBridge, type NativeTurnEndReason } from './native-session-bridge.js'
-import { AcpPromptQueue, AcpQueueChangedError, AcpQueueStorageError } from './prompt-queue.js'
+import { AcpModelConflictError, AcpPromptQueue, AcpQueueChangedError, AcpQueueStorageError } from './prompt-queue.js'
 import { releaseBlockers, remoteDeleteTarget, type AcpReleaseBlocker } from './release-policy.js'
 import {
   sameMcpServers,
@@ -80,7 +80,14 @@ import {
   type AcpToolStatus,
   type AcpWakeMeta,
 } from './session-protocol.js'
-import { conversationDomain, type ActionRequest, type ConversationRecord, type ProfilePreference } from './session-schema.js'
+import {
+  conversationDomain, type ActionRequest, type ConversationRecord, type ObservedCatalogRecord, type ProfilePreference,
+} from './session-schema.js'
+
+type ConfigChange = Extract<ActionRequest, {
+  action: 'config' | 'stage_config' | 'config_model' | 'stage_config_model' | 'config_confirm' | 'stage_config_confirm'
+}>
+type ConfigTarget = Pick<ConversationRecord, 'id' | 'profileId' | 'configOptions' | 'modelConfigConflict'>
 
 const TITLE_LIMIT = 80
 const DEFAULT_AUTONOMOUS_QUIET_MS = 1_200
@@ -137,13 +144,14 @@ interface StagedRuntime {
   readonly cwd: string
   status: 'starting' | 'ready'
   configOptions: ConversationRecord['configOptions']
+  modelConfigConflict?: string
+  promoting?: boolean
   readonly controller: AbortController
   readonly sink: StagedSink
   ready: Promise<AcpSessionProcess>
   process: AcpSessionProcess | undefined
   idleTimer: ReturnType<typeof setTimeout> | undefined
   cancelled: boolean
-  promoted: boolean
 }
 
 export type SessionChange = AcpSessionChangeEvent
@@ -272,6 +280,7 @@ interface SessionRuntimeSlot {
   releasePhase?: 'preflight' | 'handoff'
   pendingHandoff?: PendingHandoff
   configuring: boolean
+  submitting?: boolean
   autonomousTurn?: ActiveAutonomousTurn
   promptSettlement?: Promise<void>
   steerQueue?: Promise<void>
@@ -345,8 +354,6 @@ function decodeSessionContentUpdate(update: Record<string, unknown>): DecodedCon
   }
 }
 
-const EFFORT_FALLBACK_IDS = ['reasoning_effort', 'effort', 'thought_level'] as const
-
 /** Owns thin ACP session bindings, native `Session` streaming, and live ACP processes. */
 export class AcpSessionManager {
   private readonly bridge: NativeSessionBridge
@@ -356,7 +363,9 @@ export class AcpSessionManager {
     if (record && !record.released) this.bump(record, { touchTime: false, immediate: true, catalog: true })
   })
   private readonly preferences = new Map<string, ProfilePreference>()
-  private readonly preferenceWrites = new Map<string, Promise<void>>()
+  private readonly applying = new WeakSet<ConfigTarget>()
+  private readonly catalogs = new Map<string, ObservedCatalogRecord>()
+  private readonly profileWrites = new Map<string, Promise<void>>()
   private readonly mutatedPreferences = new Set<string>()
   private readonly slots = new Map<string, SessionRuntimeSlot>()
   private readonly archiveStops = new Map<string, Promise<void>>()
@@ -441,6 +450,7 @@ export class AcpSessionManager {
       && entry.releasePhase === undefined
       && entry.pendingHandoff === undefined
       && !entry.configuring
+      && !entry.submitting
       && entry.autonomousTurn === undefined
       && entry.promptSettlement === undefined
       && entry.steerQueue === undefined
@@ -553,7 +563,7 @@ export class AcpSessionManager {
           void this.attachStorage(scope.storageDomain)
           return async () => {
             await this.followUps.detach()
-            await Promise.allSettled([...this.writes.values(), ...this.preferenceWrites.values()])
+            await Promise.allSettled([...this.writes.values(), ...this.profileWrites.values()])
             const current = this.domain
             this.domain = undefined
             this.table = undefined
@@ -590,6 +600,17 @@ export class AcpSessionManager {
       this.mutatedPreferences.clear()
       const toPersist = new Set(this.records.keys())
       let loadedAny = false
+      const catalogTable = domain.table('observed_catalog')
+      for (const [id, saved] of catalogTable.entries()) {
+        const live = this.catalogs.get(id)
+        this.catalogs.set(id, live ? {
+          models: live.models,
+          effortsByModel: { ...saved.effortsByModel, ...live.effortsByModel },
+        } : saved)
+        loadedAny = true
+      }
+      // Older bindings already contain advertised options. They reveal no actual request history.
+      const legacyOptions: ConversationRecord[] = []
       for (const [id, stored] of this.table.entries()) {
         if (this.records.has(id) || stored.id !== id) continue
         const record = structuredClone(stored)
@@ -614,7 +635,19 @@ export class AcpSessionManager {
           toPersist.add(id)
         }
         this.records.set(id, record)
+        if (!record.released && record.configOptions.length && !this.catalogs.has(record.profileId)) {
+          legacyOptions.push(record)
+        }
         this.catalogRevision = Math.max(this.catalogRevision, record.revision)
+      }
+      for (const { profileId, configOptions } of legacyOptions.sort((a, b) => a.updatedAt - b.updatedAt)) {
+        const profile = this.knownProfile(profileId)
+        if (!profile) continue
+        const catalog = observeCatalog(configOptions, profile, this.catalogs.get(profileId))
+        if (catalog) this.catalogs.set(profileId, catalog)
+      }
+      for (const [id, catalog] of this.catalogs) {
+        if (catalog !== catalogTable.get(id)) this.persistCatalog(id, catalog)
       }
       this.followUps.attach(domain.table('queued_prompts'), this.records)
       if (loadedAny) {
@@ -651,7 +684,10 @@ export class AcpSessionManager {
         id: profile.id,
         label: profile.label,
         ...profile.autoLoad === true ? { autoLoad: true } : {},
+        ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
+        ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
       })),
+      ...this.catalogs.size ? { observedCatalogs: Object.fromEntries(this.catalogs) } : {},
       conversations,
       processes: [...this.children.values()].map(child => this.processView(child)),
       ...staged === undefined ? {} : { staged },
@@ -668,6 +704,7 @@ export class AcpSessionManager {
       cwd: staged.cwd,
       status: staged.status,
       configOptions: staged.configOptions,
+      ...staged.modelConfigConflict === undefined ? {} : { modelConfigConflict: staged.modelConfigConflict },
       ...staged.process?.modeFallback === undefined ? {} : { modeFallback: staged.process.modeFallback },
     }
   }
@@ -711,6 +748,8 @@ export class AcpSessionManager {
       && request.action !== 'stop_process'
       && request.action !== 'unstage'
       && request.action !== 'stage_config'
+      && request.action !== 'stage_config_model'
+      && request.action !== 'stage_config_confirm'
       && request.action !== 'release'
     ) {
       this.assertAcpOwner(request.id)
@@ -732,16 +771,19 @@ export class AcpSessionManager {
       case 'stage': return this.stage(request.profileId, request.cwd)
       case 'stop_process': await this.stopChild(request.id); return undefined
       case 'unstage': await this.unstage(request.id); return undefined
-      case 'stage_config': await this.setStagedConfig(request.id, request.optionId, request.value); return undefined
+      case 'stage_config':
+      case 'stage_config_model':
+      case 'stage_config_confirm': await this.setStagedConfig(request); return undefined
       case 'enqueue':
       case 'queue_send':
       case 'queue_edit':
       case 'queue_remove': {
         const { id } = request
         const record = this.recordOf(id)
-        const runtime = this.getSlot(id)?.runtime
+        let runtime = this.getSlot(id)?.runtime
         if (request.action === 'enqueue') {
           this.profileOf(record.profileId)
+          this.assertSelection(record, runtime)
           // The first checkpoint can predate session/new. Never rely on that placeholder once the recipient is known.
           const saved = this.table?.get(id)
           if (!saved || saved.profileId !== record.profileId || saved.acpSessionId !== record.acpSessionId) {
@@ -754,6 +796,7 @@ export class AcpSessionManager {
           if (this.archiveStops.has(id)) throw new AcpError('session', 'This ACP session is being archived')
           const target = this.recordOf(id)
           if (request.action === 'queue_send') {
+            this.assertSelection(target, this.getSlot(id)?.runtime)
             // Reject a stale button before persisting a dispatch claim. No delivery was attempted.
             const slot = this.getSlot(id)
             if (target.status === 'starting' || slot?.start || slot?.waking || slot?.cancelling
@@ -764,6 +807,12 @@ export class AcpSessionManager {
               || (target.status !== 'running' && target.status !== 'idle'))) throw new AcpQueueChangedError()
           }
           return target
+        }, async () => {
+          if (!runtime) {
+            await this.restart(id)
+            runtime = this.getSlot(id)?.runtime
+            if (!runtime) throw new AcpQueueChangedError()
+          }
         }, (row, mode) => {
           this.assertSessionsEnabled()
           this.assertAcpOwner(id)
@@ -777,11 +826,13 @@ export class AcpSessionManager {
       case 'prompt': await this.prompt(request.id, request.text, request.attachments); return undefined
       case 'steer': await this.steer(request.id, request.text, request.attachments); return undefined
       case 'cancel': await this.cancel(request.id, request.force === true); return undefined
-      case 'config': {
+      case 'config':
+      case 'config_model':
+      case 'config_confirm': {
         const slot = this.slot(request.id)
-        if (slot.configuring) throw new AcpError('session', 'ACP configuration is already changing')
+        if (slot.configuring || slot.submitting) throw new AcpError('session', 'ACP configuration or submission is in progress')
         slot.configuring = true
-        try { await this.setConfig(request.id, request.optionId, request.value) }
+        try { await this.setConfig(request) }
         finally {
           slot.configuring = false
           this.pruneSlotIfIdle(request.id)
@@ -831,7 +882,7 @@ export class AcpSessionManager {
       await Promise.allSettled([...this.pendingRemoteDeletes])
       await this.followUps.detach()
       await this.bridge.dispose().catch(() => {})
-      await Promise.allSettled([...this.writes.values(), ...this.preferenceWrites.values()])
+      await Promise.allSettled([...this.writes.values(), ...this.profileWrites.values()])
       await this.storageFork?.dispose().catch(() => {})
       this.storageFork = undefined
       const current = this.domain
@@ -913,6 +964,8 @@ export class AcpSessionManager {
       ...record.stopReason === undefined ? {} : { stopReason: record.stopReason },
       ...record.usage === undefined ? {} : { usage: record.usage },
       ...record.releasedPressureTokens === undefined ? {} : { releasedPressureTokens: record.releasedPressureTokens },
+      ...record.lastUsed === undefined ? {} : { lastUsed: record.lastUsed },
+      ...record.modelConfigConflict === undefined ? {} : { modelConfigConflict: record.modelConfigConflict },
       updatedAt: record.updatedAt,
       revision: record.revision,
     }
@@ -998,9 +1051,10 @@ export class AcpSessionManager {
     record.canLoadSession = process.canLoadSession
     record.canDeleteSession = process.canDeleteSession
     record.canSteer = process.canSteer
-    if (!preserveConfigWhenEmpty || process.configOptions.length > 0) {
-      record.configOptions = cloneConfigOptions(process.configOptions)
+    if (!preserveConfigWhenEmpty || process.configOptions.length > 0 || process.modelConfigConflict) {
+      this.refreshOptions(record, process, false)
     }
+    record.modelConfigConflict ??= process.modelConfigConflict
   }
 
   private idleTimeoutMsOf(profileId: string): number {
@@ -1323,10 +1377,8 @@ export class AcpSessionManager {
   ): void {
     if (typeof requestedValue !== 'string') return
     const profile = this.knownProfile(profileId)
-    const beforeModel = findOption(beforeOptions, profile?.modelConfigId, 'model', ['model'])
-    const afterModel = findOption(afterOptions, profile?.modelConfigId, 'model', ['model'])
-    const beforeEffort = findOption(beforeOptions, profile?.effortConfigId, 'thought_level', EFFORT_FALLBACK_IDS)
-    const afterEffort = findOption(afterOptions, profile?.effortConfigId, 'thought_level', EFFORT_FALLBACK_IDS)
+    const { model: beforeModel, effort: beforeEffort } = modelOptions(beforeOptions, profile)
+    const { model: afterModel, effort: afterEffort } = modelOptions(afterOptions, profile)
 
     const isModel = optionId === beforeModel?.id || optionId === afterModel?.id
     const isEffort = !isModel && (optionId === beforeEffort?.id || optionId === afterEffort?.id)
@@ -1369,18 +1421,30 @@ export class AcpSessionManager {
       return Promise.resolve()
     }
     const snapshot = this.preferences.get(profileId)
-    const previous = this.preferenceWrites.get(profileId) ?? Promise.resolve()
-    const next = previous.catch(() => {}).then(async () => {
+    return this.writeProfile(profileId, async () => {
       if (this.preferences.get(profileId) !== snapshot) return
       if (snapshot === undefined || (snapshot.model === undefined && snapshot.effort === undefined)) {
         await table.delete(profileId)
       } else {
         await table.put(profileId, snapshot)
       }
-    }).catch(error => {
-      this.ctx.logger.warn(`acp-agents: interactive session preference write failed: ${error instanceof Error ? error.message : String(error)}`)
     })
-    this.preferenceWrites.set(profileId, next)
+  }
+
+  private persistCatalog(profileId: string, catalog: ObservedCatalogRecord): void {
+    const table = this.domain?.table('observed_catalog')
+    if (table === undefined || this.disposal !== undefined) return
+    void this.writeProfile(profileId, async () => {
+      if (this.catalogs.get(profileId) === catalog) await table.put(profileId, catalog)
+    })
+  }
+
+  private writeProfile(profileId: string, write: () => Promise<void>): Promise<void> {
+    const previous = this.profileWrites.get(profileId) ?? Promise.resolve()
+    const next = previous.then(write).catch(error => {
+      this.ctx.logger.warn(`acp-agents: interactive profile write failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    this.profileWrites.set(profileId, next)
     return next
   }
 
@@ -1656,14 +1720,14 @@ export class AcpSessionManager {
       || timeoutMs <= 0
       || this.staged !== target
       || target.status !== 'ready'
-      || target.promoted
+      || target.promoting || this.applying.has(target)
       || target.cancelled
     ) {
       return
     }
     const timer = setTimeout(() => {
       target.idleTimer = undefined
-      if (this.disposal !== undefined || this.staged !== target || target.promoted || target.cancelled) return
+      if (this.disposal !== undefined || this.staged !== target || target.promoting || this.applying.has(target) || target.cancelled) return
       void this.disposeStaged(target)
     }, timeoutMs)
     timer.unref?.()
@@ -1684,7 +1748,7 @@ export class AcpSessionManager {
     target.process = undefined
     target.controller.abort(new AcpError('session', 'ACP client loading was cancelled'))
     const [settled] = await Promise.allSettled([target.ready, this.disposeProcess(process)])
-    if (settled.status === 'fulfilled' && settled.value !== process && !target.promoted) {
+    if (settled.status === 'fulfilled' && settled.value !== process) {
       await this.disposeProcess(settled.value)
     }
   }
@@ -1808,6 +1872,7 @@ export class AcpSessionManager {
     const profile = this.profileOf(profileId)
     if (!isAbsolute(cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
     while (this.staged !== undefined) {
+      if (this.staged.promoting) throw new AcpError('session', 'ACP submission is in progress')
       await this.disposeStaged(this.staged)
     }
     this.assertOpen()
@@ -1831,7 +1896,6 @@ export class AcpSessionManager {
       process: undefined,
       idleTimer: undefined,
       cancelled: false,
-      promoted: false,
     }
 
     const ready = Promise.resolve().then(async () => {
@@ -1853,7 +1917,8 @@ export class AcpSessionManager {
             if (this.staged !== staged || staged.process !== proc) return
             const kind = update.sessionUpdate
             if (kind === 'config_option_update' || kind === 'current_mode_update') {
-              staged.configOptions = cloneConfigOptions(proc.configOptions)
+              if (this.applying.has(staged)) return
+              this.refreshOptions(staged, proc, true)
               this.catalogRevision += 1
               this.emit({ kind: 'state', immediate: true })
             }
@@ -1874,20 +1939,20 @@ export class AcpSessionManager {
         signal.addEventListener('abort', abort, { once: true })
         signal.throwIfAborted()
         if (startupFailure !== undefined) throw startupFailure
-        if (staged.promoted) return process
         if (this.disposal !== undefined || this.staged !== staged || staged.cancelled) {
           throw new AcpError('session', 'ACP client loading was cancelled')
         }
         staged.process = process
         staged.status = 'ready'
-        staged.configOptions = cloneConfigOptions(process.configOptions)
+        this.refreshOptions(staged, process, false)
+        staged.modelConfigConflict ??= process.modelConfigConflict
         this.scheduleStagedIdleTimer(staged)
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
         return process
       } catch (error) {
         await this.disposeProcess(process)
-        if (!staged.promoted && this.staged === staged) {
+        if (this.staged === staged) {
           this.clearStagedIdleTimer(staged)
           this.staged = undefined
           staged.process = undefined
@@ -1910,7 +1975,7 @@ export class AcpSessionManager {
       await ready
       return staged.id
     } catch (error) {
-      if (staged.cancelled || staged.promoted) return staged.id
+      if (staged.cancelled) return staged.id
       throw error
     }
   }
@@ -1919,50 +1984,128 @@ export class AcpSessionManager {
     const current = this.staged
     if (current === undefined) return
     if (id !== undefined && current.id !== id) return
+    if (current.promoting) throw new AcpError('session', 'ACP submission is in progress')
     await this.disposeStaged(current)
   }
 
-  private async setStagedConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
+  /** Fold agent notifications into one final snapshot during a compound selection. */
+  private refreshOptions(target: ConfigTarget, process: AcpSessionProcess, unsolicited: boolean): void {
+    const { profileId } = target
+    const profile = this.knownProfile(profileId)
+    const before = modelOptions(target.configOptions, profile)
+    target.configOptions = cloneConfigOptions(process.configOptions)
+    const after = modelOptions(target.configOptions, profile)
+    const catalog = observeCatalog(target.configOptions, profile, this.catalogs.get(profileId))
+    if (catalog) {
+      this.catalogs.set(profileId, catalog)
+      this.persistCatalog(profileId, catalog)
+    }
+    target.modelConfigConflict ??= modelConflict(target.configOptions, profile)
+    if (unsolicited) {
+      for (const field of ['model', 'effort'] as const) {
+        const previous = before[field]
+        if (previous && previous.currentValue !== after[field]?.currentValue) {
+          target.modelConfigConflict ??= `The agent changed "${previous.id}". Review the model and reasoning effort before sending.`
+        }
+      }
+    }
+  }
+
+  private assertSelection(target: ConfigTarget, process?: AcpSessionProcess): void {
+    const conflict = target.modelConfigConflict
+      ?? modelConflict(process?.configOptions ?? target.configOptions, this.knownProfile(target.profileId))
+    if (this.getSlot(target.id)?.configuring) throw new AcpModelConflictError('ACP configuration is already changing')
+    if (conflict) throw new AcpModelConflictError(conflict)
+  }
+
+  private async applyConfiguration(
+    target: ConfigTarget, process: AcpSessionProcess, request: ConfigChange,
+  ): Promise<void> {
+    const profile = this.knownProfile(target.profileId)
+    const before = cloneConfigOptions(process.configOptions)
+    const { model, effort } = modelOptions(before, profile)
+    const single = 'optionId' in request
+    const selecting = !single || request.optionId === model?.id || request.optionId === effort?.id
+    const repairing = selecting && !!target.modelConfigConflict
+    this.applying.add(target)
+    try {
+      if (single) {
+        await process.setConfigOption(request.optionId, request.value)
+        if (request.optionId === effort?.id && model
+          && modelOptions(process.configOptions, profile).model?.currentValue !== model.currentValue) {
+          throw new AcpError('configuration', 'The ACP agent changed the model while setting the reasoning effort')
+        }
+      } else if ('model' in request) {
+        if (!model) throw new AcpError('configuration', `Model "${request.model}" is unavailable`)
+        validateConfigOptionValue(model, request.model)
+        if (repairing || model.currentValue !== request.model) {
+          await process.setConfigOption(model.id, request.model)
+        }
+        if (request.effort !== undefined) {
+          const live = modelOptions(process.configOptions, profile).effort
+          if (!live) throw new AcpError('configuration', `Model "${request.model}" offers no reasoning effort "${request.effort}"`)
+          validateConfigOptionValue(live, request.effort)
+          if (repairing || live.currentValue !== request.effort) {
+            await process.setConfigOption(live.id, request.effort)
+          }
+        }
+        const actual = modelChoice(process.configOptions, profile)
+        if (actual?.model !== request.model || (request.effort !== undefined && actual.effort !== request.effort)) {
+          throw new AcpError('configuration', 'The ACP agent did not accept the requested model and reasoning effort')
+        }
+      } else if (!target.modelConfigConflict || [model, effort].some(o => o && (o.type === 'boolean' || optionValues(o).length))) {
+        throw new AcpError('configuration', 'Select an available model or reasoning effort to resolve the conflict')
+      }
+      if (selecting) {
+        const conflict = modelConflict(process.configOptions, profile)
+        if (conflict) throw new AcpError('configuration', conflict)
+        delete target.modelConfigConflict
+      }
+      if (single) {
+        const actual = repairing ? modelChoice(process.configOptions, profile) : undefined
+        if (actual) this.setPreference(target.profileId, actual.model, actual.effort)
+        else this.rememberSelection(target.profileId, request.optionId, request.value, before, process.configOptions)
+      } else if ('model' in request) {
+        this.setPreference(target.profileId, request.model, request.effort)
+      }
+    } catch (error) {
+      if (selecting && (single || 'model' in request)) {
+        target.modelConfigConflict = (error instanceof Error ? error.message : String(error)) || 'The agent rejected the model selection'
+        throw new AcpModelConflictError(target.modelConfigConflict)
+      }
+      throw error
+    } finally {
+      // The agent may already have changed model before rejecting the requested effort.
+      this.applying.delete(target)
+      this.refreshOptions(target, process, !selecting)
+    }
+  }
+
+  private async setStagedConfig(request: ConfigChange): Promise<void> {
     const staged = this.staged
     if (
       staged === undefined
-      || staged.id !== id
+      || staged.id !== request.id
       || staged.status !== 'ready'
       || staged.process === undefined
       || staged.process.isClosed
     ) {
       throw new AcpError('session', 'the pre-loaded ACP client is not ready')
     }
+    if (this.applying.has(staged) || staged.promoting) throw new AcpError('session', 'ACP configuration or submission is in progress')
     const process = staged.process
-    const beforeOptions = cloneConfigOptions(process.configOptions)
-    const option = beforeOptions.find(candidate => candidate.id === optionId)
-    if (option === undefined) {
-      throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
-    }
     this.clearStagedIdleTimer(staged)
     try {
-      await process.setConfigOption(optionId, value)
-      const afterOptions = cloneConfigOptions(process.configOptions)
+      await this.applyConfiguration(staged, process, request)
       if (this.staged !== staged || staged.process !== process) {
-        if (staged.promoted && staged.sink.record !== undefined && this.getSlot(staged.sink.record.id)?.runtime === process) {
-          this.rememberSelection(staged.profileId, optionId, value, beforeOptions, afterOptions)
-          staged.sink.record.configOptions = afterOptions
-          this.bump(staged.sink.record, { touchTime: false, immediate: true, catalog: false })
-          void this.persist(staged.sink.record.id)
-          return
-        }
         throw new AcpError('session', 'the pre-loaded ACP client disconnected while applying configuration')
       }
-      this.rememberSelection(staged.profileId, optionId, value, beforeOptions, afterOptions)
-      staged.configOptions = afterOptions
-      this.scheduleStagedIdleTimer(staged)
-      this.catalogRevision += 1
-      this.emit({ kind: 'state', immediate: true })
-    } catch (error) {
+    } finally {
       if (this.staged === staged && staged.process === process) {
         this.scheduleStagedIdleTimer(staged)
+        this.catalogRevision += 1
+        this.emit({ kind: 'state', immediate: true })
       }
-      throw error
     }
   }
 
@@ -1990,27 +2133,29 @@ export class AcpSessionManager {
       this.assertWorkspaceMatchesCwd(workspaceId, cwd)
     }
 
-    let claimedStaged: StagedRuntime | undefined
+    let claim: { staged: StagedRuntime; process: AcpSessionProcess } | undefined
     if (stagedId !== undefined) {
       const candidate = this.staged
+      if (candidate?.id === stagedId && candidate.status === 'starting') await candidate.ready
+      this.assertSessionsEnabled()
       if (
         candidate === undefined
+        || this.staged !== candidate
         || candidate.id !== stagedId
         || candidate.profileId !== profile.id
         || candidate.cwd !== effectiveCwd
         || candidate.cancelled
-        || (candidate.status === 'ready' && (candidate.process === undefined || candidate.process.isClosed))
+        || !candidate.process || candidate.process.isClosed
       ) {
         throw new AcpError(
           'session',
           'the pre-loaded ACP client is no longer available; load it again or send to start a new session',
         )
       }
-      claimedStaged = candidate
-    }
-
-    if (claimedStaged?.status === 'ready' && claimedStaged.process !== undefined) {
-      buildAcpPromptBlocks(firstPrompt, normalizedAttachments, claimedStaged.process.promptCapabilities)
+      if (this.applying.has(candidate) || candidate.promoting) throw new AcpError('session', 'ACP configuration or submission is in progress')
+      this.assertSelection(candidate, candidate.process)
+      buildAcpPromptBlocks(firstPrompt, normalizedAttachments, candidate.process.promptCapabilities)
+      claim = { staged: candidate, process: candidate.process }
     }
 
     const now = Date.now()
@@ -2034,46 +2179,58 @@ export class AcpSessionManager {
 
     // Create (or adopt an agentless blank session in place) BEFORE returning so the browser
     // can navigate into or stay inside `main.conversation` with zero race against `api-session/added`.
-    const initialModel = claimedStaged?.status === 'ready' && claimedStaged.process !== undefined
-      ? this.activeModelOf(
-          { ...record, configOptions: cloneConfigOptions(claimedStaged.process.configOptions) },
-          claimedStaged.process,
-        )
+    const initialModel = claim
+      ? this.activeModelOf({ ...record, configOptions: claim.staged.configOptions }, claim.process)
       : this.activeModelOf(record)
-    await this.bridge.createSession({
-      sessionId: id,
-      cwd: effectiveCwd,
-      ...effectiveWorkspaceId === undefined ? {} : { workspaceId: effectiveWorkspaceId },
-      title: initialTitle,
-      prompt: firstPrompt,
-      ...normalizedAttachments === undefined ? {} : { attachments: normalizedAttachments },
-      profileId: profile.id,
-      model: initialModel,
-    })
+    if (claim) {
+      this.clearStagedIdleTimer(claim.staged)
+      claim.staged.promoting = true
+    }
+    try {
+      await this.bridge.createSession({
+        sessionId: id,
+        cwd: effectiveCwd,
+        ...effectiveWorkspaceId === undefined ? {} : { workspaceId: effectiveWorkspaceId },
+        title: initialTitle,
+        prompt: firstPrompt,
+        ...normalizedAttachments === undefined ? {} : { attachments: normalizedAttachments },
+        profileId: profile.id,
+        model: initialModel,
+        beforeTurn: () => {
+          if (!claim) return
+          if (this.staged !== claim.staged || claim.process.isClosed) {
+            throw new AcpError('session', 'The pre-loaded ACP client disconnected before sending the prompt')
+          }
+          this.assertSelection(claim.staged, claim.process)
+        },
+      })
+    } catch (error) {
+      if (claim) {
+        claim.staged.promoting = false
+        this.scheduleStagedIdleTimer(claim.staged)
+      }
+      throw error
+    }
 
-    if (claimedStaged !== undefined) {
-      this.clearStagedIdleTimer(claimedStaged)
-      claimedStaged.promoted = true
-      this.staged = undefined
-      claimedStaged.sink.record = record
-      const child = this.children.get(claimedStaged.id)
+    if (claim) {
+      const { staged, process } = claim
+      if (this.staged === staged) this.staged = undefined
+      staged.sink.record = record
+      const child = this.children.get(staged.id)
       if (child) child.conversationId = record.id
       this.records.set(record.id, record)
-      if (claimedStaged.status === 'ready' && claimedStaged.process !== undefined) {
-        const process = claimedStaged.process
-        claimedStaged.process = undefined
-        this.slot(record.id).runtime = process
-        this.bindProcessToRecord(record, process, true)
-        this.catalogRevision += 1
-        this.emit({ kind: 'state', immediate: true })
-        void this.persist(record.id)
-        void this.launchPromotedReady(record, process, firstPrompt, normalizedAttachments)
-      } else {
-        this.slot(record.id).start = { controller: claimedStaged.controller, ready: claimedStaged.ready }
-        this.catalogRevision += 1
-        this.emit({ kind: 'state', immediate: true })
-        void this.persist(record.id)
-        void this.launchPromotedStarting(record, claimedStaged.ready, firstPrompt, normalizedAttachments)
+      staged.process = undefined
+      this.slot(record.id).runtime = process
+      this.bindProcessToRecord(record, process)
+      // A selection in the Hero may already have resolved the original startup conflict.
+      record.modelConfigConflict = staged.modelConfigConflict
+      this.catalogRevision += 1
+      this.emit({ kind: 'state', immediate: true })
+      try {
+        await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false, attachments: normalizedAttachments })
+      } catch (error) {
+        await this.recoverFailedStart(record, error, { settleTurn: true, touchTime: true })
+        throw error
       }
       return record.id
     }
@@ -2084,52 +2241,6 @@ export class AcpSessionManager {
     void this.persist(record.id)
     void this.launchInitialRuntime(record, profile, firstPrompt, normalizedAttachments)
     return record.id
-  }
-
-  private async launchPromotedReady(
-    record: ConversationRecord,
-    process: AcpSessionProcess,
-    firstPrompt: string,
-    attachments?: readonly AcpPromptAttachment[],
-  ): Promise<void> {
-    const id = record.id
-    try {
-      if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
-        return
-      }
-      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false, attachments })
-    } catch (error) {
-      await this.recoverFailedStart(record, error, { settleTurn: true, touchTime: true })
-    }
-  }
-
-  private async launchPromotedStarting(
-    record: ConversationRecord,
-    ready: Promise<AcpSessionProcess>,
-    firstPrompt: string,
-    attachments?: readonly AcpPromptAttachment[],
-  ): Promise<void> {
-    const id = record.id
-    const slot = this.slot(id)
-    slot.waking = true
-    try {
-      const process = await ready
-      if (this.disposal !== undefined || this.records.get(id) !== record || record.status !== 'starting') {
-        await this.disposeProcess(process)
-        return
-      }
-      slot.runtime = process
-      this.bindProcessToRecord(record, process)
-      await this.beginPromptTurn(record, process, firstPrompt, { openNativeTurn: false, attachments })
-    } catch (error) {
-      await this.recoverFailedStart(record, error, { settleTurn: true, touchTime: true })
-    } finally {
-      slot.start = undefined
-      slot.startCancelled = false
-      slot.cancelling = false
-      slot.waking = false
-      this.pruneSlotIfIdle(id)
-    }
   }
 
   private async launchInitialRuntime(
@@ -2411,15 +2522,17 @@ export class AcpSessionManager {
         && runtime !== undefined && slot?.runtime === runtime && !runtime.isClosed && !slot.cancelling
         && slot.releasePhase === undefined && slot.pendingHandoff === undefined
         && record.status === 'idle' && (!record.stopReason || record.stopReason === 'end_turn')
+        && !slot.configuring && !record.modelConfigConflict
         && !this.hasPendingPermission(id) && !this.hasPendingQuestion(id)
         && this.activeProfile(record.profileId) !== undefined && this.runtimeSettings?.sessionsEnabled() !== false
     }
     if (!ready()) return
     void this.followUps.advance(record, ready, row => {
+      this.assertSelection(record, runtime)
       if (!ready()) throw new AcpError('session', 'The turn changed before sending the follow-up')
       return this.prompt(id, row.text, row.attachments)
     }).catch(error => {
-      if (record.released || this.disposal !== undefined) return
+      if (record.released || this.disposal !== undefined || error instanceof AcpModelConflictError) return
       record.lastError = error instanceof Error ? error.message : String(error)
       this.bump(record, { touchTime: false, immediate: true })
     })
@@ -2432,19 +2545,35 @@ export class AcpSessionManager {
       throw new AcpError('prompt', 'this conversation is already running')
     }
     const { trimmed, attachments: normalizedAttachments } = normalizePromptInput(text, attachments)
-
-    const process = await this.ensureLiveRuntime(record)
-    this.assertAcpOwner(id)
-    if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
-      throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
+    this.assertSelection(record, this.getSlot(id)?.runtime)
+    const slot = this.slot(id)
+    if (slot.submitting) throw new AcpError('prompt', 'this conversation is already submitting')
+    slot.submitting = true
+    try {
+      const process = await this.ensureLiveRuntime(record)
+      this.assertAcpOwner(id)
+      if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
+        throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
+      }
+      if (this.isTurnActive(record, process)) {
+        throw new AcpError('prompt', 'this conversation is already running')
+      }
+      await this.beginPromptTurn(record, process, trimmed, {
+        openNativeTurn: true,
+        ...normalizedAttachments === undefined ? {} : { attachments: normalizedAttachments },
+      })
+    } catch (error) {
+      if (record.status === 'starting' && slot.runtime && error instanceof AcpModelConflictError) {
+        record.status = 'idle'
+        this.bump(record, { touchTime: false, immediate: true })
+        this.settleIdleOrHibernate(record)
+        await this.persist(id)
+      }
+      throw error
+    } finally {
+      slot.submitting = false
+      this.pruneSlotIfIdle(id)
     }
-    if (this.isTurnActive(record, process)) {
-      throw new AcpError('prompt', 'this conversation is already running')
-    }
-    await this.beginPromptTurn(record, process, trimmed, {
-      openNativeTurn: true,
-      ...normalizedAttachments === undefined ? {} : { attachments: normalizedAttachments },
-    })
   }
 
   private serializeSteer<T>(id: string, work: () => Promise<T>): Promise<T> {
@@ -2522,16 +2651,20 @@ export class AcpSessionManager {
         throw new AcpError('session', 'no active ACP prompt to steer')
       }
 
+      this.assertSelection(record, process)
       const steerBlocks = buildAcpPromptBlocks(trimmed, normalizedAttachments, process.promptCapabilities)
       const admitted = normalizedAttachments !== undefined
         ? await this.bridge.admitUserContent(trimmed, normalizedAttachments)
         : undefined
+      this.assertSelection(record, process)
+      const selection = modelChoice(process.configOptions, this.knownProfile(record.profileId))
       const result = await process.steer(steerBlocks)
       if (this.disposal !== undefined || this.records.get(id) !== record || this.getSlot(id)?.runtime !== process) {
         throw new AcpError('session', 'the ACP session disconnected while steering')
       }
 
       if (result.outcome === 'injected') {
+        record.lastUsed = selection
         this.bridge.appendSteer(id, trimmed, admitted)
         this.bump(record, { touchTime: true, immediate: true })
         await this.persist(id)
@@ -2553,6 +2686,7 @@ export class AcpSessionManager {
       }
 
       if (result.outcome === 'startedNewTurn') {
+        record.lastUsed = selection
         if (process.isRunning) {
           this.bridge.appendSteer(id, trimmed, admitted)
           this.bump(record, { touchTime: true, immediate: true })
@@ -2601,6 +2735,7 @@ export class AcpSessionManager {
     const id = record.id
     const profile = this.knownProfile(record.profileId)
     const timeoutMs = resolveTimeoutMs(this.config.sessionTimeoutMs, profile?.timeoutMs)
+    this.assertSelection(record, process)
     const promptBlocks = buildAcpPromptBlocks(trimmed, options.attachments, process.promptCapabilities)
     const previousStatus = record.status
     const previousLastError = record.lastError
@@ -2612,6 +2747,7 @@ export class AcpSessionManager {
         profileId: record.profileId,
         model: this.activeModelOf(record, process),
         prompt: trimmed,
+        beforeTurn: () => this.assertSelection(record, process),
         ...options.attachments === undefined ? {} : { attachments: options.attachments },
       })
     } else {
@@ -2625,8 +2761,6 @@ export class AcpSessionManager {
     const slot = this.slot(id)
     slot.cancelling = false
     slot.turnContextUsed = undefined
-    this.bump(record, { touchTime: true, immediate: true })
-    await this.persist(id)
     if (this.disposal !== undefined || this.getSlot(id)?.runtime !== process) {
       if (this.records.get(id) === record && record.status === 'running' && this.getSlot(id)?.runtime === undefined) {
         record.status = options.openNativeTurn ? previousStatus : 'idle'
@@ -2639,6 +2773,17 @@ export class AcpSessionManager {
       throw new AcpError('session', 'the ACP session disconnected before sending the prompt')
     }
 
+    try {
+      this.assertSelection(record, process)
+    } catch (error) {
+      await this.bridge.settleTurn(id, { kind: 'interrupted' })
+      record.status = 'idle'
+      this.bump(record, { touchTime: false, immediate: true })
+      this.settleIdleOrHibernate(record)
+      await this.persist(id)
+      throw error
+    }
+    const lastUsed = modelChoice(process.configOptions, profile)
     const settlement = process.promptRaw(promptBlocks, timeoutMs).then(async result => {
       let current = this.getSlot(id)
       if (current?.runtime !== process) return
@@ -2687,6 +2832,9 @@ export class AcpSessionManager {
       }
     })
     this.slot(id).promptSettlement = settlement
+    record.lastUsed = lastUsed
+    this.bump(record, { touchTime: true, immediate: true })
+    void this.persist(id)
   }
 
   private async forceStopTurn(record: ConversationRecord): Promise<void> {
@@ -2748,7 +2896,8 @@ export class AcpSessionManager {
     void this.persist(id)
   }
 
-  private async setConfig(id: string, optionId: string, value: AcpConfigValue): Promise<void> {
+  private async setConfig(request: ConfigChange): Promise<void> {
+    const { id } = request
     const record = this.recordOf(id)
     if (this.isTurnActive(record)) {
       throw new AcpError('configuration', 'cannot change configuration while a turn is running')
@@ -2760,34 +2909,19 @@ export class AcpSessionManager {
     if (this.isTurnActive(record, process)) {
       throw new AcpError('configuration', 'cannot change configuration while a turn is running')
     }
-    const beforeOptions = cloneConfigOptions(process.configOptions)
-    const option = beforeOptions.find(candidate => candidate.id === optionId)
-    if (option === undefined) {
-      if (!this.isTurnActive(record, process)) record.status = 'idle'
-      this.bump(record, { touchTime: false, immediate: true })
-      this.settleIdleOrHibernate(record)
-      throw new AcpError('configuration', `unknown configuration option "${optionId}"`)
-    }
     try {
-      await process.setConfigOption(optionId, value)
+      await this.applyConfiguration(record, process, request)
       if (this.getSlot(id)?.runtime !== process) {
         throw new AcpError('session', 'the ACP session disconnected while applying configuration')
       }
-      const afterOptions = cloneConfigOptions(process.configOptions)
-      this.rememberSelection(record.profileId, optionId, value, beforeOptions, afterOptions)
-      record.configOptions = afterOptions
-      this.syncBridgeModelAndContext(record, process)
-      if (!this.isTurnActive(record, process)) record.status = 'idle'
-      this.bump(record, { touchTime: false, immediate: true })
-      this.settleIdleOrHibernate(record)
-      await this.persist(id)
-    } catch (error) {
-      if (this.getSlot(id)?.runtime === process && record.status === 'starting') {
-        record.status = 'idle'
+    } finally {
+      if (this.getSlot(id)?.runtime === process) {
+        this.syncBridgeModelAndContext(record, process)
+        if (!this.isTurnActive(record, process)) record.status = 'idle'
         this.bump(record, { touchTime: false, immediate: true })
         this.settleIdleOrHibernate(record)
+        await this.persist(id)
       }
-      throw error
     }
   }
 
@@ -3368,13 +3502,12 @@ export class AcpSessionManager {
     }
     switch (kind) {
       case 'config_option_update': {
-        const options = parseConfigOptions(update.configOptions)
-        if (options.length > 0) {
-          record.configOptions = cloneConfigOptions(options)
-          this.syncBridgeModelAndContext(record)
-          this.bump(record, { touchTime: false, immediate: true, catalog: false })
-          void this.persist(record.id)
-        }
+        const slot = this.getSlot(record.id)
+        if (!slot?.runtime || this.applying.has(record)) return
+        this.refreshOptions(record, slot.runtime, true)
+        this.syncBridgeModelAndContext(record)
+        this.bump(record, { touchTime: false, immediate: true })
+        void this.persist(record.id)
         return
       }
       case 'current_mode_update': {
@@ -3430,7 +3563,7 @@ export class AcpSessionManager {
 
   private activeModelOf(record: ConversationRecord, process?: AcpSessionProcess): string {
     const profile = this.knownProfile(record.profileId)
-    const option = findOption(record.configOptions, profile?.modelConfigId, 'model', ['model'])
+    const { model: option } = modelOptions(record.configOptions, profile)
     if (typeof option?.currentValue === 'string' && option.currentValue.trim() !== '') {
       return option.currentValue.trim()
     }

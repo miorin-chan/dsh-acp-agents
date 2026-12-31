@@ -23,7 +23,6 @@ import {
   buildSetConfigOptionParams,
   classifySpawnError,
   contentBlockText,
-  findOption,
   formatStartupRpcError,
   IMAGE_PROMPT_UNSUPPORTED_MESSAGE,
   initializeAcpConnection,
@@ -53,6 +52,7 @@ import {
   type Respond,
 } from './acp-core.js'
 import { scheduleLongTimeout } from './deadline.js'
+import { modelOptions } from './model-catalog.js'
 import type { PresetMode } from './config.js'
 import {
   parseFormElicitationRequest,
@@ -415,6 +415,25 @@ function mergeTopLevelModes(
   }
 }
 
+type ModelIds = Pick<AcpSessionLaunch, 'modelConfigId' | 'effortConfigId'>
+
+// A missing raw currentValue normalizes to an empty string, also a valid explicit effort.
+function optionMismatch(
+  entries: readonly AcpConfigOptionEntry[], id: string, value: AcpConfigValue, selection: boolean,
+): string | undefined {
+  const actual = entries.find(option => option.id === id)
+  const current = selection ? actual?.rawCurrentValue : actual?.currentValue
+  if (current === value) return undefined
+  const reported = actual === undefined ? 'not advertised'
+    : typeof current === 'string' || typeof current === 'boolean' ? JSON.stringify(current) : 'no value reported'
+  return `session option "${id}" requested "${String(value)}", final state: ${reported}`
+}
+
+function mergeOptions(next: AcpConfigOptionEntry[], previous: AcpConfigOptionEntry[], topLevel: boolean) {
+  const mode = topLevel && !hasModeConfigOption(next) ? previous.find(isModeConfigOption) : undefined
+  return { entries: mode ? [...next, mode] : next, usingTopLevelModes: mode !== undefined }
+}
+
 /**
  * Order saved config options for post-`session/load` restoration:
  * model -> effort -> other options -> mode (permission mode last so earlier
@@ -431,8 +450,9 @@ function orderDesiredRestoreOptions(
     seen.add(option.id)
     ordered.push({ id: option.id, value: option.currentValue })
   }
-  push(findOption(saved, launch.modelConfigId, 'model', ['model']))
-  push(findOption(saved, launch.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level']))
+  const fields = modelOptions(saved, launch)
+  push(fields.model)
+  push(fields.effort)
   for (const option of saved) {
     if (!isModeConfigOption(option)) push(option)
   }
@@ -457,15 +477,9 @@ function legacyResumeProfileDefaults(
     seen.add(id)
     ordered.push({ id, value })
   }
-  if (launch.model !== undefined) {
-    push(findOption(liveOptions, launch.modelConfigId, 'model', ['model'])?.id, launch.model)
-  }
-  if (launch.effort !== undefined) {
-    push(
-      findOption(liveOptions, launch.effortConfigId, 'thought_level', ['reasoning_effort', 'effort', 'thought_level'])?.id,
-      launch.effort,
-    )
-  }
+  const { model, effort } = modelOptions(liveOptions, launch)
+  push(model?.id, launch.model)
+  push(effort?.id, launch.effort)
   const extraEntries = Object.entries(launch.sessionOptions ?? {})
   for (const [id, value] of extraEntries) {
     const live = liveOptions.find(option => option.id === id)
@@ -594,7 +608,10 @@ export class AcpSessionProcess {
     private readonly disposeGraceMs: number,
     private readonly teardownMode: 'kill' | 'detach',
     private readonly rpcTimeoutMs: number,
+    private readonly modelIds: ModelIds,
     private readonly onDiagnostic?: (message: string) => void,
+    /** Startup only. The manager owns subsequent repairs and conflict state. */
+    readonly modelConfigConflict?: string,
   ) {
     this.optionEntries = [...optionEntries]
     this.usingTopLevelModes = usingTopLevelModes
@@ -770,6 +787,7 @@ export class AcpSessionProcess {
     let pendingStartupUsageUpdate: { readonly update: Record<string, unknown>; readonly meta?: Record<string, unknown> } | undefined
     const replayMode = launch.resumeHistoryMode ?? 'suppress'
     let optionEntries: AcpConfigOptionEntry[] = []
+    let receivedCatalog = false
     let usingTopLevelModes = false
     let legacyModelId: string | undefined
     let authMethodNames: readonly string[] = []
@@ -811,15 +829,12 @@ export class AcpSessionProcess {
         const topMeta = isRecord(params._meta) ? params._meta : undefined
         if (update.sessionUpdate === 'config_option_update') {
           const nextEntries = parseConfigOptionEntries(update.configOptions)
-          if (nextEntries !== undefined && (nextEntries.length > 0 || strictReceipt)) {
-            let merged = nextEntries
-            if (hasModeConfigOption(merged)) {
-              usingTopLevelModes = false
-            } else if (usingTopLevelModes) {
-              const modeEntry = optionEntries.find(isModeConfigOption)
-              if (modeEntry !== undefined) merged = [...merged, modeEntry]
-            }
-            optionEntries = merged
+          if (nextEntries !== undefined) {
+            receivedCatalog = true
+            const merged = mergeOptions(nextEntries, instance?.optionEntries ?? optionEntries,
+              instance?.usingTopLevelModes ?? usingTopLevelModes)
+            optionEntries = merged.entries
+            usingTopLevelModes = merged.usingTopLevelModes
             if (instance !== undefined) {
               instance.optionEntries = optionEntries
               instance.usingTopLevelModes = usingTopLevelModes
@@ -831,7 +846,7 @@ export class AcpSessionProcess {
         if (update.sessionUpdate === 'current_mode_update') {
           const mode = typeof update.currentModeId === 'string' ? update.currentModeId : undefined
           if (mode !== undefined) {
-            optionEntries = optionEntries.map(entry => isModeConfigOption(entry)
+            optionEntries = (instance?.optionEntries ?? optionEntries).map(entry => isModeConfigOption(entry)
               ? { ...entry, currentValue: mode, rawCurrentValue: mode }
               : entry)
             if (instance !== undefined) {
@@ -991,7 +1006,10 @@ export class AcpSessionProcess {
       const applySessionSetupOptions = (payload: unknown): void => {
         if (!isRecord(payload)) return
         const nextEntries = parseConfigOptionEntries(payload.configOptions)
-        if (nextEntries !== undefined) optionEntries = nextEntries
+        if (nextEntries !== undefined) {
+          receivedCatalog = true
+          optionEntries = nextEntries
+        }
         const merged = mergeTopLevelModes(payload.modes, optionEntries)
         if (merged !== undefined) {
           optionEntries = merged.entries
@@ -1088,7 +1106,7 @@ export class AcpSessionProcess {
       }
       const establishedSessionId = sessionId
 
-      const applyOptionRpc = async (configId: string, value: AcpConfigValue): Promise<boolean> => {
+      const applyOptionRpc = async (configId: string, value: AcpConfigValue, restoringSelection = false): Promise<boolean> => {
         if (usingTopLevelModes && configId === 'mode') {
           if (typeof value !== 'string') {
             throw new AcpError('configuration', 'the agent exposes "mode" as select, not boolean')
@@ -1112,19 +1130,16 @@ export class AcpSessionProcess {
             buildSetConfigOptionParams(establishedSessionId, configId, value),
             (response) => {
               const nextEntries = isRecord(response) ? parseConfigOptionEntries(response.configOptions) : undefined
-              if (requireReceipt && nextEntries === undefined) {
-                throw new AcpError('configuration', `the agent did not return configOptions after setting "${configId}"`)
-              }
-              if (nextEntries !== undefined && (nextEntries.length > 0 || requireReceipt)) {
-                let merged = nextEntries
-                if (hasModeConfigOption(merged)) {
-                  usingTopLevelModes = false
-                } else if (usingTopLevelModes) {
-                  const modeEntry = optionEntries.find(isModeConfigOption)
-                  if (modeEntry !== undefined) merged = [...merged, modeEntry]
-                }
-                optionEntries = merged
+              if (nextEntries !== undefined && (nextEntries.length > 0 || requireReceipt || restoringSelection)) {
+                const merged = mergeOptions(nextEntries, optionEntries, usingTopLevelModes)
+                optionEntries = merged.entries
+                usingTopLevelModes = merged.usingTopLevelModes
                 receivedOptions = true
+              } else if (restoringSelection) {
+                // Never invent a confirmed model from a request without a receipt.
+                return
+              } else if (requireReceipt) {
+                throw new AcpError('configuration', `the agent did not return configOptions after setting "${configId}"`)
               } else {
                 optionEntries = optionEntries.map(entry => entry.id === configId
                   ? { ...entry, currentValue: value, rawCurrentValue: value }
@@ -1137,17 +1152,13 @@ export class AcpSessionProcess {
         return receivedOptions
       }
 
+      let modelConfigConflict: string | undefined
       let modeFallback: AcpModeFallback | undefined
       if (!resumed) {
         startupStage = 'configuration'
         const currentOptions = () => (strictReceipt ? optionEntries.map(toRawConfigOption) : optionEntries)
-        const findModel = () => findOption(optionEntries, launch.modelConfigId, 'model', ['model'])
-        const findEffort = () => findOption(
-          optionEntries,
-          launch.effortConfigId,
-          'thought_level',
-          ['reasoning_effort', 'effort', 'thought_level'],
-        )
+        const findModel = () => modelOptions(optionEntries, launch).model
+        const findEffort = () => modelOptions(optionEntries, launch).effort
         const trySoft = async (
           field: 'model' | 'effort',
           option: AcpConfigOption | undefined,
@@ -1223,7 +1234,8 @@ export class AcpSessionProcess {
         if (modeFallback) launch.onDiagnostic?.(modeFallbackMessage(modeFallback))
       } else {
         const saved = launch.restoreConfigOptions ?? []
-        let advertisedOnLoad = optionEntries.length > 0
+        // An explicit empty catalog retires the old options. Only omission permits replay.
+        let advertisedOnLoad = receivedCatalog || optionEntries.length > 0
         if (!advertisedOnLoad && saved.length > 0) {
           optionEntries = saved.map(toOptionEntry)
         }
@@ -1233,48 +1245,71 @@ export class AcpSessionProcess {
 
         if (desired.length > 0) {
           startupStage = 'configuration'
-          const expected: { readonly id: string; readonly value: AcpConfigValue }[] = []
-          for (const entry of desired) {
-            const live = optionEntries.find(opt => opt.id === entry.id)
-            if (live === undefined) {
-              launch.onDiagnostic?.(`resumed ACP session no longer advertises config option "${entry.id}"`)
-              continue
-            }
-            if (advertisedOnLoad && live.currentValue === entry.value) {
-              expected.push(entry)
-              continue
-            }
-            try {
-              validateConfigOptionValue(live, entry.value)
-            } catch (error) {
-              launch.onDiagnostic?.(
-                `skipped restoring config option "${entry.id}"="${String(entry.value)}": ${error instanceof Error ? error.message : String(error)}`,
-              )
-              continue
-            }
-            try {
-              const receivedOptions = await applyOptionRpc(live.id, entry.value)
-              if (receivedOptions) advertisedOnLoad = true
-              expected.push(entry)
-            } catch (error) {
-              if (!advertisedOnLoad && error instanceof AcpRpcError && error.code === -32601) {
-                launch.onDiagnostic?.(
-                  'ACP agent does not support session/set_config_option after session/load; keeping saved config options',
-                )
-                break
-              }
-              throw error
-            }
+          const fields = modelOptions(saved.length ? saved : optionEntries, launch)
+          const conflict = (message: string) => {
+            modelConfigConflict ??= message
+            launch.onDiagnostic?.(message)
           }
-          for (const { id, value } of expected) {
-            const actual = optionEntries.find(opt => opt.id === id)
-            if (actual?.currentValue === value) continue
-            const reported = actual === undefined
-              ? 'not advertised'
-              : typeof actual.currentValue === 'string' || typeof actual.currentValue === 'boolean'
-                ? `"${String(actual.currentValue)}"`
-                : 'no select value reported'
-            throw new AcpError('configuration', `session option "${id}" requested "${String(value)}", final state: ${reported}`)
+          const expected: { id: string; value: AcpConfigValue; selection: boolean }[] = []
+          for (const entry of desired) {
+            const field = entry.id === fields.model?.id ? 'model' : entry.id === fields.effort?.id ? 'effort' : undefined
+            // Do not restore the effort on a different model after the requested model was rejected.
+            if (field === 'effort' && modelConfigConflict !== undefined) continue
+            const selection = field !== undefined
+            const liveId = selection ? modelOptions(optionEntries, launch)[field]?.id : entry.id
+            const live = optionEntries.find(opt => opt.id === liveId)
+            const report = selection ? conflict : launch.onDiagnostic
+            if (live === undefined) {
+              report?.(`resumed ACP session no longer advertises config option "${entry.id}"`)
+              continue
+            }
+            const { id } = live
+            const { value } = entry
+            const unchanged = advertisedOnLoad && (selection ? live.rawCurrentValue : live.currentValue) === value
+            if (selection || !unchanged) {
+              try {
+                validateConfigOptionValue(live, value)
+              } catch (error) {
+                const reason = error instanceof Error ? error.message : String(error)
+                report?.(`skipped restoring config option "${id}"="${String(value)}": ${reason}`)
+                continue
+              }
+            }
+            if (!unchanged) {
+              try {
+                const receivedOptions = await applyOptionRpc(id, value, selection)
+                if (receivedOptions) advertisedOnLoad = true
+                else if (selection) {
+                  conflict(`the agent did not return configOptions after setting "${id}"`)
+                  continue
+                }
+              } catch (error) {
+                if (!(error instanceof AcpRpcError) || signal.aborted) throw error
+                if (selection) conflict(`agent rejected "${id}"="${String(value)}" (ACP code ${error.code})`)
+                if (!advertisedOnLoad && error.code === -32601) {
+                  launch.onDiagnostic?.(
+                    'ACP agent does not support session/set_config_option after session/load; keeping saved config options',
+                  )
+                  break
+                }
+                if (!selection) throw error
+                continue
+              }
+              if (selection) {
+                const error = optionMismatch(optionEntries, id, value, true)
+                if (error) {
+                  conflict(error)
+                  continue
+                }
+              }
+            }
+            expected.push({ id, value, selection })
+          }
+          for (const { id, value, selection } of expected) {
+            const error = optionMismatch(optionEntries, id, value, selection)
+            if (!error) continue
+            if (!selection) throw new AcpError('configuration', error)
+            conflict(error)
           }
         }
       }
@@ -1308,7 +1343,9 @@ export class AcpSessionProcess {
         launch.disposeGraceMs,
         launch.teardownMode ?? 'kill',
         rpcTimeoutMs,
+        { modelConfigId: launch.modelConfigId, effortConfigId: launch.effortConfigId },
         launch.onDiagnostic,
+        modelConfigConflict,
       )
       if (pendingStartupUsageUpdate !== undefined) {
         const pending = pendingStartupUsageUpdate
@@ -1587,26 +1624,31 @@ export class AcpSessionProcess {
           : entry)
         return
       }
-      const result = await this.awaitRpc('configuration', signal => this.connection.request(
+      const fields = modelOptions(this.optionEntries, this.modelIds)
+      const selection = fields.model?.id === id || fields.effort?.id === id
+      // Apply the receipt in wire order. A later notification can arrive before the await resumes.
+      await this.awaitRpc('configuration', signal => this.connection.request(
         'session/set_config_option',
         buildSetConfigOptionParams(this.sessionId, id, value),
-        undefined,
+        result => {
+          const next = isRecord(result) ? parseConfigOptionEntries(result.configOptions) : undefined
+          if (next !== undefined && (next.length > 0 || selection)) {
+            const merged = mergeOptions(next, this.optionEntries, this.usingTopLevelModes)
+            this.usingTopLevelModes = merged.usingTopLevelModes
+            this.optionEntries = merged.entries
+          } else if (selection) {
+            throw new AcpError('configuration', `the agent did not return configOptions after setting "${id}"`)
+          } else {
+            this.optionEntries = this.optionEntries.map(entry => entry.id === id
+              ? { ...entry, currentValue: value, rawCurrentValue: value }
+              : entry)
+          }
+        },
         signal,
       ))
-      const nextEntries = isRecord(result) ? parseConfigOptionEntries(result.configOptions) : undefined
-      if (nextEntries !== undefined && nextEntries.length > 0) {
-        let merged = nextEntries
-        if (hasModeConfigOption(merged)) {
-          this.usingTopLevelModes = false
-        } else if (this.usingTopLevelModes) {
-          const modeEntry = this.optionEntries.find(isModeConfigOption)
-          if (modeEntry !== undefined) merged = [...merged, modeEntry]
-        }
-        this.optionEntries = merged
-      } else {
-        this.optionEntries = this.optionEntries.map(entry => entry.id === id
-          ? { ...entry, currentValue: value, rawCurrentValue: value }
-          : entry)
+      if (selection) {
+        const error = optionMismatch(this.optionEntries, id, value, true)
+        if (error) throw new AcpError('configuration', error)
       }
     } catch (error) {
       if (error instanceof AcpRpcError) {

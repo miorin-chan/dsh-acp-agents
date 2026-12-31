@@ -10,6 +10,12 @@ type QueueTable = KvTable<string, StoredPrompt>
 type QueueAction = Extract<ActionRequest, { itemId: string }>
 type QueueTarget = Pick<ConversationRecord, 'id' | 'profileId' | 'acpSessionId'>
 type Deliver = (item: StoredPrompt, mode: 'prompt' | 'steer') => Promise<void>
+
+/** No RPC was sent. A dispatch claim can safely revert even if the configuration changed during a write. */
+export class AcpModelConflictError extends AcpError {
+  constructor(message: string) { super('configuration', message) }
+}
+
 interface SessionQueue {
   readonly rows: Map<string, StoredPrompt>
   readonly blocked: Set<string>
@@ -120,7 +126,9 @@ export class AcpPromptQueue {
     }
   }
 
-  act(request: QueueAction, getTarget: () => ConversationRecord, deliver: Deliver): Promise<void> {
+  act(
+    request: QueueAction, getTarget: () => ConversationRecord, prepare: () => Promise<void>, deliver: Deliver,
+  ): Promise<void> {
     const { id, itemId } = request
     return this.serialize(id, async table => {
       const target = getTarget()
@@ -155,6 +163,8 @@ export class AcpPromptQueue {
       if (request.action === 'queue_send') {
         if (!matches(target, item)) changed()
         if (request.mode === 'steer' && (item.state !== 'pending' || queue.blocked.has(itemId))) changed()
+        await prepare()
+        if (!matches(getTarget(), item)) changed()
         await this.dispatch(table, queue, itemId, item, request.mode, deliver)
         return
       }
@@ -202,7 +212,15 @@ export class AcpPromptQueue {
     queue.sending = itemId
     this.publish(item.sessionId, queue)
     try {
-      await deliver(claimed, mode)
+      try {
+        await deliver(claimed, mode)
+      } catch (error) {
+        if (error instanceof AcpModelConflictError) {
+          await this.save(table, itemId, item)
+          queue.rows.set(itemId, item)
+        }
+        throw error
+      }
       await this.save(table, itemId)
       queue.rows.delete(itemId)
     } finally {

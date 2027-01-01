@@ -108,13 +108,17 @@ async function started(t: TestContext, mode: 'online' | 'slow write' | 'offline'
     await owner.plugin(cordisRequire('@deepseek-ai/cordis-plugin-loader').Loader)
   }
   async function mount(module: typeof bundle) {
-    if (!managed) return owner.plugin(module, config)
+    if (!managed) {
+      const fiber = owner.plugin(module, config)
+      await fiber
+      return { dispose: () => fiber.dispose() }
+    }
     const loader = owner.get('loader')
     loader.builtins.activity = module
     const id = 'acp-entry'
     if (loader.store[id]) await loader.update(id, { disabled: false })
     else await loader.create({ id, name: 'cordis:activity', config })
-    await loader.resolve(id).fiber.await()
+    await loader.resolve(id).fiber.settle()
     return { dispose: () => loader.update(id, { disabled: true }) }
   }
   const first = await mount(bundle)
@@ -148,7 +152,8 @@ for (const mode of ['online', 'slow write', 'offline'] as const) {
     if (mode !== 'online') await h.finish()
     if (mode === 'slow write') await h.writing.promise
     // An unrelated entry on this Host has the same config, tool name, session id and a different storage scope.
-    const foreign = await h.ctx.plugin(bundle, config)
+    const foreign = h.ctx.plugin(bundle, config)
+    await foreign
     assert.deepEqual(await h.rows(), [])
     await foreign.dispose()
     const second = await h.mount(freshBundle)

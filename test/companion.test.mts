@@ -102,6 +102,7 @@ test('host plugin registers agent/pre-step guard and workspace archive hooks', a
   assert.ok(listeners.has('workspace/session-activity'))
   assert.ok(listeners.has('workspace/session-stop'))
   assert.ok(listeners.has('workspace/session-archived'))
+  assert.ok(listeners.has('workspace/session-deleted'))
 
   const preStep = listeners.get('agent/pre-step')![0]!
   let calledNext = false
@@ -139,6 +140,15 @@ test('host plugin registers agent/pre-step guard and workspace archive hooks', a
   assert.equal(archiveHook({ sessionId: 'other-unknown' }), undefined)
   assert.equal(archiveHook({ sessionId: 'acp-owned-1' }), undefined)
   assert.deepEqual(stopped, ['acp-owned-1', 'acp-owned-1'])
+
+  // Permanent deletion forwards sessionIds to manager.deleteSessions().
+  const deletedBatches: (readonly string[])[] = []
+  t.mock.method(AcpSessionManager.prototype, 'deleteSessions', async (ids: readonly string[]) => {
+    deletedBatches.push(ids)
+  })
+  const deletedHook = listeners.get('workspace/session-deleted')![0]!
+  await deletedHook({ sessionIds: ['acp-owned-1', 'acp-released-2'] })
+  assert.deepEqual(deletedBatches, [['acp-owned-1', 'acp-released-2']])
 })
 
 test('lists and attaches external ACP sessions via HTTP and companion service (replay, resume-only, duplicate guard)', async t => {

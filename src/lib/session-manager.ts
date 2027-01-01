@@ -500,6 +500,68 @@ export class AcpSessionManager {
   }
 
   /**
+   * Permanently remove bindings, queued prompts, runtimes, and remote ACP sessions
+   * for Sessions deleted by the Workspace registry.
+   */
+  async deleteSessions(sessionIds: readonly string[]): Promise<void> {
+    const ids = [...new Set(sessionIds.filter(id => id.length > 0))]
+    let changed = false
+    for (const id of ids) {
+      await this.archiveStops.get(id)
+      const record = this.records.get(id)
+      if (record === undefined) continue
+      changed = true
+      this.clearIdleTimer(id)
+      this.clearAutonomousTurn(id)
+      this.clearOpenTools(id)
+      this.clearPendingPermissions(id)
+      this.clearPendingQuestions(id)
+      this.clearCheckpoint(id)
+      this.titleSeq.delete(id)
+      this.writingTitles.delete(id)
+      const slot = this.getSlot(id)
+      const live = slot?.runtime
+      if (slot?.start !== undefined) slot.startCancelled = true
+      this.records.delete(id)
+      await this.stopRuntime(id)
+      await this.bridge.hibernate(id, false)
+      this.pruneSlotIfIdle(id)
+      await this.followUps.discard(id).catch(() => {
+        this.ctx.logger.warn('acp-agents: could not remove follow-ups for deleted session')
+      })
+      const table = this.table
+      if (table !== undefined) {
+        const previous = this.writes.get(id) ?? Promise.resolve()
+        const task = previous.catch(() => {}).then(async () => {
+          await table.delete(id)
+          return true
+        }).catch(error => {
+          this.ctx.logger.warn(`acp-agents: interactive session binding delete failed: ${error instanceof Error ? error.message : String(error)}`)
+          return false
+        })
+        this.writes.set(id, task)
+        await task
+        if (this.writes.get(id) === task) this.writes.delete(id)
+      }
+      if (!record.released) {
+        const target = remoteDeleteTarget(record)
+        if (target !== null) {
+          const remoteTask = this.deleteRemoteBestEffort(
+            record,
+            target,
+            live !== undefined && !live.isClosed ? live : undefined,
+          ).finally(() => { this.pendingRemoteDeletes.delete(remoteTask) })
+          this.pendingRemoteDeletes.add(remoteTask)
+        }
+      }
+    }
+    if (changed) {
+      this.catalogRevision += 1
+      this.emit({ kind: 'state', immediate: true })
+    }
+  }
+
+  /**
    * Reopen only the local writer. Its announcement restores the row, and owning it lets
    * takeover replace the Agent whose cached turn predates subsequent ACP messages.
    */

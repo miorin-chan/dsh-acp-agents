@@ -97,9 +97,16 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
       }
       const offWorkspaceStop = on.call(scope, 'workspace/session-stop', stopSession)
       const offWorkspaceArchived = on.call(scope, 'workspace/session-archived', archiveSession)
-      scope.on('workspace/session-unarchiving', async ({ sessionId }) => {
+      const offWorkspaceUnarchiving = scope.on('workspace/session-unarchiving', async ({ sessionId }) => {
         await ready
         await manager.restoreAfterArchive(sessionId)
+      })
+      const offWorkspaceDeleted = scope.on('workspace/session-deleted', async ({ sessionIds }) => {
+        await ready
+        await Promise.all([
+          manager.deleteSessions(sessionIds),
+          store?.deleteSessions(sessionIds),
+        ])
       })
       scope.effect(() => () => {
         offPreStep?.()
@@ -107,6 +114,8 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
         offWorkspaceActivity?.()
         offWorkspaceStop?.()
         offWorkspaceArchived?.()
+        offWorkspaceUnarchiving?.()
+        offWorkspaceDeleted?.()
       }, 'acp-agents: native session hooks')
     }
 

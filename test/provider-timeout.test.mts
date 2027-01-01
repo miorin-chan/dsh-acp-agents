@@ -95,13 +95,14 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   }
   t.after(() => bounded(ctx.fiber.dispose()))
   await bounded(ctx.plugin(SubagentRuntime))
-  const plugin = await ctx.plugin(bundle, {
+  const plugin = ctx.plugin(bundle, {
     delegation: true,
     timeoutMs: options.globalMs,
     disposeEofGraceMs: options.disposeEofGraceMs,
     profiles: [{ id: 'probe', command: 'fake-acp', timeoutMs: options.profileMs, sessionOptions: options.sessionOptions,
       permission: options.permission }],
   })
+  await plugin
   const provider = ctx.subagents.getProvider('acp:probe')
   assert.ok(provider?.start)
   assert.ok(execute)

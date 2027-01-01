@@ -62,7 +62,10 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /** The Host owns live snapshots even while either optional service is absent or opening. */
-export function openActivityStore(ctx: Pick<Context, 'effect' | 'fiber' | 'get' | 'inject' | 'logger'>, toolName?: string): { publish: PublishActivity } {
+export function openActivityStore(ctx: Pick<Context, 'effect' | 'fiber' | 'get' | 'inject' | 'logger'>, toolName?: string): {
+  publish: PublishActivity
+  deleteSessions(sessionIds: readonly string[]): Promise<void>
+} {
   // Loader mounts successive bundle fibers from the same Entry context. Programmatic sibling mounts
   // can additionally distinguish themselves by tool name. The event also works across fresh ESM copies.
   const owner = ctx.fiber?.parent
@@ -236,7 +239,30 @@ export function openActivityStore(ctx: Pick<Context, 'effect' | 'fiber' | 'get' 
     if (detached && !active.size) finishDetached()
   }
 
-  return { publish(sessionId, row) {
-    try { state.publish(sessionId, row) } catch (error) { warn('publish', error) }
-  } }
+  async function deleteSessions(sessionIds: readonly string[]): Promise<void> {
+    const keys = [...new Set(sessionIds.filter(id => id.length > 0).map(sessionKey))]
+    if (!keys.length) return
+    for (const key of keys) {
+      active.delete(key)
+      dirty.delete(key)
+      writer?.forget(key)
+    }
+    await loading
+    const table = writer?.table
+    if (!table) return
+    for (const key of keys) {
+      try {
+        await table.delete(key)
+      } catch (error) {
+        warn('history delete', error)
+      }
+    }
+  }
+
+  return {
+    publish(sessionId, row) {
+      try { state.publish(sessionId, row) } catch (error) { warn('publish', error) }
+    },
+    deleteSessions,
+  }
 }

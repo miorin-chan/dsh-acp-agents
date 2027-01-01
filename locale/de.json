@@ -71,6 +71,8 @@
     "modelConfigPending": "Warten Sie, bis die Modelleinstellungen aktualisiert sind.",
     "queueReview": "Zustellung unklar. Prüfen Sie vor dem erneuten Senden oder Entfernen den Chatverlauf.",
     "queueRetry": "Nach Prüfung des Verlaufs erneut senden",
+    "steerUnsupported": "Dieser ACP-Agent ({agent}) deklariert kein Eingreifen während einer laufenden Runde.",
+    "steerBlockedInteraction": "Beantworten Sie zuerst die ausstehende Anfrage, bevor Sie eingreifen.",
     "attachmentMissing": "Ein Anhang ist nicht lesbar. Fügen Sie ihn vor dem Senden erneut hinzu.",
     "runtimeLiveMemoryOnly": "Prozess läuft · nur im Arbeitsspeicher",
     "runtimeSleeping": "Prozess ruht · wird beim Senden fortgesetzt",

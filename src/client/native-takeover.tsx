@@ -337,11 +337,21 @@ export function attachNativeTakeover(
     const pendingQuestions = view.pendingQuestionRequests
     const topQuestion = pendingQuestions[0]
     const queuedItems = view.queuedPrompts ?? []
+    const optimisticItems = (snapshot.pendingEnqueues[sessionId] ?? [])
+      .filter(opt => !queuedItems.some(row => row.id === opt.requestId))
+    const readOnly = readOnlyHint !== undefined
     const convBusy = snapshot.busyIds.includes(sessionId)
     const sending = snapshot.sendingIds.includes(sessionId)
     const steering = snapshot.steeringIds.includes(sessionId)
     const cancelling = view.cancelling || snapshot.cancellingIds.includes(sessionId)
-    const canSteerNow = readOnlyHint === undefined && canSteerConversation(view, cancelling)
+    const canSteerNow = !readOnly && canSteerConversation(view, cancelling)
+    const steerUnavailableReason = readOnly
+      ? undefined
+      : hasPendingInteraction(view)
+        ? t('steerBlockedInteraction')
+        : view.status === 'running' && view.live && view.canSteer !== true && !cancelling
+          ? t('steerUnsupported', { agent: view.profileLabel })
+          : tConv('queue.steer.unavailable')
     const showReopen = !snapshot.activityHub
       && !cancelling
       && pending.length === 0
@@ -354,8 +364,10 @@ export function attachNativeTakeover(
         <AcpQueueDock
           key={sessionId}
           items={queuedItems}
+          optimisticItems={optimisticItems}
           count={view.queue?.count ?? queuedItems.length}
           locked={convBusy || !!view.handoffPending}
+          readOnly={readOnly}
           recoverEdit={text => {
             try {
               const sessions = scope.get('sessions') as unknown as ISessions | undefined
@@ -369,19 +381,21 @@ export function attachNativeTakeover(
             }
           }}
           canSendNow={
-            readOnlyHint === undefined
+            !readOnly
             && view.status !== 'running'
             && view.status !== 'starting'
             && !cancelling
             && !hasPendingInteraction(view)
           }
           canSteerNow={canSteerNow}
+          steerUnavailableReason={steerUnavailableReason}
           sending={sending}
           steering={steering}
           onEdit={(item, text) => store.updateQueued(item, text, sessionId)}
           onRemove={item => { void store.removeQueued(item, sessionId) }}
           onSendNow={item => { void store.sendQueuedNow(item, sessionId) }}
           onSteerNow={item => { void store.steerQueued(item, sessionId) }}
+          renderFactorySlot={props.renderFactorySlot as RenderFactorySlot | undefined}
           t={t}
           tConv={tConv}
         />

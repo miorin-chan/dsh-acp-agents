@@ -106,6 +106,13 @@ export interface AcpCreateOptions {
   readonly onAccepted?: ((id: string) => void) | undefined
 }
 
+/** Optimistic local echo of a follow-up prompt whose `enqueue` RPC is still in flight. */
+export interface AcpOptimisticPrompt {
+  readonly requestId: string
+  readonly text: string
+  readonly attachmentNames: readonly string[]
+}
+
 /** Observable UI snapshot for all interactive session surfaces. */
 export interface SessionStoreSnapshot {
   readonly modelPresets?: ModelPresetsService | undefined
@@ -115,6 +122,7 @@ export interface SessionStoreSnapshot {
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
   readonly drafts: Readonly<Record<string, string>>
+  readonly pendingEnqueues: Readonly<Record<string, readonly AcpOptimisticPrompt[]>>
   readonly blankSessions: Readonly<Record<string, BlankSessionHeroEntry>>
   readonly workspaceDefaults: Readonly<Record<string, WorkspaceHeroDefaults>>
   readonly loadedWorkspaces: Readonly<Record<string, true>>
@@ -154,6 +162,7 @@ const EMPTY: SessionStoreSnapshot = {
   active: undefined,
   activeId: undefined,
   drafts: {},
+  pendingEnqueues: {},
   blankSessions: {},
   workspaceDefaults: {},
   loadedWorkspaces: {},
@@ -1117,8 +1126,17 @@ export class AcpSessionStore {
       return this.send(text, id, attachments)
     }
     const itemId = newQueueId()
+    const optimistic: AcpOptimisticPrompt = {
+      requestId: itemId,
+      text: trimmed,
+      attachmentNames: attachments?.map(a => a.name || (a.type === 'image' ? a.mediaType : 'file')) ?? [],
+    }
     return this.withBusyId('sendingIds', id, async () => {
-      this.update({ error: undefined })
+      const existingPending = this.snapshot.pendingEnqueues[id] ?? []
+      this.update({
+        error: undefined,
+        pendingEnqueues: { ...this.snapshot.pendingEnqueues, [id]: [...existingPending, optimistic] },
+      })
       try {
         await runAction({
           action: 'enqueue', id, itemId, text: trimmed, profileId: target.profileId, remoteId: target.acpSessionId ?? null,
@@ -1131,6 +1149,8 @@ export class AcpSessionStore {
           this.handleFailure(error)
           return false
         }
+      } finally {
+        this.removePendingEnqueue(id, itemId)
       }
       if (this.snapshot.drafts[id]?.trim() === trimmed) this.setDraft(id, '')
       if (!this.hasLiveStream) await this.refresh()
@@ -1262,6 +1282,10 @@ export class AcpSessionStore {
         ...force && options?.confirmedQueue ? { confirmedQueue: options.confirmedQueue } : {},
       }, options)
       if (ok && !this.disposed) {
+        const nextPendingEnqueues = omitRecordKey(this.snapshot.pendingEnqueues, id)
+        if (nextPendingEnqueues !== this.snapshot.pendingEnqueues) {
+          this.update({ pendingEnqueues: nextPendingEnqueues })
+        }
         await this.refresh()
         void this.refreshNativeSessions?.().catch(() => {})
       }
@@ -1545,9 +1569,12 @@ export class AcpSessionStore {
             if (payload.id !== undefined) {
               const nextDrafts = omitRecordKey(this.snapshot.drafts, payload.id)
               const hadDraft = nextDrafts !== this.snapshot.drafts
-              if (hadDraft || this.snapshot.active?.id === payload.id) {
+              const nextPendingEnqueues = omitRecordKey(this.snapshot.pendingEnqueues, payload.id)
+              const hadPending = nextPendingEnqueues !== this.snapshot.pendingEnqueues
+              if (hadDraft || hadPending || this.snapshot.active?.id === payload.id) {
                 this.update({
                   ...hadDraft ? { drafts: nextDrafts } : {},
+                  ...hadPending ? { pendingEnqueues: nextPendingEnqueues } : {},
                   ...this.snapshot.active?.id === payload.id ? { active: undefined } : {},
                 })
               }
@@ -1672,6 +1699,17 @@ export class AcpSessionStore {
     const current = this.snapshot[field]
     if (!current.includes(id)) return
     this.update({ [field]: current.filter(item => item !== id) } as Partial<SessionStoreSnapshot>)
+  }
+
+  private removePendingEnqueue(id: string, requestId: string): void {
+    const current = this.snapshot.pendingEnqueues[id]
+    if (!current?.some(item => item.requestId === requestId)) return
+    const next = current.filter(item => item.requestId !== requestId)
+    this.update({
+      pendingEnqueues: next.length === 0
+        ? omitRecordKey(this.snapshot.pendingEnqueues, id)
+        : { ...this.snapshot.pendingEnqueues, [id]: next },
+    })
   }
 
   private async refreshState(force = false): Promise<void> {

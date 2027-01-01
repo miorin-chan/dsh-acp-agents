@@ -71,6 +71,8 @@
     "modelConfigPending": "模型配置正在更新，稍后重试。",
     "queueReview": "发送结果未知。请先核对对话历史，再决定重发或移除。",
     "queueRetry": "已核对历史，重新发送",
+    "steerUnsupported": "当前智能体（{agent}）未声明运行中插话能力",
+    "steerBlockedInteraction": "请先处理待审批请求或待回答问题",
     "attachmentMissing": "有附件无法读取。请重新添加后再发送。",
     "runtimeLive": "进程运行中",
     "runtimeLiveMemoryOnly": "进程运行中 · 仅当前进程内保活",

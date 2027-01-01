@@ -678,10 +678,12 @@ test('release confirmation reports blockers and requires an explicit force while
     'running header badge omits status dot',
   )
   assert.ok(!document.querySelector('[data-acp-release="composer"]'))
+  assert.ok(document.querySelector('[data-acp-primary]').hasAttribute('data-acp-primary-stop'))
 
   await act(async () => { input.setDraft('Queued follow-up') })
   await act(async () => { rerender() })
-  assert.ok(document.querySelector('[data-acp-primary]').hasAttribute('data-acp-primary-stop'))
+  assert.ok(document.querySelector('[data-acp-primary-stop]') == null)
+  assert.equal(document.querySelectorAll('[data-acp-primary]').length, 1)
   await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
   await act(async () => { rerender() })
 
@@ -1064,7 +1066,7 @@ test('preserves native SessionInput draft across send failure and release, and c
   })
   await act(async () => { rerender() })
   assert.ok(!document.querySelector('[data-acp-release="composer"]'))
-  await act(async () => { [...document.querySelectorAll('.acp-queue-action')].at(-1).click() })
+  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').click() })
   await act(async () => { rerender() })
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 0)
   assert.ok(document.querySelector('[data-acp-release="composer"]'))
@@ -1262,7 +1264,7 @@ test('the queue distinguishes uncertain delivery, attachment-only rows, and in-f
     { ...row, text: '', attachmentNames: ['scan.png'], state: 'review' },
     { ...row, id: crypto.randomUUID(), state: 'sending' },
   ])
-  assert.equal(document.querySelector('.acp-queue-preview').textContent, 'scan.png')
+  assert.equal(document.querySelector('[data-state="review"] .acp-queue-file-name').textContent, 'scan.png')
   assert.match(document.querySelector('.acp-queue-status').textContent, /核对对话历史/)
   assert.ok(!document.querySelector('[data-acp-resume-queue]'))
   assert.equal(document.querySelector('.acp-queue-header').disabled, true)
@@ -2732,7 +2734,7 @@ test('active session Enter and click route through shell.submit, emit one error 
   assert.deepEqual(submitCalls.at(-1), { mode: 'queue', source: 'click' })
   assert.deepEqual(notices, ['boom'])
   assert.equal(f.input.getDraft(), 'Will fail')
-  assert.equal(document.querySelector('[data-primitive="Toast"]'), null)
+  assert.ok(document.querySelector('[data-primitive="Toast"]') == null)
 
   // Cmd/Ctrl+Click switches to steer when canSteer is true.
   await act(async () => {
@@ -2812,12 +2814,19 @@ test('SSE state frame awaiting queue detail keeps queue dock mounted with locked
   const f = await withQueue(t, [row], { summary: { status: 'running' } })
   assert.ok(document.querySelector('.acp-queue-dock'))
   assert.equal(document.querySelector('.acp-queue-row .acp-queue-preview')?.textContent, 'Earlier')
-  assert.ok([...document.querySelectorAll('.acp-queue-row button.acp-queue-action')].every(btn => !btn.disabled))
+  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').disabled, false)
+  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').disabled, false)
+  const steerBtn = document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]').closest('button')
+  assert.equal(steerBtn.disabled, true)
+  assert.equal(steerBtn.hasAttribute('data-acp-queue-steer'), false)
+  assert.equal(steerBtn.getAttribute('title'), '当前智能体（Codex）未声明运行中插话能力')
 
   // State frame arrives before conversation detail while editing is undefined.
   const updated = { ...f.conv, revision: 2, queue: { count: 2, revision: crypto.randomUUID() } }
   await f.pushState({ ...f.state, revision: 2, conversations: [updated] })
   assert.ok(document.querySelector('.acp-queue-dock'))
+  assert.equal(document.querySelector('.acp-queue-header')?.getAttribute('aria-expanded'), 'false')
+  await act(async () => { document.querySelector('.acp-queue-header').click() })
   assert.equal(document.querySelector('.acp-queue-row .acp-queue-preview')?.textContent, 'Earlier')
   const lockedButtons = [...document.querySelectorAll('.acp-queue-row button.acp-queue-action')]
   assert.ok(lockedButtons.length > 0)
@@ -2827,11 +2836,13 @@ test('SSE state frame awaiting queue detail keeps queue dock mounted with locked
   const conversation = { ...f.details[f.id], ...updated, queuedPrompts: [row, secondRow] }
   await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 2)
-  assert.ok([...document.querySelectorAll('.acp-queue-row button.acp-queue-action')].every(btn => !btn.disabled))
+  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').disabled, false)
+  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').disabled, false)
+  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]').closest('button').disabled, true)
 
   // Clearing queue count unmounts the dock.
   await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, queue: undefined }] })
-  assert.equal(document.querySelector('.acp-queue-dock'), null)
+  assert.ok(document.querySelector('.acp-queue-dock') == null)
 })
 
 test('normal end_turn during attachment encoding falls back to prompt while cancelled rejects with queueChanged', async t => {
@@ -2995,4 +3006,173 @@ test('AcpSessionStore.enqueue delegates to prompt on normal idle and refuses can
     stop()
     store.dispose()
   }
+})
+
+test('running primary button keeps single posture, shows stop while sending or cancelling, and renders native spinner and scaled resume icon', async t => {
+  const f = await withQueue(t, [row], { summary: { status: 'running', canSteer: true } })
+  const stopBtn = () => document.querySelector('[data-acp-primary-stop]')
+  const followUpBtn = () => document.querySelector('[data-acp-primary][data-submit-mode]')
+
+  // Empty running draft shows only Stop.
+  assert.ok(stopBtn())
+  assert.ok(followUpBtn() == null)
+
+  // Non-empty draft transitions to single Send/Queue button without side-by-side Stop.
+  await act(async () => { f.input.setDraft('Follow up'); f.render() })
+  assert.ok(stopBtn() == null)
+  assert.ok(followUpBtn())
+
+  // Active follow-up submission shows Stop alongside disabled spinning Send button with circular arc SVG.
+  await act(async () => { f.input.setPhase('sending'); f.render() })
+  assert.ok(stopBtn())
+  assert.equal(followUpBtn()?.disabled, true)
+  const spinner = followUpBtn()?.querySelector('svg.acp-spin-icon')
+  assert.ok(spinner?.querySelector('circle'))
+  assert.ok(spinner?.querySelector('path'))
+
+  // Cancelling keeps clickable red force-stop even when a draft is present.
+  await act(async () => { f.input.setPhase('plain'); f.render() })
+  await f.pushState({ ...f.state, revision: 2, conversations: [{ ...f.conv, revision: 2, cancelling: true }] })
+  assert.ok(stopBtn()?.hasAttribute('data-force-stop'))
+  assert.equal(stopBtn()?.disabled, false)
+  assert.ok(followUpBtn() == null)
+
+  // Idle empty queue resume button scales the play glyph via .acp-continue-icon.
+  await act(async () => { f.input.setDraft(''); f.render() })
+  await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, status: 'idle', cancelling: false }] })
+  assert.ok(document.querySelector('[data-acp-resume-queue] .acp-continue-icon'))
+})
+
+test('queue dock renders 1-item headerless strip, 2-item default-collapsed header with reset, and keeps review rows open during awaitingDetail', async t => {
+  const second = { ...row, id: crypto.randomUUID(), text: 'Second' }
+  const f = await withQueue(t, [row], { summary: { status: 'running', canSteer: true } })
+
+  // 1-item strip has no header, shows leading queue glyph on the single row, and list is visible.
+  assert.ok(document.querySelector('.acp-queue-header') == null)
+  assert.equal(document.querySelector('.acp-queue-list').hidden, false)
+  assert.ok(document.querySelector('.acp-queue-row .acp-queue-lead [data-primitive="IconQueueOutlineRegular"]'))
+
+  // 2-item queue shows count header collapsed by default and toggles open on click.
+  const twoState = { ...f.conv, revision: 2, queue: { count: 2, revision: crypto.randomUUID() } }
+  const twoDetail = { ...f.details[f.id], ...twoState, queuedPrompts: [row, second] }
+  await f.pushState({ ...f.state, revision: 2, conversations: [twoState] })
+  await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation: twoDetail } }) })
+  const header = () => document.querySelector('.acp-queue-header')
+  assert.equal(header()?.getAttribute('aria-expanded'), 'false')
+  assert.equal(document.querySelector('.acp-queue-list').hidden, true)
+  await act(async () => { header().click() })
+  assert.equal(header()?.getAttribute('aria-expanded'), 'true')
+  assert.equal(document.querySelector('.acp-queue-list').hidden, false)
+
+  // Draining to 0 resets collapsed state for the next multi-item queue.
+  await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, queue: undefined }] })
+  assert.ok(document.querySelector('.acp-queue-dock') == null)
+  const againState = { ...f.conv, revision: 4, queue: { count: 2, revision: crypto.randomUUID() } }
+  const againDetail = { ...f.details[f.id], ...againState, queuedPrompts: [row, second] }
+  await f.pushState({ ...f.state, revision: 4, conversations: [againState] })
+  await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 4, conversation: againDetail } }) })
+  assert.equal(header()?.getAttribute('aria-expanded'), 'false')
+  assert.equal(document.querySelector('.acp-queue-list').hidden, true)
+
+  // A review row preserved in visibleItems keeps the dock expanded during awaitingDetail.
+  const reviewRow = { ...row, state: 'review' }
+  const reviewState = { ...f.conv, revision: 5, queue: { count: 2, revision: crypto.randomUUID() } }
+  const reviewDetail = { ...f.details[f.id], ...reviewState, queuedPrompts: [reviewRow, second] }
+  await f.pushState({ ...f.state, revision: 5, conversations: [reviewState] })
+  await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 5, conversation: reviewDetail } }) })
+  assert.equal(header()?.getAttribute('aria-expanded'), 'true')
+  assert.equal(header()?.disabled, true)
+  const nextCountState = { ...f.conv, revision: 6, queue: { count: 3, revision: crypto.randomUUID() } }
+  await f.pushState({ ...f.state, revision: 6, conversations: [nextCountState] })
+  assert.equal(header()?.getAttribute('aria-expanded'), 'true')
+  assert.equal(header()?.disabled, true)
+  assert.equal(document.querySelector('.acp-queue-list').hidden, false)
+})
+
+test('optimistic queue echo renders sending row immediately, shows header status when collapsed, and clears on receipt or error', async t => {
+  let deferred = Promise.withResolvers()
+  const f = await withQueue(t, [], {
+    draft: 'Echoed',
+    summary: { status: 'running' },
+    onAction: async body => {
+      if (body.action === 'enqueue') await deferred.promise
+    },
+  })
+
+  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  const echo = document.querySelector('[data-submission-echo]')
+  assert.ok(echo)
+  assert.equal(echo.querySelector('.acp-queue-preview')?.textContent, 'Echoed')
+  assert.equal(echo.querySelector('.acp-queue-header-status')?.textContent, 'queue.sending')
+  assert.ok([...echo.querySelectorAll('button.acp-queue-action')].every(btn => btn.disabled))
+  assert.ok(document.querySelector('.acp-queue-header') == null)
+
+  // Resolving enqueue replaces the optimistic echo with the server row cleanly.
+  await act(async () => { deferred.resolve() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); f.render() })
+  assert.ok(document.querySelector('[data-submission-echo]') == null)
+  assert.equal(document.querySelectorAll('.acp-queue-row').length, 1)
+
+  // Second in-flight enqueue turns into a 2-item collapsed header showing sending status.
+  deferred = Promise.withResolvers()
+  await act(async () => { f.input.setDraft('Second echo'); f.render() })
+  f.failNextAction('enqueue', 'queue failed')
+  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  assert.equal(document.querySelector('.acp-queue-header')?.getAttribute('aria-expanded'), 'false')
+  assert.equal(document.querySelector('.acp-queue-header .acp-queue-header-status')?.textContent, 'queue.sending')
+
+  // Failure removes the optimistic echo and leaves only the first server row.
+  await act(async () => { deferred.resolve() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); f.render() })
+  assert.ok(document.querySelector('.acp-queue-header') == null)
+  assert.ok(document.querySelector('[data-submission-echo]') == null)
+  assert.equal(document.querySelectorAll('.acp-queue-row').length, 1)
+})
+
+test('queue dock uses [Edit, Remove, Send/Steer] and [Save, Cancel] order, renders user text slot, and shows specific disabled steer reasons', async t => {
+  const slotCalls = []
+  const f = await withQueue(t, [row], {
+    summary: { status: 'running', canSteer: false },
+    renderFactorySlot: (name, input) => {
+      slotCalls.push({ name, input })
+      return h('span', { 'data-user-text-slot': '' }, `slot:${input.text}`)
+    },
+  })
+
+  // renderFactorySlot('conversation.user.text', ...) is used for preview text.
+  assert.deepEqual(slotCalls[0], {
+    name: 'conversation.user.text',
+    input: {
+      text: 'Earlier',
+      facts: { collapseWhitespace: true, trimWhitespace: true },
+      interactive: false,
+      ellipsis: true,
+    },
+  })
+  assert.equal(document.querySelector('[data-user-text-slot]')?.textContent, 'slot:Earlier')
+
+  // Normal action order is [Edit, Remove, Send/Steer].
+  const icons = () => [...document.querySelectorAll('.acp-queue-row .acp-queue-action [data-primitive]')]
+    .map(el => el.getAttribute('data-primitive'))
+  assert.deepEqual(icons(), ['IconEditOutlineRegular', 'IconTrashOutlineRegular', 'IconSendOutlineRegular'])
+
+  // Unsupported agent advertises steerUnsupported title without data-acp-queue-steer.
+  const disabledSteer = () => document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]').closest('button')
+  assert.equal(disabledSteer().disabled, true)
+  assert.equal(disabledSteer().hasAttribute('data-acp-queue-steer'), false)
+  assert.equal(disabledSteer().getAttribute('title'), '当前智能体（Codex）未声明运行中插话能力')
+
+  // Pending interaction overrides title to steerBlockedInteraction even when canSteer is true.
+  await f.pushState({
+    ...f.state,
+    revision: 2,
+    conversations: [{ ...f.conv, revision: 2, canSteer: true, pendingPermission: true }],
+  })
+  assert.equal(disabledSteer().disabled, true)
+  assert.equal(disabledSteer().hasAttribute('data-acp-queue-steer'), false)
+  assert.equal(disabledSteer().getAttribute('title'), '请先处理待审批请求或待回答问题')
+
+  // Editing action order is [Save, Cancel].
+  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').click() })
+  assert.deepEqual(icons(), ['IconCheckOutlineRegular', 'IconCloseOutlineRegular'])
 })

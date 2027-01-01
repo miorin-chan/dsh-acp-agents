@@ -71,6 +71,8 @@
     "modelConfigPending": "Aguarde a atualização das configurações do modelo.",
     "queueReview": "Entrega incerta. Confira o histórico antes de reenviar ou remover a mensagem.",
     "queueRetry": "Reenviar após conferir o histórico",
+    "steerUnsupported": "Este agente ACP ({agent}) não informa suporte a intervenção durante o turno.",
+    "steerBlockedInteraction": "Responda à solicitação pendente antes de intervir.",
     "attachmentMissing": "Não foi possível ler um anexo. Adicione-o novamente antes de enviar.",
     "runtimeLiveMemoryOnly": "Processo em execução · sessão apenas em memória",
     "runtimeSleeping": "Processo em repouso · retomada ao enviar uma mensagem",

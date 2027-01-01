@@ -71,6 +71,8 @@
     "modelConfigPending": "Attendez la fin de la mise à jour des paramètres du modèle.",
     "queueReview": "Envoi incertain. Vérifiez l’historique avant de renvoyer ou de retirer ce message.",
     "queueRetry": "Renvoyer après vérification de l’historique",
+    "steerUnsupported": "Cet agent ACP ({agent}) ne déclare pas l’intervention en cours de tour.",
+    "steerBlockedInteraction": "Répondez à la demande en attente avant d’intervenir.",
     "attachmentMissing": "Une pièce jointe est illisible. Ajoutez-la à nouveau avant l’envoi.",
     "runtimeLiveMemoryOnly": "Processus actif · session en mémoire uniquement",
     "runtimeSleeping": "Processus en veille · reprise à l’envoi d’un message",

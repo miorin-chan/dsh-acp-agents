@@ -71,6 +71,8 @@
     "modelConfigPending": "Wait for the model settings to finish updating.",
     "queueReview": "Delivery is uncertain. Check the chat history before resending or removing this message.",
     "queueRetry": "Resend after checking the history",
+    "steerUnsupported": "This ACP agent ({agent}) does not advertise mid-turn steering.",
+    "steerBlockedInteraction": "Answer the pending request before steering.",
     "attachmentMissing": "An attachment can’t be read. Add it again before sending.",
     "runtimeLive": "Process running",
     "runtimeLiveMemoryOnly": "Process running · in-memory session only",

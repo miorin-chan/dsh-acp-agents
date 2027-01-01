@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Route active ACP submissions through native `SessionInputShell.submit()` for editor freeze, command adjudication,
+  reference/quote expansion, and suffix-preserving draft clearing with a single native `InputBar` error `Toast`.
+- Stay compatible with `dsh-composer-queue-indicator` by keeping the primary button `aria-label` fixed
+  on modifier hold, setting `aria-busy="false"` only on steerable plain drafts,
+  and resolving `Cmd/Ctrl+Click` directly when steering is supported.
+- Fall back seamlessly from `enqueue` to `session/prompt` on normal `end_turn` idle races (empty queue
+  and no pending interaction, conflict, cancel, archive, or handoff) without writing `queued_prompts`;
+  abnormal stop reasons, non-empty queues, and recipient changes still reject with `409` (`queue-changed`).
+- Align the running primary action with native `InputBar` (single primary blue button posture,
+  Stop alongside the native circular arc spinner only while a follow-up submission is in flight,
+  optimistic `data-submission-echo` rows while enqueuing, and flicker-free SSE `awaitingDetail` locking).
+- Align `AcpQueueDock` with native `QueueDock` (headerless single item with leading queue icon,
+  2+ default-collapsed count header kept open while editing/recovering/`review`/`blocked`,
+  `FileTypeIcon` attachment chips, `conversation.user.text` rendering, `[Edit, Remove, Send/Steer]`
+  and `[Save, Cancel]` button order, and visible disabled steer buttons with localized tooltips)
+  and add `steerUnsupported` and `steerBlockedInteraction` across all 8 locales.
 - Map ACP tool dialects (`update_steps`, `TodoWrite`, `update_plan`, `apply_patch`, `run_code`, `web_search`,
   `glob`, `skill`, `subagent`, `exit_plan_mode`, and PascalCase/multi-dialect file, edit,
   and command inputs) onto native DSH tool cards, fix `read` `totalLines` for non-1 offsets,

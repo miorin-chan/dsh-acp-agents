@@ -759,6 +759,15 @@ function StopSquareIcon() {
   )
 }
 
+function SpinnerIcon() {
+  return (
+    <svg className="acp-spin-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="2" />
+      <path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 function AcpPrimaryActionButtons({
   target,
   sessionId,
@@ -812,9 +821,7 @@ function AcpPrimaryActionButtons({
           onMouseDown={keepFocus}
           onClick={() => onSendClick('prompt')}
         >
-          {creating
-            ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
-            : <SendArrowIcon />}
+          {creating ? <SpinnerIcon /> : <SendArrowIcon />}
         </button>
       </Tooltip>
     )
@@ -830,15 +837,17 @@ function AcpPrimaryActionButtons({
   const stopDisabled = cancelling && !forceStop
 
   if (running) {
-    const showFollowUp = !readOnly && !empty
     const followUpMode: 'queue' | 'steer' = busyMode === 'steer' ? 'steer' : 'queue'
     const followUpSending = sending || steering
+    const primaryStops = !followUpSending && (empty || readOnly || cancelling)
+    const interruptible = followUpSending && !cancelling
     const followUpDisabled = readOnly || followUpSending
     const followUpLabel = followUpSending ? tConv('input.sending')
       : !plainMessageDraft ? tConv('input.send')
       : followUpMode === 'steer' ? tConv('input.send.steer') : tConv('input.send.queue')
-    return (
-      <>
+
+    if (primaryStops) {
+      return (
         <Tooltip label={stopLabel} side="top" delayMs={500} disabled={stopDisabled} portal>
           <button
             type="button"
@@ -854,29 +863,47 @@ function AcpPrimaryActionButtons({
             <StopSquareIcon />
           </button>
         </Tooltip>
-        {showFollowUp ? (
-          <Tooltip label={followUpLabel} side="top" delayMs={500} disabled={followUpDisabled} portal>
+      )
+    }
+
+    return (
+      <>
+        {interruptible ? (
+          <Tooltip label={stopLabel} side="top" delayMs={500} disabled={stopDisabled} portal>
             <button
               type="button"
               className="acp-primary-btn"
               data-acp-primary=""
-              data-submit-mode={followUpMode}
-              data-sending={followUpSending ? '' : undefined}
-              aria-busy={followUpSending ? true : (canSteerNow && plainMessageDraft ? false : undefined)}
-              aria-label={followUpLabel}
-              disabled={followUpDisabled}
+              data-acp-primary-stop=""
+              data-force-stop={forceStop ? '' : undefined}
+              aria-label={stopLabel}
+              disabled={stopDisabled}
               onMouseDown={keepFocus}
-              onClick={event => {
-                const clickMode = resolveBusySubmitMode(busyEnter, running, isExclusiveModifier(event.nativeEvent), canSteerNow)
-                onSendClick(clickMode)
-              }}
+              onClick={() => onStop(forceStop)}
             >
-              {followUpSending
-                ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
-                : <SendArrowIcon />}
+              <StopSquareIcon />
             </button>
           </Tooltip>
         ) : null}
+        <Tooltip label={followUpLabel} side="top" delayMs={500} disabled={followUpDisabled} portal>
+          <button
+            type="button"
+            className="acp-primary-btn"
+            data-acp-primary=""
+            data-submit-mode={followUpMode}
+            data-sending={followUpSending ? '' : undefined}
+            aria-busy={followUpSending ? true : (canSteerNow && plainMessageDraft ? false : undefined)}
+            aria-label={followUpLabel}
+            disabled={followUpDisabled}
+            onMouseDown={keepFocus}
+            onClick={event => {
+              const clickMode = resolveBusySubmitMode(busyEnter, running, isExclusiveModifier(event.nativeEvent), canSteerNow)
+              onSendClick(clickMode)
+            }}
+          >
+            {followUpSending ? <SpinnerIcon /> : <SendArrowIcon />}
+          </button>
+        </Tooltip>
       </>
     )
   }
@@ -895,7 +922,7 @@ function AcpPrimaryActionButtons({
           onMouseDown={keepFocus}
           onClick={onResumeQueue}
         >
-          <IconTriangleRightFillRegular size={16} />
+          <IconTriangleRightFillRegular size={16} className="acp-continue-icon" />
         </button>
       </Tooltip>
     )
@@ -916,9 +943,7 @@ function AcpPrimaryActionButtons({
         onMouseDown={keepFocus}
         onClick={() => onSendClick('prompt')}
       >
-        {sending
-          ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
-          : <SendArrowIcon />}
+        {sending ? <SpinnerIcon /> : <SendArrowIcon />}
       </button>
     </Tooltip>
   )

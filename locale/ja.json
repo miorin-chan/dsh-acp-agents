@@ -71,6 +71,8 @@
     "modelConfigPending": "モデル設定の更新が終わるまでお待ちください。",
     "queueReview": "送信結果が不明です。履歴を確認してから再送または削除してください。",
     "queueRetry": "履歴を確認して再送",
+    "steerUnsupported": "この ACP エージェント（{agent}）はターン中の割り込み指示への対応を宣言していません。",
+    "steerBlockedInteraction": "割り込み指示の前に、保留中のリクエストに回答してください。",
     "attachmentMissing": "読み取れない添付ファイルがあります。もう一度追加してから送信してください。",
     "runtimeLiveMemoryOnly": "プロセス実行中・メモリ内のみ保持",
     "runtimeSleeping": "プロセス休止中・送信時に自動で再開",

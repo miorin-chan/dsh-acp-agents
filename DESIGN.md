@@ -271,6 +271,13 @@ Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管
   插件在生效期内薄包装 `ctx.conversation.{sendSession,send,cancel}`，
   按 `isAcpOwned(sessionId)` 将外部调用路由到所属会话并在卸载时还原。
   `sendSession` 在原会话运行时按调用方选择入队或插话，宿主确认成功后才调用 `accept` 并释放已提交附件。
+  活跃 ACP 会话的提交统一走原生 `SessionInputShell.submit()`（`SubmitMachine`），
+  复用编辑器冻结（`phase: 'sending'`）、前置斜杠命令裁定、引用/引用块展开与 `retainSuffixOf` 草稿清理；失败时由原
+  生 `InputBar` 弹出单条错误 `Toast`（`phase === 'sending'` 期间清理 store 错误以免 `AcpComposerDock` 重复弹窗），
+  缺少 `shell.submit` 的回退路径同样在引用与引用块一致时保留发送期间追加的后缀文本。
+  按钮 `aria-label` 在按住修饰键时保持固定、绝不客户端翻转，
+  仅在可插话且当前为纯消息草稿时设置 `aria-busy="false"`（发送中为 `true`，其余省略），
+  从而兼容 `dsh-composer-queue-indicator`；支持插话时 `Cmd/Ctrl+Click` 也直接按互补模式发送。
   通过 `ctx.conversation.blocks` 将配置档或远端编号缺失、进程退出后无法恢复或恢复失败的会话锁定为只读，
   仅清除由本插件自身写入的锁定记录，绝不覆盖其他插件的锁。
   发送时从 Lexical `draftSnapshot` 序列化文本、引用与引用块，并按 `promptCapabilities` 门控多模态附件：
@@ -320,7 +327,20 @@ Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管
   计划进度直接由 DSH 原生 `TodoPanel` 渲染 `NativeSessionBridge` 写入的 `todo/write` 事件。
   `conversation.input.dock` 在输入区上方承接追问队列 `AcpQueueDock`、无中控台时的最小化提问恢复条与只读接管横幅；
   `conversation.composer.dock` 承接瞬时错误 `Toast` 与中控台 `PermissionNotice` / `QuestionNotice`。
-  运行中停止按钮在左，追问按钮在右。用户可以逐条编辑、移除，或在空闲时立即发送。
+  运行中主操作区对齐原生 `InputBar` 的单一主蓝色按钮姿态：草稿为空、
+  只读或处于 `cancelling` 时仅显示停止按钮（`cancelling` 态为红色两段式强制停止按钮，
+  确保随时可强杀）；输入草稿时仅显示语义主蓝色发送/排队/插话按钮，
+  仅当追问提交正在途且未取消时在旋转的原生 16×16 圆弧加载图标旁并列显示停止按钮。
+  `enqueue` 在途时立即呈现本地乐观回显行（`data-submission-echo`，显示附件芯片、
+  预览、`queue.sending` 状态与禁用按钮，收到服务端回执后无缝替换、失败时移除）；
+  SSE 先到 `state` 帧而详情未到（`awaitingDetail`）时保持已有队列行挂载并锁定行操作，避免卸载或折叠闪烁。
+  `AcpQueueDock` 对齐原生 `QueueDock`：单条排队项无标题栏并在行首显示队列图标；
+  2 条及以上显示计数标题栏且默认折叠（编辑中、恢复未保存编辑稿或含 `review`/`blocked` 行时保持展开，
+  队列清空时重置回折叠）；附件芯片使用 `FileTypeIcon`，正文在可用时经 `conversation.user.text` 渲染（回退纯文本）；
+  操作按钮顺序为 `[编辑, 删除, 发送/插话]`（编辑态 `[保存, 取消]`）；不可用的插话按钮仅在 `readOnly` 下省略，
+  其余场景保持可见并禁用（不挂 `data-acp-queue-steer`），悬停 `title` 明确说明原因（`steerUnsupported`、
+  `steerBlockedInteraction` 或 `queue.steer.unavailable`）。
+  用户可以逐条编辑、移除，或在空闲时立即发送。
   宿主按会话串行处理队列，每条追问的正文、图片及文件引用独立写入 `queued_prompts` 后才确认。
   远端编号已知时，宿主也要先确认原会话的绑定已保存。
   只有启动时的占位记录不足以恢复已知的接收方。列表和伴侣查询仅含队列数量与修订号。
@@ -339,9 +359,12 @@ Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管
   等待审批或回答、启动或取消期间，以及没有可插话的 `session/prompt` 或智能体未声明支持插话时，只允许排队。
   Host 按会话串行化插话请求：返回 `injected` 时先封口在途流式回复并追加 `kind: 'user', steered: true` 条目，
   前端在原 turn 时间线内以内联 `UserMessageBubble` 渲染插话消息并保持含中途插话的轮次始终展开不可折叠，
-  整轮耗时与用量仍锚定开轮用户条目；返回 `promptRequired` 且原回合已收敛回 `idle`（或请
-  求到达时已处于 `idle`）时由 Host 自动无缝回退为标准 `session/prompt`，
-  原回合仍阻塞无法注入（如等待审批）则返回 HTTP `409` 并保留草稿/队列项与错误 `Toast`。
+  整轮耗时与用量仍锚定开轮用户条目；
+  返回 `promptRequired` 且原回合已收敛回 `idle`（或请求到达时已处于正常 `end_turn` `idle`、
+  队列为空且无待审批/提问/冲突/取消/归档/交接）时，
+  由 Client 与 Host 自动无缝回退为标准 `session/prompt`（不写入 `queued_prompts`）；若原回合仍阻塞、
+  以异常 `stopReason`（`cancelled`、`refusal`、`max_tokens`、`max_turn_requests`）结束、
+  存在待处理队列项或接收方已变化，则返回 HTTP `409`（`queue-changed`）并保留草稿/队列项与错误 `Toast`。
   停止按钮沿用原生主色圆底与圆角方块图标，已结算权限以折叠回执保留在对话流中；瞬时错误通过原生 `Toast` 气泡提示；
   按会话保留输入草稿，仅在发送被 Host 受理后清空。
 - **ACP 进程生命周期与续聊**。持久对话与 ACP 子进程分别管理。
@@ -588,13 +611,13 @@ Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管
 | 创建首轮对话、两段式停止与跨会话隔离 | 缺失或空白 `initialPrompt`（且无附件）的 `create` 请求被拒绝且不留记录。携带合法附件时允许空文本创建。发送首条消息后原位进入运行态并显示可取消的启动状态。运行期首次点停止发 `session/cancel`，未收敛时可二次点击强制停止进程。A 会话发送或启动不阻塞 B 会话。空闲会话保持中性状态点。 |
 | 追问保存与恢复 | 页面刷新、切换窗口或重启后，已确认的待发追问仍在原会话。入队失败不清空草稿或释放附件，迟到的成功回执不覆盖新输入。多窗口不会重复出队。发送结果未知的消息等待用户核对历史，强制接管失败保留原队列。 |
 | 在原生 Hero 显式预加载或自动预加载 ACP 客户端并配置模型与权限 | `conversation.hero.options` 在未加载态提供预加载芯片；当配置档启用 `autoLoad: true` 时，在主视图原生 Hero 选中该配置档（工作区默认项已就绪、`cwd` 非空且尚无匹配暂存客户端）即自动触发一次 `stage`，手动取消/关闭、启动失败或进程退出/休眠后不循环重试，切离再切回、切换至其他 `autoLoad` 配置档、改变 `cwd` 或新建空白会话时重新触发，非主视图与首条消息提交中不触发；拉起暂存进程后（不产生空白对话记录）原生 `InputBar` 呈现该 agent 广告的权限/模式、合并模型+推理档位及附加配置选择器并可通过 `stage_config` 实时切换，同时显示刷新图标（「关闭当前客户端」）；同一空白会话切回「DSH 预设」保留已预加载的 `staged` 客户端，点击刷新图标、切换 profile 或在非 `autoLoad` 下改变 `cwd` 时关闭暂存客户端并恢复预加载芯片；在已加载态发送首条消息通过 `stagedId` 直接复用该进程且保留所选配置；过期的 `stagedId` 被严格拒绝不静默回退默认配置 |
-| 嵌入原生 `InputBar`、键盘保护、`conversation.blocks` 与多模态附件 | ACP 托管期间原生 `InputBar` 与 Lexical `DraftEditor` 持续可用，portaled `[data-acp-primary]` 固定在 `.trailing` 最右侧；`Enter` / `Cmd+Enter` 正确避让中文输入法组字（含 10ms `compositionend` 保护）、触发菜单与已认领斜杠命令；`ctx.conversation.{sendSession,send,cancel}` 透明路由外部编程调用并在卸载时还原；配置档或远端编号缺失、进程退出后无法恢复或恢复失败时写入原生 `conversation.blocks` 只读锁且不误清其他插件的锁；图片附件仅在 `promptCapabilities.image: true` 时经 `admitPromptContent` 写入 V4 图片块，否则明确报错并保留草稿；文件附件在支持 `embeddedContext` 且具备 URI/路径时发 `resource_link`，否则回退文本 |
+| 嵌入原生 `InputBar`、键盘保护、`conversation.blocks` 与多模态附件 | ACP 托管期间原生 `InputBar` 与 Lexical `DraftEditor` 持续可用，portaled `[data-acp-primary]` 固定在 `.trailing` 最右侧，遵循单一主蓝色按钮姿态（空/只读/`cancelling` 显示停止或红色强制停止；输入时显示发送/排队/插话，仅提交在途时并列显示停止与原生圆弧加载图标）；活跃提交走 `SessionInputShell.submit()`（冻结编辑器、裁定斜杠命令、展开引用/引用块、`retainSuffixOf` 清稿，失败只弹单条 `InputBar` `Toast`）；修饰键按住时 `aria-label` 保持固定且仅在可插话纯消息草稿设置 `aria-busy="false"`，兼容 `dsh-composer-queue-indicator`，支持插话时 `Cmd/Ctrl+Click` 互补发送；`Enter` / `Cmd+Enter` 正确避让中文输入法组字（含 10ms `compositionend` 保护）、触发菜单与已认领斜杠命令；`ctx.conversation.{sendSession,send,cancel}` 透明路由外部编程调用并在卸载时还原；配置档或远端编号缺失、进程退出后无法恢复或恢复失败时写入原生 `conversation.blocks` 只读锁且不误清其他插件的锁；图片附件仅在 `promptCapabilities.image: true` 时经 `admitPromptContent` 写入 V4 图片块，否则明确报错并保留草稿；文件附件在支持 `embeddedContext` 且具备 URI/路径时发 `resource_link`，否则回退文本 |
 | 发送首条消息时的转场（可选 `firstMessageMotion`） | 服务存在时，消息被接受后原生输入框从原位飞向对话中的首条消息，消息落定后保持可见。服务缺失、版本不符、调用抛错或系统减少动态效果时直接打开会话。创建失败时保留草稿且没有动画。会话未能打开时撤销动画。启停插件对下一条消息生效，无需刷新。 |
 | 在 Hero 解析默认模式、保持空白会话状态、切换工作区及离线配置模型/档位 | 新空白会话按「显式聚焦/调用 > 工作区 `defaultMode` > 全局 `defaultMode`（`native`/`acp`/`last`，默认 `native`）」解析；ACP 配置档按「工作区 `acpProfileId` > `defaultMode === 'last'` 时的 `lastExecutor.profileId` > 全局 `defaultProfileId` > 首个启用项」解析；同一空白 `sessionId` 在标签切换和浏览其他会话往返后保留模式、智能体与临时选项；Hero 工作区芯片切换将当前选择与临时选项迁至目标空白会话，而侧栏新建会话使用目标工作区默认项；离线 Hero 可直接基于 `observed_options`/`observed_catalog` 与 `preferences` 渲染选择器，模型/档位按配置档持久化，权限模式与其他选项仅通过 `preferredOptions` 作用于当前空白会话而不覆盖 `observed_options` 基线；遇旧值失效记诊断跳过并清理失效记忆，插件设置显式修改默认模型或档位时清理对应记忆 |
 | 交互式权限请求（`ask`/`allow`/`reject`）与提问收起恢复 | `ask` 下两处入口按来源会话和请求标识提交，重复点击只发送一次，撤回后失效，失败可重试。无中控台时仅在待审批或未收起提问期间临时接管 `conversation.composer`：标准 2/4 选项审批走原生 `conversation.approval.card`（携带 `dshCallId`），其余选项回退 `AcpApprovalDock`；`AcpQuestionDock` 收起后恢复原生 `InputBar` 并在 `conversation.input.dock` 显示恢复条。已结算请求在对话流显示可展开回执。`allow`/`reject` 按策略自动选择 `allow_once`/`reject_once`（回退 `*_always`），取消或关闭时挂起请求结算为 `cancelled`。 |
 | 计划进度与上下文用量复用 | 计划进度由原生 `TodoPanel` 渲染 `todo/write` 事件（不再渲染 `AcpPlanDock`）；上下文占用始终由原生 `ContextMeter` 渲染，Host 按当轮 `usage_update.used` 拆分多步 `PromptResponse.usage` 并记录 `releasedPressureTokens`，Client 在 ACP 托管及接管后首轮原生结算前同步 `usage_update`（叠加 surface delta 与原生窗口）至 `contextPressure` 投影 |
 | 调整原生会话细节与列宽 | 普通会话与 ACP 实时遵循同一套 `ui-chat` 偏好和列宽。切换展示模式时，分组、实时详情与推理预览同步变化，已手动展开的内容保留。选择下次输入时收起，最新完成轮次保持展开至下一次发送。完全展开模式始终平铺。工具行可见差异统计与非零退出码，轮末可复制回复、查看时间与用量。 |
-| 运行中继续输入追问、插话发送与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`，可原地编辑、移除与空闲后立即发送。宿主在回合正常结束时自动发送队首，停止或异常结束保留队列。发送前写入失败时保留消息并显示原因。当 agent 在 `initialize` 顶层声明 `_meta.steering.supported: true` 时（不误读 `agentCapabilities._meta`），运行中按 `ui-conversation.busyEnter` 与 `Cmd/Ctrl+Enter` 互补切换排队和插话。空草稿 `Cmd/Ctrl+Enter` 与队列项插话按钮可经 `_session/steering`（带 `idleBehavior: 'promptRequired'`）直接注入当前轮。成功注入封口前序流式回复、内联渲染插话气泡且该轮不可折叠，竞态收敛回 `idle` 自动回退标准 `session/prompt`，阻塞拒绝返回 `409` 并保留草稿或队列项与 `Toast`。 |
+| 运行中继续输入追问、插话发送与停止 | 运行期按 `Enter` 或点击入队按钮将追问收入 `AcpQueueDock`（单条无标题栏并带队列图标，2 条及以上默认折叠且在编辑/恢复/`review`/`blocked` 时保持展开；附件芯片使用 `FileTypeIcon`，正文优先经 `conversation.user.text` 渲染；按钮顺序 `[编辑, 删除, 发送/插话]`、编辑态 `[保存, 取消]`；不可用插话按钮保持禁用且无 `data-acp-queue-steer` 并带 `steerUnsupported`/`steerBlockedInteraction`/`queue.steer.unavailable` 提示）；入队在途渲染 `data-submission-echo` 乐观行，SSE `awaitingDetail` 期间保持既有行挂载并锁定不闪烁；正常 `end_turn` 空闲竞态（队列空且无交互/冲突/取消/归档/交接）时 `enqueue` 无缝回退为 `session/prompt` 且不写 `queued_prompts`，异常 `stopReason`、非空队列或接收方变化仍返回 `409`（`queue-changed`）；宿主在回合正常结束时自动发送队首，停止或异常结束保留队列。发送前写入失败时保留消息并显示原因。当 agent 在 `initialize` 顶层声明 `_meta.steering.supported: true` 时（不误读 `agentCapabilities._meta`），运行中按 `ui-conversation.busyEnter` 与 `Cmd/Ctrl+Enter` 互补切换排队和插话。空草稿 `Cmd/Ctrl+Enter` 与队列项插话按钮可经 `_session/steering`（带 `idleBehavior: 'promptRequired'`）直接注入当前轮。成功注入封口前序流式回复、内联渲染插话气泡且该轮不可折叠，竞态收敛回 `idle` 自动回退标准 `session/prompt`，阻塞拒绝返回 `409` 并保留草稿或队列项与 `Toast`。 |
 | 交互式输入草稿遇到发送失败 | 保留当前对话输入框文本并弹出原生 `Toast` 错误提示（不因后台列表刷新而提前消失）；切走再切回同一对话仍保留原草稿 |
 | 合并模型与推理档位选择及上下文占用环 | 输入栏以单个带 `IconDataOutlineRegular` 的按钮呈现当前模型与 caption 推理档位，点开支持两级钻取与超 4 项模型搜索；`usage.used` 与 `usage.size` 有效时通过原生 `ContextMeter` 准确展示当前窗口占用百分比（不混入多步累计计费总量） |
 | 交互式输入栏语音输入（可选 `remote.speech`） | 未挂载 `remote.speech` 时不渲染麦克风。已挂载时在 Hero 与活跃对话输入栏提供麦克风按钮，未就绪可跳转语音 Bundle 详情页。语音控件只在输入卡片内的工具行原位展开，切换时输入框位置保持稳定。已有对话的底栏在请求麦克风、录音、转写和等待确认期间持续显示进程状态，并按会话上报的有效数据更新上下文占用环。转写完成后草稿未变则按智能空格规则直接插入光标处，草稿被编辑则转为手动点击「插入」防覆盖，转写瞬时失败保留内存录音支持一键重试 |

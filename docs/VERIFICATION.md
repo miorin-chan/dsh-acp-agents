@@ -1,5 +1,37 @@
 # 实现与验证
 
+## 2027-01-01 输入栏提交通路、主操作区与排队追问区对齐原生
+
+- **范围**：分两阶段对齐原生 `InputBar` 与 `QueueDock`（不修改 DSH 本体，
+  不变更包版本号）：阶段一（`04bb5ae`）将活跃 ACP 提交接入 `SessionInputShell.submit()`、
+  固定修饰键 `aria-label` 并修正 `aria-busy` 以兼容 `dsh-composer-queue-indicator`、
+  补齐正常 `end_turn` 空闲态 `enqueue` 回退 `session/prompt` 与 SSE `awaitingDetail` 期间的行锁定保留；
+  阶段二收敛单一主蓝色按钮姿态、原生圆弧加载图标、`data-submission-echo` 本地乐观队列回显、
+  `AcpQueueDock` 单条无标题与多条默认折叠布局、`FileTypeIcon` 附件芯片、`conversation.user.text` 渲染、
+  `[编辑, 删除, 发送/插话]` 按钮顺序、禁用插话提示与 8 语 `steerUnsupported` / `steerBlockedInteraction` 文案，
+  并同步更新 `DESIGN.md`、`README.md`、`README.zh.md` 与 `CHANGELOG.md`。
+- **自动检查**：
+  - `pnpm run build` 与 `pnpm run check`：`build:tools`、`build:types`、
+    `test:unit`（**463/463** 通过，含本轮补充与修正的客户端、队列与宿主回归）、
+    `typecheck`（client/host/test）及 `build.mjs --check`（28 项产物均最新）通过；
+    `sync-types.mjs --check` 因当前非 DSH Shell 未设置 `DSH_INSTALL_DIR` 退出 1（`package.json` 未变更）。
+  - `sync-template.mts --check dsh-acp-agents`（**1/1** 通过，0 问题；
+    同步将 `test/client-session.test.mts` 中 12 处 DOM 空值 `assert.equal(..., null)` 改为 `assert.ok(... == null)`）、
+    `dsh-notices/cli.mts --check dsh-acp-agents`（0 问题）、
+    `new-dsh-plugin/cli.mts --check plugins/dsh-acp-agents`（通过）、
+    `pnpm pack --dry-run`（通过）与 `pnpm run test:web`（**2/2** 通过）。
+- **一次性 DSH Web 实机验收**：
+  - 通过 `tools/dsh-web-drive` 同时加载 `dsh-acp-agents` 与 `dsh-composer-queue-indicator`，
+    配置保持回合运行且未声明 `steering` 的本地假 ACP 智能体，在浅色与深色桌面视口（`1280×800`）下验证：
+    运行中输入草稿仅显示单一语义主蓝色按钮（背景色分别匹配 `--dsw-alias-button-info-fill` 的 `rgb(65, 118, 230)` 与
+    `rgb(122, 170, 255)`，无并列停止按钮）；按住 `Meta`/`Control` 时 `aria-label` 保持「排队发送」且省略 `aria-busy`；
+    1 条带 `notes.txt` 的排队消息呈现无标题单行条（队列图标、`notes.txt` 文件芯片、
+    `[编辑排队消息, 删除排队消息, 插话发送]`，插话按钮禁用且 `title` 为「当前智能体（Local ACP）未声明运行中插话能力」，
+    无 `data-acp-queue-steer`）；2 条排队消息默认折叠为「2 条排队消息」标题栏并可点击展开两行；全程零控制台错误、
+    零未捕获异常、零日志错误。
+  - 窄屏视口（`390×844`）检查满足 `scrollWidth <= clientWidth`。
+  - 未执行真实外部厂商 CLI 或实体手机验收。
+
 ## 2026-12-31 新会话默认执行模式、空白会话状态保持与离线选项记忆
 
 - **范围**：统一 DSH 原生与 ACP 新空白会话的默认模式解析、状态保留、工作区切换迁移及离线选项交互，

@@ -363,6 +363,15 @@ The row disappears on exit and the sidebar keeps the conversation.
   and Lexical `DraftEditor` active, injecting mode/config/preload/takeover chips
   and the combined two-level `Model + Reasoning effort` selector through `conversation.input.*`
   with the Send/Queue/Steer/Stop button portaled to the rightmost edge so Voice Input never shifts it.
+  Active ACP submissions route through native `SessionInputShell.submit()` for editor freeze,
+  slash-command adjudication, reference/quote expansion, and suffix-preserving draft clearing
+  with a single native `InputBar` error `Toast` on failure.
+  The trailing control uses a single primary blue button posture (Stop, or red Force Stop while cancelling,
+  when empty or read-only; Send/Queue/Steer while typing, showing Stop beside a circular arc spinner only
+  while a follow-up submission is in flight) and stays compatible with `dsh-composer-queue-indicator`
+  by keeping `aria-label` fixed on modifier hold and setting `aria-busy="false"` only
+  on steerable plain drafts (`Cmd/Ctrl+Click` also complements directly when steering is supported).
+  See [DESIGN.md](DESIGN.md) for the full composer and queue specification.
   `Enter` and `Cmd/Ctrl+Enter` capture guards CJK IME composition (including a 10 ms `compositionend` window),
   trigger popups, and claimed leading `/` commands.
   Image attachments (`png`, `jpeg`, `webp`, `gif`) are encoded and stored as native V4 image blocks
@@ -403,9 +412,18 @@ The row disappears on exit and the sidebar keeps the conversation.
   Click a term in the sentence to switch spellings, then accept one change or apply all selected changes.
   This works for typed and pasted text too, even without a microphone.
 - **Queued follow-ups**. The host saves the text, images and other file references before it accepts a queued message.
+  While an enqueue request is in flight, the dock shows an optimistic echo row (`data-submission-echo`)
+  and keeps existing rows mounted and locked across intermediate SSE updates.
+  The queue dock matches DSH's native layout: a single item renders headerless with a leading queue icon,
+  two or more items collapse behind a count header (staying open while editing, recovering edits,
+  or holding uncertain rows), attachment chips use `FileTypeIcon`, text renders through `conversation.user.text`
+  when available, and actions follow `[Edit, Remove, Send/Steer]` (`[Save, Cancel]` while editing).
   If saving fails, your draft stays in the composer.
   When a turn finishes normally and the agent is still connected, the host sends follow-ups
-  in order to the same ACP session even if you reload or close the page.
+  in order to the same ACP session even if you reload or close the page;
+  an enqueue racing right after a normal `end_turn` idle transition (empty queue,
+  no blockers) falls back seamlessly to `session/prompt` without writing to `queued_prompts`,
+  while abnormal endings, non-empty queues, or recipient changes still reject with `409`.
   After a stop, error, archive or restart, open the conversation to review, edit or remove pending messages.
   If delivery is uncertain, check the chat history before resending or removing the message.
   Automatic delivery stops at the first uncertain message.
@@ -417,8 +435,8 @@ The row disappears on exit and the sidebar keeps the conversation.
   and steer all queued prompts in FIFO order on empty-draft `Cmd/Ctrl+Enter`.
   Requests opt into `idleBehavior: 'promptRequired'` so an idle race falls back cleanly
   to a Host-owned `session/prompt`.
-  Only queueing is available when the agent lacks steering support, a question or approval is pending,
-  or a background turn has no active prompt to steer.
+  When the agent lacks steering support, a question or approval is pending, or a background turn has no active prompt
+  to steer, only queueing is available; the Steer button stays visible and disabled with a tooltip naming the reason.
 - **Archive and resume**. Use DSH's sidebar to archive a conversation.
   The plugin has no separate delete action.
   Archiving disconnects the local process and keeps the chat history, remote session ID, and known agent capabilities.

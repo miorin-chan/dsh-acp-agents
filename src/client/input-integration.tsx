@@ -41,7 +41,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from '@miorin/dsh-client-micro-ui/portal'
-import { isComposingEvent, observePrimaryModifier } from '@miorin/dsh-client-micro-ui/keyboard'
+import { isComposingEvent, isExclusiveModifier } from '@miorin/dsh-client-micro-ui/keyboard'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   ComposerAttachment,
@@ -58,7 +58,6 @@ import {
   IconSettingsOutlineRegular,
   IconSlidersTwoOutlineRegular,
   IconTriangleRightFillRegular,
-  isDarwinDesktop,
   Menu,
   Tooltip,
   type MenuEntry,
@@ -275,17 +274,6 @@ function serializeDraftSnapshot(
   }))).then(build)
 }
 
-function usePrimaryModifier(): boolean {
-  const [held, setHeld] = useState(false)
-  useEffect(() => {
-    const observer = observePrimaryModifier(setHeld, { isDarwinDesktop })
-    return () => {
-      observer.dispose()
-    }
-  }, [])
-  return held
-}
-
 function readOnlyMessage(state: ReturnType<typeof readConversationState>, t: SessionT): string | undefined {
   if (state?.readOnlyHint === 'resumeFailedHint') return state.view.lastError ?? t('resumeFailedHint')
   return state?.readOnlyHint === undefined ? undefined : t(state.readOnlyHint, { profile: state.view.profileLabel })
@@ -395,9 +383,13 @@ function clearSubmittedDraft(
 ): void {
   // A slow receipt must not erase newer edits, including references with unchanged display text.
   const current = draftOf(shell)
-  if (submitted.text === current.text && JSON.stringify(submitted.references) === JSON.stringify(current.references)
+  if (JSON.stringify(submitted.references) === JSON.stringify(current.references)
     && JSON.stringify(submitted.quotes) === JSON.stringify(current.quotes)) {
-    shell.setDraft('')
+    if (submitted.text === current.text) {
+      shell.setDraft('')
+    } else if (submitted.text !== '' && current.text.startsWith(submitted.text)) {
+      shell.setDraft(current.text.slice(submitted.text.length))
+    }
   }
   if (attachments.length) {
     const remaining = new Set<string>(shell.state.getSnapshot().attachmentIds)
@@ -410,6 +402,15 @@ function clearSubmittedDraft(
 function sameBinding(before: AcpConversationView, after: AcpConversationView | undefined): boolean {
   return after !== undefined && before.profileId === after.profileId && before.id === after.id
     && (before.acpSessionId === after.acpSessionId || (before.status === 'starting' && !before.hasSession))
+}
+
+function isNormalIdle(view: AcpConversationView, cancelling = false): boolean {
+  return view.status === 'idle'
+    && (!view.stopReason || view.stopReason === 'end_turn')
+    && (view.queue?.count ?? 0) === 0
+    && !hasPendingInteraction(view)
+    && !view.cancelling
+    && !cancelling
 }
 
 function optionChoicesOf(option: AcpConfigOption) {
@@ -762,12 +763,12 @@ function AcpPrimaryActionButtons({
   target,
   sessionId,
   empty,
+  plainMessageDraft,
   sending,
   steering,
   creating,
   cancelling,
   busyEnter,
-  accelerated,
   queuedCount,
   onSendClick,
   onResumeQueue,
@@ -778,12 +779,12 @@ function AcpPrimaryActionButtons({
   readonly target: Exclude<ResolvedTarget, { readonly kind: 'native' }>
   readonly sessionId: string
   readonly empty: boolean
+  readonly plainMessageDraft: boolean
   readonly sending: boolean
   readonly steering: boolean
   readonly creating: boolean
   readonly cancelling: boolean
   readonly busyEnter: BusyEnterBehavior
-  readonly accelerated: boolean
   readonly queuedCount: number
   readonly onSendClick: (mode: 'prompt' | 'queue' | 'steer') => void
   readonly onResumeQueue: () => void
@@ -824,7 +825,7 @@ function AcpPrimaryActionButtons({
   const forceStop = cancelling && view.status === 'running'
   const canSteerNow = !readOnly && canSteerConversation(view, cancelling)
   const canResumeQueue = !running && !cancelling && !readOnly && empty && queuedCount > 0 && !hasPendingInteraction(view)
-  const busyMode = resolveBusySubmitMode(busyEnter, running, accelerated, canSteerNow)
+  const busyMode = resolveBusySubmitMode(busyEnter, running, false, canSteerNow)
   const stopLabel = forceStop ? t('forceStop') : cancelling ? t('cancelling') : tConv('input.stop')
   const stopDisabled = cancelling && !forceStop
 
@@ -834,6 +835,7 @@ function AcpPrimaryActionButtons({
     const followUpSending = sending || steering
     const followUpDisabled = readOnly || followUpSending
     const followUpLabel = followUpSending ? tConv('input.sending')
+      : !plainMessageDraft ? tConv('input.send')
       : followUpMode === 'steer' ? tConv('input.send.steer') : tConv('input.send.queue')
     return (
       <>
@@ -860,11 +862,14 @@ function AcpPrimaryActionButtons({
               data-acp-primary=""
               data-submit-mode={followUpMode}
               data-sending={followUpSending ? '' : undefined}
-              aria-busy={followUpSending}
+              aria-busy={followUpSending ? true : (canSteerNow && plainMessageDraft ? false : undefined)}
               aria-label={followUpLabel}
               disabled={followUpDisabled}
               onMouseDown={keepFocus}
-              onClick={() => onSendClick(followUpMode)}
+              onClick={event => {
+                const clickMode = resolveBusySubmitMode(busyEnter, running, isExclusiveModifier(event.nativeEvent), canSteerNow)
+                onSendClick(clickMode)
+              }}
             >
               {followUpSending
                 ? <IconLoadingOutlineRegular size={16} className="acp-spin-icon" />
@@ -951,6 +956,7 @@ export function attachNativeInputIntegration(
     mode: 'prompt' | 'queue' | 'steer',
     card: HTMLElement | null,
     editorEl: HTMLElement | null,
+    source: 'enter' | 'click',
   ): Promise<void> => {
     if (localSubmitting.has(sessionId) || (target.kind === 'active' && target.readOnly)) return
     const { sessions, conversation, inputTriggers } = readScopeServices(scope)
@@ -959,7 +965,9 @@ export function attachNativeInputIntegration(
     const shell = conversation.input.for(binding.ctx)
     const inputState = shell.state.getSnapshot()
     if (inputState.phase !== 'plain') {
-      shell.submit(mode === 'steer' ? 'steer' : 'queue', 'enter')
+      if (typeof (shell as Partial<SessionInput>).submit === 'function') {
+        shell.submit(mode === 'steer' ? 'steer' : 'queue', source)
+      }
       return
     }
     const attachmentIds = inputState.attachmentIds
@@ -973,6 +981,23 @@ export function attachNativeInputIntegration(
     if (pendingMessage !== undefined) {
       shell.notify('error', pendingMessage)
       return
+    }
+    if (target.kind === 'active') {
+      const liveSnapshot = store.getSnapshot()
+      const latestActive = readConversationState(liveSnapshot, sessionId)
+      const conflict = latestActive !== undefined
+        ? latestActive.view.modelConfigConflict
+        : target.view.modelConfigConflict
+      if (conflict || liveSnapshot.busyIds.includes(sessionId)) {
+        shell.notify('error', conflict
+          ? t('modelConfigConflict', { reason: conflict })
+          : t('modelConfigPending'))
+        return
+      }
+      if (typeof (shell as Partial<SessionInput>).submit === 'function') {
+        shell.submit(mode === 'steer' ? 'steer' : 'queue', source)
+        return
+      }
     }
 
     const controller = new AbortController()
@@ -996,15 +1021,11 @@ export function attachNativeInputIntegration(
       const hero = target.kind === 'hero'
         ? store.resolveHeroMode(sessionId, target.workspaceId)
         : store.activeSessionService.getHeroTarget()
-      if (target.kind === 'active'
-        ? !sameBinding(target.view, latest?.view) || latest?.readOnlyHint !== undefined
-          || (mode === 'queue' && latest?.view.status !== 'running' && latest?.view.status !== 'starting')
-        : latest !== undefined || hero.kind !== 'acp' || hero.profileId !== target.profileId) {
-        shell.notify('error', t('queueChanged'))
-        return
-      }
-
       if (target.kind === 'hero') {
+        if (latest !== undefined || hero.kind !== 'acp' || hero.profileId !== target.profileId) {
+          shell.notify('error', t('queueChanged'))
+          return
+        }
         if (target.cwd === '') return
         let cancelMotion: (() => void) | undefined
         let openPromise: Promise<unknown> | undefined
@@ -1052,9 +1073,27 @@ export function attachNativeInputIntegration(
         return
       }
 
-      const ok = mode === 'queue' ? await store.enqueue(text, sessionId, encoded)
-        : mode === 'steer' ? await store.steer(text, sessionId, encoded)
-          : await store.send(text, sessionId, encoded)
+      if (latest === undefined || !sameBinding(target.view, latest.view) || latest.readOnlyHint !== undefined) {
+        shell.notify('error', t('queueChanged'))
+        return
+      }
+      const wasRunning = target.view.status === 'running' || target.view.status === 'starting'
+      const latestRunning = latest.view.status === 'running' || latest.view.status === 'starting'
+      let ok = false
+      if (mode === 'steer') {
+        ok = await store.steer(text, sessionId, encoded)
+      } else if (mode === 'queue') {
+        if (latestRunning) {
+          ok = await store.enqueue(text, sessionId, encoded)
+        } else if (wasRunning && isNormalIdle(latest.view, snapshot.cancellingIds.includes(sessionId))) {
+          ok = await store.send(text, sessionId, encoded)
+        } else {
+          shell.notify('error', t('queueChanged'))
+          return
+        }
+      } else {
+        ok = await store.send(text, sessionId, encoded)
+      }
       if (ok) clearSubmittedDraft(shell, conversation, draftSnapshot, attachmentsMeta)
     } catch (error) {
       shell.notify('error', error instanceof Error ? error.message : String(error))
@@ -1155,7 +1194,7 @@ export function attachNativeInputIntegration(
 
       const empty = inputState.draft.trim() === '' && inputState.attachmentIds.length === 0
       if (latestTarget.kind === 'hero') {
-        if (!empty) void submitSession(sessionId, latestTarget, 'prompt', card, editor)
+        if (!empty) void submitSession(sessionId, latestTarget, 'prompt', card, editor, 'enter')
         return true
       }
 
@@ -1173,7 +1212,7 @@ export function attachNativeInputIntegration(
       const mode = running
         ? resolveBusySubmitMode(busyEnter, running, accelerated, canSteerNow)
         : 'prompt'
-      void submitSession(sessionId, latestTarget, mode, card, editor)
+      void submitSession(sessionId, latestTarget, mode, card, editor, 'enter')
       return true
     }, [busyEnter, session, sessionId, workspaces])
 
@@ -1300,11 +1339,11 @@ export function attachNativeInputIntegration(
     const useInput = props.useInput as (<T>(selector: (state: InputStateLike) => T) => T) | undefined
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const busyEnter = useSyncExternalStore(activeSubmission.subscribe, activeSubmission.getSnapshot)
-    const accelerated = usePrimaryModifier()
     const session = typeof useSessions === 'function' ? useSessions(state => state.byId[sessionId]) : undefined
     const workspaces = typeof useWorkspaces === 'function' ? useWorkspaces(state => state.items) : []
     const inputDraft = typeof useInput === 'function' ? useInput(state => state.draft) : ''
     const attachmentCount = typeof useInput === 'function' ? useInput(state => state.attachmentIds.length) : 0
+    const inputPhase = typeof useInput === 'function' ? useInput(state => state.phase) : 'plain'
     const anchorRef = useRef<HTMLSpanElement>(null)
     const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null)
 
@@ -1366,8 +1405,9 @@ export function attachNativeInputIntegration(
     }
 
     const empty = inputDraft.trim() === '' && attachmentCount === 0
+    const plainMessageDraft = !empty && inputPhase === 'plain' && !inputDraft.trimStart().startsWith('/')
     const queuedItems = target.kind === 'active' ? target.view.queuedPrompts ?? [] : []
-    const sending = snapshot.sendingIds.includes(sessionId) || snapshot.busyIds.includes(sessionId)
+    const sending = snapshot.sendingIds.includes(sessionId) || snapshot.busyIds.includes(sessionId) || inputPhase === 'sending'
     const steering = snapshot.steeringIds.includes(sessionId)
     const cancelling = target.kind === 'active'
       && (target.view.cancelling || snapshot.cancellingIds.includes(sessionId))
@@ -1375,7 +1415,7 @@ export function attachNativeInputIntegration(
     const onSendClick = (mode: 'prompt' | 'queue' | 'steer'): void => {
       const card = anchorRef.current?.closest<HTMLElement>(COMPOSER_CARD_SELECTOR) ?? null
       const editorEl = card?.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR) ?? null
-      void submitSession(sessionId, target, mode, card, editorEl)
+      void submitSession(sessionId, target, mode, card, editorEl, 'click')
     }
 
     return (
@@ -1426,12 +1466,12 @@ export function attachNativeInputIntegration(
                 target={target}
                 sessionId={sessionId}
                 empty={empty}
+                plainMessageDraft={plainMessageDraft}
                 sending={sending}
                 steering={steering}
                 creating={snapshot.heroBusy}
                 cancelling={cancelling}
                 busyEnter={busyEnter}
-                accelerated={accelerated}
                 queuedCount={queuedItems[0]?.state === 'pending' ? queuedItems.length : 0}
                 onSendClick={onSendClick}
                 onResumeQueue={() => {
@@ -1709,21 +1749,33 @@ export function attachNativeInputIntegration(
       }
       const encoded = await encodeAttachments(attachmentsMeta, uploads, t)
       if (detached || disposed || signal?.aborted) return { kind: 'error' as const }
-      const latest = readConversationState(store.getSnapshot(), sessionId)
-      if (!sameBinding(initial.view, latest?.view) || latest?.readOnlyHint !== undefined) {
+      const latestSnapshot = store.getSnapshot()
+      const latest = readConversationState(latestSnapshot, sessionId)
+      if (!latest || !sameBinding(initial.view, latest.view) || latest.readOnlyHint !== undefined) {
         return { kind: 'error' as const, text: t('queueChanged') }
       }
-      const running = initial.view.status === 'running' || initial.view.status === 'starting'
+      const wasRunning = initial.view.status === 'running' || initial.view.status === 'starting'
+      const latestRunning = latest.view.status === 'running' || latest.view.status === 'starting'
       let ok = false
       if (mode === 'steer') {
         ok = await store.steer(text, sessionId, encoded)
-      } else if (running) {
+      } else if (latestRunning) {
         ok = await store.enqueue(text, sessionId, encoded)
+      } else if (wasRunning) {
+        if (!isNormalIdle(latest.view, latestSnapshot.cancellingIds.includes(sessionId))) {
+          return { kind: 'error' as const, text: t('queueChanged') }
+        }
+        ok = await store.send(text, sessionId, encoded)
       } else {
         ok = await store.send(text, sessionId, encoded)
       }
       if (!ok) {
         const error = store.getSnapshot().error
+        const bound = sessions?.binding?.(sessionId as SessionId)
+        const shell = bound !== undefined ? this.input?.for?.(bound.ctx) : undefined
+        if (error !== undefined && shell?.state?.getSnapshot?.().phase === 'sending') {
+          store.clearError()
+        }
         return { kind: 'error' as const, ...error ? { text: error } : {} }
       }
       accept?.()

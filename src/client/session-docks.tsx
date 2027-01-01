@@ -313,6 +313,9 @@ export function AcpQueueDock({
   const [saving, setSaving] = useState(false)
   const editDoneRef = useRef(false)
   const awaitingDetail = count > 0 && !items.length
+  const lastItemsRef = useRef<readonly AcpQueuedPrompt[]>([])
+  if (items.length > 0) lastItemsRef.current = items
+  else if (count === 0) lastItemsRef.current = []
   const current = editing && items.find(item => item.id === editing.id)
   const stale = editing !== undefined && current?.version !== editing.version
   const [recoveryFailed, setRecoveryFailed] = useState(false)
@@ -331,9 +334,9 @@ export function AcpQueueDock({
     setDraft('')
   }, [editing, stale, awaitingDetail, saving, draft, current, recoverEdit])
 
-  if (items.length === 0 && !editing) return null
+  if (items.length === 0 && !awaitingDetail && !editing) return null
 
-  const visibleItems = awaitingDetail && editing ? [editing] : items
+  const visibleItems = items.length > 0 ? items : lastItemsRef.current.length > 0 ? lastItemsRef.current : (editing ? [editing] : [])
   const keepOpen = !!editing || items.some(item => item.state === 'review' || item.state === 'blocked')
   const expanded = !collapsed || keepOpen
   const canSave = editing && !dockLocked && !awaitingDetail && !stale && !saving && !!(draft.trim() || editing.attachmentNames.length)
@@ -397,7 +400,7 @@ export function AcpQueueDock({
             ) : null}
             {visibleItems.map(item => {
               const preview = [item.text, ...item.attachmentNames].filter(Boolean).join(' · ')
-              const locked = dockLocked || item.state === 'sending' || editing !== undefined || saving
+              const locked = dockLocked || awaitingDetail || item.state === 'sending' || editing !== undefined || saving
               const steer = !canSendNow && canSteerNow && item.state === 'pending' && onSteerNow !== undefined
               const sendLabel = steer ? tConv('queue.steer') : item.state === 'review' ? t('queueRetry') : tConv('input.send')
               const status = item.state === 'review' ? t('queueReview')

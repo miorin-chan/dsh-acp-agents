@@ -352,3 +352,53 @@ test('archive and restart preserve the queue, only a reviewed force handoff disc
   assert.deepEqual(Object.keys(restored.domains.get(conversationDomain.name)!.tables.queued_prompts!), [])
   assert.equal(restored.acps.flatMap(a => a.recorded).filter(r => r.method === 'session/delete').length, 1)
 })
+
+test('an enqueue arriving right after end_turn delivers once without touching queued_prompts', async t => {
+  const h = await running(t)
+  h.first.resolve('end_turn')
+  await waitUntil(() => h.manager.conversation(h.id)?.status === 'idle')
+  const reply = await h.post({ ...enqueue(h.id, 'Seamless follow-up'), attachments: [file] })
+  assert.equal(reply.status, 200)
+  await waitUntil(() => h.received.length === 2 && h.manager.conversation(h.id)?.status === 'idle')
+  assert.deepEqual((h.received[1]?.prompt as { text?: string }[]).find(b => b.text)?.text, 'Seamless follow-up')
+  assert.ok(JSON.stringify(h.received[1]).includes(file.data))
+  assert.deepEqual(h.rows(), [])
+  assert.deepEqual(Object.keys(h.domains.get(conversationDomain.name)!.tables.queued_prompts ?? {}), [])
+})
+
+for (const reason of ['cancelled', 'refusal', 'max_tokens', 'max_turn_requests']) {
+  test(`an enqueue arriving after ${reason} rejects with 409 queue-changed and sends nothing`, async t => {
+    const h = await running(t)
+    h.first.resolve(reason)
+    await waitUntil(() => h.manager.conversation(h.id)?.status === 'idle')
+    const reply = await h.post(enqueue(h.id, 'Should not send'))
+    assert.equal(reply.status, 409)
+    assert.equal((await reply.json()).error.code, 'queue-changed')
+    assert.equal(h.received.length, 1)
+    assert.deepEqual(h.rows(), [])
+    assert.deepEqual(Object.keys(h.domains.get(conversationDomain.name)!.tables.queued_prompts ?? {}), [])
+  })
+}
+
+test('an idle enqueue after end_turn rejects with 409 queue-changed when a review row exists or recipient differs', async t => {
+  const h = await running(t)
+  const item = enqueue(h.id, 'Needs review')
+  await h.manager.act(item)
+  h.faults.beforeDelete = (table, key) => {
+    if (table === 'queued_prompts' && key === item.itemId) throw new Error('cannot remove record')
+  }
+  h.first.resolve('end_turn')
+  await waitUntil(() => h.rows()[0]?.state === 'review' && h.manager.conversation(h.id)?.status === 'idle')
+  assert.equal(h.received.length, 2)
+  for (const request of [
+    enqueue(h.id, 'Behind review row'),
+    { ...enqueue(h.id, 'Wrong profile'), profileId: 'other' },
+    { ...enqueue(h.id, 'Wrong remote'), remoteId: 'other' },
+  ]) {
+    const reply = await h.post(request)
+    assert.equal(reply.status, 409)
+    assert.equal((await reply.json()).error.code, 'queue-changed')
+  }
+  assert.equal(h.received.length, 2)
+  assert.deepEqual(h.rows().map(row => row.id), [item.itemId])
+})

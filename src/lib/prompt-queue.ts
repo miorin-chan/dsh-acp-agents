@@ -127,7 +127,11 @@ export class AcpPromptQueue {
   }
 
   act(
-    request: QueueAction, getTarget: () => ConversationRecord, prepare: () => Promise<void>, deliver: Deliver,
+    request: QueueAction,
+    getTarget: () => ConversationRecord,
+    prepare: () => Promise<void>,
+    deliver: Deliver,
+    canSendIdle?: (target: ConversationRecord) => boolean,
   ): Promise<void> {
     const { id, itemId } = request
     return this.serialize(id, async table => {
@@ -142,13 +146,33 @@ export class AcpPromptQueue {
           if (!matches(target, item) || item.text !== request.text.trim() || !isDeepStrictEqual(item.attachments, request.attachments)) changed()
           return
         }
-        if (target.status !== 'running' && target.status !== 'starting') {
-          throw new AcpQueueChangedError('The turn has ended. Review your draft and send again.')
-        }
         if (this.reserved.has(itemId) || table.get(itemId)) changed()
-        const previous = queue ? [...queue.rows.values()].at(-1) : undefined
+        let enqueueTarget = target
+        if (target.status !== 'running' && target.status !== 'starting') {
+          if (queue?.rows.size || canSendIdle?.(target) !== true) {
+            throw new AcpQueueChangedError('The turn has ended. Review your draft and send again.')
+          }
+          await prepare()
+          const latest = getTarget()
+          if (latest.profileId !== request.profileId || (request.remoteId !== null && request.remoteId !== latest.acpSessionId)) {
+            changed()
+          }
+          if (latest.status !== 'running' && latest.status !== 'starting') {
+            if (this.queues.get(id)?.rows.size || !canSendIdle(latest)) changed()
+            const transientRow: StoredPrompt = {
+              sessionId: id, profileId: latest.profileId, remoteId: latest.acpSessionId ?? null,
+              position: 0, version: 0, state: 'pending',
+              text: request.text.trim(), ...request.attachments ? { attachments: request.attachments } : {},
+            }
+            await deliver(transientRow, 'prompt')
+            return
+          }
+          enqueueTarget = latest
+        }
+        const activeQueue = this.queues.get(id)
+        const previous = activeQueue ? [...activeQueue.rows.values()].at(-1) : undefined
         const row: StoredPrompt = {
-          sessionId: id, profileId: target.profileId, remoteId: target.acpSessionId ?? null,
+          sessionId: id, profileId: enqueueTarget.profileId, remoteId: enqueueTarget.acpSessionId ?? null,
           position: (previous?.position ?? 0) + 1, version: 0, state: 'pending',
           text: request.text.trim(), ...request.attachments ? { attachments: request.attachments } : {},
         }

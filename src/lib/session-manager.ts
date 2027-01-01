@@ -870,6 +870,21 @@ export class AcpSessionManager {
             throw new AcpError('session', 'The ACP session disconnected before sending the follow-up')
           }
           return mode === 'steer' ? this.steer(id, row.text, row.attachments) : this.prompt(id, row.text, row.attachments)
+        }, target => {
+          const slot = this.getSlot(id)
+          return this.disposal === undefined
+            && !this.archiveStops.has(id)
+            && !target.released
+            && target.status === 'idle'
+            && (!target.stopReason || target.stopReason === 'end_turn')
+            && !this.isTurnActive(target, slot?.runtime)
+            && !slot?.cancelling
+            && slot?.releasePhase === undefined
+            && slot?.pendingHandoff === undefined
+            && !slot?.configuring
+            && !target.modelConfigConflict
+            && !this.hasPendingPermission(id)
+            && !this.hasPendingQuestion(id)
         })
         return undefined
       }

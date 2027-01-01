@@ -86,6 +86,7 @@ function mountClient(t, initialState, opts = {}) {
     let record = sessionInputs.get(sessionId)
     if (record) return record
     let draft = initialDraft
+    let phase = 'plain'
     const listeners = new Set()
     const notify = () => { for (const listener of [...listeners]) listener() }
     record = {
@@ -94,6 +95,11 @@ function mountClient(t, initialState, opts = {}) {
         nativeDraftWrites.push({ sessionId, text: next })
         if (draft === next) return
         draft = next
+        notify()
+      },
+      setPhase(next) {
+        if (phase === next) return
+        phase = next
         notify()
       },
       clear() {
@@ -110,14 +116,14 @@ function mountClient(t, initialState, opts = {}) {
         record.lastNotice = { kind, text }
       },
       useInput(selector) {
-        return selector({ draft, attachmentIds: attachments.map(({ id }) => id), phase: 'plain' })
+        return selector({ draft, attachmentIds: attachments.map(({ id }) => id), phase })
       },
       subscribe(listener) {
         listeners.add(listener)
         return () => { listeners.delete(listener) }
       },
       state: {
-        getSnapshot: () => ({ draft, attachmentIds: attachments.map(({ id }) => id), phase: 'plain' }),
+        getSnapshot: () => ({ draft, attachmentIds: attachments.map(({ id }) => id), phase }),
         subscribe(listener) {
           listeners.add(listener)
           return () => { listeners.delete(listener) }
@@ -2671,5 +2677,322 @@ test('SSE automatic reconnect resets first-frame markers so restarted Host state
     stop()
     store.dispose()
     for (const s of streams) s.close()
+  }
+})
+
+test('active session Enter and click route through shell.submit, emit one error toast on failure, and Cmd/Ctrl+Click complements only when canSteer is true', async t => {
+  const f = await withQueue(t, [], {
+    draft: 'Follow up',
+    summary: { status: 'running', canSteer: true },
+    conversation: { sendSession: () => assert.fail('native send') },
+  })
+  const submitCalls = []
+  const notices = []
+  let pendingSubmit = Promise.resolve()
+  f.input.submit = (mode, source) => {
+    submitCalls.push({ mode, source })
+    const text = f.input.getDraft()
+    const attachmentIds = f.input.state.getSnapshot().attachmentIds
+    f.input.setPhase('sending')
+    f.render()
+    pendingSubmit = f.scope.get('conversation').sendSession(
+      { sessionId: f.id },
+      text,
+      attachmentIds,
+      mode,
+      undefined,
+      () => { f.input.setDraft('') },
+    ).then(result => {
+      if (result.kind === 'error' && result.text) {
+        notices.push(result.text)
+        f.input.notify('error', result.text)
+      }
+    }).finally(() => {
+      f.input.setPhase('plain')
+      f.render()
+    })
+  }
+
+  // Enter routes through shell.submit and clears draft via accept().
+  const editor = document.querySelector('[data-composer-input]')
+  editor.focus()
+  const enter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  await act(async () => { editor.dispatchEvent(enter) })
+  await act(async () => { await pendingSubmit; f.render() })
+  assert.equal(enter.defaultPrevented, true)
+  assert.deepEqual(submitCalls.at(-1), { mode: 'queue', source: 'enter' })
+  assert.equal(f.actions.at(-1)?.action, 'enqueue')
+  assert.equal(f.input.getDraft(), '')
+
+  // Failure emits one notice via shell.submit and clears store.error so AcpComposerDock does not render a duplicate Toast.
+  await act(async () => { f.input.setDraft('Will fail'); f.render() })
+  f.failNextAction('enqueue', 'boom')
+  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  await act(async () => { await pendingSubmit; f.render() })
+  assert.deepEqual(submitCalls.at(-1), { mode: 'queue', source: 'click' })
+  assert.deepEqual(notices, ['boom'])
+  assert.equal(f.input.getDraft(), 'Will fail')
+  assert.equal(document.querySelector('[data-primitive="Toast"]'), null)
+
+  // Cmd/Ctrl+Click switches to steer when canSteer is true.
+  await act(async () => {
+    document.querySelector('[data-acp-primary][data-submit-mode="queue"]')
+      .dispatchEvent(new window.MouseEvent('click', { metaKey: true, bubbles: true }))
+  })
+  await act(async () => { await pendingSubmit; f.render() })
+  assert.deepEqual(submitCalls.at(-1), { mode: 'steer', source: 'click' })
+  assert.equal(f.actions.at(-1)?.action, 'steer')
+  assert.equal(f.input.getDraft(), '')
+
+  // Cmd/Ctrl+Click stays queue when canSteer is false.
+  await f.pushState({
+    ...f.state,
+    revision: 3,
+    conversations: [{ ...f.conv, revision: 3, canSteer: false }],
+  })
+  await act(async () => { f.input.setDraft('No steer'); f.render() })
+  assert.equal(document.querySelector('[data-acp-primary][data-submit-mode="queue"]').hasAttribute('aria-busy'), false)
+  await act(async () => {
+    document.querySelector('[data-acp-primary][data-submit-mode="queue"]')
+      .dispatchEvent(new window.MouseEvent('click', { ctrlKey: true, bubbles: true }))
+  })
+  await act(async () => { await pendingSubmit; f.render() })
+  assert.deepEqual(submitCalls.at(-1), { mode: 'queue', source: 'click' })
+  assert.equal(f.actions.at(-1)?.action, 'enqueue')
+})
+
+test('primary follow-up button sets aria-busy only for steerable plain drafts and keeps aria-label stable on modifier hold', async t => {
+  const f = await withQueue(t, [], {
+    draft: 'Follow up',
+    summary: { status: 'running', canSteer: true },
+  })
+  const followUp = () => document.querySelector('[data-acp-primary][data-submit-mode]')
+  const initialLabel = followUp().getAttribute('aria-label')
+  assert.equal(followUp().getAttribute('aria-busy'), 'false')
+  assert.equal(followUp().getAttribute('data-submit-mode'), 'queue')
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Meta', metaKey: true, bubbles: true }))
+    f.render()
+  })
+  assert.equal(followUp().getAttribute('aria-label'), initialLabel)
+  assert.equal(followUp().getAttribute('data-submit-mode'), 'queue')
+  assert.equal(followUp().getAttribute('aria-busy'), 'false')
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Control', ctrlKey: true, bubbles: true }))
+    f.render()
+  })
+  assert.equal(followUp().getAttribute('aria-label'), initialLabel)
+  assert.equal(followUp().getAttribute('data-submit-mode'), 'queue')
+
+  await act(async () => { f.input.setDraft('/help'); f.render() })
+  assert.equal(followUp().hasAttribute('aria-busy'), false)
+  assert.notEqual(followUp().getAttribute('aria-label'), initialLabel)
+
+  await act(async () => {
+    f.input.setDraft('Follow up')
+    f.input.setPhase('sending')
+    f.render()
+  })
+  assert.equal(followUp().getAttribute('aria-busy'), 'true')
+  assert.equal(followUp().disabled, true)
+
+  await act(async () => { f.input.setPhase('plain'); f.render() })
+  await f.pushState({
+    ...f.state,
+    revision: 2,
+    conversations: [{ ...f.conv, revision: 2, canSteer: false }],
+  })
+  await act(async () => { f.render() })
+  assert.equal(followUp().hasAttribute('aria-busy'), false)
+})
+
+test('SSE state frame awaiting queue detail keeps queue dock mounted with locked rows until detail arrives', async t => {
+  const f = await withQueue(t, [row], { summary: { status: 'running' } })
+  assert.ok(document.querySelector('.acp-queue-dock'))
+  assert.equal(document.querySelector('.acp-queue-row .acp-queue-preview')?.textContent, 'Earlier')
+  assert.ok([...document.querySelectorAll('.acp-queue-row button.acp-queue-action')].every(btn => !btn.disabled))
+
+  // State frame arrives before conversation detail while editing is undefined.
+  const updated = { ...f.conv, revision: 2, queue: { count: 2, revision: crypto.randomUUID() } }
+  await f.pushState({ ...f.state, revision: 2, conversations: [updated] })
+  assert.ok(document.querySelector('.acp-queue-dock'))
+  assert.equal(document.querySelector('.acp-queue-row .acp-queue-preview')?.textContent, 'Earlier')
+  const lockedButtons = [...document.querySelectorAll('.acp-queue-row button.acp-queue-action')]
+  assert.ok(lockedButtons.length > 0)
+  assert.ok(lockedButtons.every(btn => btn.disabled))
+
+  const secondRow = { ...row, id: crypto.randomUUID(), text: 'Later' }
+  const conversation = { ...f.details[f.id], ...updated, queuedPrompts: [row, secondRow] }
+  await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
+  assert.equal(document.querySelectorAll('.acp-queue-row').length, 2)
+  assert.ok([...document.querySelectorAll('.acp-queue-row button.acp-queue-action')].every(btn => !btn.disabled))
+
+  // Clearing queue count unmounts the dock.
+  await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, queue: undefined }] })
+  assert.equal(document.querySelector('.acp-queue-dock'), null)
+})
+
+test('normal end_turn during attachment encoding falls back to prompt while cancelled rejects with queueChanged', async t => {
+  let readerDeferred
+  const OrigFileReader = globalThis.FileReader
+  globalThis.FileReader = class extends OrigFileReader {
+    readAsDataURL(file) {
+      const start = () => super.readAsDataURL(file)
+      if (readerDeferred) readerDeferred.promise.then(start)
+      else start()
+    }
+  }
+  t.after(() => { globalThis.FileReader = OrigFileReader })
+
+  const f = await withQueue(t, [], {
+    draft: 'After turn',
+    summary: { status: 'running' },
+    conversation: { sendSession: () => assert.fail('native send') },
+  })
+  let accepted = 0
+  f.setAttachments([{ id: 'img-1', kind: 'image', file: new window.File(['x'], 'a.png', { type: 'image/png' }) }])
+  readerDeferred = Promise.withResolvers()
+  const okPromise = f.scope.get('conversation').sendSession(
+    { sessionId: f.id },
+    'After turn',
+    ['img-1'],
+    'queue',
+    undefined,
+    () => { accepted += 1 },
+  )
+  await f.pushState({
+    ...f.state,
+    revision: 2,
+    conversations: [{ ...f.conv, revision: 2, status: 'idle', stopReason: 'end_turn', queue: undefined }],
+  })
+  await act(async () => {
+    readerDeferred.resolve()
+    const result = await okPromise
+    assert.deepEqual(result, { kind: 'success' })
+  })
+  assert.equal(accepted, 1)
+  assert.equal(f.actions.at(-1)?.action, 'prompt')
+
+  await f.pushState({
+    ...f.state,
+    revision: 3,
+    conversations: [{ ...f.conv, revision: 3, status: 'running', stopReason: undefined }],
+  })
+  f.setAttachments([{ id: 'img-2', kind: 'image', file: new window.File(['y'], 'b.png', { type: 'image/png' }) }])
+  await act(async () => { f.input.setDraft('Keep draft'); f.render() })
+  readerDeferred = Promise.withResolvers()
+  const cancelPromise = f.scope.get('conversation').sendSession(
+    { sessionId: f.id },
+    'Keep draft',
+    ['img-2'],
+    'queue',
+    undefined,
+    () => { accepted += 1 },
+  )
+  await f.pushState({
+    ...f.state,
+    revision: 4,
+    conversations: [{ ...f.conv, revision: 4, status: 'idle', stopReason: 'cancelled', queue: undefined }],
+  })
+  await act(async () => {
+    readerDeferred.resolve()
+    const result = await cancelPromise
+    assert.equal(result.kind, 'error')
+    assert.match(result.text ?? '', /队列已变化/)
+  })
+  assert.equal(accepted, 1)
+  assert.equal(f.actions.length, 1)
+  assert.equal(f.input.getDraft(), 'Keep draft')
+})
+
+test('fallback clearSubmittedDraft retains a suffix typed while the request is in flight', async t => {
+  const receipt = Promise.withResolvers()
+  const f = await withQueue(t, [], {
+    draft: 'Sent',
+    onAction: async () => { await receipt.promise },
+  })
+  await act(async () => { document.querySelector('[data-acp-primary]').click() })
+  assert.equal(f.input.getDraft(), 'Sent')
+  await act(async () => {
+    f.input.setDraft('Sent more text')
+    receipt.resolve()
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); f.render() })
+  assert.equal(f.input.getDraft(), ' more text')
+})
+
+test('AcpSessionStore.enqueue delegates to prompt on normal idle and refuses cancelled idle', async t => {
+  const convId = 'conv-enqueue-idle'
+  const posted = []
+  let stopReason = 'end_turn'
+  const makeState = rev => ({
+    revision: rev,
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+    conversations: [{
+      id: convId,
+      title: 'Idle enqueue',
+      profileId: 'codex',
+      profileLabel: 'Codex',
+      cwd: '/work',
+      status: 'idle',
+      stopReason,
+      live: true,
+      hasSession: true,
+      pendingPermission: false,
+      pendingQuestion: false,
+      cancelling: false,
+      updatedAt: 10,
+      revision: rev,
+    }],
+    processes: [],
+  })
+  t.mock.method(globalThis, 'fetch', async (rawInput, init) => {
+    const url = toUrl(rawInput)
+    if (url.pathname.endsWith('/state')) return Response.json(makeState(stopReason === 'end_turn' ? 1 : 2))
+    if (url.pathname.endsWith('/conversation')) {
+      const s = makeState(stopReason === 'end_turn' ? 1 : 2)
+      return Response.json({
+        revision: s.revision,
+        conversation: { ...s.conversations[0], createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] },
+      })
+    }
+    if (url.pathname.endsWith('/events')) return createMockSseStream(init).response
+    if (url.pathname.endsWith('/action')) {
+      posted.push(JSON.parse(init.body))
+      return Response.json({ ok: true })
+    }
+    throw new Error(`Unexpected fetch: ${url}`)
+  })
+  const req = createRequire(import.meta.url)
+  const { build } = req('esbuild')
+  const built = await build({
+    absWorkingDir: new URL('..', import.meta.url).pathname,
+    entryPoints: ['src/client/session-store.ts'],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    target: 'es2022',
+  })
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', built.outputFiles[0].text)(mod, mod.exports, req)
+  const store = new mod.exports.AcpSessionStore()
+  const stop = store.watchConversation(convId)
+  try {
+    await store.refresh()
+    assert.equal(await store.enqueue('Follow up', convId), true)
+    assert.equal(posted.length, 1)
+    assert.equal(posted[0].action, 'prompt')
+
+    stopReason = 'cancelled'
+    await store.refresh()
+    assert.equal(await store.enqueue('Blocked', convId), false)
+    assert.equal(posted.length, 1)
+  } finally {
+    stop()
+    store.dispose()
   }
 })

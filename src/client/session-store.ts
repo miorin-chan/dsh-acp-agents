@@ -1104,7 +1104,18 @@ export class AcpSessionStore {
     const trimmed = text.trim()
     if (!id || (!trimmed && !attachments?.length) || !this.canSend(id) || this.snapshot.sendingIds.includes(id)) return false
     const target = currentConversation(this.snapshot, id)
-    if (!target || (target.status !== 'running' && target.status !== 'starting')) return false
+    if (!target) return false
+    if (target.status !== 'running' && target.status !== 'starting') {
+      const normalIdle = target.status === 'idle'
+        && (!target.stopReason || target.stopReason === 'end_turn')
+        && (target.queue?.count ?? 0) === 0
+        && !target.pendingPermission
+        && !target.pendingQuestion
+        && !target.cancelling
+        && !this.snapshot.cancellingIds.includes(id)
+      if (!normalIdle) return false
+      return this.send(text, id, attachments)
+    }
     const itemId = newQueueId()
     return this.withBusyId('sendingIds', id, async () => {
       this.update({ error: undefined })

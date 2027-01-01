@@ -399,8 +399,8 @@ The row disappears on exit and the sidebar keeps the conversation.
   Selecting text in the message box also offers refinement, and only the selection is sent.
   You can keep writing around a recognizable passage.
   Editing the passage itself, sending, switching sessions or starting another recording clears the action.
-- **Local glossary review**. With **Draft glossary** enabled, check the suggestion count
-  in the toolbar and review individual changes or apply a selection together.
+- **Local glossary review**. With **Draft glossary** enabled, click the suggestion count in the toolbar.
+  Click a term in the sentence to switch spellings, then accept one change or apply all selected changes.
   This works for typed and pasted text too, even without a microphone.
 - **Queued follow-ups**. The host saves the text, images and other file references before it accepts a queued message.
   If saving fails, your draft stays in the composer.

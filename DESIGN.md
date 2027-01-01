@@ -403,6 +403,9 @@ Host 拒绝缺少确认或删除目标已变化的请求，并对非强制接管
       未声明 `mcpCapabilities.http` 或 `mcpCapabilities.sse` 时明确失败。
       分享 JSON 复制同时脱敏 `profile.env` 与所有 MCP `env`/`headers`；
       变更全局 `mcpServers` 会使空闲预加载 Hero 客户端失效重建。
+      该配置仅携带经 ACP（`session/new` / `load` / `resume`）额外注入的 MCP 服务器，
+      各外部 CLI 自身已配置的用户或项目级 MCP 仍会照常加载且不在此处显示；设置页与编辑器提示避免重复填写，
+      以免部分智能体（如 `agy acp`）挂载重复实例（`<name>_<hash>`）。
     - **布尔配置项与顶层 `modes`**：`initialize` 显式声明 `clientCapabilities.session.configOptions.boolean: {}`
       并解析 `agentCapabilities.promptCapabilities`；
       `sessionOptions` 支持非空字符串或布尔值（静态 `profile.sessionOptions` 继续拒绝空字符串与纯空白）；

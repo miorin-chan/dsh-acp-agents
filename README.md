@@ -115,8 +115,10 @@ Changes take effect live without interrupting active turns:
 - Toggle interactive multi-turn sessions (`sessions`, on by default)
   and the one-shot `ask_acp` delegation tool (`delegation`, off by default; turning it off hides the tool
   without interrupting running tasks or pending approvals) live.
-- Configure global `mcpServers` (`stdio`, `http`, or `sse` JSON array) forwarded to every external ACP agent;
-  per-agent entries override matching names in place.
+- Configure extra global `mcpServers` (`stdio`, `http`, or `sse` JSON array) forwarded
+  over ACP to every external agent; per-agent entries override matching names in place.
+  MCP servers already configured in each CLI still load on their own and are not shown here; avoid repeating them,
+  or some agents (such as `agy acp`) will mount duplicate instances.
 - Set global idle process hibernation in minutes (`0`–`1440`, where `0` disables hibernation),
   or override idle hibernation per agent (including `0` to keep one agent connected while others hibernate).
 - Toggle **Auto-load client on select** (`autoLoad`, off by default) per agent so selecting that agent

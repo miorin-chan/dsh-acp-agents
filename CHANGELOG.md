@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Clarify in global and per-agent MCP settings hints across all 8 locales
+  that external CLIs still load their own MCP configurations (not shown in DSH) and repeating them
+  over ACP can mount duplicate instances.
 - Route active ACP submissions through native `SessionInputShell.submit()` for editor freeze, command adjudication,
   reference/quote expansion, and suffix-preserving draft clearing with a single native `InputBar` error `Toast`.
 - Stay compatible with `dsh-composer-queue-indicator` by keeping the primary button `aria-label` fixed

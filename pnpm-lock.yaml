@@ -112,8 +112,8 @@ importers:
         specifier: 0.4.1-alpha.2
         version: 0.4.1-alpha.2(cfdfffcceea1ac43b5a7399b36aa0b8b)
       '@miorin/acp-client':
-        specifier: link:../../packages/acp-client
-        version: link:../../packages/acp-client
+        specifier: 0.1.1
+        version: 0.1.1
       '@miorin/dsh-activity-bus':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
@@ -1116,6 +1116,10 @@ packages:
     resolution: {integrity: sha512-KqHPmvj6QILhNyI/To8QSihHsijeVGIYYPBOUnXEpcnH2LuLbargY4Hd6dDeTN3Z90uUUxN+1FWz1UnhVzFOiA==}
     cpu: [x64]
     os: [win32]
+
+  '@miorin/acp-client@0.1.1':
+    resolution: {integrity: sha512-wtrC8lumwWZin11MgBC7ZP2jX8KOpgcoZsa8DMNuq6tNOeKSTmer4yPWaJxuBMOLsz0jYGpDjWtq4WJDkO7tMA==}
+    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@miorin/dsh-activity-bus@0.1.0':
     resolution: {integrity: sha512-Q606dVgrCJzZXBvJ31z34HOaHqQUs50SnoKxTtPLIxaHmUoCECvMoeHwFg8XkneeJ7N/W0n06DtRXBmAgUHRuA==}
@@ -2426,6 +2430,8 @@ snapshots:
 
   '@koromix/koffi-win32-x64@3.1.1':
     optional: true
+
+  '@miorin/acp-client@0.1.1': {}
 
   '@miorin/dsh-activity-bus@0.1.0(react@19.3.1)':
     optionalDependencies:

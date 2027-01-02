@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.15 — 2027-01-02
 
+- Extract the host-neutral ACP v1 protocol core and Node.js subprocess runtime into `@miorin/acp-client` (`0.1.1`),
+  and split client bundles into on-demand settings, interactions, tool-row, and non-baseline locale chunks (`de`,
+  `es`, `fr`, `ja`, `pt`, `ru`).
+- Upgrade `@miorin/dsh-plugin-knobs-ui` to `0.1.6` for tracked storage attachment and serialized write queues,
+  replay pre-storage runtime settings patches in order, bound `agent/pre-step` hydration waits,
+  and require `session/wake_end` (with a 60s quiet fallback) before closing explicit autonomous wake turns.
+- Restore modal interaction framing, standalone composer failure recovery controls (`Retry`, `Minimize`, `Stop`),
+  live locale reactivity across active UI slots and lazy chunks, recommended single-select option preselection,
+  and profile editor draft/preset synchronization; exclude test-mirror `lib/client/**` files from published artifacts.
 - Clarify in global and per-agent MCP settings hints across all 8 locales
   that external CLIs still load their own MCP configurations (not shown in DSH) and repeating them
   over ACP can mount duplicate instances.

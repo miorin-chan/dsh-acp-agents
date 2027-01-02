@@ -48,14 +48,26 @@ export interface WorkspacePresetDefaultsLike {
 }
 
 /** Per-blank-session Hero selection and draft non-model options. */
-export interface BlankSessionHeroEntry {
-  readonly mode?: HeroExecutorMode | undefined
-  readonly explicitMode: boolean
-  readonly acpProfileId?: string | undefined
-  readonly explicitProfile: boolean
-  readonly draftOptions: Readonly<Record<string, Readonly<Record<string, AcpConfigValue>>>>
-  readonly selectionSeq: number
-}
+export type BlankSessionHeroEntry =
+  | {
+      readonly kind: 'unset'
+      readonly draftOptions: Readonly<Record<string, Readonly<Record<string, AcpConfigValue>>>>
+      readonly selectionSeq: number
+    }
+  | {
+      readonly kind: 'native'
+      readonly acpProfileId?: string | undefined
+      readonly explicitProfile: boolean
+      readonly draftOptions: Readonly<Record<string, Readonly<Record<string, AcpConfigValue>>>>
+      readonly selectionSeq: number
+    }
+  | {
+      readonly kind: 'acp'
+      readonly profileId: string
+      readonly explicitProfile: boolean
+      readonly draftOptions: Readonly<Record<string, Readonly<Record<string, AcpConfigValue>>>>
+      readonly selectionSeq: number
+    }
 
 /** Active main-view session context synchronized from Hero and composer seats. */
 export interface MainSessionContext {
@@ -83,12 +95,14 @@ export interface AcpOptimisticPrompt {
   readonly attachmentNames: readonly string[]
 }
 
-/** Observable UI snapshot for all interactive session surfaces. */
-export interface SessionStoreSnapshot {
+type SessionStoreLifecycle =
+  | { readonly status: 'loading'; readonly loaded: false; readonly unavailable: false; readonly state: undefined }
+  | { readonly status: 'error'; readonly loaded: true; readonly unavailable: false; readonly state: undefined }
+  | { readonly status: 'unavailable'; readonly loaded: true; readonly unavailable: true; readonly state: undefined }
+  | { readonly status: 'ready'; readonly loaded: true; readonly unavailable: false; readonly state: AcpStateView }
+
+interface SessionStoreCommonSnapshot {
   readonly modelPresets?: ModelPresetsService | undefined
-  readonly loaded: boolean
-  readonly unavailable: boolean
-  readonly state: AcpStateView | undefined
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
   readonly activeById: Readonly<Record<string, AcpConversationView>>
@@ -117,16 +131,37 @@ export interface SessionStoreSnapshot {
   readonly activityHub: boolean
 }
 
+/** Observable UI snapshot for all interactive session surfaces. */
+export type SessionStoreSnapshot = SessionStoreCommonSnapshot & SessionStoreLifecycle
+
+/** Partial update accepted by internal store controllers while preserving lifecycle invariants. */
+export type SessionStorePatch = Partial<Omit<SessionStoreCommonSnapshot, 'heroMode' | 'heroProfileId' | 'heroSelectionSeq'>> & {
+  readonly loaded?: boolean | undefined
+  readonly unavailable?: boolean | undefined
+  readonly state?: AcpStateView | undefined
+}
+
+export function resolveStoreLifecycle(
+  loaded: boolean,
+  unavailable: boolean,
+  state: AcpStateView | undefined,
+): SessionStoreLifecycle {
+  if (unavailable) return { status: 'unavailable', loaded: true, unavailable: true, state: undefined }
+  if (!loaded) return { status: 'loading', loaded: false, unavailable: false, state: undefined }
+  if (state === undefined) return { status: 'error', loaded: true, unavailable: false, state: undefined }
+  return { status: 'ready', loaded: true, unavailable: false, state }
+}
+
 export const NATIVE_HERO_MODE: HeroExecutorMode = Object.freeze({ kind: 'native' })
 
 export const EMPTY_BLANK_ENTRY: BlankSessionHeroEntry = Object.freeze({
-  explicitMode: false,
-  explicitProfile: false,
+  kind: 'unset',
   draftOptions: Object.freeze({}),
   selectionSeq: 0,
 })
 
 export const EMPTY_SESSION_SNAPSHOT: SessionStoreSnapshot = {
+  status: 'loading',
   loaded: false,
   unavailable: false,
   state: undefined,
@@ -290,6 +325,18 @@ export function readConversationState(snapshot: SessionStoreSnapshot, session: s
   return { view, readOnlyHint: readOnlyHint(snapshot, view) }
 }
 
+export function blankEntryProfileId(entry: BlankSessionHeroEntry | undefined): string | undefined {
+  if (entry === undefined) return undefined
+  switch (entry.kind) {
+    case 'acp':
+      return entry.profileId
+    case 'native':
+      return entry.acpProfileId
+    case 'unset':
+      return undefined
+  }
+}
+
 /** Resolve the ACP profile that a blank session would use when entering or switching to ACP. */
 export function resolveAcpProfileForBlank(
   snapshot: SessionStoreSnapshot,
@@ -299,8 +346,9 @@ export function resolveAcpProfileForBlank(
   const profiles = snapshot.state?.profiles ?? []
   if (profiles.length === 0) return undefined
   const entry = snapshot.blankSessions[heroKeyOf(sessionId)]
-  if (entry?.explicitProfile && entry.acpProfileId !== undefined && profiles.some(p => p.id === entry.acpProfileId)) {
-    return entry.acpProfileId
+  if (entry !== undefined && entry.kind !== 'unset' && entry.explicitProfile) {
+    const candidate = entry.kind === 'acp' ? entry.profileId : entry.acpProfileId
+    if (candidate !== undefined && profiles.some(p => p.id === candidate)) return candidate
   }
   const ws = workspaceId !== undefined && workspaceId !== '' ? snapshot.workspaceDefaults[workspaceId] : undefined
   if (ws?.acpProfileId && profiles.some(p => p.id === ws.acpProfileId)) {
@@ -334,9 +382,9 @@ export function resolveHeroModeForBlank(
     return { kind: 'acp', profileId: snapshot.stagedFocus.profileId }
   }
   const entry = snapshot.blankSessions[heroKeyOf(sessionId)]
-  if (entry?.explicitMode && entry.mode !== undefined) {
-    if (entry.mode.kind === 'native') return NATIVE_HERO_MODE
-    if (entry.explicitProfile) return entry.mode
+  if (entry?.kind === 'native') return NATIVE_HERO_MODE
+  if (entry?.kind === 'acp') {
+    if (entry.explicitProfile) return { kind: 'acp', profileId: entry.profileId }
     const profileId = resolveAcpProfileForBlank(snapshot, sessionId, workspaceId)
     return profileId !== undefined ? { kind: 'acp', profileId } : NATIVE_HERO_MODE
   }

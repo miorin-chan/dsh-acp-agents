@@ -7,6 +7,7 @@
 
 import type {
   BlankSessionHeroEntry,
+  SessionStorePatch,
   SessionStoreSnapshot,
   WorkspaceHeroDefaults,
   WorkspacePresetDefaultsLike,
@@ -15,7 +16,7 @@ import type {
 export interface WorkspaceDefaultsHost {
   readonly isDisposed: () => boolean
   readonly getSnapshot: () => SessionStoreSnapshot
-  readonly update: (patch: Partial<SessionStoreSnapshot>) => void
+  readonly update: (patch: SessionStorePatch) => void
 }
 
 export class WorkspaceDefaultsController {
@@ -61,18 +62,16 @@ export class WorkspaceDefaultsController {
           if (existing === undefined) continue
           if (event.field === 'defaultMode') {
             nextBlankSessions[blankId] = {
-              ...existing,
-              explicitMode: false,
-              mode: undefined,
+              kind: 'unset',
+              draftOptions: existing.draftOptions,
               selectionSeq: existing.selectionSeq + 1,
             }
           } else if (event.field === 'acpProfileId') {
-            nextBlankSessions[blankId] = {
-              ...existing,
-              explicitProfile: false,
-              acpProfileId: undefined,
-              selectionSeq: existing.selectionSeq + 1,
-            }
+            nextBlankSessions[blankId] = existing.kind === 'acp'
+              ? { ...existing, explicitProfile: false, selectionSeq: existing.selectionSeq + 1 }
+              : existing.kind === 'native'
+                ? { ...existing, acpProfileId: undefined, explicitProfile: false, selectionSeq: existing.selectionSeq + 1 }
+                : { ...existing, selectionSeq: existing.selectionSeq + 1 }
           }
         }
         this.host.update({

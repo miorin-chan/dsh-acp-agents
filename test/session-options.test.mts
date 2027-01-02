@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createFakeAcp, type FakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
-import { startAcpRun, type AcpRunSpec } from '../lib/acp.js'
+import { startAcpRun } from '../lib/acp.js'
+import type { AcpRunSpec } from '../src/lib/acp.ts'
 
 const mode = { id: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default' }, { value: 'auto' }] }
 const format = { id: 'format', type: 'select', currentValue: 'text', options: [{ value: 'text' }, { value: 'json' }] }
 
-type Selections = Pick<AcpRunSpec, 'sessionOptions' | 'model' | 'effort' | 'presetMode'>
+type Selections = Partial<Pick<AcpRunSpec, 'sessionOptions' | 'model' | 'effort' | 'presetMode'>> & Pick<AcpRunSpec, 'sessionOptions'>
 
 async function start(t: TestContext, fake: FakeAcp, selections: Selections) {
   const run = await startAcpRun({
@@ -27,7 +28,7 @@ test('selects the preset after other options change the advertised modes', async
   })
   const run = await start(t, fake, { presetMode: 'auto', sessionOptions: { format: 'json' } })
   assert.equal((await run.result).stopReason, 'completed')
-  assert.deepEqual(fake.recorded.filter(call => call.method === 'session/set_config_option').map(call => call.params.value), ['json', 'auto'])
+  assert.deepEqual(fake.recorded.filter(call => call.method === 'session/set_config_option').map(call => (call.params as { value: unknown }).value), ['json', 'auto'])
 })
 
 for (const [name, agent, sessionOptions, error] of [

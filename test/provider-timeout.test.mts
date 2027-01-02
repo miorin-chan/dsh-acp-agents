@@ -8,6 +8,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { assertSupportedJsonSchema, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
+import { deferred } from '../fixtures/session-harness.mts'
 import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import * as bundle from '../index.js'
 
@@ -34,16 +35,16 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
 } = {}) {
   const ctx = new Context()
   const fake = createFakeAcp(acp)
-  const notice = Promise.withResolvers<UserMessage>()
+  const notice = deferred<UserMessage>()
   const reviews: UserMessage[] = []
   let reply: ToolDefinition | undefined
-  const eof = Promise.withResolvers<void>()
+  const eof = deferred<void>()
   const caller = new AbortController()
   const cwd = process.cwd()
   const parent = {
     ctx, id: 'parent', status: 'running', session: { id: 'parent', header: {}, append() {} },
     steer(message: UserMessage) {
-      if (message.source.kind === 'acp-permission') reviews.push(message)
+      if ((message.source as { kind: string }).kind === 'acp-permission') reviews.push(message)
       else notice.resolve(message)
     },
   }
@@ -81,7 +82,7 @@ async function host(t: TestContext, acp: FakeAgentOptions, options: {
   // An old implementation may never settle. Reject independently, abort startup,
   // and stop the fake transport even if the manager has detached the caller's signal.
   async function bounded<T>(operation: PromiseLike<T>): Promise<T> {
-    const watchdog = Promise.withResolvers<never>()
+    const watchdog = deferred<never>()
     const timer = startWatchdog(() => {
       watchdog.reject(new Error('test watchdog had to stop the ACP child'))
       caller.abort()
@@ -175,7 +176,7 @@ test('ask uses parent delivery even with wait, accepts deferred decisions by id 
   assert.equal(h.reviews.length, 2)
   const ids = h.reviews.map(message => {
     const text = (message.content[0] as { text: string }).text
-    const { requestId } = message.source as { requestId: string }
+    const { requestId } = message.source as unknown as { requestId: string }
     assert.ok(text.includes(requestId) && text.includes(tool.name) && text.includes('Review files'))
     return requestId
   })
@@ -203,7 +204,7 @@ test('ask uses parent delivery even with wait, accepts deferred decisions by id 
 })
 
 test('disabling delegation hides ask_acp without interrupting an in-flight permission review', async t => {
-  const outcome = Promise.withResolvers<unknown>()
+  const outcome = deferred<unknown>()
   const h = await host(t, {
     async onPrompt(_params, api) {
       outcome.resolve(await api.requestPermission({ options: [{ kind: 'allow_once', optionId: 'yes' }] }))
@@ -216,7 +217,7 @@ test('disabling delegation hides ask_acp without interrupting an in-flight permi
   await nextTurn()
   const tool = h.reply()
   assert.ok(tool)
-  const { requestId } = h.reviews[0]!.source as { requestId: string }
+  const { requestId } = h.reviews[0]!.source as unknown as { requestId: string }
 
   await h.patchSettings({ delegation: false })
   assert.equal(h.toolIncluded(), false)
@@ -231,7 +232,7 @@ test('disabling delegation hides ask_acp without interrupting an in-flight permi
 })
 
 test('unloading the plugin withdraws pending ask_acp reviews from an idle parent', async t => {
-  const outcome = Promise.withResolvers<unknown>()
+  const outcome = deferred<unknown>()
   const h = await host(t, {
     async onPrompt(_params, api) {
       outcome.resolve(await api.requestPermission({ options: [{ kind: 'allow_once', optionId: 'yes' }] }))
@@ -259,7 +260,7 @@ test('a delegation deadline withdraws the pending decision and rejects late gran
   await nextTurn()
   const tool = h.reply()
   assert.ok(tool)
-  const { requestId } = h.reviews[0]!.source as { requestId: string }
+  const { requestId } = h.reviews[0]!.source as unknown as { requestId: string }
   t.mock.timers.tick(1000)
   await h.notice()
   assert.equal(h.reply(), undefined)
@@ -302,7 +303,7 @@ for (const [source, options] of [
 
 for (const cause of ['timeout', 'caller cancellation'] as const) {
   test(`startup rollback keeps the ${cause} and safe cleanup diagnostic`, async t => {
-    const initializing = Promise.withResolvers<void>()
+    const initializing = deferred<void>()
     const h = await host(t, {
       onInitialize: initializing.resolve,
       silentSessionNew: true,
@@ -424,7 +425,7 @@ for (const [reply, noticeReason, historyState] of [
     assert.equal((await h.ask({})).state, 'started')
     await h.eof()
     t.mock.timers.tick(80)
-    const message = await h.notice()
+    const message = await h.notice() as UserMessage
     assert.equal(message.source.kind, 'subagent-settled')
     assert.equal(message.source.stopReason, noticeReason)
     assert.ok(message.content.some(block => block.type === 'text' && block.text === partial))
@@ -436,7 +437,7 @@ for (const [reply, noticeReason, historyState] of [
 test('background timeout delivers its diagnostic and partial text to the parent', async (t) => {
   const h = await host(t, stalledPrompt, { profileMs: 8_000, globalMs: 10_000 })
   assert.equal((await h.ask({ timeoutMs: 65 })).state, 'started')
-  const message = await h.notice()
+  const message = await h.notice() as UserMessage
   assert.equal(message.source.kind, 'subagent-settled')
   assert.equal(message.source.stopReason, 'aborted')
   const blocks = message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
@@ -506,7 +507,7 @@ for (const wait of [true, false]) {
         })
       } else {
         assert.equal((await h.ask({ wait })).state, 'started')
-        const message = await h.notice()
+        const message = await h.notice() as UserMessage
         assert.equal(message.source.kind, 'subagent-settled')
         assert.equal(message.source.stopReason, 'error')
         checkDetail(message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'))
@@ -558,8 +559,8 @@ for (const [label, options] of [
   ['profile timeoutMs:0 overriding a short global timeout', { globalMs: 40, profileMs: 0 }],
 ] as const) {
   test(`registered provider has no execution time limit with ${label}`, async (t) => {
-    const release = Promise.withResolvers<void>()
-    const started = Promise.withResolvers<void>()
+    const release = deferred<void>()
+    const started = deferred<void>()
     const h = await host(t, {
       async onPrompt(_params, api) {
         started.resolve()
@@ -596,7 +597,7 @@ test('ask_acp timeoutMs:0 disables configured profile and global timeouts', asyn
 })
 
 test('explicit timeoutMs exceeding 32-bit timer max does not fire prematurely and fires at full duration', async (t) => {
-  const started = Promise.withResolvers<void>()
+  const started = deferred<void>()
   const h = await host(t, {
     async onPrompt(_params, api) {
       started.resolve()

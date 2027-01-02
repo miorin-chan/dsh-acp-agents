@@ -97,15 +97,15 @@ function createDetailedPrimitivesStub(): Record<string, unknown> {
     Modal,
     SegmentedControl,
     Switch,
-    Menu: props => h('div', { 'data-primitive': 'Menu' }, props.anchor as ReactNode, props.open ? props.children as ReactNode : null),
-    MenuItemButton: props => h('button', { type: 'button', role: 'menuitem', onClick: props.onSelect }, props.children as ReactNode),
-    MenuSurface: props => h('div', { 'data-primitive': 'MenuSurface', className: props.className, 'data-model-menu': props['data-model-menu'] }, props.children as ReactNode),
-    SegmentedTabs: props => h('div', { 'data-primitive': 'SegmentedTabs' }, props.children as ReactNode),
-    Tooltip: props => props.children as ReactNode,
+    Menu: (props: Record<string, unknown>) => h('div', { 'data-primitive': 'Menu' }, props.anchor as ReactNode, props.open ? props.children as ReactNode : null),
+    MenuItemButton: (props: Record<string, unknown>) => h('button', { type: 'button', role: 'menuitem', onClick: props.onSelect as (() => void) | undefined }, props.children as ReactNode),
+    MenuSurface: (props: Record<string, unknown>) => h('div', { 'data-primitive': 'MenuSurface', className: props.className, 'data-model-menu': props['data-model-menu'] }, props.children as ReactNode),
+    SegmentedTabs: (props: Record<string, unknown>) => h('div', { 'data-primitive': 'SegmentedTabs' }, props.children as ReactNode),
+    Tooltip: (props: Record<string, unknown>) => props.children as ReactNode,
     Toast: () => null,
     Tag: passthrough('span'),
-    StateDot: props => h('span', { 'data-primitive': 'StateDot', 'data-state': props.state }),
-    CommandText: props => h('code', {}, props.text as ReactNode),
+    StateDot: (props: Record<string, unknown>) => h('span', { 'data-primitive': 'StateDot', 'data-state': props.state }),
+    CommandText: (props: Record<string, unknown>) => h('code', {}, props.text as ReactNode),
     useDismissOnOutsidePointer: () => {},
     writeClipboard: async () => true,
   }, {
@@ -148,7 +148,7 @@ async function bundleClientModule(
     return require(id)
   }
   const mod = { exports: {} as Record<string, any> }
-  new Function('module', 'exports', 'require', result.outputFiles[0]!.text)(mod, mod.exports, customRequire)
+  new Function('module', 'exports', 'require', result.outputFiles![0]!.text)(mod, mod.exports, customRequire)
   return mod.exports
 }
 
@@ -327,7 +327,7 @@ test('expanded composer lets plain Enter pass through while Cmd/Ctrl+Enter submi
     sessionId: BLANK,
     useSessions: (sel: (s: unknown) => unknown) => sel({ byId: { [BLANK]: { id: BLANK, blank: true, cwd: '/work' } } }),
     useWorkspaces: (sel: (s: unknown) => unknown) => sel({ items: [{ workspaceId: 'ws-1', path: '/work', sessionIds: [BLANK] }] }),
-    useInput: (sel: (s: unknown) => unknown) => sel(inputShell.state.getSnapshot()),
+    useInput: (sel: (s: unknown) => unknown) => sel((inputShell.state as { getSnapshot(): unknown }).getSnapshot()),
   }
   await act(async () => {
     root.render(h(Frame, {},

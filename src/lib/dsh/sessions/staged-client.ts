@@ -12,6 +12,17 @@ export interface StagedSink {
   record: ConversationRecord | undefined
 }
 
+export type StagedLifecycle =
+  | { readonly status: 'starting' }
+  | {
+      readonly status: 'ready'
+      readonly process: AcpSessionProcess
+      promoting: boolean
+      idleTimer: ReturnType<typeof setTimeout> | undefined
+    }
+  | { readonly status: 'failed' }
+  | { readonly status: 'cancelled' }
+
 export interface StagedRuntime {
   readonly id: string
   readonly profileId: string
@@ -19,16 +30,12 @@ export interface StagedRuntime {
   readonly profileSnapshot: ProfileConfig
   readonly mcpServersSnapshot: readonly AcpMcpServerConfig[]
   readonly cwd: string
-  status: 'starting' | 'ready'
+  lifecycle: StagedLifecycle
   configOptions: ConversationRecord['configOptions']
   modelConfigConflict?: string
-  promoting?: boolean
   readonly controller: AbortController
   readonly sink: StagedSink
-  ready: Promise<AcpSessionProcess>
-  process: AcpSessionProcess | undefined
-  idleTimer: ReturnType<typeof setTimeout> | undefined
-  cancelled: boolean
+  readonly ready: Promise<AcpSessionProcess>
 }
 
 
@@ -44,9 +51,9 @@ export interface StagedHost {
 }
 
 export function clearStagedIdleTimer(target: StagedRuntime): void {
-  if (target.idleTimer !== undefined) {
-    clearTimeout(target.idleTimer)
-    target.idleTimer = undefined
+  if (target.lifecycle.status === 'ready' && target.lifecycle.idleTimer !== undefined) {
+    clearTimeout(target.lifecycle.idleTimer)
+    target.lifecycle.idleTimer = undefined
   }
 }
 
@@ -57,32 +64,39 @@ export function scheduleStagedIdleTimer(host: StagedHost, target: StagedRuntime)
     host.isDisposed
     || timeoutMs <= 0
     || host.current !== target
-    || target.status !== 'ready'
-    || target.promoting
+    || target.lifecycle.status !== 'ready'
+    || target.lifecycle.promoting
     || host.isApplying(target)
-    || target.cancelled
   ) {
     return
   }
+  const lifecycle = target.lifecycle
   const timer = setTimeout(() => {
-    target.idleTimer = undefined
-    if (host.isDisposed || host.current !== target || target.promoting || host.isApplying(target) || target.cancelled) return
+    if (lifecycle.idleTimer === timer) lifecycle.idleTimer = undefined
+    if (
+      host.isDisposed
+      || host.current !== target
+      || target.lifecycle !== lifecycle
+      || lifecycle.promoting
+      || host.isApplying(target)
+    ) {
+      return
+    }
     void disposeStaged(host, target)
   }, timeoutMs)
   timer.unref?.()
-  target.idleTimer = timer
+  lifecycle.idleTimer = timer
 }
 
 export async function disposeStaged(host: StagedHost, target: StagedRuntime): Promise<void> {
   clearStagedIdleTimer(target)
   host.markChildStopping(target.id)
-  target.cancelled = true
+  const process = target.lifecycle.status === 'ready' ? target.lifecycle.process : undefined
+  target.lifecycle = { status: 'cancelled' }
   if (host.current === target) {
     host.clearCurrentIf(target)
     host.notifyStateChanged()
   }
-  const process = target.process
-  target.process = undefined
   target.controller.abort(new AcpError('session', 'ACP client loading was cancelled'))
   const [settled] = await Promise.allSettled([target.ready, host.disposeProcess(process)])
   if (settled.status === 'fulfilled' && settled.value !== process) {

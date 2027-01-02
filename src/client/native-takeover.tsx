@@ -22,9 +22,11 @@
  * @module @miorin/dsh-acp-agents/client/native-takeover
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import {
   Button,
   IconAgentPresetOutlineRegular,
@@ -35,7 +37,7 @@ import {
   Toast,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRuntime, RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {
   AcpPendingPermission,
@@ -162,21 +164,6 @@ function readDshCallId(entry: AcpPendingPermission): string | undefined {
   return typeof candidate === 'string' && candidate !== '' ? candidate : undefined
 }
 
-interface DynamicSlotHost {
-  inject(slot: string, callback: () => () => void): () => void
-  register(
-    options: {
-      readonly name: string
-      readonly key?: string
-      readonly id?: string
-      readonly order?: number
-      readonly priority?: number
-      readonly select?: (owner: Record<string, unknown>) => unknown
-    },
-    component: (props: Record<string, unknown>) => unknown,
-  ): () => void
-}
-
 /**
  * Attach native-conversation docks, notices, temporary interaction takeovers,
  * header badges, wake banners, and status/interaction sync for ACP sessions.
@@ -190,7 +177,7 @@ export function attachNativeTakeover(
   const { t, tConv, openDialog, interactionsPart } = options
   const tLazy = (key: 'loading' | 'load.failed' | 'retry'): string => t(key as Parameters<SessionT>[0])
   const tQuestion = options.tQuestion ?? bindQuestionLocale(scope.locale)
-  const slots = scope.slots as unknown as DynamicSlotHost
+  const { slots } = scope
   const stopStore = store.start(false)
   let disposed = false
 
@@ -239,7 +226,7 @@ export function attachNativeTakeover(
     if (changed) emitMinimized()
   }
 
-  function AcpInputDock(props: Record<string, unknown>) {
+  function AcpInputDock(props: PropsRuntime<'conversation.input.dock'> & PropsRenderFactories) {
     const sessionId = props.sessionId as string
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useSyncExternalStore(subscribeMinimized, () => minimizedVersion)
@@ -287,7 +274,7 @@ export function attachNativeTakeover(
           readOnly={readOnly}
           recoverEdit={text => {
             try {
-              const sessions = scope.get('sessions') as unknown as ISessions | undefined
+              const sessions = scope.get('sessions') as ISessions | undefined
               const binding = sessions?.binding(sessionId as SessionId)
               return binding !== undefined && scope.get('conversation')?.input.requestDraftInitialization(binding, {
                 prompt: text, whenDraftExists: 'append',
@@ -312,7 +299,7 @@ export function attachNativeTakeover(
           onRemove={item => { void store.removeQueued(item, sessionId) }}
           onSendNow={item => { void store.sendQueuedNow(item, sessionId) }}
           onSteerNow={item => { void store.steerQueued(item, sessionId) }}
-          renderFactorySlot={props.renderFactorySlot as RenderFactorySlot | undefined}
+          renderFactorySlot={props.renderFactorySlot}
           t={t}
           tConv={tConv}
         />
@@ -387,7 +374,7 @@ export function attachNativeTakeover(
   const pressureBridge = createContextPressureBridge(scope, store, () => disposed)
   const statusBridge = createNativeStatusBridge(scope, store, () => disposed, pressureBridge.syncAll)
 
-  function AcpComposerDock(props: Record<string, unknown>) {
+  function AcpComposerDock(props: PropsRuntime<'conversation.composer.dock'>) {
     const sessionId = props.sessionId as string
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const [toastSeq, setToastSeq] = useState(0)
@@ -473,9 +460,9 @@ export function attachNativeTakeover(
     )
   }
 
-  function AcpInteractionComposer(props: Record<string, unknown>) {
-    const sessionId = props.matched as string
-    const renderFactorySlot = props.renderFactorySlot as RenderFactorySlot | undefined
+  function AcpInteractionComposer(props: PropsRuntime<'conversation.composer'> & PropsRenderFactories & { readonly matched: string }) {
+    const sessionId = props.matched
+    const renderFactorySlot = props.renderFactorySlot
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useSyncExternalStore(subscribeMinimized, () => minimizedVersion)
 
@@ -488,10 +475,6 @@ export function attachNativeTakeover(
     const pending = activeView?.pendingPermissionRequests ?? []
     const pendingQuestions = activeView?.pendingQuestionRequests ?? []
     const topQuestion = pendingQuestions[0]
-    const needsFallbackApproval = pending.length > 0 && (
-      classifyStandardPermissionOptions(pending[0]!.options) === undefined
-      || typeof renderFactorySlot !== 'function'
-    )
     const needsQuestionDock = pending.length === 0
       && topQuestion !== undefined
       && !isQuestionMinimized(sessionId, topQuestion.requestId)
@@ -552,8 +535,8 @@ export function attachNativeTakeover(
       return (renderFactorySlot as (
         name: string,
         input: Record<string, unknown>,
-        opts: { readonly fallback: unknown },
-      ) => unknown)('conversation.approval.card', cardInput, { fallback })
+        opts: { readonly fallback: ReactNode },
+      ) => ReactNode)('conversation.approval.card', cardInput, { fallback })
     }
 
     if (needsQuestionDock && topQuestion !== undefined) {
@@ -577,8 +560,8 @@ export function attachNativeTakeover(
     return null
   }
 
-  function AcpHeaderActions(props: Record<string, unknown>) {
-    const { sessionId } = props as unknown as PropsRuntime<'conversation.session.header.actions'>
+  function AcpHeaderActions(props: PropsRuntime<'conversation.session.header.actions'>) {
+    const { sessionId } = props
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const conv = currentConversation(snapshot, sessionId)
     const badgeRef = useRef<HTMLSpanElement>(null)
@@ -607,8 +590,8 @@ export function attachNativeTakeover(
     )
   }
 
-  function AcpWakeBanner(props: Record<string, unknown>) {
-    const wake = props.matched as AcpWakeMeta
+  function AcpWakeBanner(props: { readonly matched: AcpWakeMeta }) {
+    const wake = props.matched
     return (
       <div className="acp-wake-banner" data-acp-wake-banner={wake.source}>
         <IconAgentPresetOutlineRegular size={12} />

@@ -5,7 +5,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { apply } from '../index.js'
 import { createFakeAcp, type FakeAgentApi } from '../fixtures/fake-agent.mts'
-import { createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
+import { createMemoryNativeSessions, createMemoryStorage, deferred, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import {
   AcpConnection,
   AcpError,
@@ -27,7 +27,9 @@ import { createProvider } from '../lib/dsh/delegation/provider.js'
 import { AcpRuntimeSettingsStore, acpSettingsDomain } from '../lib/dsh/sessions/runtime-settings.js'
 import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
 import { SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
-import { actionSchema, type ConversationRecord, type StoredPrompt } from '../lib/dsh/sessions/schema.js'
+import { actionSchema } from '../lib/dsh/sessions/schema.js'
+import type { ConversationRecord } from '../src/lib/dsh/sessions/schema.ts'
+import type { AcpStoredPrompt } from '../src/lib/acp-client.ts'
 import { createTool } from '../lib/dsh/delegation/tool.js'
 
 test('stripReadEnvelope preserves inner </content> literals and non-enveloped files', async () => {
@@ -66,7 +68,7 @@ test('NativeSessionBridge createSession/createEmptySession await closing and hib
     flush: (session: unknown) => Promise<void>
   }
   const origFlush = sessions.flush.bind(sessions)
-  const releaseFlush = Promise.withResolvers<void>()
+  const releaseFlush = deferred<void>()
   let failFlush = false
   sessions.flush = async (session: unknown) => {
     if (failFlush) throw new Error('disk full')
@@ -80,7 +82,7 @@ test('NativeSessionBridge createSession/createEmptySession await closing and hib
   releaseFlush.resolve()
   await bridge.createEmptySession({ sessionId: id, cwd, title: 'Init' })
 
-  const held = Promise.withResolvers<void>()
+  const held = deferred<void>()
   sessions.flush = async () => { await held.promise }
   const closing = bridge.hibernate(id, false)
   let recreated = false
@@ -106,7 +108,7 @@ test('deleteSessions sends session/delete on the live idle connection before sto
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
   await h.manager.deleteSessions([id])
   assert.equal(h.acps.length, 1, 'deleting a live idle session must not spawn a second CLI process')
-  assert.ok(h.acps[0]!.recorded.some(r => r.method === 'session/delete' && r.params.sessionId === 'live-del-1'))
+  assert.ok(h.acps[0]!.recorded.some(r => r.method === 'session/delete' && (r.params as { sessionId?: string }).sessionId === 'live-del-1'))
 
   // Hibernated (disconnected) session still falls back to cold remote delete.
   const h2 = makeHarness(t, { sessionId: 'cold-del-1', sessionCapabilities: { resume: true, delete: true } })
@@ -124,9 +126,12 @@ test('deleteSessions sends session/delete on the live idle connection before sto
   const id3 = await h3.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Hi' })
   assert.ok(id3)
   await waitUntil(() => h3.manager.conversation(id3)?.status === 'idle')
-  const liveSlot = (h3.manager as unknown as { slots: Map<string, { runtime?: Record<string, unknown> }> }).slots.get(id3)
-  assert.ok(liveSlot?.runtime)
-  Object.defineProperty(liveSlot.runtime, 'canDeleteSession', { get: () => false, configurable: true })
+  const liveSlot = (h3.manager as unknown as {
+    slots: Map<string, { lifecycle: { kind: string; runtime?: Record<string, unknown> } }>
+  }).slots.get(id3)
+  const liveRuntime = liveSlot?.lifecycle.kind === 'active' ? liveSlot.lifecycle.runtime : undefined
+  assert.ok(liveRuntime)
+  Object.defineProperty(liveRuntime, 'canDeleteSession', { get: () => false, configurable: true })
   await h3.manager.deleteSessions([id3])
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(h3.acps.length, 1, 'live session with canDeleteSession === false must not spawn a cold CLI process')
@@ -134,7 +139,7 @@ test('deleteSessions sends session/delete on the live idle connection before sto
 })
 
 test('act() reads runtime live inside followUps.act after queue wait and wakes a hibernated session', async t => {
-  const firstTurn = Promise.withResolvers<string>()
+  const firstTurn = deferred<string>()
   let turnCount = 0
   const h = makeHarness(t, {
     sessionId: 'wake-after-wait',
@@ -152,8 +157,8 @@ test('act() reads runtime live inside followUps.act after queue wait and wakes a
   const item1 = randomUUID()
   await h.manager.act({ action: 'enqueue', id, itemId: item1, profileId: 'codex', remoteId: 'wake-after-wait', text: 'Queued 1' })
 
-  const putStarted = Promise.withResolvers<void>()
-  const releasePut = Promise.withResolvers<void>()
+  const putStarted = deferred<void>()
+  const releasePut = deferred<void>()
   h.faults.beforePut = async (table) => {
     if (table === 'queued_prompts') {
       putStarted.resolve()
@@ -212,7 +217,7 @@ test('beginPromptTurn gives per-profile timeoutMs precedence over global session
 
 test('host pre-step/session-stop await ready and provider/tool await settingsReady', async () => {
   const listeners = new Map<string, ((...args: unknown[]) => unknown)[]>()
-  const releaseOpen = Promise.withResolvers<void>()
+  const releaseOpen = deferred<void>()
   const errors: string[] = []
   const ctx = new Context()
   const getService = (name: string) => name === 'storageDomain'
@@ -268,7 +273,7 @@ test('host pre-step/session-stop await ready and provider/tool await settingsRea
   assert.equal(calledNext, true)
 
   const config = normalizeConfig({ delegation: true, profiles: [{ id: 'codex', command: 'echo', args: [] }] })
-  const gate = Promise.withResolvers<void>()
+  const gate = deferred<void>()
   let enabled = true
   const provider = createProvider(
     { get: () => undefined, logger: { warn() {} } as never, subprocess: { spawn: () => { throw new Error('should not spawn') } } as never },
@@ -373,7 +378,7 @@ test('explicit autonomous turns ignore quiet timeout until explicit end while un
     disposeEofGraceMs: 40,
     disposeGraceMs: 25,
   })
-  const manager = new AcpSessionManager(ctx, config, spec => fake.spawn(spec), undefined, { autonomousQuietMs: 60 })
+  const manager = new AcpSessionManager(ctx, config, (spec: Parameters<typeof fake.spawn>[0]) => fake.spawn(spec), undefined, { autonomousQuietMs: 60 })
   await manager.open()
   t.after(async () => {
     await manager.dispose()
@@ -406,8 +411,8 @@ test('writingTitles refcount and serialization prevent early guard drop and out-
   assert.ok(peer)
 
   const calls: string[] = []
-  const firstDone = Promise.withResolvers<void>()
-  const secondDone = Promise.withResolvers<void>()
+  const firstDone = deferred<void>()
+  const secondDone = deferred<void>()
   t.mock.method(NativeSessionBridge.prototype, 'writeTitle', async (_id: string, _cwd: string, title: string) => {
     calls.push(`start:${title}`)
     if (title === 'Synced') await firstDone.promise
@@ -432,7 +437,7 @@ test('writingTitles refcount and serialization prevent early guard drop and out-
 
 test('attachExternalSession re-checks duplicate external id after replay and cleans up bridge on late failure', async t => {
   let callIndex = 0
-  const releaseFirst = Promise.withResolvers<void>()
+  const releaseFirst = deferred<void>()
   const h = makeHarness(t, () => {
     const idx = callIndex++
     return {
@@ -499,7 +504,7 @@ test('AcpSessionProcess startupTimeoutMs exceeding MAX_TIMER_DELAY_MS does not e
         disposeEofGraceMs: 40,
         disposeGraceMs: 25,
         startupTimeoutMs: MAX_TIMER_DELAY_MS + 60_000,
-        spawn: spec => fake.spawn(spec),
+        spawn: (spec: Parameters<typeof fake.spawn>[0]) => fake.spawn(spec),
       },
       {
         onUpdate() {},
@@ -516,13 +521,13 @@ test('AcpSessionProcess startupTimeoutMs exceeding MAX_TIMER_DELAY_MS does not e
 })
 
 test('AcpPromptQueue.discard serializes behind in-flight enqueue and deletes newly added rows', async () => {
-  const rows = new Map<string, StoredPrompt>()
-  const putStarted = Promise.withResolvers<void>()
-  const releasePut = Promise.withResolvers<void>()
+  const rows = new Map<string, AcpStoredPrompt>()
+  const putStarted = deferred<void>()
+  const releasePut = deferred<void>()
   const table = {
     get: (k: string) => rows.get(k),
     entries: () => rows.entries(),
-    put: async (k: string, v: StoredPrompt) => {
+    put: async (k: string, v: AcpStoredPrompt) => {
       putStarted.resolve()
       await releasePut.promise
       rows.set(k, v)
@@ -557,8 +562,8 @@ test('AcpConnection enforces UTF-8 MAX_LINE_BYTES, rejects malformed error paylo
     stdout,
     () => { throw new Error('boom notification') },
     () => {},
-    err => { closeError = err },
-    { onNotificationError: (err, method) => { diagnostics.push(`${method}: ${err instanceof Error ? err.message : String(err)}`) } },
+    (err: unknown) => { closeError = err instanceof Error ? err : new Error(String(err)) },
+    { onNotificationError: (err: unknown, method: string) => { diagnostics.push(`${method}: ${err instanceof Error ? err.message : String(err)}`) } },
   )
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notify/test' })}\n`)
   await new Promise(resolve => setImmediate(resolve))
@@ -617,7 +622,7 @@ test('elicitation isSafeRegexPattern guards against ReDoS patterns while accepti
     },
   })
   assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
+  if (!parsed.ok || parsed.value === undefined) return
   const injected = {
     ...parsed.value,
     fields: parsed.value.fields.map(field =>

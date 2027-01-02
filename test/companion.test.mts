@@ -8,11 +8,8 @@ import { AcpRuntimeSettingsStore } from '../lib/dsh/sessions/runtime-settings.js
 import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
 import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
 import { SETTINGS_API_PATH } from '../lib/session-protocol.js'
-import {
-  ACP_SESSIONS_SERVICE,
-  type AcpSessionChangeEvent,
-  type AcpSessionsService,
-} from '../lib/companion.js'
+import { ACP_SESSIONS_SERVICE } from '../lib/companion.js'
+import type { AcpSessionChangeEvent, AcpSessionsService } from '../src/lib/companion.ts'
 import * as hostPlugin from '../index.js'
 
 test('companions can observe state and ownership without injecting turns or receiving raw frames', async t => {
@@ -29,7 +26,7 @@ test('companions can observe state and ownership without injecting turns or rece
     },
   })
 
-  const service: AcpSessionsService = h.manager.createCompanionService(h.ready)
+  const service = h.manager.createCompanionService(h.ready) as AcpSessionsService
   const changes: AcpSessionChangeEvent[] = []
   const unsubscribe = service.subscribe(change => { changes.push(change) })
   for (const name of ['onExtension', 'triggerWakePrompt', 'beginAutonomousTurn', 'pushAutonomousUpdate', 'finishAutonomousTurn']) {

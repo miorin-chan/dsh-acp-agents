@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
@@ -14,19 +14,25 @@ const { plugin } = await loadClientBundle(
 const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
 const { window, document, localStorage } = dom
 
-function mountClient(t, {
+function mountClient(t: TestContext, {
   locale = 'zh', stateStatus = 200,
   withoutShortcuts = false,
   conversations = [], stopSequenceMs = 500,
+}: {
+  locale?: string
+  stateStatus?: number
+  withoutShortcuts?: boolean
+  conversations?: Record<string, unknown>[]
+  stopSequenceMs?: number
 } = {}) {
   document.documentElement.removeAttribute('data-platform')
   document.documentElement.removeAttribute('data-windows-titlebar')
   document.body.innerHTML = '<div id="root"></div>'
-  const panels = []
-  const actions = []
-  const registered = []
-  const disposed = []
-  let events
+  const panels: unknown[] = []
+  const actions: Record<string, unknown>[] = []
+  const registered: { id: string }[] = []
+  const disposed: string[] = []
+  let events: ReturnType<typeof createMockSseStream> | undefined
   let currentState = {
     revision: 1,
     defaultCwd: '/work',
@@ -35,7 +41,7 @@ function mountClient(t, {
     processes: [],
   }
 
-  t.mock.method(globalThis, 'fetch', async (rawInput, init) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput: string | URL | Request, init?: RequestInit) => {
     const url = toUrl(rawInput)
     if (url.pathname.endsWith('/events')) {
       events = createMockSseStream(init)
@@ -47,7 +53,7 @@ function mountClient(t, {
         : Response.json(currentState)
     }
     if (url.pathname.endsWith('/action')) {
-      actions.push(JSON.parse(init.body))
+      actions.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
       return Response.json({ ok: true })
     }
     throw new Error(`Unexpected fetch: ${url}`)
@@ -60,7 +66,7 @@ function mountClient(t, {
       subscribe: () => () => {},
     },
     get stopSequenceMs() { return currentStopMs },
-    register(command) {
+    register(command: { id: string }) {
       registered.push(command)
       return () => { disposed.push(command.id) }
     },
@@ -69,7 +75,7 @@ function mountClient(t, {
   const scope = createTestContext({
     activeLocale: locale,
     services: {
-      layout: { selectPanel: id => panels.push(id) },
+      layout: { selectPanel: (id: unknown) => panels.push(id) },
       ...(shortcuts !== undefined ? { shortcuts } : {}),
     },
   })
@@ -85,7 +91,7 @@ function mountClient(t, {
   return {
     scope, slots: scope.slots, panels, actions, registered, disposed, disposeAll,
     events: () => ({
-      dispatchEvent: async ev => {
+      dispatchEvent: async (ev: { type: string; data?: unknown }) => {
         if (ev?.type === 'open') {
           await new Promise(resolve => setTimeout(resolve, 0))
           return
@@ -94,14 +100,14 @@ function mountClient(t, {
         await new Promise(resolve => setTimeout(resolve, 0))
       },
     }),
-    setStopSequenceMs: next => { currentStopMs = next },
-    pushState: next => act(async () => {
+    setStopSequenceMs: (next: number) => { currentStopMs = next },
+    pushState: (next: typeof currentState) => act(async () => {
       currentState = next
       events?.emit('state', next)
       await new Promise(resolve => setTimeout(resolve, 0))
     }),
-    hasSlotName: name => scope.slots.has(name),
-    slotIdsFor: name => scope.slots.entriesOfSlot(name).map(entry => entry.options.id ?? entry.options.key),
+    hasSlotName: (name: string) => scope.slots.has(name),
+    slotIdsFor: (name: string) => scope.slots.entriesOfSlot(name).map(entry => entry.options.id ?? entry.options.key),
   }
 }
 
@@ -142,8 +148,8 @@ test('Esc Esc intercepts running ACP sessions before window shortcuts, supports 
   }
   const f = mountClient(t, { locale: 'en', conversations: [baseConv], stopSequenceMs: 250 })
 
-  const windowEscapes = []
-  const onWindowKeyDown = event => {
+  const windowEscapes: { defaultPrevented: boolean }[] = []
+  const onWindowKeyDown = (event: KeyboardEvent) => {
     if (event.code === 'Escape') windowEscapes.push({ defaultPrevented: event.defaultPrevented })
   }
   window.addEventListener('keydown', onWindowKeyDown)
@@ -164,16 +170,16 @@ test('Esc Esc intercepts running ACP sessions before window shortcuts, supports 
       <div data-conversation-region="composer"><div id="native-input" data-composer-input="" contenteditable="true"></div></div>
     </div>
   `
-  const pressEsc = (el, init = {}) => {
+  const pressEsc = (el: Element, init: KeyboardEventInit = {}) => {
     const ev = new window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true, ...init })
     el.dispatchEvent(ev)
     return ev
   }
 
-  const acpInput = document.querySelector('#acp-input')
-  const acpChat = document.querySelector('#acp-chat')
-  const acpTerm = document.querySelector('#acp-term')
-  const nativeInput = document.querySelector('#native-input')
+  const acpInput = document.querySelector('#acp-input')!
+  const acpChat = document.querySelector('#acp-chat')!
+  const acpTerm = document.querySelector('#acp-term')!
+  const nativeInput = document.querySelector('#native-input')!
 
   // First Esc consumes before window listener (blocking DSH native stop-shortcut) without cancelling yet.
   const first = pressEsc(acpInput)

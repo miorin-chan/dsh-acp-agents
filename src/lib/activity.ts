@@ -1,4 +1,4 @@
-import { singleLineTitle, type AcpActivity, type AcpActivityTerminalState } from './acp-client.js'
+import { singleLineTitle, type AcpActivity, type AcpActivityTerminalState } from '@miorin/acp-client/core'
 
 export { singleLineTitle }
 export type TerminalState = AcpActivityTerminalState

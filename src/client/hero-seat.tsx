@@ -67,20 +67,6 @@ interface AgentPresetRemoteLike {
   }
 }
 
-interface DynamicSlotHost {
-  inject(slot: string, callback: () => () => void): () => void
-  register(
-    options: {
-      readonly name: string
-      readonly id?: string
-      readonly order?: number
-      readonly priority?: number
-      readonly locale?: string
-    },
-    component: (props: Record<string, unknown>) => unknown,
-  ): () => void
-}
-
 interface SessionSummaryLike {
   readonly id?: string
   readonly blank?: boolean
@@ -92,10 +78,6 @@ interface WorkspaceItemLike {
   readonly workspaceId?: string
   readonly path?: string
   readonly sessionIds?: readonly string[]
-}
-
-interface WorkspacePresetDefaults {
-  getAcpProfileId(workspaceId: string): Promise<string | null>
 }
 
 interface PresetKeys {
@@ -568,7 +550,7 @@ export function attachUnifiedHeroSeat(
   store: AcpSessionStore,
   options: UnifiedHeroSeatOptions,
 ): () => void {
-  const slots = scope.slots as unknown as DynamicSlotHost
+  const { slots } = scope
   const stopStore = store.start(false)
   let disposed = false
   let stopSeat: (() => void) | undefined

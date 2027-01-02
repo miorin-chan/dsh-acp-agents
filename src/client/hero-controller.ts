@@ -10,6 +10,7 @@ import { runAction } from './session-api.js'
 import {
   EMPTY_BLANK_ENTRY,
   NATIVE_HERO_MODE,
+  blankEntryProfileId,
   heroKeyOf,
   omitRecordKey,
   resolveAcpProfileForBlank,
@@ -19,13 +20,14 @@ import {
   type BlankSessionHeroEntry,
   type HeroExecutorMode,
   type MainSessionContext,
+  type SessionStorePatch,
   type SessionStoreSnapshot,
 } from './session-selectors.js'
 
 export interface HeroControllerHost {
   readonly isDisposed: () => boolean
   readonly getSnapshot: () => SessionStoreSnapshot
-  readonly update: (patch: Partial<SessionStoreSnapshot>) => void
+  readonly update: (patch: SessionStorePatch) => void
   readonly isAcpOwned: (id: string | undefined) => boolean
   readonly unstageHero: (id?: string) => Promise<void>
   readonly trackBlankWorkspace: (sessionId: string, workspaceId: string) => void
@@ -89,17 +91,22 @@ export class HeroController {
     ) {
       void this.host.unstageHero(staged.id)
     }
-    const nextAcpProfileId = mode.kind === 'acp'
-      ? mode.profileId
-      : (prevEntry.acpProfileId ?? resolveAcpProfileForBlank(snapshot, targetSessionId, targetWorkspaceId))
-    const nextEntry: BlankSessionHeroEntry = {
-      mode,
-      explicitMode: true,
-      acpProfileId: nextAcpProfileId,
-      explicitProfile: mode.kind === 'acp' ? true : prevEntry.explicitProfile,
-      draftOptions: prevEntry.draftOptions,
-      selectionSeq: modeChanged ? prevEntry.selectionSeq + 1 : prevEntry.selectionSeq,
-    }
+    const selectionSeq = modeChanged ? prevEntry.selectionSeq + 1 : prevEntry.selectionSeq
+    const nextEntry: BlankSessionHeroEntry = mode.kind === 'acp'
+      ? {
+          kind: 'acp',
+          profileId: mode.profileId,
+          explicitProfile: true,
+          draftOptions: prevEntry.draftOptions,
+          selectionSeq,
+        }
+      : {
+          kind: 'native',
+          acpProfileId: blankEntryProfileId(prevEntry) ?? resolveAcpProfileForBlank(snapshot, targetSessionId, targetWorkspaceId),
+          explicitProfile: prevEntry.kind !== 'unset' && prevEntry.explicitProfile,
+          draftOptions: prevEntry.draftOptions,
+          selectionSeq,
+        }
     const recordLocal = options?.userInitiated === true
     if (recordLocal) {
       this.recordLastExecutor(mode)
@@ -122,24 +129,28 @@ export class HeroController {
     const draftOptions = fromEntry?.draftOptions ?? {}
     if (
       effectiveMode.kind !== 'acp'
-      && !fromEntry?.explicitMode
-      && !fromEntry?.explicitProfile
-      && Object.keys(draftOptions).length === 0
+      && (fromEntry === undefined || (fromEntry.kind === 'unset' && Object.keys(draftOptions).length === 0))
     ) {
       return
     }
-    const acpProfileId = effectiveMode.kind === 'acp'
-      ? effectiveMode.profileId
-      : (fromEntry?.acpProfileId ?? resolveAcpProfileForBlank(snapshot, fromSessionId, fromWorkspaceId))
     const prevTo = snapshot.blankSessions[toKey]
-    const nextTo: BlankSessionHeroEntry = {
-      mode: effectiveMode,
-      explicitMode: true,
-      acpProfileId,
-      explicitProfile: acpProfileId !== undefined && (effectiveMode.kind === 'acp' || fromEntry?.explicitProfile === true),
-      draftOptions,
-      selectionSeq: (prevTo?.selectionSeq ?? 0) + 1,
-    }
+    const selectionSeq = (prevTo?.selectionSeq ?? 0) + 1
+    const nextTo: BlankSessionHeroEntry = effectiveMode.kind === 'acp'
+      ? {
+          kind: 'acp',
+          profileId: effectiveMode.profileId,
+          explicitProfile: true,
+          draftOptions,
+          selectionSeq,
+        }
+      : {
+          kind: 'native',
+          acpProfileId: blankEntryProfileId(fromEntry) ?? resolveAcpProfileForBlank(snapshot, fromSessionId, fromWorkspaceId),
+          explicitProfile: fromEntry !== undefined && fromEntry.kind !== 'unset' && fromEntry.explicitProfile
+            && blankEntryProfileId(fromEntry) !== undefined,
+          draftOptions,
+          selectionSeq,
+        }
     this.host.update({
       blankSessions: { ...snapshot.blankSessions, [toKey]: nextTo },
     })

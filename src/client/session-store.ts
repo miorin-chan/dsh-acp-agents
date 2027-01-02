@@ -32,6 +32,7 @@ import { AcpApiError, runAction } from './session-api.js'
 import {
   EMPTY_SESSION_SNAPSHOT,
   INACTIVE_SESSION_SNAPSHOT,
+  blankEntryProfileId,
   canSteerConversation,
   canWakeConversation,
   computeActiveSessionSnapshot,
@@ -49,6 +50,7 @@ import {
   resolveAcpProfileForBlank,
   resolveHeroModeForBlank,
   resolveHeroSelectionSeq,
+  resolveStoreLifecycle,
   sameActiveSessionSnapshot,
   writeStoredLastExecutor,
   type AcpCreateOptions,
@@ -56,6 +58,7 @@ import {
   type BlankSessionHeroEntry,
   type HeroExecutorMode,
   type MainSessionContext,
+  type SessionStorePatch,
   type SessionStoreSnapshot,
   type WorkspaceDefaultChangeEvent,
   type WorkspaceHeroDefaults,
@@ -108,7 +111,7 @@ export class AcpSessionStore {
     const baseHost = {
       isDisposed: () => this.disposed,
       getSnapshot: () => this.snapshot,
-      update: (patch: Partial<SessionStoreSnapshot>) => this.update(patch),
+      update: (patch: SessionStorePatch) => this.update(patch),
     }
     this.workspaceDefaults = new WorkspaceDefaultsController(baseHost)
     this.hero = new HeroController({
@@ -349,11 +352,15 @@ export class AcpSessionStore {
     await this.configure({ action: 'stage_config', id, optionId, value }).catch(error => this.handleFailure(error))
   }
 
+  private sendAction<T extends AcpActionRequest>(request: T) {
+    return runAction(request, new AbortController().signal)
+  }
+
   async setOfflineProfileConfig(profileId: string, optionId: string, value: AcpConfigValue): Promise<void> {
     if (this.disposed || this.snapshot.heroBusy || this.snapshot.heroConfigBusy) return
     this.update({ heroConfigBusy: true, error: undefined })
     try {
-      await runAction({ action: 'profile_config', profileId, optionId, value }, new AbortController().signal)
+      await this.sendAction({ action: 'profile_config', profileId, optionId, value })
       if (!this.syncEngine.hasLiveStream) await this.syncEngine.refreshState(true)
     } catch (error) {
       this.handleFailure(error)
@@ -368,12 +375,12 @@ export class AcpSessionStore {
     }
     this.update({ heroConfigBusy: true, error: undefined })
     try {
-      await runAction({
+      await this.sendAction({
         action: 'profile_model',
         profileId,
         model: choice.model,
         ...choice.effort === undefined ? {} : { effort: choice.effort },
-      }, new AbortController().signal)
+      })
       if (!this.syncEngine.hasLiveStream) await this.syncEngine.refreshState(true)
     } finally {
       this.update({ heroConfigBusy: false })
@@ -405,7 +412,7 @@ export class AcpSessionStore {
     const run = async () => {
       this.clearError()
       try {
-        await runAction(request, new AbortController().signal)
+        await this.sendAction(request)
       } finally {
         if (!this.syncEngine.hasLiveStream) await this.refresh()
       }
@@ -448,12 +455,12 @@ export class AcpSessionStore {
     this.update({ error: undefined })
     return this.withBusyId(field, id, async () => {
       try {
-        await runAction({
+        await this.sendAction({
           action,
           id,
           text: trimmed,
           ...hasAttachments ? { attachments } : {},
-        }, new AbortController().signal)
+        })
         if (this.snapshot.drafts[id]?.trim() === trimmed) this.setDraft(id, '')
         if (!this.syncEngine.hasLiveStream) await this.refresh()
         return true
@@ -497,10 +504,10 @@ export class AcpSessionStore {
         pendingEnqueues: { ...this.snapshot.pendingEnqueues, [id]: [...existingPending, optimistic] },
       })
       try {
-        await runAction({
+        await this.sendAction({
           action: 'enqueue', id, itemId, text: trimmed, profileId: target.profileId, remoteId: target.acpSessionId ?? null,
           ...attachments?.length ? { attachments } : {},
-        }, new AbortController().signal)
+        })
       } catch (error) {
         if (!(error instanceof AcpApiError)) await this.refresh()
         if (!readConversationState(this.snapshot, id)?.view.queuedPrompts?.some(item => item.id === itemId)) {
@@ -583,7 +590,7 @@ export class AcpSessionStore {
     })
     try {
       const cleanTitle = options?.title?.trim()
-      const id = await runAction({
+      const id = await this.sendAction({
         action: 'create',
         profileId,
         cwd,
@@ -596,7 +603,7 @@ export class AcpSessionStore {
         ...options?.preferredOptions === undefined || Object.keys(options.preferredOptions).length === 0
           ? {}
           : { preferredOptions: options.preferredOptions },
-      }, new AbortController().signal)
+      })
       if (id !== undefined) {
         const nextMode: HeroExecutorMode = { kind: 'acp', profileId }
         writeStoredLastExecutor(nextMode)
@@ -700,34 +707,46 @@ export class AcpSessionStore {
     return !summary?.cancelling && !!summary?.pendingQuestions?.some(q => q.requestId === requestId)
   }
 
-  async answerPermission(id: string, request: AcpPendingPermission, optionId: string | undefined, panel = false): Promise<boolean> {
-    const { requestId } = request
-    const { answeringPermissions } = this.snapshot
-    const current = () => {
-      const detail = detailOf(this.snapshot, id)
-      return this.canMutate(id) && (panel
-        ? this.snapshot.activityHub && this.isPending(id, requestId)
-        : detail !== undefined && detail.pendingPermissionRequests.some(item => item.requestId === requestId))
-    }
-    if (answeringPermissions.includes(requestId) || !current()) return false
-    if (optionId !== undefined && !request.options.some(option => option.optionId === optionId)) return false
-    this.update({ answeringPermissions: [...answeringPermissions, requestId] })
+  private async runAnswer(
+    field: 'answeringPermissions' | 'answeringQuestions',
+    requestId: string,
+    isCurrent: () => boolean,
+    isStillPending: () => boolean,
+    request: AcpActionRequest,
+    rethrow: boolean,
+  ): Promise<boolean> {
+    const list = this.snapshot[field]
+    if (list.includes(requestId) || !isCurrent()) return false
+    this.update({ [field]: [...list, requestId] } as Partial<SessionStoreSnapshot>)
     let accepted = false
     try {
-      if (!current()) return false
-      await runAction({ action: 'permission', id, requestId, optionId }, new AbortController().signal)
+      if (!isCurrent()) return false
+      await this.sendAction(request)
       accepted = true
       if (!this.syncEngine.hasLiveStream) await this.refresh()
       return true
     } catch (error) {
       this.handleFailure(error)
-      if (panel) throw error
+      if (rethrow) throw error
       return false
     } finally {
-      if (!accepted || !panel || !this.isPending(id, requestId)) {
-        this.update({ answeringPermissions: this.snapshot.answeringPermissions.filter(item => item !== requestId) })
+      if (!accepted || !rethrow || !isStillPending()) {
+        this.update({ [field]: this.snapshot[field].filter(item => item !== requestId) } as Partial<SessionStoreSnapshot>)
       }
     }
+  }
+
+  async answerPermission(id: string, request: AcpPendingPermission, optionId: string | undefined, panel = false): Promise<boolean> {
+    const { requestId } = request
+    if (optionId !== undefined && !request.options.some(option => option.optionId === optionId)) return false
+    const isCurrent = () => {
+      const detail = detailOf(this.snapshot, id)
+      return this.canMutate(id) && (panel
+        ? this.snapshot.activityHub && this.isPending(id, requestId)
+        : detail !== undefined && detail.pendingPermissionRequests.some(item => item.requestId === requestId))
+    }
+    return this.runAnswer('answeringPermissions', requestId, isCurrent, () => this.isPending(id, requestId),
+      { action: 'permission', id, requestId, optionId }, panel)
   }
 
   async answerQuestion(
@@ -738,40 +757,15 @@ export class AcpSessionStore {
     rethrow = false,
   ): Promise<boolean> {
     const { requestId } = entry
-    const { answeringQuestions } = this.snapshot
     const isCurrent = () => {
       const detail = detailOf(this.snapshot, id)
       return this.canMutate(id) && (
         this.isQuestionPending(id, requestId)
-        || (detail !== undefined
-          && !detail.cancelling
-          && detail.pendingQuestionRequests.some(item => item.requestId === requestId))
+        || (detail !== undefined && !detail.cancelling && detail.pendingQuestionRequests.some(item => item.requestId === requestId))
       )
     }
-    if (answeringQuestions.includes(requestId) || !isCurrent()) return false
-    this.update({ answeringQuestions: [...answeringQuestions, requestId] })
-    let accepted = false
-    try {
-      if (!isCurrent()) return false
-      await runAction({
-        action: 'question',
-        id,
-        requestId,
-        outcome,
-        ...outcome === 'accept' && answers !== undefined ? { answers } : {},
-      }, new AbortController().signal)
-      accepted = true
-      if (!this.syncEngine.hasLiveStream) await this.refresh()
-      return true
-    } catch (error) {
-      this.handleFailure(error)
-      if (rethrow) throw error
-      return false
-    } finally {
-      if (!accepted || !rethrow || !this.isQuestionPending(id, requestId)) {
-        this.update({ answeringQuestions: this.snapshot.answeringQuestions.filter(item => item !== requestId) })
-      }
-    }
+    return this.runAnswer('answeringQuestions', requestId, isCurrent, () => this.isQuestionPending(id, requestId),
+      { action: 'question', id, requestId, outcome, ...outcome === 'accept' && answers !== undefined ? { answers } : {} }, rethrow)
   }
 
   clearError(): void {
@@ -817,7 +811,7 @@ export class AcpSessionStore {
   ): Promise<boolean> {
     if (options?.onError === undefined) this.update({ error: undefined })
     try {
-      await runAction(request, new AbortController().signal)
+      await this.sendAction(request)
       if (!this.syncEngine.hasLiveStream) await this.refresh()
       return true
     } catch (error) {
@@ -881,30 +875,34 @@ export class AcpSessionStore {
     }
   }
 
-  private update(patch: Partial<SessionStoreSnapshot>): void {
+  private update(patch: SessionStorePatch): void {
     if (this.disposed) return
     const bumpErrorSeq = patch.error !== undefined && patch.error !== ''
+    const nextLoaded = patch.loaded ?? this.snapshot.loaded
+    const nextUnavailable = patch.unavailable ?? this.snapshot.unavailable
     const nextState = 'state' in patch ? patch.state : this.snapshot.state
+    const lifecycle = resolveStoreLifecycle(nextLoaded, nextUnavailable, nextState)
     const candidateFocus = 'stagedFocus' in patch ? patch.stagedFocus : this.snapshot.stagedFocus
     const stagedFocus = 'state' in patch
       && candidateFocus !== undefined
       && (
-        nextState?.staged === undefined
-        || nextState.staged.profileId !== candidateFocus.profileId
-        || nextState.staged.cwd !== candidateFocus.cwd
+        lifecycle.state?.staged === undefined
+        || lifecycle.state.staged.profileId !== candidateFocus.profileId
+        || lifecycle.state.staged.cwd !== candidateFocus.cwd
       )
       ? undefined
       : candidateFocus
     const merged: SessionStoreSnapshot = {
       ...this.snapshot,
       ...patch,
+      ...lifecycle,
       stagedFocus,
       ...bumpErrorSeq ? { errorSeq: this.snapshot.errorSeq + 1 } : {},
     }
     const mainCtx = this.hero.getMainSessionContext()
     const mainEntry = merged.blankSessions[heroKeyOf(mainCtx.sessionId)]
     const derivedHeroMode = resolveHeroModeForBlank(merged, mainCtx.sessionId, mainCtx.workspaceId)
-    const derivedProfileId = derivedHeroMode.kind === 'acp' ? derivedHeroMode.profileId : mainEntry?.acpProfileId
+    const derivedProfileId = derivedHeroMode.kind === 'acp' ? derivedHeroMode.profileId : blankEntryProfileId(mainEntry)
     const derivedSelectionSeq = mainEntry?.selectionSeq ?? 0
     this.snapshot = {
       ...merged,

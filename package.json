@@ -141,11 +141,12 @@
     "build:types": "tsc -p tsconfig.types.json",
     "prepare": "pnpm run build 1>&2",
     "typecheck": "tsc -p tsconfig.client.json && tsc -p tsconfig.host.json && tsc -p tsconfig.test.json",
+    "check:strict": "tsc -p tsconfig.strict-client.json && tsc -p tsconfig.strict-host.json",
     "test": "pnpm run build && pnpm run test:unit",
     "test:unit": "node --test",
     "test:native": "pnpm run build && node --test scripts/verify-native.mts",
     "test:web": "node scripts/check-web.mts",
-    "check": "pnpm run build:tools && pnpm run build:types && pnpm run test:unit && pnpm run typecheck && node scripts/build.mjs --check && node scripts/sync-types.mjs --check",
+    "check": "pnpm run build:tools && pnpm run build:types && pnpm run test:unit && pnpm run typecheck && pnpm run check:strict && node scripts/build.mjs --check && node scripts/sync-types.mjs --check",
     "check:release": "pnpm run check && pnpm run test:web",
     "prepublishOnly": "pnpm run test:web"
   },
@@ -206,7 +207,6 @@
     "jsdom": "26.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-test-renderer": "19.3.1",
     "typescript": "5.7.3"
   },
   "dependencies": {

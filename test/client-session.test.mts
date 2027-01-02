@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { createTestContext, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h } from 'react'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
+import type * as SessionStore from '../src/client/session-store.ts'
 import { createMockSseStream, toUrl } from './sse-mock.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
@@ -17,30 +18,98 @@ const { createRoot } = await import('react-dom/client')
 const HERO_BLANK_ID = 'session-00000000-0000-4000-8000-000000000000'
 const CREATED_ID = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
-function mountClient(t, initialState, opts = {}) {
+function deferred<T = any>() {
+  let resolve!: (value?: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res as (value?: T | PromiseLike<T>) => void
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function q<T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document): T {
+  const el = root.querySelector<T>(selector)
+  assert.ok(el, `missing element: ${selector}`)
+  return el
+}
+
+function qa<T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document): T[] {
+  return [...root.querySelectorAll<T>(selector)]
+}
+
+function setFieldValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof window.HTMLTextAreaElement
+    ? window.HTMLTextAreaElement.prototype
+    : window.HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  assert.ok(setter, 'missing value setter')
+  setter.call(el, value)
+  el.dispatchEvent(new window.Event('input', { bubbles: true }))
+}
+
+function findByAttr(attr: string, value: string): HTMLElement {
+  const el = qa(`[${attr}]`).find(node => node.getAttribute(attr) === value)
+  assert.ok(el, `missing element with ${attr}=${value}`)
+  return el
+}
+
+function qClosest<T extends HTMLElement = HTMLElement>(selector: string, tag: string): T {
+  const el = q(selector).closest<T>(tag)
+  assert.ok(el, `missing ${tag} ancestor for ${selector}`)
+  return el
+}
+
+function textOf(selector: string, root: ParentNode = document): string {
+  return q(selector, root).textContent ?? ''
+}
+
+function requireAttr(el: Element, name: string): string {
+  const val = el.getAttribute(name)
+  assert.notEqual(val, null, `missing attribute ${name}`)
+  return val!
+}
+
+interface MountClientOpts {
+  byId?: Record<string, any>
+  workspaces?: any[]
+  listPhase?: string
+  sessionProjections?: Map<string, any>
+  onRefresh?: (ctx: { setById: (next: Record<string, any>) => void }) => Promise<void> | void
+  onAction?: (body: any) => Promise<Response | undefined> | Response | undefined
+  createResponseId?: string
+  locale?: string
+  remote?: any
+  conversation?: Record<string, any>
+  hub?: any
+  useSessionRetainInfo?: any
+  renderFactorySlot?: any
+}
+
+function mountClient(t: TestContext, initialState: any, opts: MountClientOpts = {}) {
   document.body.innerHTML = '<div id="root"></div>'
-  const root = createRoot(document.querySelector('#root'))
-  const contextMenuRegs = new Map()
-  const openedMenus = []
-  const actions = []
-  const panels = []
-  const openedSessions = []
-  const startedSessions = []
-  const statusCalls = []
-  const sessionListListeners = new Set()
-  const publishedInteractions = new Map()
-  const sessionInputs = new Map()
-  const nativeDraftWrites = []
-  const blockMap = new Map()
-  let failNextAction = undefined
-  let failNextMessage = undefined
-  let sessionById = { ...(opts.byId ?? {}) }
-  let workspaceItems = opts.workspaces ?? [{ workspaceId: 'ws-1', path: '/work', sessionIds: [HERO_BLANK_ID] }]
-  let sessionListPhase = opts.listPhase
+  const root = createRoot(document.querySelector('#root')!)
+  const contextMenuRegs = new Map<string, any>()
+  const openedMenus: any[] = []
+  const actions: any[] = []
+  const panels: any[] = []
+  const openedSessions: any[] = []
+  const startedSessions: any[] = []
+  const statusCalls: any[] = []
+  const sessionListListeners = new Set<() => void>()
+  const publishedInteractions = new Map<string, any>()
+  const sessionInputs = new Map<string, any>()
+  const nativeDraftWrites: any[] = []
+  const blockMap = new Map<string, any>()
+  let failNextAction: string | undefined = undefined
+  let failNextMessage: string | undefined = undefined
+  let sessionById: Record<string, any> = { ...(opts.byId ?? {}) }
+  let workspaceItems: any[] = opts.workspaces ?? [{ workspaceId: 'ws-1', path: '/work', sessionIds: [HERO_BLANK_ID] }]
+  let sessionListPhase: string | undefined = opts.listPhase
   let nativeRefreshCalls = 0
-  let events
-  let currentState = initialState
-  const details = {}
+  let events: ReturnType<typeof createMockSseStream> | undefined
+  let currentState: any = initialState
+  const details: Record<string, any> = {}
 
   const emitSessionsList = () => {
     for (const listener of [...sessionListListeners]) listener()
@@ -48,23 +117,23 @@ function mountClient(t, initialState, opts = {}) {
   const sessionsService = {
     list: {
       getSnapshot: () => ({ ...sessionListPhase === undefined ? {} : { phase: sessionListPhase }, byId: sessionById }),
-      subscribe(listener) {
+      subscribe(listener: () => void) {
         sessionListListeners.add(listener)
         return () => { sessionListListeners.delete(listener) }
       },
     },
-    handleSessionStatus(sessionId, running) {
+    handleSessionStatus(sessionId: string, running: boolean) {
       statusCalls.push({ sessionId, running })
       const row = sessionById[sessionId]
       if (!row || row.running === running) return
       sessionById = { ...sessionById, [sessionId]: { ...row, running } }
       emitSessionsList()
     },
-    scope(sessionId) {
+    scope(sessionId: string) {
       return sessionInputs.has(sessionId) ? { sessionId } : undefined
     },
-    scopeOf: ctx => ctx.sessionId,
-    binding(sessionId) {
+    scopeOf: (ctx: any) => ctx.sessionId,
+    binding(sessionId: string) {
       if (!sessionInputs.has(sessionId)) return undefined
       const projections = opts.sessionProjections?.get(sessionId)
       return projections === undefined ? { ctx: { sessionId } } : { ctx: { sessionId }, session: { projections } }
@@ -81,23 +150,23 @@ function mountClient(t, initialState, opts = {}) {
       }
     },
   }
-  let attachments = []
-  const ensureSessionInput = (sessionId, initialDraft = '') => {
-    let record = sessionInputs.get(sessionId)
+  let attachments: any[] = []
+  const ensureSessionInput = (sessionId: string, initialDraft = '') => {
+    let record: any = sessionInputs.get(sessionId)
     if (record) return record
     let draft = initialDraft
     let phase = 'plain'
-    const listeners = new Set()
+    const listeners = new Set<() => void>()
     const notify = () => { for (const listener of [...listeners]) listener() }
     record = {
       getDraft: () => draft,
-      setDraft(next) {
+      setDraft(next: string) {
         nativeDraftWrites.push({ sessionId, text: next })
         if (draft === next) return
         draft = next
         notify()
       },
-      setPhase(next) {
+      setPhase(next: string) {
         if (phase === next) return
         phase = next
         notify()
@@ -108,23 +177,23 @@ function mountClient(t, initialState, opts = {}) {
         draft = ''
         notify()
       },
-      removeAttachment(id) {
+      removeAttachment(id: string) {
         attachments = attachments.filter(item => item.id !== id)
         notify()
       },
-      notify(kind, text) {
+      notify(kind: string, text: string) {
         record.lastNotice = { kind, text }
       },
-      useInput(selector) {
+      useInput(selector: (s: any) => any) {
         return selector({ draft, attachmentIds: attachments.map(({ id }) => id), phase })
       },
-      subscribe(listener) {
+      subscribe(listener: () => void) {
         listeners.add(listener)
         return () => { listeners.delete(listener) }
       },
       state: {
         getSnapshot: () => ({ draft, attachmentIds: attachments.map(({ id }) => id), phase }),
-        subscribe(listener) {
+        subscribe(listener: () => void) {
           listeners.add(listener)
           return () => { listeners.delete(listener) }
         },
@@ -134,7 +203,7 @@ function mountClient(t, initialState, opts = {}) {
     return record
   }
 
-  t.mock.method(globalThis, 'fetch', async (rawInput, init) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput: any, init?: RequestInit) => {
     const url = toUrl(rawInput)
     if (url.pathname.endsWith('/events')) {
       events = createMockSseStream(init)
@@ -142,12 +211,12 @@ function mountClient(t, initialState, opts = {}) {
     }
     if (url.pathname.endsWith('/state')) return Response.json(currentState)
     if (url.pathname.endsWith('/conversation')) {
-      const id = url.searchParams.get('id')
-      const conv = details[id] ?? currentState.conversations.find(c => c.id === id)
+      const id = url.searchParams.get('id')!
+      const conv = details[id] ?? currentState.conversations.find((c: any) => c.id === id)
       return Response.json({ revision: conv.revision, conversation: { configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [], ...conv } })
     }
     if (url.pathname.endsWith('/action')) {
-      const body = JSON.parse(init.body)
+      const body = JSON.parse(String(init?.body ?? '{}'))
       actions.push(body)
       if (opts.onAction) {
         const res = await opts.onAction(body)
@@ -188,20 +257,20 @@ function mountClient(t, initialState, opts = {}) {
         return Response.json({ ok: true, id: createdId })
       }
       if (body.action === 'enqueue' || body.action === 'queue_remove' || body.action === 'queue_edit') {
-        const previous = currentState.conversations.find(c => c.id === body.id)
-        const existing = details[body.id]?.queuedPrompts ?? []
+        const previous = currentState.conversations.find((c: any) => c.id === body.id)
+        const existing: any[] = details[body.id]?.queuedPrompts ?? []
         const queuedPrompts = body.action === 'enqueue'
-          ? [...existing, { id: body.itemId, version: 0, text: body.text, attachmentNames: body.attachments?.map(a => a.name) ?? [], state: 'pending' }]
+          ? [...existing, { id: body.itemId, version: 0, text: body.text, attachmentNames: body.attachments?.map((a: any) => a.name) ?? [], state: 'pending' }]
           : body.action === 'queue_edit'
-            ? existing.map(row => row.id === body.itemId ? { ...row, text: body.text, version: row.version + 1 } : row)
-            : existing.filter(row => row.id !== body.itemId)
+            ? existing.map((row: any) => row.id === body.itemId ? { ...row, text: body.text, version: row.version + 1 } : row)
+            : existing.filter((row: any) => row.id !== body.itemId)
         const queue = queuedPrompts.length ? { count: queuedPrompts.length, revision: crypto.randomUUID() } : undefined
         const summary = { ...previous, revision: previous.revision + 1, queue }
         const conversation = { configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [], ...details[body.id], ...summary, queuedPrompts }
         details[body.id] = conversation
         currentState = {
           ...currentState, revision: currentState.revision + 1,
-          conversations: currentState.conversations.map(c => c.id === body.id ? summary : c),
+          conversations: currentState.conversations.map((c: any) => c.id === body.id ? summary : c),
         }
         events?.emit('state', currentState)
         events?.emit('conversation', { revision: conversation.revision, conversation })
@@ -211,7 +280,7 @@ function mountClient(t, initialState, opts = {}) {
         currentState = {
           ...currentState,
           revision: currentState.revision + 1,
-          conversations: currentState.conversations.map(c => c.id === body.id ? { ...c, released: true, status: 'released' } : c),
+          conversations: currentState.conversations.map((c: any) => c.id === body.id ? { ...c, released: true, status: 'released' } : c),
         }
         return Response.json({ ok: true })
       }
@@ -221,13 +290,13 @@ function mountClient(t, initialState, opts = {}) {
   })
 
   const contextMenusService = {
-    register(contribution) {
+    register(contribution: any) {
       const key = `${contribution.target}/${contribution.id}`
       assert.equal(contextMenuRegs.has(key), false, `duplicate menu contribution ${key}`)
       contextMenuRegs.set(key, contribution)
       return () => { contextMenuRegs.delete(key) }
     },
-    open(target, point) {
+    open(target: any, point: any) {
       openedMenus.push({ target, point })
     },
     close() {},
@@ -238,37 +307,37 @@ function mountClient(t, initialState, opts = {}) {
     agentPresets: {
       list: async () => ({ ok: true, value: { presets: [{ id: 'standard', isDefault: true }, { id: 'chat' }] } }),
       composed: async () => ({ ok: true, value: 'standard' }),
-      select: async (_id, presetId) => ({ ok: true, value: presetId }),
+      select: async (_id: any, presetId: any) => ({ ok: true, value: presetId }),
     },
   }
   const scope = createTestContext({
     activeLocale: localeId,
     services: {
-      layout: { selectPanel: id => panels.push(id) },
+      layout: { selectPanel: (id: any) => panels.push(id) },
       contextMenus: contextMenusService,
       workspaces: { list: { getSnapshot: () => ({ items: workspaceItems }) } },
       uiWorkspace: {
-        openSession: id => openedSessions.push(id),
-        startSession: wsId => startedSessions.push(wsId),
+        openSession: (id: any) => openedSessions.push(id),
+        startSession: (wsId: any) => startedSessions.push(wsId),
       },
       sessions: sessionsService,
       conversation: {
         ...opts.conversation,
         input: {
-          for(actx) {
+          for(actx: any) {
             return sessionInputs.get(actx.sessionId)
           },
-          requestDraftInitialization(binding, options) {
+          requestDraftInitialization(binding: any, options: any) {
             assert.equal(options.whenDraftExists, 'append')
             const shell = sessionInputs.get(binding.ctx.sessionId)
             shell.setDraft([shell.getDraft(), options.prompt].filter(Boolean).join('\n'))
             return 'applied'
           },
         },
-        resolveDraftAttachments: ids => attachments.filter(({ id }) => ids.includes(id)),
+        resolveDraftAttachments: (ids: string[]) => attachments.filter(({ id }) => ids.includes(id)),
         blocks: {
-          storeFor: id => ({ getSnapshot: () => blockMap.get(id) }),
-          set: (id, value) => {
+          storeFor: (id: string) => ({ getSnapshot: () => blockMap.get(id) }),
+          set: (id: string, value: any) => {
             if (value === undefined) blockMap.delete(id)
             else blockMap.set(id, value)
           },
@@ -276,7 +345,7 @@ function mountClient(t, initialState, opts = {}) {
       },
       uiSession: {
         registerPendingInteraction() {
-          return interaction => {
+          return (interaction: any) => {
             assert.equal(publishedInteractions.has(interaction.key), false, `duplicate key ${interaction.key}`)
             publishedInteractions.set(interaction.key, interaction)
             return () => { publishedInteractions.delete(interaction.key) }
@@ -288,7 +357,7 @@ function mountClient(t, initialState, opts = {}) {
     },
   })
   const { slots } = scope
-  const bind = ns => scope.locale.bind(ns)
+  const bind = (ns: string) => scope.locale.bind(ns)
   const disposeEffects = () => scope.disposeSync()
 
   t.after(async () => {
@@ -297,15 +366,15 @@ function mountClient(t, initialState, opts = {}) {
     localStorage.clear()
   })
 
-  const useSessions = selector => selector({ byId: sessionById })
-  const useWorkspaces = selector => selector({ items: workspaceItems })
+  const useSessions = (selector: (s: any) => any) => selector({ byId: sessionById })
+  const useWorkspaces = (selector: (s: any) => any) => selector({ items: workspaceItems })
 
-  const renderInputBar = sessionId => {
-    const Frame = slots.get('conversation.hero.frame')?.component
-    const Left = slots.get('conversation.input.left')?.component
-    const Right = slots.get('conversation.input.right')?.component
-    const InputDock = slots.get('conversation.input.dock')?.component
-    const ComposerDock = slots.get('conversation.composer.dock')?.component
+  const renderInputBar = (sessionId: string) => {
+    const Frame: any = slots.get('conversation.hero.frame')?.component
+    const Left: any = slots.get('conversation.input.left')?.component
+    const Right: any = slots.get('conversation.input.right')?.component
+    const InputDock: any = slots.get('conversation.input.dock')?.component
+    const ComposerDock: any = slots.get('conversation.composer.dock')?.component
     const input = sessionInputs.get(sessionId)
     const shared = {
       sessionId,
@@ -333,34 +402,34 @@ function mountClient(t, initialState, opts = {}) {
     return Frame ? h(Frame, {}, inner) : inner
   }
 
-  const renderInteractionComposer = sessionId => {
+  const renderInteractionComposer = (sessionId: string) => {
     for (const reg of slots.entriesOfSlot('conversation.composer')) {
-      const matched = reg.options.select({ sessionId })
+      const matched = (reg.options as any).select({ sessionId })
       if (matched !== null) {
-        const fallback = (_name, _input, o) => o?.fallback ?? null
-        return h(reg.component, { matched, renderFactorySlot: opts.renderFactorySlot ?? fallback })
+        const fallback = (_name: any, _input: any, o: any) => o?.fallback ?? null
+        return h(reg.component as any, { matched, renderFactorySlot: opts.renderFactorySlot ?? fallback })
       }
     }
     return null
   }
 
-  const renderHeader = sessionId => {
+  const renderHeader = (sessionId: string) => {
     const entry = slots.get('conversation.session.header.actions')
     return entry
-      ? h('div', { 'data-slot': 'conversation.session.header.actions' }, h(entry.component, { sessionId }))
+      ? h('div', { 'data-slot': 'conversation.session.header.actions' }, h(entry.component as any, { sessionId }))
       : null
   }
 
-  const renderWake = source => {
+  const renderWake = (source: any) => {
     const entry = slots.get('conversation.chat.user.before')
     if (!entry) return null
-    const matched = entry.options.select({ source })
-    return matched !== null ? h(entry.component, { matched }) : null
+    const matched = (entry.options as any).select({ source })
+    return matched !== null ? h(entry.component as any, { matched }) : null
   }
 
   const renderHero = (sessionId = HERO_BLANK_ID) => {
-    const Seat = slots.get('conversation.hero.agentPreset')?.component
-    const Options = slots.get('conversation.hero.options')?.component
+    const Seat: any = slots.get('conversation.hero.agentPreset')?.component
+    const Options: any = slots.get('conversation.hero.options')?.component
     const input = sessionInputs.get(sessionId)
     const shared = {
       sessionId,
@@ -378,10 +447,10 @@ function mountClient(t, initialState, opts = {}) {
 
   const renderOverlay = () => {
     const entry = slots.get('shell.overlay')
-    return entry ? h(entry.component, { t: bind('acpSessions') }) : null
+    return entry ? h(entry.component as any, { t: bind('acpSessions') }) : null
   }
 
-  const resolveMenu = (target, value) => {
+  const resolveMenu = (target: string, value: any) => {
     const signal = new AbortController().signal
     return [...contextMenuRegs.values()]
       .filter(entry => entry.target === target)
@@ -389,8 +458,8 @@ function mountClient(t, initialState, opts = {}) {
       .flatMap(entry => entry.resolve(value, signal))
   }
 
-  const runMenuAction = async (target, value, actionId) => {
-    const action = resolveMenu(target, value).find(item => item.id === actionId)
+  const runMenuAction = async (target: string, value: any, actionId: string) => {
+    const action = resolveMenu(target, value).find((item: any) => item.id === actionId)
     assert.ok(action, `expected menu action "${actionId}" on target "${target}"`)
     assert.notEqual(action.disabled, true, `expected menu action "${actionId}" to be enabled`)
     await act(async () => { await action.run?.() })
@@ -413,22 +482,22 @@ function mountClient(t, initialState, opts = {}) {
     nativeDraftWrites,
     blockMap,
     ensureSessionInput,
-    failNextAction: (action, message) => { failNextAction = action; failNextMessage = message },
-    setAttachments: next => { attachments = next },
+    failNextAction: (action: string, message?: string) => { failNextAction = action; failNextMessage = message },
+    setAttachments: (next: any[]) => { attachments = next },
     nativeRefreshCalls: () => nativeRefreshCalls,
-    getSessionRow: id => sessionById[id],
-    setSessionListPhase: next => act(async () => {
+    getSessionRow: (id: string) => sessionById[id],
+    setSessionListPhase: (next: string | undefined) => act(async () => {
       sessionListPhase = next
       emitSessionsList()
     }),
-    setSessionById: next => act(async () => {
+    setSessionById: (next: Record<string, any>) => act(async () => {
       sessionById = { ...next }
       emitSessionsList()
     }),
     disposeEffects,
     details,
     events: () => ({
-      dispatchEvent: async ev => {
+      dispatchEvent: async (ev: any) => {
         if (ev?.type === 'open') {
           await new Promise(resolve => setTimeout(resolve, 0))
           return
@@ -437,7 +506,7 @@ function mountClient(t, initialState, opts = {}) {
         await new Promise(resolve => setTimeout(resolve, 0))
       },
     }),
-    setState: next => { currentState = next },
+    setState: (next: any) => { currentState = next },
     renderInputBar,
     renderInteractionComposer,
     renderHeader,
@@ -446,7 +515,7 @@ function mountClient(t, initialState, opts = {}) {
     renderOverlay,
     resolveMenu,
     runMenuAction,
-    pushState: next => act(async () => {
+    pushState: (next: any) => act(async () => {
       currentState = next
       events?.emit('state', next)
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -474,9 +543,9 @@ test('unified Hero creates a session via native InputBar and immediately opens m
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
   await f.pushState(initialState)
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
-  await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
-  await act(async () => { document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1].click() })
-  await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
+  await act(async () => { q('[data-acp-hero-seat]').click() })
+  await act(async () => { qa('[data-acp-hero-menu] [role="tab"]')[1]!.click() })
+  await act(async () => { q('[data-acp-hero-seat]').click() })
 
   assert.ok(document.querySelector('[data-acp-hero-seat="acp"]'))
   assert.ok(document.querySelector('[data-acp-composer="hero"]'))
@@ -485,8 +554,7 @@ test('unified Hero creates a session via native InputBar and immediately opens m
 
   await act(async () => { input.setDraft('Start native ACP') })
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
-  const sendBtn = document.querySelector('[data-acp-primary]')
-  assert.ok(sendBtn)
+  const sendBtn = q<HTMLButtonElement>('[data-acp-primary]')
   await act(async () => { sendBtn.click() })
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
 
@@ -542,11 +610,11 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   await act(async () => { plugin.apply(f.scope); rerender() })
   await act(async () => { f.events().dispatchEvent(new Event('open')); rerender() })
 
-  const headerBadge = document.querySelector('[data-acp-header-badge="codex"]')
+  const headerBadge = q('[data-acp-header-badge="codex"]')
   assert.equal(headerBadge.textContent, 'ACP · Codex')
   assert.ok(headerBadge.querySelector('[data-primitive="IconAgentPresetOutlineRegular"]'))
   assert.ok(!headerBadge.querySelector('[data-primitive="StateDot"]'), 'header badge omits status dot')
-  assert.match(document.querySelector('[data-acp-wake-banner="ci-bot"]').textContent, /CI finished/)
+  assert.match(textOf('[data-acp-wake-banner="ci-bot"]'), /CI finished/)
   assert.ok(document.querySelector('[data-acp-composer="active"]'))
   const flaggedHosts = () => ['[data-composer-card][data-acp-owned]', '[data-slot$="header.actions"][data-acp-live]']
     .filter(selector => document.querySelector(selector) !== null).length
@@ -571,8 +639,7 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
     conversations: [{ ...conv, revision: 4 }], processes: [],
   })
   await act(async () => { rerender() })
-  const restoredRelease = document.querySelector('[data-acp-release="composer"]')
-  assert.ok(restoredRelease)
+  const restoredRelease = q<HTMLButtonElement>('[data-acp-release="composer"]')
 
   assert.deepEqual(
     f.resolveMenu('sessionHeader', { sessionId: id }).map(item => item.id),
@@ -589,7 +656,7 @@ test('attachNativeTakeover mounts docks, header badge, wake banner, inline relea
   assert.ok(!document.querySelector('[data-modal-description]'))
   assert.ok(document.querySelector('[data-acp-release-confirm]'))
   assert.ok(!document.querySelector('[data-acp-release-force]'))
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
 
   assert.deepEqual(f.actions.at(-1), { action: 'release', id, confirmedDeleteId: null })
@@ -619,13 +686,13 @@ test('release confirmation only warns when the remote session is eligible for de
 
   const warning = () => document.querySelector('.acp-release-delete')
   assert.ok(warning()?.querySelector('[data-primitive="IconTrashOutlineRegular"]'))
-  assert.equal(warning().textContent, '接管成功后将尝试删除远端会话。')
-  await act(async () => { document.querySelector('.acp-modal-footer button').click() })
+  assert.equal(warning()?.textContent, '接管成功后将尝试删除远端会话。')
+  await act(async () => { q('.acp-modal-footer button').click() })
   assert.ok(!document.querySelector('.acp-release-dialog'))
   assert.deepEqual(f.actions, [])
 
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
-  assert.match(document.querySelector('.acp-release-dialog').textContent, /保留.*历史.*无法切回 ACP/)
+  assert.match(textOf('.acp-release-dialog'), /保留.*历史.*无法切回 ACP/)
   for (const change of [
     { revision: 2, canDeleteSession: false },
     { revision: 3, canDeleteSession: undefined },
@@ -637,7 +704,7 @@ test('release confirmation only warns when the remote session is eligible for de
   await f.pushState({ ...state, revision: 5, conversations: [{ ...conv, revision: 5, acpSessionId: 'restored' }] })
   assert.ok(warning())
   assert.deepEqual(f.actions, [])
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: 'restored' }])
 })
 
@@ -678,32 +745,30 @@ test('release confirmation reports blockers and requires an explicit force while
     'running header badge omits status dot',
   )
   assert.ok(!document.querySelector('[data-acp-release="composer"]'))
-  assert.ok(document.querySelector('[data-acp-primary]').hasAttribute('data-acp-primary-stop'))
+  assert.ok(q('[data-acp-primary]').hasAttribute('data-acp-primary-stop'))
 
   await act(async () => { input.setDraft('Queued follow-up') })
   await act(async () => { rerender() })
   assert.ok(document.querySelector('[data-acp-primary-stop]') == null)
   assert.equal(document.querySelectorAll('[data-acp-primary]').length, 1)
-  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  await act(async () => { q('[data-acp-primary][data-submit-mode="queue"]').click() })
   await act(async () => { rerender() })
 
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
 
-  const blockers = document.querySelector('.acp-release-blockers')
-  assert.ok(blockers)
+  const blockers = q('.acp-release-blockers')
   assert.ok(document.querySelector('.acp-release-delete'))
-  assert.match(blockers.textContent, /当前回合尚未结束/)
-  assert.match(blockers.textContent, /仍有待发送的追问/)
-  assert.match(blockers.textContent, /待审批请求、待回答的问题和排队追问/)
+  assert.match(blockers.textContent ?? '', /当前回合尚未结束/)
+  assert.match(blockers.textContent ?? '', /仍有待发送的追问/)
+  assert.match(blockers.textContent ?? '', /待审批请求、待回答的问题和排队追问/)
   assert.ok(!document.querySelector('[data-acp-release-confirm]'))
-  await act(async () => { document.querySelector('.acp-modal-footer button').click() })
+  await act(async () => { q('.acp-modal-footer button').click() })
   assert.ok(!document.querySelector('.acp-release-dialog'))
   assert.deepEqual(f.actions.map(a => a.action), ['enqueue'])
   const confirmedQueue = f.details[id].queue.revision
   assert.equal(document.querySelector('.acp-queue-preview')?.textContent, 'Queued follow-up')
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
-  const force = document.querySelector('[data-acp-release-force]')
-  assert.ok(force)
+  const force = q<HTMLButtonElement>('[data-acp-release-force]')
 
   await act(async () => { force.click() })
   assert.deepEqual(f.actions.slice(1), [{ action: 'release', id, confirmedDeleteId: 'remote', force: true, confirmedQueue }])
@@ -800,26 +865,25 @@ test('embedded input-left mode chip localizes known ACP mode values and keeps ag
   await act(async () => { plugin.apply(f.scope); rerender() })
   await act(async () => { f.events().dispatchEvent(new Event('open')); rerender() })
 
-  const trigger = document.querySelector('button.acp-chip-btn[aria-haspopup="menu"]')
-  assert.equal(trigger.querySelector('.acp-chip-label').textContent, '自动')
+  const trigger = q<HTMLButtonElement>('button.acp-chip-btn[aria-haspopup="menu"]')
+  assert.equal(q('.acp-chip-label', trigger).textContent, '自动')
   assert.equal(trigger.getAttribute('aria-label'), '模式: 自动')
 
   await act(async () => { trigger.click() })
-  const byAttr = (attr, value) => [...document.querySelectorAll(`[${attr}]`)].find(el => el.getAttribute(attr) === value)
-  const item = value => byAttr('data-menu-item', `mode\u0000${value}`).textContent
+  const item = (value: string) => findByAttr('data-menu-item', `mode\u0000${value}`).textContent
   assert.equal(item('default'), '默认')
   assert.equal(item('accept-edits'), '自动接受编辑')
   assert.equal(item('bypassPermissions'), '跳过权限确认')
   assert.equal(item('agent-full-access'), '智能体（完全权限）')
   assert.equal(item('vendor-review'), 'Vendor review')
 
-  await act(async () => { byAttr('data-menu-item', 'mode\u0000vendor-review').click() })
+  await act(async () => { findByAttr('data-menu-item', 'mode\u0000vendor-review').click() })
   assert.deepEqual(f.actions.at(-1), { action: 'config', id, optionId: 'mode', value: 'vendor-review' })
 
-  await act(async () => { document.querySelector('[aria-label="配置"]').click() })
-  const extra = byAttr('data-submenu', 'sandbox\u0000current')
+  await act(async () => { q('[aria-label="配置"]').click() })
+  const extra = findByAttr('data-submenu', 'sandbox\u0000current')
   assert.ok([...extra.children].some(child => child.textContent === 'Sandbox: Vendor default'))
-  assert.equal(byAttr('data-menu-item', 'sandbox\u0000default').textContent, 'Vendor default')
+  assert.equal(findByAttr('data-menu-item', 'sandbox\u0000default').textContent, 'Vendor default')
 })
 
 test('active input announces the selected fallback and clears it when the user changes modes', async t => {
@@ -842,12 +906,16 @@ test('active input announces the selected fallback and clears it when the user c
   f.ensureSessionInput(id, '')
   await act(async () => { plugin.apply(f.scope); f.root.render(f.renderInputBar(id)) })
   await act(async () => { await f.events().dispatchEvent(new Event('open')) })
-  const trigger = document.querySelector('button.acp-chip-btn[aria-haspopup="menu"]')
-  const toast = document.querySelector('[data-primitive="Toast"]')
-  assert.match(toast?.textContent ?? '', /「智能体」不可用.*「工作区内修改」.*切换/u)
+  const trigger = q<HTMLButtonElement>('button.acp-chip-btn[aria-haspopup="menu"]')
+  const toast = q('[data-primitive="Toast"]')
+  assert.match(toast.textContent ?? '', /「智能体」不可用.*「工作区内修改」.*切换/u)
   assert.equal(trigger.getAttribute('title'), toast.textContent)
   await act(async () => { trigger.click() })
-  await act(async () => { [...document.querySelectorAll('[data-menu-item]')].find(el => el.textContent === '仅可查看').click() })
+  await act(async () => {
+    const opt = qa('[data-menu-item]').find(el => el.textContent === '仅可查看')
+    assert.ok(opt)
+    opt.click()
+  })
   assert.deepEqual(f.actions.at(-1), { action: 'config', id, optionId: 'mode', value: 'read-only' })
   const conversation = { ...f.details[id], revision: 2, modeFallback: undefined, configOptions: [{ ...mode, currentValue: 'read-only' }] }
   await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
@@ -956,7 +1024,7 @@ test('publishes pending ACP approvals to uiSession and registers temporary compo
 
   await act(async () => { plugin.apply(f.scope) })
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
-  assert.equal(f.slots.get('conversation.chat.user.before').options.priority, -10)
+  assert.equal(f.slots.get('conversation.chat.user.before')?.options.priority, -10)
 
   // Pending permission registers priority-1 temporary composer (matching native approval).
   const firstKey = `acp-permission:${id}:req-1`
@@ -1036,12 +1104,12 @@ test('preserves native SessionInput draft across send failure and release, and c
 
   // Failed send keeps native SessionInput draft intact.
   f.failNextAction('prompt')
-  await act(async () => { document.querySelector('[data-acp-primary]').click() })
+  await act(async () => { q('[data-acp-primary]').click() })
   await act(async () => { await Promise.resolve(); rerender() })
   assert.equal(input.getDraft(), 'Restored draft')
 
   // Successful send clears native SessionInput.
-  await act(async () => { document.querySelector('[data-acp-primary]').click() })
+  await act(async () => { q('[data-acp-primary]').click() })
   await act(async () => { await Promise.resolve(); rerender() })
   assert.equal(input.getDraft(), '')
 
@@ -1052,10 +1120,10 @@ test('preserves native SessionInput draft across send failure and release, and c
   })
   await act(async () => { input.setDraft('Follow-up queued'); rerender() })
   f.failNextAction('enqueue')
-  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  await act(async () => { q('[data-acp-primary][data-submit-mode="queue"]').click() })
   assert.equal(input.getDraft(), 'Follow-up queued')
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 0)
-  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  await act(async () => { q('[data-acp-primary][data-submit-mode="queue"]').click() })
   await act(async () => { rerender() })
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 1)
   assert.equal(input.getDraft(), '')
@@ -1066,20 +1134,20 @@ test('preserves native SessionInput draft across send failure and release, and c
   })
   await act(async () => { rerender() })
   assert.ok(!document.querySelector('[data-acp-release="composer"]'))
-  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').click() })
+  await act(async () => { qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]', 'button').click() })
   await act(async () => { rerender() })
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 0)
   assert.ok(document.querySelector('[data-acp-release="composer"]'))
 
   await act(async () => { input.setDraft('Carry to DSH'); rerender() })
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
   assert.equal(input.getDraft(), 'Carry to DSH')
   assert.ok(!document.querySelector('[data-acp-composer="active"]'))
 })
 
-async function withQueue(t, rows, opts = {}) {
+async function withQueue(t: TestContext, rows: any[], opts: MountClientOpts & { summary?: Record<string, any>; draft?: string } = {}) {
   const id = CREATED_ID
   const conv = {
     id, title: 'Follow-ups', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', acpSessionId: 'original',
@@ -1104,16 +1172,22 @@ const effortField = { id: 'vendor_effort', name: 'Effort', type: 'select', curre
   options: [{ value: '', name: 'Auto' }, { value: 'low', name: 'Low' }] }
 
 function presetService() {
-  const api = {
-    registerAcp(source) {
+  const api: {
+    source?: any
+    target?: any
+    registerAcp(source: any): () => void
+    Menu(props: any): ReturnType<typeof h>
+    Pane(props: any): ReturnType<typeof h>
+  } = {
+    registerAcp(source: any) {
       api.source = source
       return () => { delete api.source }
     },
-    Menu(props) {
+    Menu(props: any) {
       api.target = props
       return h('button', { 'data-test-preset': '', role: 'menuitem', onClick: props.openPane }, 'Slider')
     },
-    Pane(props) {
+    Pane(props: any) {
       api.target = props
       return h('button', { 'data-test-pane': '', onClick: props.back }, 'Back')
     },
@@ -1121,10 +1195,10 @@ function presetService() {
   return api
 }
 
-const clickModel = selector => act(async () => { document.querySelector(selector).click() })
+const clickModel = (selector: string) => act(async () => { q(selector).click() })
 
 test('optional model presets follow the live custom fields, reject busy writes and detach on an open pane', async t => {
-  const receipt = Promise.withResolvers()
+  const receipt = deferred()
   const lastUsed = { model: 'two', effort: 'high' }
   const f = await withQueue(t, [], {
     draft: 'Keep', summary: { lastUsed },
@@ -1144,15 +1218,14 @@ test('optional model presets follow the live custom fields, reject busy writes a
   assert.deepEqual(snapshot.profiles, [{ id: 'codex', label: 'Codex' }])
   assert.deepEqual(snapshot.conversations, [{ id: f.id, profileId: 'codex', updatedAt: 10, lastUsed }])
   await clickModel('[data-acp-model-trigger]')
-  const menu = document.querySelector('[data-model-menu]')
-  assert.ok(menu)
+  const menu = q('[data-model-menu]')
   assert.deepEqual(api.target.current, { model: 'one', effort: '' })
   assert.deepEqual(api.target.lastUsed, lastUsed)
-  assert.deepEqual(api.target.catalog.effortsByModel.one.map(e => e.id), ['', 'low'])
+  assert.deepEqual(api.target.catalog.effortsByModel.one.map((e: any) => e.id), ['', 'low'])
   assert.deepEqual(api.target.catalog.effortsByModel.two, state.observedCatalogs.codex.effortsByModel.two)
   await clickModel('[data-test-preset]')
   assert.ok(menu.contains(document.querySelector('[data-test-pane]')))
-  let pending
+  let pending: Promise<unknown> | undefined
   await act(async () => { pending = api.target.apply(lastUsed) })
   assert.equal(api.target.pending, true)
   assert.equal(api.target.locked, true)
@@ -1161,7 +1234,7 @@ test('optional model presets follow the live custom fields, reject busy writes a
   assert.deepEqual(f.actions, [{ action: 'config_model', id: f.id, ...lastUsed }])
   await act(async () => {
     receipt.resolve(Response.json({ ok: false, error: { code: 'configuration', message: 'high unavailable' } }, { status: 400 }))
-    await assert.rejects(pending, /high unavailable/)
+    await assert.rejects(pending!, /high unavailable/)
   })
   assert.equal(api.target.pending, false)
   await act(async () => { f.scope.removeService('modelPresets') })
@@ -1187,7 +1260,7 @@ test('staged presets preserve an explicit empty effort and keep conflicting Hero
   await act(async () => { plugin.apply(f.scope) })
   await act(async () => { f.root.render(f.renderHero()) })
   await clickModel('[data-acp-hero-seat]')
-  await act(async () => { document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1].click() })
+  await act(async () => { qa('[data-acp-hero-menu] [role="tab"]')[1]!.click() })
   await clickModel('[data-acp-hero-seat]')
   const staged = { id: 'staged', profileId: 'codex', profileLabel: 'Codex', cwd: '/work', status: 'ready',
     configOptions: [modelField] }
@@ -1196,7 +1269,7 @@ test('staged presets preserve an explicit empty effort and keep conflicting Hero
   await act(async () => { await api.target.apply({ model: 'two', effort: '' }) })
   assert.deepEqual(f.actions, [{ action: 'stage_config_model', id: staged.id, model: 'two', effort: '' }])
   await f.pushState({ ...state, revision: 3, staged: { ...staged, modelConfigConflict: 'invalid level' } })
-  const conversation = f.scope.get('conversation')
+  const conversation = f.scope.get('conversation') as { send(text: string): Promise<unknown>; sendSession(...args: any[]): Promise<any> }
   await assert.rejects(conversation.send('Try native'), /invalid level/)
   assert.match((await conversation.sendSession({ sessionId: HERO_BLANK_ID }, 'Try native', [], 'queue')).text, /invalid level/)
   assert.equal((await conversation.sendSession({ sessionId: CREATED_ID }, 'Other', [], 'queue')).kind, 'native')
@@ -1210,7 +1283,7 @@ test('staged presets preserve an explicit empty effort and keep conflicting Hero
   await f.pushState({ ...state, revision: 4, staged })
   f.failNextAction('create', 'settings changed again')
   await clickModel('[data-acp-primary]')
-  assert.equal(f.actions.at(-1).stagedId, staged.id)
+  assert.equal((f.actions.at(-1) as any)?.stagedId, staged.id)
   assert.equal(input.getDraft(), 'Opening')
   assert.match(input.lastNotice.text, /settings changed again/)
   assert.equal(f.openedSessions.length, 0)
@@ -1224,22 +1297,22 @@ test('a wake conflict keeps the draft, attachments and queue until explicit repa
       releaseDraftAttachments: () => assert.fail('released rejected attachment'),
       fileUploads: { getSnapshot: () => ({ a: { status: 'ready', file: { uri: 'file:///draft.txt' } } }) },
     },
-    onAction: body => body.action === 'prompt' ? Response.json({ ok: false, error: { code: 'model-conflict',
+    onAction: (body: any) => body.action === 'prompt' ? Response.json({ ok: false, error: { code: 'model-conflict',
       message: 'unknown model' } }, { status: 409 }) : undefined,
   })
   f.setAttachments([{ kind: 'file', id: 'a', file: { name: 'draft.txt', type: 'text/plain' } }])
   await clickModel('[data-acp-primary]')
-  assert.match(document.querySelector('[data-primitive="Toast"]').textContent, /模型.*unknown model/)
+  assert.match(textOf('[data-primitive="Toast"]'), /模型.*unknown model/)
   await f.pushState({ ...f.state, revision: 2, conversations: [{ ...f.conv, revision: 2, live: true, modelConfigConflict: 'unknown model' }] })
   await clickModel('[data-acp-primary]')
   await act(async () => {
-    const result = await f.scope.get('conversation').sendSession({ sessionId: f.id }, 'Note', ['a'], 'queue')
+    const result = await (f.scope.get('conversation') as { sendSession(...args: any[]): Promise<any> }).sendSession({ sessionId: f.id }, 'Note', ['a'], 'queue')
     assert.equal(result.kind, 'error')
     assert.match(result.text, /unknown model/)
   })
   assert.equal(f.input.getDraft(), 'Keep draft')
   assert.deepEqual(f.input.state.getSnapshot().attachmentIds, ['a'])
-  assert.equal(document.querySelector('.acp-queue-preview').textContent, row.text)
+  assert.equal(textOf('.acp-queue-preview'), row.text)
   await clickModel('[data-acp-model-conflict]')
   await clickModel('.acp-model-cell')
   assert.deepEqual(f.actions.map(a => a.action), ['prompt', 'config_confirm'])
@@ -1251,10 +1324,10 @@ test('a changed queue of the same size needs fresh force confirmation before dis
   const confirmedQueue = crypto.randomUUID()
   const edited = { ...f.conv, revision: 2, queue: { count: 1, revision: confirmedQueue } }
   await f.pushState({ ...f.state, revision: 2, conversations: [edited] })
-  const confirm = () => act(async () => { document.querySelector('[data-acp-release-force]').click() })
+  const confirm = () => act(async () => { q('[data-acp-release-force]').click() })
   await confirm()
   assert.deepEqual(f.actions, [])
-  assert.match(document.querySelector('.acp-release-error').textContent, /队列已变化/)
+  assert.match(textOf('.acp-release-error'), /队列已变化/)
   await confirm()
   assert.deepEqual(f.actions, [{ action: 'release', id: f.id, confirmedDeleteId: null, force: true, confirmedQueue }])
 })
@@ -1264,41 +1337,41 @@ test('the queue distinguishes uncertain delivery, attachment-only rows, and in-f
     { ...row, text: '', attachmentNames: ['scan.png'], state: 'review' },
     { ...row, id: crypto.randomUUID(), state: 'sending' },
   ])
-  assert.equal(document.querySelector('[data-state="review"] .acp-queue-file-name').textContent, 'scan.png')
-  assert.match(document.querySelector('.acp-queue-status').textContent, /核对对话历史/)
+  assert.equal(textOf('[data-state="review"] .acp-queue-file-name'), 'scan.png')
+  assert.match(textOf('.acp-queue-status'), /核对对话历史/)
   assert.ok(!document.querySelector('[data-acp-resume-queue]'))
-  assert.equal(document.querySelector('.acp-queue-header').disabled, true)
-  for (const b of document.querySelectorAll('[data-state="sending"] button')) assert.ok(b.disabled)
-  await act(async () => { document.querySelector('[data-state="review"] button[aria-label*="重新发送"]').click() })
+  assert.equal(q<HTMLButtonElement>('.acp-queue-header').disabled, true)
+  for (const b of qa<HTMLButtonElement>('[data-state="sending"] button')) assert.ok(b.disabled)
+  await act(async () => { q('[data-state="review"] button[aria-label*="重新发送"]').click() })
   assert.deepEqual(f.actions, [{ action: 'queue_send', id: f.id, itemId: row.id, version: 1, mode: 'prompt' }])
 })
 
 test('queued edits survive blur, a failed save and lagging SSE details, then return to the bound composer on removal', async t => {
   const f = await withQueue(t, [row], { draft: 'New work' })
-  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').click() })
-  const field = () => document.querySelector('.acp-queue-editor textarea')
-  const type = text => act(async () => {
-    field().focus()
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(field(), text)
-    field().dispatchEvent(new window.Event('input', { bubbles: true }))
+  await act(async () => { qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconEditOutlineRegular"]', 'button').click() })
+  const field = () => q<HTMLTextAreaElement>('.acp-queue-editor textarea')
+  const type = (text: string) => act(async () => {
+    const el = field()
+    el.focus()
+    setFieldValue(el, text)
   })
   await type('')
   await act(async () => { field().blur() })
   assert.deepEqual(f.actions, [])
-  assert.equal(document.querySelector('[data-acp-save-edit]').disabled, true)
+  assert.equal(q<HTMLButtonElement>('[data-acp-save-edit]').disabled, true)
   await type('Revised')
   f.failNextAction('queue_edit')
-  await act(async () => { document.querySelector('[data-acp-save-edit]').click() })
-  assert.equal(field()?.value, 'Revised')
+  await act(async () => { q('[data-acp-save-edit]').click() })
+  assert.equal(field().value, 'Revised')
   const editor = field()
   const updated = { ...f.conv, revision: 2, queue: { count: 2, revision: crypto.randomUUID() } }
   await f.pushState({ ...f.state, revision: 2, conversations: [updated] })
   assert.ok(field() === editor, 'keep the mounted editor while waiting for the queue detail')
-  assert.equal(document.querySelector('[data-acp-save-edit]').disabled, true)
+  assert.equal(q<HTMLButtonElement>('[data-acp-save-edit]').disabled, true)
   assert.equal(f.input.getDraft(), 'New work')
   const conversation = { ...f.details[f.id], ...updated, queuedPrompts: [row, { ...row, id: crypto.randomUUID() }] }
   await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
-  assert.equal(field()?.value, 'Revised')
+  assert.equal(field().value, 'Revised')
   await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, queue: undefined }] })
   assert.equal(f.input.getDraft(), 'New work\nRevised')
   assert.deepEqual(f.actions, [{ action: 'queue_edit', id: f.id, itemId: row.id, version: 1, text: 'Revised' }])
@@ -1306,15 +1379,12 @@ test('queued edits survive blur, a failed save and lagging SSE details, then ret
 
 test('failed native draft recovery keeps a copyable edit after another window removes the row', async t => {
   const f = await withQueue(t, [row])
-  f.scope.get('conversation').input.requestDraftInitialization = () => { throw Error('composer unavailable') }
-  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').click() })
-  const field = document.querySelector('.acp-queue-editor textarea')
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(field, 'Unsaved')
-    field.dispatchEvent(new window.Event('input', { bubbles: true }))
-  })
+  ;(f.scope.get('conversation') as any).input.requestDraftInitialization = () => { throw Error('composer unavailable') }
+  await act(async () => { qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconEditOutlineRegular"]', 'button').click() })
+  const field = q<HTMLTextAreaElement>('.acp-queue-editor textarea')
+  await act(async () => { setFieldValue(field, 'Unsaved') })
   await f.pushState({ ...f.state, revision: 2, conversations: [{ ...f.conv, revision: 2, queue: undefined }] })
-  assert.equal(document.querySelector('.acp-queue-row textarea[readonly]')?.value, 'Unsaved')
+  assert.equal(document.querySelector<HTMLTextAreaElement>('.acp-queue-row textarea[readonly]')?.value, 'Unsaved')
   assert.deepEqual(f.actions, [])
 })
 
@@ -1326,19 +1396,19 @@ test('a pending question in a newer summary disables steering before the form de
 })
 
 test('a delayed enqueue receipt preserves a newer composer draft and only releases submitted attachments', async t => {
-  const receipt = Promise.withResolvers()
-  const released = []
+  const receipt = deferred()
+  const released: string[] = []
   const f = await withQueue(t, [], {
     draft: 'Submit', summary: { status: 'running' },
-    onAction: async () => { await receipt.promise },
+    onAction: async () => { await receipt.promise; return undefined },
     conversation: {
-      releaseDraftAttachments: values => { released.push(...values.map(a => a.id)) },
+      releaseDraftAttachments: (values: any[]) => { released.push(...values.map((a: any) => a.id)) },
       fileUploads: { getSnapshot: () => ({ original: { status: 'ready', file: { uri: 'file:///original.txt' } } }) },
     },
   })
   const original = { kind: 'file', id: 'original', file: { name: 'original.txt', type: 'text/plain' } }
   f.setAttachments([original])
-  const button = () => document.querySelector('[data-acp-primary][data-submit-mode="queue"]')
+  const button = () => q<HTMLButtonElement>('[data-acp-primary][data-submit-mode="queue"]')
   await act(async () => { button().click() })
   assert.equal(f.actions[0].attachments[0].uri, 'file:///original.txt')
   assert.equal(button().disabled, true)
@@ -1359,9 +1429,9 @@ test('a late conversation controller rejects card sends until ownership is known
   const id = CREATED_ID
   const conv = { id, profileId: 'codex', acpSessionId: 'original', status: 'idle', live: true, revision: 1 }
   const { scope, actions } = mountClient(t, { revision: 1, profiles: [{ id: 'codex' }], conversations: [conv], processes: [] })
-  const native = t.mock.fn(() => ({ kind: 'success' }))
+  const native = t.mock.fn((_ctx: { sessionId: string }, _text: string, _ids: string[], _mode: string) => ({ kind: 'success' }))
   const service = { sendSession: native }
-  const send = sessionId => scope.get('conversation').sendSession({ sessionId }, 'Note', [], 'queue')
+  const send = (sessionId: string) => (scope.get('conversation') as { sendSession(...args: any[]): Promise<any> }).sendSession({ sessionId }, 'Note', [], 'queue')
   scope.removeService('conversation')
   plugin.apply(scope)
   scope.setService('conversation', service)
@@ -1377,12 +1447,14 @@ test('a late conversation controller rejects card sends until ownership is known
 
 test('programmatic follow-ups require all attachments, a live request, and a saved receipt before acceptance', async t => {
   let accepted = 0
-  const receipt = Promise.withResolvers()
+  const receipt = deferred()
   const f = await withQueue(t, [], {
     summary: { status: 'running' }, conversation: { sendSession: () => assert.fail('native send') },
-    onAction: async () => { await receipt.promise },
+    onAction: async () => { await receipt.promise; return undefined },
   })
-  const send = (ids, signal) => f.scope.get('conversation').sendSession({ sessionId: f.id }, 'Note', ids, 'queue', signal, () => { accepted++ })
+  const send = (ids: string[], signal?: AbortSignal) =>
+    (f.scope.get('conversation') as { sendSession(...args: any[]): Promise<any> })
+      .sendSession({ sessionId: f.id }, 'Note', ids, 'queue', signal, () => { accepted++ })
   assert.match((await send(['missing'])).text, /附件/)
   const abort = new AbortController()
   const cancelled = send([], abort.signal)
@@ -1390,14 +1462,14 @@ test('programmatic follow-ups require all attachments, a live request, and a sav
   assert.equal((await cancelled).kind, 'error')
   assert.deepEqual(f.actions, [])
   f.failNextAction('enqueue')
-  let result
+  let result: Promise<any> | undefined
   await act(async () => { result = send([]) })
   assert.equal(accepted, 0)
-  await act(async () => { receipt.resolve(); assert.equal((await result).kind, 'error') })
+  await act(async () => { receipt.resolve(); assert.equal((await result!).kind, 'error') })
   assert.equal(accepted, 0)
   await act(async () => { assert.equal((await send([])).kind, 'success') })
   assert.equal(accepted, 1)
-  assert.deepEqual(f.actions.map(a => a.action), ['enqueue', 'enqueue'])
+  assert.deepEqual((f.actions as any[]).map(a => a.action), ['enqueue', 'enqueue'])
 })
 
 test('a native writer awaiting a saved handoff locks both send routes and exposes a localized retry', async t => {
@@ -1418,11 +1490,11 @@ test('a native writer awaiting a saved handoff locks both send routes and expose
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
   const reason = '接管状态未保存。请检查存储后重试接管。'
   assert.equal(f.blockMap.get(id)?.reason, reason)
-  assert.equal(document.querySelector('[data-acp-primary]')?.disabled, true)
-  assert.deepEqual(await f.scope.get('conversation').sendSession({ sessionId: id }, 'Hello', [], 'queue'), { kind: 'error', text: reason })
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-acp-primary]')?.disabled, true)
+  assert.deepEqual(await (f.scope.get('conversation') as any).sendSession({ sessionId: id }, 'Hello', [], 'queue'), { kind: 'error', text: reason })
   assert.ok(!f.resolveMenu('sessionHeader', { sessionId: id }).some(item => item.id === 'wake' || item.id === 'disconnect'))
-  await act(async () => { document.querySelector('.acp-readonly-banner [data-acp-release]').click() })
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('.acp-readonly-banner [data-acp-release]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   assert.equal(document.querySelector('.acp-release-error')?.textContent, reason)
   assert.deepEqual(f.actions, [{ action: 'release', id, confirmedDeleteId: null }])
   assert.equal(input.getDraft(), 'Keep my draft')
@@ -1443,8 +1515,8 @@ test('a failed resume locks sending while keeping an explicit wake available for
   await act(async () => { plugin.apply(f.scope); f.root.render(h('div', {}, f.renderHeader(id), f.renderInputBar(id))) })
   await act(async () => { f.events().dispatchEvent(new Event('open')) })
   assert.equal(document.querySelector('[data-acp-header-badge]')?.getAttribute('data-acp-runtime-summary'), '恢复原 ACP 会话失败')
-  assert.equal(document.querySelector('[data-acp-primary]')?.disabled, true)
-  const response = await f.scope.get('conversation').sendSession({ sessionId: id }, 'Follow-up', [], 'queue')
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-acp-primary]')?.disabled, true)
+  const response = await (f.scope.get('conversation') as any).sendSession({ sessionId: id }, 'Follow-up', [], 'queue')
   assert.deepEqual(response, { kind: 'error', text: 'session/resume failed' })
   assert.equal(input.getDraft(), 'Keep my draft')
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'wake')
@@ -1458,7 +1530,7 @@ test('missing remote session keeps history read-only and blocks native and ACP s
     status: 'starting', live: false, hasSession: false,
     pendingPermission: false, pendingQuestion: false, cancelling: false, updatedAt: 10, revision: 1,
   }
-  const native = []
+  const native: string[] = []
   const state = {
     revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [conv], processes: [],
@@ -1466,8 +1538,8 @@ test('missing remote session keeps history read-only and blocks native and ACP s
   const f = mountClient(t, state, {
     conversation: {
       ctx: { sessionId: id },
-      send: async text => { native.push(text) },
-      sendSession: async (_, text) => { native.push(text); return { kind: 'success' } },
+      send: async (text: string) => { native.push(text) },
+      sendSession: async (_: unknown, text: string) => { native.push(text); return { kind: 'success' } },
     },
   })
   const input = f.ensureSessionInput(id, 'Keep my draft')
@@ -1475,7 +1547,7 @@ test('missing remote session keeps history read-only and blocks native and ACP s
   await act(async () => { plugin.apply(f.scope); rerender() })
   await act(async () => { await f.events().dispatchEvent(new Event('open')); rerender() })
 
-  const conversation = f.scope.get('conversation')
+  const conversation = f.scope.get('conversation') as { send(text: string): Promise<unknown>; sendSession(...args: any[]): Promise<any> }
   assert.equal(f.blockMap.has(id), false)
   await act(async () => {
     const queued = await conversation.sendSession({ sessionId: id }, 'While starting', [], 'queue')
@@ -1486,9 +1558,9 @@ test('missing remote session keeps history read-only and blocks native and ACP s
   assert.equal(f.blockMap.get(id)?.reason, reason)
   assert.equal(document.querySelector('.acp-readonly-banner .acp-readonly-lead')?.textContent, reason)
   assert.equal(document.querySelector('[data-acp-header-badge]')?.getAttribute('data-acp-runtime-summary'), '无法恢复原远端会话')
-  assert.equal(document.querySelector('[data-acp-primary]')?.disabled, true)
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-acp-primary]')?.disabled, true)
   assert.deepEqual(f.resolveMenu('sessionHeader', { sessionId: id }).map(action => action.id), ['release', 'rename'])
-  const editor = document.querySelector('[data-composer-input]')
+  const editor = q('[data-composer-input]')
   editor.focus()
   const enter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
   await act(async () => { editor.dispatchEvent(enter) })
@@ -1505,10 +1577,10 @@ test('missing remote session keeps history read-only and blocks native and ACP s
 
   assert.equal(document.querySelector('.acp-queue-preview')?.textContent, 'While starting')
   assert.ok(!document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]'))
-  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').click() })
-  await act(async () => { document.querySelector('.acp-readonly-banner [data-acp-release]').click() })
+  await act(async () => { qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]', 'button').click() })
+  await act(async () => { q('.acp-readonly-banner [data-acp-release]').click() })
   assert.ok(!document.querySelector('.acp-release-delete'))
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   assert.deepEqual(f.actions.slice(1), [
     { action: 'queue_remove', id, itemId: f.actions[0].itemId, version: 0 },
     { action: 'release', id, confirmedDeleteId: null },
@@ -1533,7 +1605,7 @@ test('refuses an oversized image before reading it, keeps the draft, and sends o
   const input = f.ensureSessionInput(id, 'See the poster')
   const rerender = () => f.root.render(h('div', {}, f.renderHeader(id), f.renderInputBar(id)))
   const send = async () => {
-    await act(async () => { document.querySelector('[data-acp-primary]').click() })
+    await act(async () => { q('[data-acp-primary]').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); rerender() })
   }
   await act(async () => { plugin.apply(f.scope); rerender() })
@@ -1571,25 +1643,25 @@ test('Hero resolves the workspace, global and first enabled ACP agent only on fi
   for (const id of blankIds) f.ensureSessionInput(id, '')
   await act(async () => { plugin.apply(f.scope) })
   await f.pushState(state)
-  const companion = f.scope.get('acpActiveSession')
-  const open = async (expected, blankId) => {
+  const companion = f.scope.get('acpActiveSession') as { getHeroTarget(): unknown; getAgentRoster(): unknown }
+  const open = async (expected: string, blankId: string) => {
     await act(async () => { f.root.render(f.renderHero(blankId)) })
     assert.deepEqual(companion.getHeroTarget(), { kind: 'native' })
-    await act(async () => { document.querySelector('[data-acp-hero-seat]').click() })
-    await act(async () => { document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1].click() })
+    await act(async () => { q('[data-acp-hero-seat]').click() })
+    await act(async () => { qa('[data-acp-hero-menu] [role="tab"]')[1]!.click() })
     assert.deepEqual(companion.getHeroTarget(), { kind: 'acp', profileId: expected })
-    assert.equal(document.querySelector('[data-acp-hero-menu] [data-current="true"]').textContent, expected)
+    assert.equal(textOf('[data-acp-hero-menu] [data-current="true"]'), expected)
     await act(async () => { f.root.render(null) })
   }
-  await open('global', blankIds[0])
+  await open('global', blankIds[0]!)
   assert.deepEqual(companion.getAgentRoster(), { profiles, defaultProfileId: 'global' })
   let override = 'project'
-  f.scope.provide('workspacePresetDefaults', { getAcpProfileId: async id => id === 'project' ? override : null })
-  await open('project', blankIds[1])
+  f.scope.provide('workspacePresetDefaults', { getAcpProfileId: async (id: string) => id === 'project' ? override : null })
+  await open('project', blankIds[1]!)
   override = 'missing'
-  await open('global', blankIds[2])
+  await open('global', blankIds[2]!)
   await f.pushState({ ...state, revision: 2, profiles: profiles.slice(0, 1) })
-  await open('first', blankIds[3])
+  await open('first', blankIds[3]!)
   assert.deepEqual(f.actions, [])
 })
 
@@ -1608,10 +1680,10 @@ test('Hero displays the preset roster offered by DSH with localized agent mode a
   await act(async () => { plugin.apply(f.scope) })
   await f.pushState(state)
   await act(async () => { f.root.render(f.renderHero()) })
-  const seat = document.querySelector('[data-acp-hero-seat]')
-  assert.match(seat.textContent, /智能体模式/)
+  const seat = q('[data-acp-hero-seat]')
+  assert.match(seat.textContent ?? '', /智能体模式/)
   await act(async () => { seat.click() })
-  const rows = [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
+  const rows = qa('[data-acp-hero-menu] [role="menuitem"]')
   assert.deepEqual(rows.map(row => row.textContent), ['智能体模式使用工具', 'cordisCustom'])
 })
 
@@ -1657,34 +1729,33 @@ test('Hero keeps both choices within one blank session and starts the next with 
   await act(async () => { f1.root.render(f1.renderHero(HERO_BLANK_ID)) })
 
   // Default mode is native.
-  const seat = () => document.querySelector('[data-acp-hero-seat]')
-  assert.equal(seat()?.getAttribute('data-acp-hero-seat'), 'native')
+  const seat = () => q('[data-acp-hero-seat]')
+  assert.equal(seat().getAttribute('data-acp-hero-seat'), 'native')
 
-  const tabs = () => document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')
-  const items = () => [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
-  const click = async el => act(async () => { el.click() })
+  const tabs = () => qa('[data-acp-hero-menu] [role="tab"]')
+  const items = () => qa('[data-acp-hero-menu] [role="menuitem"]')
+  const click = async (el: HTMLElement) => act(async () => { el.click() })
   await act(async () => { seat().click() })
   assert.equal(tabs().length, 2)
-  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true')
+  assert.equal(tabs()[0]!.getAttribute('aria-selected'), 'true')
   assert.equal(items().length, 2)
-  assert.ok(items().every(item => !/Claude Code|Codex/.test(item.textContent)))
-  await click(items()[1]) // Chat
+  assert.ok(items().every(item => !/Claude Code|Codex/.test(item.textContent ?? '')))
+  await click(items()[1]!) // Chat
   await click(seat())
-  await click(tabs()[1])
+  await click(tabs()[1]!)
   assert.deepEqual(items().map(item => item.textContent), ['Codex', 'Claude Code'])
-  assert.match(seat().textContent, /Codex/)
-  await click(items()[1])
+  assert.match(seat().textContent ?? '', /Codex/)
+  await click(items()[1]!)
   assert.equal(seat().getAttribute('aria-expanded'), 'false')
   await click(seat())
-  await click(tabs()[0])
-  assert.equal(items()[1].getAttribute('data-current'), 'true')
-  await click(tabs()[1])
-  assert.match(seat().textContent, /Claude Code/)
+  await click(tabs()[0]!)
+  assert.equal(items()[1]!.getAttribute('data-current'), 'true')
+  await click(tabs()[1]!)
+  assert.match(seat().textContent ?? '', /Claude Code/)
   await click(seat())
 
   // Stage button sits inside conversation.input.left before preload.
-  const stageChip = document.querySelector('[data-slot="conversation.input.left"] [data-acp-hero-stage="idle"]')
-  assert.ok(stageChip)
+  const stageChip = q('[data-slot="conversation.input.left"] [data-acp-hero-stage="idle"]')
   await act(async () => { stageChip.click() })
   assert.equal(f1.actions.at(-1)?.action, 'stage')
 
@@ -1711,42 +1782,42 @@ test('Hero keeps both choices within one blank session and starts the next with 
   assert.ok(document.querySelector('[data-slot="conversation.input.right"] [data-acp-model-trigger]'))
   assert.match(document.querySelector('[data-primitive="Toast"]')?.textContent ?? '', /「自动」不可用.*「默认」.*切换/u)
   await click(seat())
-  assert.equal(tabs()[1].getAttribute('aria-selected'), 'true')
-  assert.equal(items()[1].getAttribute('data-current'), 'true')
-  await click(tabs()[0])
+  assert.equal(tabs()[1]!.getAttribute('aria-selected'), 'true')
+  assert.equal(items()[1]!.getAttribute('data-current'), 'true')
+  await click(tabs()[0]!)
   assert.ok(!f1.actions.some(a => a.action === 'unstage'), 'switching to DSH presets keeps the warm staged client alive')
-  f1.scope.get('remote').agentPresets.select = async () => ({ ok: false, error: { message: 'preset locked' } })
-  await click(items()[0])
-  assert.match(document.querySelector('[data-primitive="Toast"]').textContent, /preset locked/)
+  ;(f1.scope.get('remote') as any).agentPresets.select = async () => ({ ok: false, error: { message: 'preset locked' } })
+  await click(items()[0]!)
+  assert.match(textOf('[data-primitive="Toast"]'), /preset locked/)
   await click(seat())
-  assert.equal(items()[1].getAttribute('data-current'), 'true')
-  await click(tabs()[1])
+  assert.equal(items()[1]!.getAttribute('data-current'), 'true')
+  await click(tabs()[1]!)
 
   // Recovery strips render in conversation.input.dock and conversation.blocks syncs read-only locks.
   await act(async () => {
     f1.root.render(h('div', {}, f1.renderInputBar(failedId), f1.renderInputBar(stoppedId), f1.renderOverlay()))
   })
   assert.ok(!document.querySelector('[data-acp-release="composer"]'))
-  const stripButtons = [...document.querySelectorAll('.acp-readonly-actions button')]
+  const stripButtons = qa<HTMLButtonElement>('.acp-readonly-actions button')
   assert.equal(stripButtons.length, 2)
   assert.ok(stripButtons.every(btn => btn.hasAttribute('data-acp-release')))
   assert.ok(f1.blockMap.has(failedId))
   assert.ok(f1.blockMap.has(stoppedId))
-  await act(async () => { stripButtons[0].click() })
+  await act(async () => { stripButtons[0]!.click() })
   assert.ok(document.querySelector('[data-acp-release-confirm]'))
 
   // Returning to the same blank session retains its ACP selection.
   await act(async () => { f1.root.render(f1.renderHero(HERO_BLANK_ID)) })
   assert.equal(seat().dataset.acpHeroSeat, 'acp')
-  assert.match(seat().textContent, /Claude Code/)
+  assert.match(seat().textContent ?? '', /Claude Code/)
 
   // Opening a brand-new blank session starts fresh with defaults.
   await act(async () => { f1.root.render(f1.renderHero(HERO_BLANK_2)) })
   assert.equal(seat().dataset.acpHeroSeat, 'native')
   await click(seat())
-  assert.equal(items()[0].getAttribute('data-current'), 'true')
-  await click(tabs()[1])
-  assert.match(seat().textContent, /Codex/)
+  assert.equal(items()[0]!.getAttribute('data-current'), 'true')
+  await click(tabs()[1]!)
+  assert.match(seat().textContent ?? '', /Codex/)
 
   // If all profiles disappear, unified Hero seat unregisters cleanly so native AgentPresetSeat takes over.
   await f1.pushState({ ...state, revision: 4, profiles: [] })
@@ -1773,8 +1844,8 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
 
   let isMain = true
   let failStage = false
-  let pendingStage = undefined
-  let pendingCreate = undefined
+  let pendingStage: ReturnType<typeof deferred> | undefined = undefined
+  let pendingCreate: ReturnType<typeof deferred> | undefined = undefined
   let stageCounter = 0
 
   const f = mountClient(t, makeState(), {
@@ -1786,13 +1857,13 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
       { workspaceId: 'ws-1', path: '/work', sessionIds: [HERO_BLANK_ID, HERO_BLANK_2] },
       { workspaceId: 'ws-2', path: '/work-2', sessionIds: [] },
     ],
-    useSessionRetainInfo: selector => selector({ retainedBy: { mainView: isMain ? 1 : 0 } }),
+    useSessionRetainInfo: (selector: (s: { retainedBy: { mainView: number } }) => unknown) => selector({ retainedBy: { mainView: isMain ? 1 : 0 } }),
     onAction: async body => {
       if (body.action === 'stage') {
         if (pendingStage !== undefined) {
-          const deferred = pendingStage
+          const activeStage = pendingStage
           pendingStage = undefined
-          await deferred.promise
+          await activeStage.promise
         }
         if (failStage) {
           return Response.json({ ok: false, error: { code: 'launch', message: 'CLI not signed in' } }, { status: 400 })
@@ -1801,9 +1872,9 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
         return Response.json({ ok: true, id: `staged-${stageCounter}` })
       }
       if (body.action === 'create' && pendingCreate !== undefined) {
-        const deferred = pendingCreate
+        const activeCreate = pendingCreate
         pendingCreate = undefined
-        await deferred.promise
+        await activeCreate.promise
       }
       return undefined
     },
@@ -1817,17 +1888,17 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
 
   const stageActions = () => f.actions.filter(a => a.action === 'stage')
-  const seat = () => document.querySelector('[data-acp-hero-seat]')
-  const tabs = () => document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')
-  const items = () => [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
-  const click = async el => act(async () => { el.click(); await Promise.resolve() })
+  const seat = () => q('[data-acp-hero-seat]')
+  const tabs = () => qa('[data-acp-hero-menu] [role="tab"]')
+  const items = () => qa('[data-acp-hero-menu] [role="menuitem"]')
+  const click = async (el: HTMLElement) => act(async () => { el.click(); await Promise.resolve() })
 
   // Native default does not auto-stage.
   assert.equal(stageActions().length, 0)
 
   // 1. Switching to ACP tab selects codex (autoLoad: true) -> auto-stages once.
   await click(seat())
-  await click(tabs()[1])
+  await click(tabs()[1]!)
   await click(seat())
   assert.deepEqual(stageActions(), [{ action: 'stage', profileId: 'codex', cwd: '/work' }])
 
@@ -1841,8 +1912,7 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   assert.equal(stageActions().length, 1)
 
   // 2. Clicking "Close current client" must NOT immediately re-stage.
-  const closeBtn = document.querySelector('[data-acp-hero-stage="loaded"]')
-  assert.ok(closeBtn)
+  const closeBtn = q('[data-acp-hero-stage="loaded"]')
   await click(closeBtn)
   assert.equal(f.actions.at(-1)?.action, 'unstage')
   rev += 1
@@ -1851,19 +1921,18 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   assert.equal(stageActions().length, 1)
 
   // Manual "Load ACP client" retry remains available after closing.
-  const manualLoadBtn = document.querySelector('[data-acp-hero-stage="idle"]')
-  assert.ok(manualLoadBtn)
+  const manualLoadBtn = q('[data-acp-hero-stage="idle"]')
   await click(manualLoadBtn)
   assert.equal(stageActions().length, 2)
 
   // 3. Selecting claude (autoLoad omitted / false) does NOT auto-stage.
   await click(seat())
-  await click(items()[1]) // Claude Code
+  await click(items()[1]!) // Claude Code
   assert.equal(stageActions().length, 2)
 
   // 4. Selecting opencode (autoLoad: true) auto-stages once.
   await click(seat())
-  await click(items()[2]) // OpenCode
+  await click(items()[2]!) // OpenCode
   assert.equal(stageActions().length, 3)
   assert.deepEqual(stageActions().at(-1), { action: 'stage', profileId: 'opencode', cwd: '/work' })
 
@@ -1880,23 +1949,22 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   // 6. Auto-load failure (CLI missing/unauthenticated) must NOT loop.
   failStage = true
   await click(seat())
-  await click(items()[0]) // Codex
+  await click(items()[0]!) // Codex
   assert.equal(stageActions().length, 4)
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
   assert.equal(stageActions().length, 4)
   failStage = false
 
   // 7. Switching back to DSH presets and returning to ACP treats it as a fresh selection -> auto-stages.
-  const stageDeferred = Promise.withResolvers()
+  const stageDeferred = deferred()
   pendingStage = stageDeferred
   await click(seat())
-  await click(tabs()[0])
-  await click(tabs()[1])
+  await click(tabs()[0]!)
+  await click(tabs()[1]!)
   await click(seat())
   assert.equal(stageActions().length, 5)
   // User manually clicks "Cancel loading ACP client" while staging is in flight -> must NOT immediately re-stage.
-  const cancelLoadBtn = document.querySelector('[data-acp-hero-stage="loading"]')
-  assert.ok(cancelLoadBtn)
+  const cancelLoadBtn = q('[data-acp-hero-stage="loading"]')
   await click(cancelLoadBtn)
   assert.equal(f.actions.at(-1)?.action, 'unstage')
   await act(async () => { stageDeferred.resolve(); await Promise.resolve(); await Promise.resolve() })
@@ -1917,7 +1985,7 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   // 9a. Entering a new blank session without a matching staged client triggers auto-load cleanly.
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_2)) })
   await click(seat())
-  await click(tabs()[1])
+  await click(tabs()[1]!)
   await click(seat())
   assert.equal(stageActions().length, 7)
   assert.deepEqual(stageActions().at(-1), { action: 'stage', profileId: 'codex', cwd: '/work' })
@@ -1937,10 +2005,10 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   }))
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_3)) })
   await click(seat())
-  await click(tabs()[1])
+  await click(tabs()[1]!)
   await click(seat())
   assert.equal(stageActions().length, 7, 'skips auto-stage when matching (profileId, cwd) staged client already exists')
-  await click(document.querySelector('[data-acp-hero-stage="loaded"]'))
+  await click(q('[data-acp-hero-stage="loaded"]'))
   rev += 1
   await f.pushState(makeState({ staged: undefined }))
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_3)) })
@@ -1964,13 +2032,13 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   // 11. Submitting opening prompt (heroBusy: true) must NOT trigger auto-stage.
   await act(async () => { f.root.render(f.renderHero(HERO_BLANK_ID)) })
   await click(seat())
-  await click(tabs()[1])
+  await click(tabs()[1]!)
   await click(seat())
   const countBeforeCreate = stageActions().length
-  const createDeferred = Promise.withResolvers()
+  const createDeferred = deferred()
   pendingCreate = createDeferred
   await act(async () => { input1.setDraft('Launch now'); f.root.render(f.renderHero(HERO_BLANK_ID)) })
-  const sendBtn = document.querySelector('[data-acp-primary]')
+  const sendBtn = q('[data-acp-primary]')
   await act(async () => { sendBtn.click(); await Promise.resolve() })
   // Even if cwd shifts while heroBusy is true, auto-stage must stay suppressed.
   await f.setSessionById({
@@ -1994,8 +2062,8 @@ test('Hero autoLoad stages once per concrete selection without retry loops after
   await act(async () => { fEmptyCwd.events().dispatchEvent(new Event('open')) })
   await fEmptyCwd.pushState({ revision: 1, defaultCwd: '', profiles, conversations: [], processes: [] })
   await act(async () => { fEmptyCwd.root.render(fEmptyCwd.renderHero(HERO_BLANK_ID)) })
-  await click(document.querySelector('[data-acp-hero-seat]'))
-  await click(document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')[1])
+  await click(q('[data-acp-hero-seat]'))
+  await click(qa('[data-acp-hero-menu] [role="tab"]')[1]!)
   assert.equal(fEmptyCwd.actions.filter(a => a.action === 'stage').length, 0)
 })
 
@@ -2050,18 +2118,12 @@ test('native contextMenus registers icons, header/sidebar/process actions, and s
   assert.deepEqual(f.actions.at(-1), { action: 'stop_process', id: 'staged-proc' })
 
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'rename')
-  const input = document.querySelector('[data-primitive="Modal"] input')
-  assert.equal(input?.value, 'Header menu ACP')
-  const saveBtn = document.querySelectorAll('[data-primitive="Modal"] .acp-modal-footer button')[1]
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, '   ')
-    input.dispatchEvent(new window.Event('input', { bubbles: true }))
-  })
+  const input = q<HTMLInputElement>('[data-primitive="Modal"] input')
+  assert.equal(input.value, 'Header menu ACP')
+  const saveBtn = qa<HTMLButtonElement>('[data-primitive="Modal"] .acp-modal-footer button')[1]!
+  await act(async () => { setFieldValue(input, '   ') })
   assert.equal(saveBtn.disabled, true)
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, '  Renamed natively  ')
-    input.dispatchEvent(new window.Event('input', { bubbles: true }))
-  })
+  await act(async () => { setFieldValue(input, '  Renamed natively  ') })
   assert.equal(saveBtn.disabled, false)
   await act(async () => { saveBtn.click() })
   assert.deepEqual(f.actions.at(-1), { action: 'rename', id, title: 'Renamed natively' })
@@ -2072,7 +2134,7 @@ test('reconciles missing non-released ACP sessions once sessions.list is ready w
   const activeId = 'session-71717171-7171-4171-8171-717171717171'
   const releasedId = 'session-72727272-7272-4272-8272-727272727272'
   const secondId = 'session-73737373-7373-4373-8373-737373737373'
-  const makeConv = (id, extra = {}) => ({
+  const makeConv = (id: string, extra: Record<string, unknown> = {}) => ({
     id, title: id, profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
     status: 'error', live: false, hasSession: true, pendingPermission: false, cancelling: false,
     updatedAt: 10, revision: 1, ...extra,
@@ -2113,14 +2175,14 @@ test('reconciles missing non-released ACP sessions once sessions.list is ready w
   await act(async () => { fReleased.events().dispatchEvent(new Event('open')) })
   assert.equal(fReleased.nativeRefreshCalls(), 0)
 
-  let resolveFirst
+  let resolveFirst: (() => void) | undefined
   let calls = 0
   const fInFlight = mountClient(t, { ...baseState, conversations: [makeConv(activeId)] }, {
     listPhase: 'ready', byId: {},
     onRefresh: async ({ setById }) => {
       calls += 1
       if (calls === 1) {
-        await new Promise(resolve => { resolveFirst = resolve })
+        await new Promise<void>(resolve => { resolveFirst = resolve })
         setById({ [activeId]: { running: false } })
       } else {
         setById({ [activeId]: { running: false }, [secondId]: { running: false } })
@@ -2134,7 +2196,7 @@ test('reconciles missing non-released ACP sessions once sessions.list is ready w
   await fInFlight.pushState({ ...baseState, revision: 2, conversations: [makeConv(activeId), makeConv(secondId)] })
   assert.equal(fInFlight.nativeRefreshCalls(), 1)
 
-  await act(async () => { resolveFirst(); await Promise.resolve() })
+  await act(async () => { resolveFirst?.(); await Promise.resolve() })
   assert.equal(fInFlight.nativeRefreshCalls(), 2)
   assert.ok(fInFlight.getSessionRow(secondId))
 })
@@ -2160,21 +2222,20 @@ test('AcpSessionDialogs keeps release modal open with inline error on failure wi
   assert.ok(document.querySelector('[data-primitive="Modal"]'))
 
   f.failNextAction('release', 'Agent preset "broken" failed to load')
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
   assert.ok(document.querySelector('[data-primitive="Modal"]'))
-  const errBanner = document.querySelector('[role="alert"].acp-release-error')
-  assert.ok(errBanner)
-  assert.match(errBanner.textContent, /Agent preset "broken" failed to load/)
+  const errBanner = q('[role="alert"].acp-release-error')
+  assert.match(errBanner.textContent ?? '', /Agent preset "broken" failed to load/)
   assert.ok(!document.querySelector('[data-primitive="Toast"]'))
 
   await act(async () => {
-    document.querySelector('[data-primitive="Modal"] [aria-label="取消"], [data-primitive="Modal"] button').click()
+    q('[data-primitive="Modal"] [aria-label="取消"], [data-primitive="Modal"] button').click()
   })
   await f.runMenuAction('sessionHeader', { sessionId: id }, 'release')
   assert.ok(!document.querySelector('[role="alert"].acp-release-error'))
 
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
   assert.ok(!document.querySelector('[data-primitive="Modal"]'))
   const provenance = document.querySelector('[data-acp-provenance="codex"]')
@@ -2188,24 +2249,24 @@ test('AcpSessionDialogs keeps release modal open with inline error on failure wi
 test('ReleaseDialog stays safe while submitting and ignores stale settlements after switching dialogs', async t => {
   const idA = 'session-75757575-7575-4575-8575-757575757575'
   const idB = 'session-76767676-7676-4676-8676-767676767676'
-  const makeConv = (id, title) => ({
+  const makeConv = (id: string, title: string) => ({
     id, title, profileId: 'codex', profileLabel: 'Codex', cwd: '/work',
     status: 'idle', live: true, hasSession: true, pendingPermission: false,
     cancelling: false, updatedAt: 10, revision: 1,
   })
   const convA = makeConv(idA, 'Session A')
   const convB = makeConv(idB, 'Session B')
-  const pendingReleases = new Map()
-  let stateRef
+  const pendingReleases = new Map<string, ReturnType<typeof deferred<Response>>>()
+  let stateRef: Record<string, unknown>
   const f = mountClient(t, {
     revision: 1, defaultCwd: '/work', profiles: [{ id: 'codex', label: 'Codex' }],
     conversations: [convA, convB], processes: [],
   }, {
     onAction: body => {
       if (body.action !== 'release') return undefined
-      const deferred = Promise.withResolvers()
-      pendingReleases.set(body.id, deferred)
-      return deferred.promise
+      const relDeferred = deferred<Response>()
+      pendingReleases.set(body.id, relDeferred)
+      return relDeferred.promise
     },
   })
   f.details[idA] = { ...convA, createdAt: 1, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] }
@@ -2221,13 +2282,12 @@ test('ReleaseDialog stays safe while submitting and ignores stale settlements af
   await act(async () => { f.events().dispatchEvent(new Event('open')); rerender() })
 
   await f.runMenuAction('sessionHeader', { sessionId: idA }, 'release')
-  await act(async () => { document.querySelector('[data-acp-release-confirm]').click() })
+  await act(async () => { q('[data-acp-release-confirm]').click() })
   await act(async () => { rerender() })
-  const confirmA = document.querySelector('[data-acp-release-confirm]')
-  assert.ok(confirmA)
+  const confirmA = q<HTMLButtonElement>('[data-acp-release-confirm]')
   assert.equal(confirmA.disabled, true)
   assert.equal(confirmA.textContent, '正在处理…')
-  const cancel = document.querySelector('[data-primitive="Modal"] .acp-modal-footer button')
+  const cancel = q<HTMLButtonElement>('[data-primitive="Modal"] .acp-modal-footer button')
   assert.equal(cancel.disabled, true)
   await act(async () => {
     cancel.click()
@@ -2242,7 +2302,7 @@ test('ReleaseDialog stays safe while submitting and ignores stale settlements af
   await f.runMenuAction('session', { sessionId: idB }, 'release')
   assert.equal(document.querySelector('[data-modal-description]')?.textContent, 'Session B')
   await act(async () => {
-    pendingReleases.get(idA).resolve(Response.json(
+    pendingReleases.get(idA)?.resolve(Response.json(
       { ok: false, error: { code: 'session', message: 'stale error from A' } },
       { status: 409 },
     ))
@@ -2251,40 +2311,39 @@ test('ReleaseDialog stays safe while submitting and ignores stale settlements af
   assert.ok(document.querySelector('[data-primitive="Modal"]'))
   assert.ok(!document.querySelector('.acp-release-error'))
   assert.ok(!document.querySelector('[data-primitive="Toast"]'))
-  const confirmB = document.querySelector('[data-acp-release-confirm]')
-  assert.ok(confirmB)
+  const confirmB = q<HTMLButtonElement>('[data-acp-release-confirm]')
   assert.equal(confirmB.disabled, false)
 
   await act(async () => { confirmB.click() })
   await f.runMenuAction('sessionHeader', { sessionId: idA }, 'rename')
-  assert.equal(document.querySelector('[data-primitive="Modal"] input')?.value, 'Session A')
+  assert.equal(document.querySelector<HTMLInputElement>('[data-primitive="Modal"] input')?.value, 'Session A')
   stateRef = {
     ...stateRef,
     revision: 2,
     conversations: [convA, { ...convB, released: true, status: 'released', revision: 2 }],
   }
   f.setState(stateRef)
-  await act(async () => { pendingReleases.get(idB).resolve(Response.json({ ok: true })) })
+  await act(async () => { pendingReleases.get(idB)?.resolve(Response.json({ ok: true })) })
   await act(async () => { rerender() })
-  assert.equal(document.querySelector('[data-primitive="Modal"] input')?.value, 'Session A')
+  assert.equal(document.querySelector<HTMLInputElement>('[data-primitive="Modal"] input')?.value, 'Session A')
 })
 
 test('bridges live ACP usage_update into native contextPressure projection and restores it on release and dispose', async t => {
   const id = 'session-77777777-7777-4777-8777-777777777777'
   let nativePressure = { pressureTokens: 3_800_000, projectedTokens: 3_800_000, contextWindow: 1_000_000 }
-  const nativeListeners = new Set()
-  const changedKeys = []
+  const nativeListeners = new Set<() => void>()
+  const changedKeys: string[] = []
   const face = {
     getSnapshot: () => nativePressure,
-    subscribe(listener) {
+    subscribe(listener: () => void) {
       nativeListeners.add(listener)
       return () => { nativeListeners.delete(listener) }
     },
   }
   const origGetSnapshot = face.getSnapshot
   const projections = {
-    faceOf: key => (key === 'contextPressure' ? face : undefined),
-    changed: key => {
+    faceOf: (key: string) => (key === 'contextPressure' ? face : undefined),
+    changed: (key: string) => {
       changedKeys.push(key)
       for (const listener of [...nativeListeners]) listener()
     },
@@ -2480,7 +2539,7 @@ test('Hero workspace chip transfers ACP selection and draft options while startS
     ['ws-2', { defaultMode: 'native', agentPreset: null, acpProfileId: 'codex' }],
     ['ws-3', { defaultMode: 'acp', agentPreset: null, acpProfileId: 'codex' }],
   ])
-  const wsListeners = new Set()
+  const wsListeners = new Set<(ev: unknown) => void>()
   const f = mountClient(t, state, {
     byId: {
       [WS1_BLANK]: { blank: true, cwd: '/ws-1' },
@@ -2494,20 +2553,23 @@ test('Hero workspace chip transfers ACP selection and draft options while startS
     ],
   })
   f.scope.provide('workspacePresetDefaults', {
-    getAcpProfileId: async id => wsDefaults.get(id)?.acpProfileId ?? null,
-    getDefaults: async id => wsDefaults.get(id) ?? { defaultMode: null, agentPreset: null, acpProfileId: null },
-    subscribe: listener => {
+    getAcpProfileId: async (id: string) => wsDefaults.get(id)?.acpProfileId ?? null,
+    getDefaults: async (id: string) => wsDefaults.get(id) ?? { defaultMode: null, agentPreset: null, acpProfileId: null },
+    subscribe: (listener: (ev: unknown) => void) => {
       wsListeners.add(listener)
       return () => { wsListeners.delete(listener) }
     },
   })
-  const uiWorkspace = f.scope.get('uiWorkspace')
-  uiWorkspace.openWorkspace = (wsId, beforeOpen) => {
+  const uiWorkspace = f.scope.get('uiWorkspace') as {
+    openWorkspace(wsId: string, beforeOpen?: (targetBlank: string) => void): Promise<void>
+    startSession(wsId: string): void
+  }
+  uiWorkspace.openWorkspace = (wsId: string, beforeOpen?: (targetBlank: string) => void) => {
     const targetBlank = wsId === 'ws-2' ? WS2_BLANK : wsId === 'ws-3' ? WS3_BLANK : WS1_BLANK
     beforeOpen?.(targetBlank)
     return Promise.resolve()
   }
-  uiWorkspace.startSession = wsId => {
+  uiWorkspace.startSession = (wsId: string) => {
     uiWorkspace.openWorkspace(wsId, () => {})
   }
   f.ensureSessionInput(WS1_BLANK, '')
@@ -2518,17 +2580,17 @@ test('Hero workspace chip transfers ACP selection and draft options while startS
   await f.pushState(state)
   await act(async () => { f.root.render(f.renderHero(WS1_BLANK)) })
 
-  const seat = () => document.querySelector('[data-acp-hero-seat]')
-  const tabs = () => document.querySelectorAll('[data-acp-hero-menu] [role="tab"]')
-  const items = () => [...document.querySelectorAll('[data-acp-hero-menu] [role="menuitem"]')]
-  const click = async el => act(async () => { el.click(); await Promise.resolve() })
+  const seat = () => q('[data-acp-hero-seat]')
+  const tabs = () => qa('[data-acp-hero-menu] [role="tab"]')
+  const items = () => qa('[data-acp-hero-menu] [role="menuitem"]')
+  const click = async (el: HTMLElement) => act(async () => { el.click(); await Promise.resolve() })
 
   // Switch to ACP -> Claude Code on ws-1.
   await click(seat())
-  await click(tabs()[1])
-  await click(items()[1]) // Claude Code
+  await click(tabs()[1]!)
+  await click(items()[1]!) // Claude Code
   assert.equal(seat().dataset.acpHeroSeat, 'acp')
-  assert.match(seat().textContent, /Claude Code/)
+  assert.match(seat().textContent ?? '', /Claude Code/)
   assert.deepEqual(f.actions.filter(a => a.action === 'hero_select').at(-1), {
     action: 'hero_select',
     target: { kind: 'acp', profileId: 'claude' },
@@ -2536,22 +2598,20 @@ test('Hero workspace chip transfers ACP selection and draft options while startS
 
   // Offline controls appear without preloading any subprocess.
   assert.ok(document.querySelector('[data-slot="conversation.input.left"] [data-acp-hero-stage="idle"]'))
-  const modelTrigger = () => document.querySelector('[data-slot="conversation.input.right"] [data-acp-model-trigger]')
-  assert.ok(modelTrigger())
-  assert.match(modelTrigger().getAttribute('title'), /GPT-5.*High/)
+  const modelTrigger = () => q('[data-slot="conversation.input.right"] [data-acp-model-trigger]')
+  assert.match(requireAttr(modelTrigger(), 'title'), /GPT-5.*High/)
 
-  const byAttr = (attr, value) => [...document.querySelectorAll(`[${attr}]`)].find(el => el.getAttribute(attr) === value)
   // Pick offline mode 'plan' (per-blank-session draft) and offline model 'gpt-5-mini' (persisted preference).
-  const modeBtn = [...document.querySelectorAll('[data-slot="conversation.input.left"] button.acp-chip-btn')]
+  const modeBtn = qa('[data-slot="conversation.input.left"] button.acp-chip-btn')
     .find(el => el.getAttribute('aria-label')?.includes('默认') || el.textContent?.includes('默认'))
   assert.ok(modeBtn)
   await click(modeBtn)
-  await click(byAttr('data-menu-item', 'mode\u0000plan'))
+  await click(findByAttr('data-menu-item', 'mode\u0000plan'))
   assert.equal(f.actions.some(a => a.action === 'stage'), false)
 
   await click(modelTrigger())
-  await click(document.querySelector('[data-acp-model-drill="model"]'))
-  await click(byAttr('data-menu-item', 'model\u0000gpt-5-mini'))
+  await click(q('[data-acp-model-drill="model"]'))
+  await click(findByAttr('data-menu-item', 'model\u0000gpt-5-mini'))
   assert.deepEqual(f.actions.at(-1), {
     action: 'profile_config', profileId: 'claude', optionId: 'model', value: 'gpt-5-mini',
   })
@@ -2564,24 +2624,24 @@ test('Hero workspace chip transfers ACP selection and draft options while startS
   assert.equal(moved, true)
   await act(async () => { f.root.render(f.renderHero(WS2_BLANK)) })
   assert.equal(seat().dataset.acpHeroSeat, 'acp')
-  assert.match(seat().textContent, /Claude Code/, 'Hero workspace switch keeps ACP Claude Code selected')
-  const modeBtnWs2 = [...document.querySelectorAll('[data-slot="conversation.input.left"] button.acp-chip-btn')]
+  assert.match(seat().textContent ?? '', /Claude Code/, 'Hero workspace switch keeps ACP Claude Code selected')
+  const modeBtnWs2 = qa('[data-slot="conversation.input.left"] button.acp-chip-btn')
     .find(el => el.textContent?.includes('计划'))
   assert.ok(modeBtnWs2, 'Hero workspace switch carries temporary mode selection')
 
   // Switching ACP -> DSH presets -> ACP on WS2 keeps the temporary mode selection.
   await click(seat())
-  await click(tabs()[0])
-  await click(tabs()[1])
+  await click(tabs()[0]!)
+  await click(tabs()[1]!)
   await click(seat())
-  assert.ok([...document.querySelectorAll('[data-slot="conversation.input.left"] button.acp-chip-btn')]
+  assert.ok(qa('[data-slot="conversation.input.left"] button.acp-chip-btn')
     .some(el => el.textContent?.includes('计划')))
 
   // Sending the opening prompt forwards preferredOptions: { mode: 'plan' }.
   const input2 = f.ensureSessionInput(WS2_BLANK, 'Hello from ws-2')
   input2.setDraft('Hello from ws-2')
   await act(async () => { f.root.render(f.renderHero(WS2_BLANK)) })
-  await click(document.querySelector('[data-acp-primary]'))
+  await click(q('[data-acp-primary]'))
   const created = f.actions.find(a => a.action === 'create')
   assert.equal(created?.profileId, 'claude')
   assert.deepEqual(created?.preferredOptions, { mode: 'plan' })
@@ -2591,7 +2651,7 @@ test('Hero workspace chip transfers ACP selection and draft options while startS
   await act(async () => { uiWorkspace.startSession('ws-3') })
   await act(async () => { f.root.render(f.renderHero(WS3_BLANK)) })
   assert.equal(seat().dataset.acpHeroSeat, 'acp')
-  assert.match(seat().textContent, /Codex/)
+  assert.match(seat().textContent ?? '', /Codex/)
   await act(async () => {
     const next = { defaultMode: 'native', agentPreset: null, acpProfileId: 'codex' }
     wsDefaults.set('ws-3', next)
@@ -2626,7 +2686,7 @@ test('SSE automatic reconnect resets first-frame markers so restarted Host state
   })
   let streamRuns = 0
   const streams: ReturnType<typeof createMockSseStream>[] = []
-  const restored = Promise.withResolvers<void>()
+  const restored = deferred<void>()
   t.mock.method(globalThis, 'fetch', async (rawInput: RequestInfo | URL, init?: RequestInit) => {
     const url = toUrl(rawInput)
     if (url.pathname.endsWith('/state')) return Response.json(makeState(20, true))
@@ -2654,20 +2714,8 @@ test('SSE automatic reconnect resets first-frame markers so restarted Host state
     return Response.json({ ok: true })
   })
 
-  const req = createRequire(import.meta.url)
-  const { build } = req('esbuild')
-  const built = await build({
-    absWorkingDir: new URL('..', import.meta.url).pathname,
-    entryPoints: ['src/client/session-store.ts'],
-    bundle: true,
-    write: false,
-    format: 'cjs',
-    platform: 'node',
-    target: 'es2022',
-  })
-  const mod = { exports: {} as any }
-  new Function('module', 'exports', 'require', built.outputFiles[0].text)(mod, mod.exports, req)
-  const store = new mod.exports.AcpSessionStore()
+  const { AcpSessionStore } = (await import('../lib/client/session-store.js')) as unknown as typeof SessionStore
+  const store = new AcpSessionStore()
   const stop = store.watchConversation(convId)
   try {
     await restored.promise
@@ -2688,23 +2736,23 @@ test('active session Enter and click route through shell.submit, emit one error 
     summary: { status: 'running', canSteer: true },
     conversation: { sendSession: () => assert.fail('native send') },
   })
-  const submitCalls = []
-  const notices = []
+  const submitCalls: { mode: string; source: string }[] = []
+  const notices: string[] = []
   let pendingSubmit = Promise.resolve()
-  f.input.submit = (mode, source) => {
+  f.input.submit = (mode: string, source: string) => {
     submitCalls.push({ mode, source })
     const text = f.input.getDraft()
     const attachmentIds = f.input.state.getSnapshot().attachmentIds
     f.input.setPhase('sending')
     f.render()
-    pendingSubmit = f.scope.get('conversation').sendSession(
+    pendingSubmit = (f.scope.get('conversation') as { sendSession(...args: any[]): Promise<any> }).sendSession(
       { sessionId: f.id },
       text,
       attachmentIds,
       mode,
       undefined,
       () => { f.input.setDraft('') },
-    ).then(result => {
+    ).then((result: { kind: string; text?: string }) => {
       if (result.kind === 'error' && result.text) {
         notices.push(result.text)
         f.input.notify('error', result.text)
@@ -2716,7 +2764,7 @@ test('active session Enter and click route through shell.submit, emit one error 
   }
 
   // Enter routes through shell.submit and clears draft via accept().
-  const editor = document.querySelector('[data-composer-input]')
+  const editor = q('[data-composer-input]')
   editor.focus()
   const enter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
   await act(async () => { editor.dispatchEvent(enter) })
@@ -2729,7 +2777,7 @@ test('active session Enter and click route through shell.submit, emit one error 
   // Failure emits one notice via shell.submit and clears store.error so AcpComposerDock does not render a duplicate Toast.
   await act(async () => { f.input.setDraft('Will fail'); f.render() })
   f.failNextAction('enqueue', 'boom')
-  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  await act(async () => { q('[data-acp-primary][data-submit-mode="queue"]').click() })
   await act(async () => { await pendingSubmit; f.render() })
   assert.deepEqual(submitCalls.at(-1), { mode: 'queue', source: 'click' })
   assert.deepEqual(notices, ['boom'])
@@ -2738,7 +2786,7 @@ test('active session Enter and click route through shell.submit, emit one error 
 
   // Cmd/Ctrl+Click switches to steer when canSteer is true.
   await act(async () => {
-    document.querySelector('[data-acp-primary][data-submit-mode="queue"]')
+    q('[data-acp-primary][data-submit-mode="queue"]')
       .dispatchEvent(new window.MouseEvent('click', { metaKey: true, bubbles: true }))
   })
   await act(async () => { await pendingSubmit; f.render() })
@@ -2753,9 +2801,9 @@ test('active session Enter and click route through shell.submit, emit one error 
     conversations: [{ ...f.conv, revision: 3, canSteer: false }],
   })
   await act(async () => { f.input.setDraft('No steer'); f.render() })
-  assert.equal(document.querySelector('[data-acp-primary][data-submit-mode="queue"]').hasAttribute('aria-busy'), false)
+  assert.equal(q('[data-acp-primary][data-submit-mode="queue"]').hasAttribute('aria-busy'), false)
   await act(async () => {
-    document.querySelector('[data-acp-primary][data-submit-mode="queue"]')
+    q('[data-acp-primary][data-submit-mode="queue"]')
       .dispatchEvent(new window.MouseEvent('click', { ctrlKey: true, bubbles: true }))
   })
   await act(async () => { await pendingSubmit; f.render() })
@@ -2768,7 +2816,7 @@ test('primary follow-up button sets aria-busy only for steerable plain drafts an
     draft: 'Follow up',
     summary: { status: 'running', canSteer: true },
   })
-  const followUp = () => document.querySelector('[data-acp-primary][data-submit-mode]')
+  const followUp = () => q<HTMLButtonElement>('[data-acp-primary][data-submit-mode]')
   const initialLabel = followUp().getAttribute('aria-label')
   assert.equal(followUp().getAttribute('aria-busy'), 'false')
   assert.equal(followUp().getAttribute('data-submit-mode'), 'queue')
@@ -2814,9 +2862,9 @@ test('SSE state frame awaiting queue detail keeps queue dock mounted with locked
   const f = await withQueue(t, [row], { summary: { status: 'running' } })
   assert.ok(document.querySelector('.acp-queue-dock'))
   assert.equal(document.querySelector('.acp-queue-row .acp-queue-preview')?.textContent, 'Earlier')
-  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').disabled, false)
-  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').disabled, false)
-  const steerBtn = document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]').closest('button')
+  assert.equal(qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconEditOutlineRegular"]', 'button').disabled, false)
+  assert.equal(qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]', 'button').disabled, false)
+  const steerBtn = qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconSendOutlineRegular"]', 'button')
   assert.equal(steerBtn.disabled, true)
   assert.equal(steerBtn.hasAttribute('data-acp-queue-steer'), false)
   assert.equal(steerBtn.getAttribute('title'), '当前智能体（Codex）未声明运行中插话能力')
@@ -2826,9 +2874,9 @@ test('SSE state frame awaiting queue detail keeps queue dock mounted with locked
   await f.pushState({ ...f.state, revision: 2, conversations: [updated] })
   assert.ok(document.querySelector('.acp-queue-dock'))
   assert.equal(document.querySelector('.acp-queue-header')?.getAttribute('aria-expanded'), 'false')
-  await act(async () => { document.querySelector('.acp-queue-header').click() })
+  await act(async () => { q('.acp-queue-header').click() })
   assert.equal(document.querySelector('.acp-queue-row .acp-queue-preview')?.textContent, 'Earlier')
-  const lockedButtons = [...document.querySelectorAll('.acp-queue-row button.acp-queue-action')]
+  const lockedButtons = qa<HTMLButtonElement>('.acp-queue-row button.acp-queue-action')
   assert.ok(lockedButtons.length > 0)
   assert.ok(lockedButtons.every(btn => btn.disabled))
 
@@ -2836,9 +2884,9 @@ test('SSE state frame awaiting queue detail keeps queue dock mounted with locked
   const conversation = { ...f.details[f.id], ...updated, queuedPrompts: [row, secondRow] }
   await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation } }) })
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 2)
-  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').disabled, false)
-  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]').closest('button').disabled, false)
-  assert.equal(document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]').closest('button').disabled, true)
+  assert.equal(qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconEditOutlineRegular"]', 'button').disabled, false)
+  assert.equal(qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconTrashOutlineRegular"]', 'button').disabled, false)
+  assert.equal(qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconSendOutlineRegular"]', 'button').disabled, true)
 
   // Clearing queue count unmounts the dock.
   await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, queue: undefined }] })
@@ -2846,10 +2894,10 @@ test('SSE state frame awaiting queue detail keeps queue dock mounted with locked
 })
 
 test('normal end_turn during attachment encoding falls back to prompt while cancelled rejects with queueChanged', async t => {
-  let readerDeferred
+  let readerDeferred: ReturnType<typeof deferred<void>> | undefined
   const OrigFileReader = globalThis.FileReader
   globalThis.FileReader = class extends OrigFileReader {
-    readAsDataURL(file) {
+    override readAsDataURL(file: Blob) {
       const start = () => super.readAsDataURL(file)
       if (readerDeferred) readerDeferred.promise.then(start)
       else start()
@@ -2864,8 +2912,8 @@ test('normal end_turn during attachment encoding falls back to prompt while canc
   })
   let accepted = 0
   f.setAttachments([{ id: 'img-1', kind: 'image', file: new window.File(['x'], 'a.png', { type: 'image/png' }) }])
-  readerDeferred = Promise.withResolvers()
-  const okPromise = f.scope.get('conversation').sendSession(
+  readerDeferred = deferred<void>()
+  const okPromise = (f.scope.get('conversation') as { sendSession(...args: any[]): Promise<any> }).sendSession(
     { sessionId: f.id },
     'After turn',
     ['img-1'],
@@ -2879,7 +2927,7 @@ test('normal end_turn during attachment encoding falls back to prompt while canc
     conversations: [{ ...f.conv, revision: 2, status: 'idle', stopReason: 'end_turn', queue: undefined }],
   })
   await act(async () => {
-    readerDeferred.resolve()
+    readerDeferred!.resolve()
     const result = await okPromise
     assert.deepEqual(result, { kind: 'success' })
   })
@@ -2893,8 +2941,8 @@ test('normal end_turn during attachment encoding falls back to prompt while canc
   })
   f.setAttachments([{ id: 'img-2', kind: 'image', file: new window.File(['y'], 'b.png', { type: 'image/png' }) }])
   await act(async () => { f.input.setDraft('Keep draft'); f.render() })
-  readerDeferred = Promise.withResolvers()
-  const cancelPromise = f.scope.get('conversation').sendSession(
+  readerDeferred = deferred<void>()
+  const cancelPromise = (f.scope.get('conversation') as { sendSession(...args: any[]): Promise<any> }).sendSession(
     { sessionId: f.id },
     'Keep draft',
     ['img-2'],
@@ -2908,7 +2956,7 @@ test('normal end_turn during attachment encoding falls back to prompt while canc
     conversations: [{ ...f.conv, revision: 4, status: 'idle', stopReason: 'cancelled', queue: undefined }],
   })
   await act(async () => {
-    readerDeferred.resolve()
+    readerDeferred!.resolve()
     const result = await cancelPromise
     assert.equal(result.kind, 'error')
     assert.match(result.text ?? '', /队列已变化/)
@@ -2919,12 +2967,12 @@ test('normal end_turn during attachment encoding falls back to prompt while canc
 })
 
 test('fallback clearSubmittedDraft retains a suffix typed while the request is in flight', async t => {
-  const receipt = Promise.withResolvers()
+  const receipt = deferred()
   const f = await withQueue(t, [], {
     draft: 'Sent',
-    onAction: async () => { await receipt.promise },
+    onAction: async () => { await receipt.promise; return undefined },
   })
-  await act(async () => { document.querySelector('[data-acp-primary]').click() })
+  await act(async () => { q('[data-acp-primary]').click() })
   assert.equal(f.input.getDraft(), 'Sent')
   await act(async () => {
     f.input.setDraft('Sent more text')
@@ -2936,9 +2984,9 @@ test('fallback clearSubmittedDraft retains a suffix typed while the request is i
 
 test('AcpSessionStore.enqueue delegates to prompt on normal idle and refuses cancelled idle', async t => {
   const convId = 'conv-enqueue-idle'
-  const posted = []
+  const posted: { action: string }[] = []
   let stopReason = 'end_turn'
-  const makeState = rev => ({
+  const makeState = (rev: number) => ({
     revision: rev,
     defaultCwd: '/work',
     profiles: [{ id: 'codex', label: 'Codex' }],
@@ -2960,7 +3008,7 @@ test('AcpSessionStore.enqueue delegates to prompt on normal idle and refuses can
     }],
     processes: [],
   })
-  t.mock.method(globalThis, 'fetch', async (rawInput, init) => {
+  t.mock.method(globalThis, 'fetch', async (rawInput: RequestInfo | URL, init?: RequestInit) => {
     const url = toUrl(rawInput)
     if (url.pathname.endsWith('/state')) return Response.json(makeState(stopReason === 'end_turn' ? 1 : 2))
     if (url.pathname.endsWith('/conversation')) {
@@ -2972,31 +3020,19 @@ test('AcpSessionStore.enqueue delegates to prompt on normal idle and refuses can
     }
     if (url.pathname.endsWith('/events')) return createMockSseStream(init).response
     if (url.pathname.endsWith('/action')) {
-      posted.push(JSON.parse(init.body))
+      posted.push(JSON.parse(String(init?.body)))
       return Response.json({ ok: true })
     }
     throw new Error(`Unexpected fetch: ${url}`)
   })
-  const req = createRequire(import.meta.url)
-  const { build } = req('esbuild')
-  const built = await build({
-    absWorkingDir: new URL('..', import.meta.url).pathname,
-    entryPoints: ['src/client/session-store.ts'],
-    bundle: true,
-    write: false,
-    format: 'cjs',
-    platform: 'node',
-    target: 'es2022',
-  })
-  const mod = { exports: {} }
-  new Function('module', 'exports', 'require', built.outputFiles[0].text)(mod, mod.exports, req)
-  const store = new mod.exports.AcpSessionStore()
+  const { AcpSessionStore } = (await import('../lib/client/session-store.js')) as unknown as typeof SessionStore
+  const store = new AcpSessionStore()
   const stop = store.watchConversation(convId)
   try {
     await store.refresh()
     assert.equal(await store.enqueue('Follow up', convId), true)
     assert.equal(posted.length, 1)
-    assert.equal(posted[0].action, 'prompt')
+    assert.equal(posted[0]?.action, 'prompt')
 
     stopReason = 'cancelled'
     await store.refresh()
@@ -3010,8 +3046,8 @@ test('AcpSessionStore.enqueue delegates to prompt on normal idle and refuses can
 
 test('running primary button keeps single posture, shows stop while sending or cancelling, and renders native spinner and scaled resume icon', async t => {
   const f = await withQueue(t, [row], { summary: { status: 'running', canSteer: true } })
-  const stopBtn = () => document.querySelector('[data-acp-primary-stop]')
-  const followUpBtn = () => document.querySelector('[data-acp-primary][data-submit-mode]')
+  const stopBtn = () => document.querySelector<HTMLButtonElement>('[data-acp-primary-stop]')
+  const followUpBtn = () => document.querySelector<HTMLButtonElement>('[data-acp-primary][data-submit-mode]')
 
   // Empty running draft shows only Stop.
   assert.ok(stopBtn())
@@ -3049,7 +3085,7 @@ test('queue dock renders 1-item headerless strip, 2-item default-collapsed heade
 
   // 1-item strip has no header, shows leading queue glyph on the single row, and list is visible.
   assert.ok(document.querySelector('.acp-queue-header') == null)
-  assert.equal(document.querySelector('.acp-queue-list').hidden, false)
+  assert.equal(q('.acp-queue-list').hidden, false)
   assert.ok(document.querySelector('.acp-queue-row .acp-queue-lead [data-primitive="IconQueueOutlineRegular"]'))
 
   // 2-item queue shows count header collapsed by default and toggles open on click.
@@ -3057,12 +3093,12 @@ test('queue dock renders 1-item headerless strip, 2-item default-collapsed heade
   const twoDetail = { ...f.details[f.id], ...twoState, queuedPrompts: [row, second] }
   await f.pushState({ ...f.state, revision: 2, conversations: [twoState] })
   await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 2, conversation: twoDetail } }) })
-  const header = () => document.querySelector('.acp-queue-header')
+  const header = () => document.querySelector<HTMLButtonElement>('.acp-queue-header')
   assert.equal(header()?.getAttribute('aria-expanded'), 'false')
-  assert.equal(document.querySelector('.acp-queue-list').hidden, true)
-  await act(async () => { header().click() })
+  assert.equal(q('.acp-queue-list').hidden, true)
+  await act(async () => { header()?.click() })
   assert.equal(header()?.getAttribute('aria-expanded'), 'true')
-  assert.equal(document.querySelector('.acp-queue-list').hidden, false)
+  assert.equal(q('.acp-queue-list').hidden, false)
 
   // Draining to 0 resets collapsed state for the next multi-item queue.
   await f.pushState({ ...f.state, revision: 3, conversations: [{ ...f.conv, revision: 3, queue: undefined }] })
@@ -3072,7 +3108,7 @@ test('queue dock renders 1-item headerless strip, 2-item default-collapsed heade
   await f.pushState({ ...f.state, revision: 4, conversations: [againState] })
   await act(async () => { await f.events().dispatchEvent({ type: 'conversation', data: { revision: 4, conversation: againDetail } }) })
   assert.equal(header()?.getAttribute('aria-expanded'), 'false')
-  assert.equal(document.querySelector('.acp-queue-list').hidden, true)
+  assert.equal(q('.acp-queue-list').hidden, true)
 
   // A review row preserved in visibleItems keeps the dock expanded during awaitingDetail.
   const reviewRow = { ...row, state: 'review' }
@@ -3086,43 +3122,43 @@ test('queue dock renders 1-item headerless strip, 2-item default-collapsed heade
   await f.pushState({ ...f.state, revision: 6, conversations: [nextCountState] })
   assert.equal(header()?.getAttribute('aria-expanded'), 'true')
   assert.equal(header()?.disabled, true)
-  assert.equal(document.querySelector('.acp-queue-list').hidden, false)
+  assert.equal(q('.acp-queue-list').hidden, false)
 })
 
 test('optimistic queue echo renders sending row immediately, shows header status when collapsed, and clears on receipt or error', async t => {
-  let deferred = Promise.withResolvers()
+  let echoDeferred = deferred<void>()
   const f = await withQueue(t, [], {
     draft: 'Echoed',
     summary: { status: 'running' },
     onAction: async body => {
-      if (body.action === 'enqueue') await deferred.promise
+      if (body.action === 'enqueue') await echoDeferred.promise
+      return undefined
     },
   })
 
-  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
-  const echo = document.querySelector('[data-submission-echo]')
-  assert.ok(echo)
+  await act(async () => { q('[data-acp-primary][data-submit-mode="queue"]').click() })
+  const echo = q('[data-submission-echo]')
   assert.equal(echo.querySelector('.acp-queue-preview')?.textContent, 'Echoed')
   assert.equal(echo.querySelector('.acp-queue-header-status')?.textContent, 'queue.sending')
-  assert.ok([...echo.querySelectorAll('button.acp-queue-action')].every(btn => btn.disabled))
+  assert.ok(qa<HTMLButtonElement>('button.acp-queue-action', echo).every(btn => btn.disabled))
   assert.ok(document.querySelector('.acp-queue-header') == null)
 
   // Resolving enqueue replaces the optimistic echo with the server row cleanly.
-  await act(async () => { deferred.resolve() })
+  await act(async () => { echoDeferred.resolve() })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); f.render() })
   assert.ok(document.querySelector('[data-submission-echo]') == null)
   assert.equal(document.querySelectorAll('.acp-queue-row').length, 1)
 
   // Second in-flight enqueue turns into a 2-item collapsed header showing sending status.
-  deferred = Promise.withResolvers()
+  echoDeferred = deferred<void>()
   await act(async () => { f.input.setDraft('Second echo'); f.render() })
   f.failNextAction('enqueue', 'queue failed')
-  await act(async () => { document.querySelector('[data-acp-primary][data-submit-mode="queue"]').click() })
+  await act(async () => { q('[data-acp-primary][data-submit-mode="queue"]').click() })
   assert.equal(document.querySelector('.acp-queue-header')?.getAttribute('aria-expanded'), 'false')
   assert.equal(document.querySelector('.acp-queue-header .acp-queue-header-status')?.textContent, 'queue.sending')
 
   // Failure removes the optimistic echo and leaves only the first server row.
-  await act(async () => { deferred.resolve() })
+  await act(async () => { echoDeferred.resolve() })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); f.render() })
   assert.ok(document.querySelector('.acp-queue-header') == null)
   assert.ok(document.querySelector('[data-submission-echo]') == null)
@@ -3130,10 +3166,10 @@ test('optimistic queue echo renders sending row immediately, shows header status
 })
 
 test('queue dock uses [Edit, Remove, Send/Steer] and [Save, Cancel] order, renders user text slot, and shows specific disabled steer reasons', async t => {
-  const slotCalls = []
+  const slotCalls: { name: string; input: any }[] = []
   const f = await withQueue(t, [row], {
     summary: { status: 'running', canSteer: false },
-    renderFactorySlot: (name, input) => {
+    renderFactorySlot: (name: string, input: any) => {
       slotCalls.push({ name, input })
       return h('span', { 'data-user-text-slot': '' }, `slot:${input.text}`)
     },
@@ -3152,12 +3188,12 @@ test('queue dock uses [Edit, Remove, Send/Steer] and [Save, Cancel] order, rende
   assert.equal(document.querySelector('[data-user-text-slot]')?.textContent, 'slot:Earlier')
 
   // Normal action order is [Edit, Remove, Send/Steer].
-  const icons = () => [...document.querySelectorAll('.acp-queue-row .acp-queue-action [data-primitive]')]
+  const icons = () => qa('.acp-queue-row .acp-queue-action [data-primitive]')
     .map(el => el.getAttribute('data-primitive'))
   assert.deepEqual(icons(), ['IconEditOutlineRegular', 'IconTrashOutlineRegular', 'IconSendOutlineRegular'])
 
   // Unsupported agent advertises steerUnsupported title without data-acp-queue-steer.
-  const disabledSteer = () => document.querySelector('.acp-queue-row [data-primitive="IconSendOutlineRegular"]').closest('button')
+  const disabledSteer = () => qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconSendOutlineRegular"]', 'button')
   assert.equal(disabledSteer().disabled, true)
   assert.equal(disabledSteer().hasAttribute('data-acp-queue-steer'), false)
   assert.equal(disabledSteer().getAttribute('title'), '当前智能体（Codex）未声明运行中插话能力')
@@ -3173,6 +3209,6 @@ test('queue dock uses [Edit, Remove, Send/Steer] and [Save, Cancel] order, rende
   assert.equal(disabledSteer().getAttribute('title'), '请先处理待审批请求或待回答问题')
 
   // Editing action order is [Save, Cancel].
-  await act(async () => { document.querySelector('.acp-queue-row [data-primitive="IconEditOutlineRegular"]').closest('button').click() })
+  await act(async () => { qClosest<HTMLButtonElement>('.acp-queue-row [data-primitive="IconEditOutlineRegular"]', 'button').click() })
   assert.deepEqual(icons(), ['IconCheckOutlineRegular', 'IconCloseOutlineRegular'])
 })

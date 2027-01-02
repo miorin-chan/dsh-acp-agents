@@ -20,6 +20,7 @@ import {
 import {
   messageOf,
   omitRecordKey,
+  type SessionStorePatch,
   type SessionStoreSnapshot,
 } from './session-selectors.js'
 
@@ -35,7 +36,7 @@ interface WatchedConversation {
 export interface SessionSyncHost {
   readonly isDisposed: () => boolean
   readonly getSnapshot: () => SessionStoreSnapshot
-  readonly update: (patch: Partial<SessionStoreSnapshot>) => void
+  readonly update: (patch: SessionStorePatch) => void
   readonly syncNativeDraft?: ((id: string, text: string) => void) | undefined
   readonly onBlankSessionOwned: (id: string) => void
 }

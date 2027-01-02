@@ -28,7 +28,7 @@ const hub = loadTestClientBundle(new URL('../../dsh-activity-hub/client.js', imp
 }).plugin
 const profile = { profileId: 'agent', profileLabel: 'Agent', cwd: '/test' }
 const session = { ...profile, updatedAt: 1, hasSession: true, canLoadSession: true, status: 'idle' as const,
-  revision: 1, live: false, cancelling: false, pendingPermission: false }
+  revision: 1, live: false, cancelling: false, pendingPermission: false, pendingQuestion: false }
 const history = Array.from({ length: 500 }, (_, i) => ({ ...session, id: `sleep-${i}`, title: `Sleeping ${i}` }))
 const children: AcpProcessView[] = [
   { ...profile, id: 'child-idle', conversationId: 'idle', status: 'idle', startedAt: 1 },
@@ -48,8 +48,9 @@ function snapshot(revision: number, pendingPermissions = requests, processes = c
   ] }
 }
 let catalog = snapshot(1)
-const unexpected = []
-globalThis.fetch = async url => {
+const unexpected: string[] = []
+globalThis.fetch = async (input) => {
+  const url = input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url)
   if (url.pathname.endsWith('/state')) return Response.json(catalog)
   if (url.pathname.endsWith('/conversation')) {
     const conversation = catalog.conversations.find(item => item.id === url.searchParams.get('id'))
@@ -69,10 +70,23 @@ globalThis.fetch = async url => {
   return new Response(null, { status: 404 })
 }
 const streams = new Set<EventTarget>()
-globalThis.EventSource = class extends window.EventTarget {
-  constructor() { super(); streams.add(this) }
+class MockEventSource extends window.EventTarget {
+  static readonly CONNECTING = 0 as const
+  static readonly OPEN = 1 as const
+  static readonly CLOSED = 2 as const
+  readonly CONNECTING = 0 as const
+  readonly OPEN = 1 as const
+  readonly CLOSED = 2 as const
+  readonly readyState = 1
+  readonly url: string
+  readonly withCredentials = false
+  onopen: ((this: EventSource, ev: Event) => unknown) | null = null
+  onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null = null
+  onerror: ((this: EventSource, ev: Event) => unknown) | null = null
+  constructor(url: string | URL) { super(); this.url = String(url); streams.add(this) }
   close() { streams.delete(this) }
 }
+globalThis.EventSource = MockEventSource as unknown as typeof EventSource
 async function publish(pending = requests, processes = children) {
   catalog = snapshot(catalog.revision + 1, pending, processes)
   assert.equal(streams.size, 1)
@@ -80,7 +94,11 @@ async function publish(pending = requests, processes = children) {
     for (const stream of streams) stream.dispatchEvent(new window.MessageEvent('state', { data: JSON.stringify(catalog) }))
   })
 }
-const element = selector => document.querySelector(selector)
+const element = (selector: string): HTMLElement => {
+  const found = document.querySelector<HTMLElement>(selector)
+  assert.ok(found !== null, `missing element: ${selector}`)
+  return found
+}
 const settle = () => new Promise(resolve => setImmediate(resolve))
 for (const first of [hub, acp]) {
   localStorage.clear()
@@ -89,16 +107,16 @@ for (const first of [hub, acp]) {
   const ctx = new Context()
   const slots = createTestSlotRegistry()
   const locale = createTestLocaleRuntime({ active: 'en' })
-  const panels = [], openedSessions = [], startedSessions = []
+  const panels: string[] = [], openedSessions: string[] = [], startedSessions: string[] = []
   ctx.provide('locale', locale)
   ctx.provide('slots', slots)
-  ctx.provide('layout', { selectPanel: id => panels.push(id) })
+  ctx.provide('layout', { selectPanel: (id: string) => panels.push(id) })
   ctx.provide('workspaces', { list: { getSnapshot: () => ({ items: [{ workspaceId: 'ws-test', path: '/test' }] }) } })
   ctx.provide('uiWorkspace', {
-    openSession: id => openedSessions.push(id),
-    startSession: wsId => startedSessions.push(wsId),
+    openSession: (id: string) => openedSessions.push(id),
+    startSession: (wsId: string) => startedSessions.push(wsId),
   })
-  const byName = name => slots.entriesOfSlot(name)
+  const byName = (name: string) => slots.entriesOfSlot(name)
   const fibers = new Map()
   for (const plugin of [first, first === hub ? acp : hub]) {
     const fiber = ctx.plugin(plugin)
@@ -110,63 +128,65 @@ for (const first of [hub, acp]) {
   assert.equal(byName('sidebar.panellist').length, 0)
   assert.equal(byName('sidebar.footer.action').length, 1)
   assert.equal(byName('shell.overlay').length, 2)
-  const footer = byName('sidebar.footer.action')[0].component
+  const footer = byName('sidebar.footer.action')[0]!.component as React.ComponentType<{ wide: boolean; t: (key: string) => string }>
   const root = createRoot(document.body)
-  const key = (target, key) => act(async () => {
-    target.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }))
+  const key = (target: EventTarget | null, keyName: string) => act(async () => {
+    assert.ok(target !== null)
+    target.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: keyName }))
   })
-  const t = ctx.locale.bind('acpSessions')
+  const t = locale.bind('acpSessions')
   for (const wide of [true, false]) {
     if (!wide) await publish()
-    await act(async () => { root.render(h('div', {}, h(footer, { wide, t: key => key }))) })
-    const checkCount = total => {
+    await act(async () => { root.render(h('div', {}, h(footer, { wide, t: (k: string) => k }))) })
+    const checkCount = (total: number) => {
       assert.equal(document.querySelectorAll('.dah-count').length, 1)
       assert.equal(element('.dah-count').textContent, String(total))
-      assert.ok(!element('.dah-header-actions'))
+      assert.ok(!document.querySelector('.dah-header-actions'))
       assert.equal(document.querySelectorAll('.dah-row').length, total)
       if (!wide) assert.equal(element('.dah-badge').getAttribute('aria-label'), `heading ${total}`)
     }
     checkCount(3)
-    let unregister
+    let unregister: (() => void) | undefined
     await act(async () => {
       const items = [{ id: 'task', title: 'Task', kindLabel: 'Other', urgency: 'info', timestamp: 3 }]
-      unregister = ctx.get('sidebarActivityHub').registerSource({
+      const hubSvc = ctx.get('sidebarActivityHub') as { registerSource(source: unknown): () => void }
+      unregister = hubSvc.registerSource({
         id: 'other', items: { getSnapshot: () => items, subscribe: () => () => {} },
       })
     })
     checkCount(4)
-    await act(async () => { unregister() })
+    await act(async () => { unregister?.() })
     checkCount(3)
-    const rows = [...document.querySelectorAll('.dah-row')]
-    assert.deepEqual(rows.map(row => row.querySelector('.dah-row-title').textContent), ['Pending', 'Stopping', 'Idle'])
-    assert.deepEqual(rows.map(row => row.querySelector('.dah-dot').dataset.tone), ['warn', 'warn', 'neutral'])
-    assert.deepEqual(rows.map(row => row.querySelector('.dah-meta').textContent),
+    const rows = [...document.querySelectorAll<HTMLElement>('.dah-row')]
+    assert.deepEqual(rows.map(row => row.querySelector('.dah-row-title')?.textContent), ['Pending', 'Stopping', 'Idle'])
+    assert.deepEqual(rows.map(row => row.querySelector<HTMLElement>('.dah-dot')?.dataset.tone), ['warn', 'warn', 'neutral'])
+    assert.deepEqual(rows.map(row => row.querySelector('.dah-meta')?.textContent),
       [t('processPending', { count: 2 }), t('processStopping'), t('processIdle')])
-    await act(async () => { rows[2].click() })
+    await act(async () => { rows[2]!.click() })
     assert.equal(openedSessions.at(-1), 'idle')
     assert.equal(panels.at(-1), null)
 
     // Both approvals share a single stable row. Simulate the Host settling each request independently.
-    await act(async () => { rows[0].click() })
+    await act(async () => { rows[0]!.click() })
     assert.equal(element('dialog code').textContent, 'echo p1')
     await act(async () => { element('dialog footer button:last-child').click() })
     assert.equal(element('dialog code').textContent, 'echo p2')
     await publish(requests.slice(1))
     checkCount(3)
-    assert.equal(rows[0].querySelector('.dah-meta').textContent, t('processPending', { count: 1 }))
+    assert.equal(rows[0]!.querySelector('.dah-meta')?.textContent, t('processPending', { count: 1 }))
     assert.equal(element('dialog code').textContent, 'echo p2')
-    assert.ok(!element('dialog footer'))
+    assert.ok(!document.querySelector('dialog footer'))
     await publish([])
     checkCount(3)
     assert.equal(element('dialog').dataset.phase, 'expired')
     await key(document.activeElement, 'Escape')
-    assert.ok(!element('dialog'))
-    assert.equal(rows[0].querySelector('.dah-meta').textContent, t('working'))
-    assert.equal(rows[0].querySelector('.dah-dot').dataset.tone, 'business')
+    assert.ok(!document.querySelector('dialog'))
+    assert.equal(rows[0]!.querySelector('.dah-meta')?.textContent, t('working'))
+    assert.equal(rows[0]!.querySelector<HTMLElement>('.dah-dot')?.dataset.tone, 'business')
     await publish([], children.filter(child => child.status !== 'stopping'))
     checkCount(2)
-    assert.equal(rows[1].isConnected, false)
-    assert.ok(rows[0].isConnected && rows[2].isConnected)
+    assert.equal(rows[1]!.isConnected, false)
+    assert.ok(rows[0]!.isConnected && rows[2]!.isConnected)
     await publish([], [])
     checkCount(0)
     assert.equal(catalog.conversations.length, 504)

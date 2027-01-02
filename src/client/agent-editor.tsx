@@ -76,19 +76,20 @@ export function usePermissionOptions(t: SettingsT): readonly SegmentedControlOpt
   }, [t])
 }
 
-export interface AcpAgentEditorModalProps {
-  readonly open: boolean
-  readonly mode: 'add' | 'edit'
+interface AcpAgentEditorCommonProps {
   readonly existingIds: ReadonlySet<string>
   readonly presets: readonly AcpPresetView[]
-  readonly editingProfile?: AcpProfileSettingsView
-  readonly initialPreset?: AcpPresetView
   readonly saving: boolean
   readonly t: SettingsT
   readonly onClose: () => void
   readonly onSave: (input: AcpProfileDefinitionInput) => Promise<boolean>
   readonly onRestoreBaseline?: (id: string) => Promise<boolean>
 }
+
+export type AcpAgentEditorModalProps =
+  | (AcpAgentEditorCommonProps & { readonly open: false })
+  | (AcpAgentEditorCommonProps & { readonly open: true; readonly mode: 'add'; readonly initialPreset?: AcpPresetView })
+  | (AcpAgentEditorCommonProps & { readonly open: true; readonly mode: 'edit'; readonly editingProfile: AcpProfileSettingsView })
 
 function EditorField({
   id,
@@ -156,19 +157,11 @@ interface JsonDraft {
   readonly copy?: 'pending' | 'copied' | 'failed'
 }
 
-export function AcpAgentEditorModal({
-  open,
-  mode,
-  existingIds,
-  presets,
-  editingProfile,
-  initialPreset,
-  saving,
-  t,
-  onClose,
-  onSave,
-  onRestoreBaseline,
-}: AcpAgentEditorModalProps) {
+export function AcpAgentEditorModal(props: AcpAgentEditorModalProps) {
+  const { open, existingIds, presets, saving, t, onClose, onSave, onRestoreBaseline } = props
+  const mode = open ? props.mode : 'add'
+  const editingProfile = open && props.mode === 'edit' ? props.editingProfile : undefined
+  const initialPreset = open && props.mode === 'add' ? props.initialPreset : undefined
   const baseId = useId()
   const [json, setJson] = useState<JsonDraft>()
   const method: EditorMethod = json === undefined ? 'form' : 'json'

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import type { FakeAgentApi } from '../fixtures/fake-agent.mts'
-import { makeHarness, waitUntil } from '../fixtures/session-harness.mts'
+import { deferred, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
 import { actionSchema, conversationDomain } from '../lib/dsh/sessions/schema.js'
 
@@ -14,7 +14,7 @@ function enqueue(id: string, text: string) {
 }
 
 async function running(t: TestContext, steering = false) {
-  const first = Promise.withResolvers<string>()
+  const first = deferred<string>()
   let peer: FakeAgentApi | undefined
   const received: Record<string, unknown>[] = []
   const h = makeHarness(t, {
@@ -82,7 +82,7 @@ test('invalid or uncommitted follow-ups never reach the agent', async t => {
 })
 
 test('a persisted startup placeholder is not enough to acknowledge work for a known remote recipient', async t => {
-  const first = Promise.withResolvers<string>()
+  const first = deferred<string>()
   const h = makeHarness(t, { ...agent, onPrompt: () => first.promise })
   await h.ready
   h.faults.beforePut = (table, _, value) => {
@@ -154,7 +154,7 @@ test('a stale send or unsupported steer cannot mark an unsent follow-up as deliv
 
 test('a normal settlement waits for an in-progress enqueue before advancing once', async t => {
   const h = await running(t)
-  const gate = Promise.withResolvers<void>()
+  const gate = deferred<void>()
   let saving = false
   h.faults.beforePut = table => {
     if (table !== 'queued_prompts') return
@@ -178,7 +178,7 @@ test('a normal settlement waits for an in-progress enqueue before advancing once
 test('archiving during a delayed dispatch claim cannot restart the agent or send the row', async t => {
   const h = await running(t)
   await h.manager.act(enqueue(h.id, 'Wait for me'))
-  const gate = Promise.withResolvers<void>()
+  const gate = deferred<void>()
   let claiming = false
   h.faults.beforePut = table => {
     if (table !== 'queued_prompts') return
@@ -215,7 +215,7 @@ test('a push from the connected agent opens a distinct wake turn and drains queu
   assert.deepEqual(h.received[1]?.prompt, [{ type: 'text', text: 'Live' }])
   const messages = h.native.stored.get(h.id)!.events.filter(event => event.type === 'user/message')
   assert.equal(messages.length, 3)
-  assert.deepEqual(messages[1]!.data.source?.acpWake, { source: 'acp:autonomous', summary: 'Check' })
+  assert.deepEqual((messages[1]!.data.source as { acpWake?: unknown } | undefined)?.acpWake, { source: 'acp:autonomous', summary: 'Check' })
 })
 
 test('storage failure while claiming a row leaves it unsent, visible and explicitly retriable', async t => {
@@ -285,7 +285,7 @@ test('a restart between dispatch and removal requires review, even after a later
 })
 
 test('a pending follow-up steered once is not sent again when the original turn settles', async t => {
-  const first = Promise.withResolvers<string>()
+  const first = deferred<string>()
   const h = makeHarness(t, { ...agent, steering: true, onPrompt: () => first.promise, onSteer: () => ({ outcome: 'injected' }) })
   await h.ready
   const id = await h.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Start' })

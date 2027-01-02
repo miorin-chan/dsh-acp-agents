@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ACP_PRESETS, MAX_TIMER_DELAY_MS } from '@miorin/acp-client/core'
+import type { AgentEditorTranslator } from '../src/client/agent-definition-codec.ts'
 import {
   draftArgs,
   draftFromDefinition,
@@ -15,7 +16,6 @@ import {
   parseSessionOptionsLines,
   profileJson,
   summarizeMcpServers,
-  type AgentEditorTranslator,
 } from '../lib/client/agent-definition-codec.js'
 
 const t: AgentEditorTranslator = key => key
@@ -154,6 +154,7 @@ test('parseFormDraft validates identity, duplicate keys, bad quotes, and strict 
   )
   assert.equal(ok.ok, true)
   if (ok.ok) {
+    assert.ok(ok.value)
     assert.deepEqual(draftArgs({ ...emptyAgentDraft(), args: '-y\n\npkg' }), ['-y', 'pkg'])
     assert.equal(ok.value.timeoutMs, MAX_TIMER_DELAY_MS)
     const editJson = JSON.parse(profileJson(ok.value, 'edit')) as Record<string, unknown>
@@ -193,6 +194,7 @@ test('preset, definition, and JSON round-trips preserve secrets in edit mode and
   const parsed = parseJsonDefinition(profileJson(input, 'edit'), new Set(), 'add', undefined, undefined, t)
   assert.equal(parsed.ok, true)
   if (parsed.ok) {
+    assert.ok(parsed.value)
     assert.equal(parsed.value.draft.id, 'custom')
     const back = draftFromDefinition(parsed.value.input)
     assert.equal(back.envText, 'API_KEY=top-secret')
@@ -205,6 +207,7 @@ test('preset, definition, and JSON round-trips preserve secrets in edit mode and
   })
   assert.equal(blankRoundTrip.ok, true)
   if (blankRoundTrip.ok) {
+    assert.ok(blankRoundTrip.value)
     assert.equal(blankRoundTrip.value.draft.id, '')
     assert.equal(blankRoundTrip.value.draft.label, '')
     assert.equal(blankRoundTrip.value.draft.command, '')

@@ -10,6 +10,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { build } from 'esbuild'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
+import { deferred } from '../fixtures/session-harness.mts'
 import * as bundle from '../index.js'
 import type { ActivityRow } from '../src/lib/activity.ts'
 
@@ -56,8 +57,8 @@ async function started(t: TestContext, mode: 'online' | 'slow write' | 'offline'
   const ctx = new Context()
   const owner = ctx.isolate('storage').isolate('storageDomain')
   const foreignMedium = storage(ctx)
-  const release = Promise.withResolvers<void>()
-  const notice = Promise.withResolvers<UserMessage>()
+  const release = deferred<void>()
+  const notice = deferred<UserMessage>()
   const fake = createFakeAcp({ async onPrompt(_params, api) {
     await release.promise
     api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer after reload' } })
@@ -84,8 +85,8 @@ async function started(t: TestContext, mode: 'online' | 'slow write' | 'offline'
     routes.set(value.path, value)
     return () => { routes.delete(value.path) }
   } } })
-  const writing = Promise.withResolvers<void>()
-  const commit = Promise.withResolvers<void>()
+  const writing = deferred<void>()
+  const commit = deferred<void>()
   const mountStorage = () => storage(owner, mode === 'slow write' ? () => { writing.resolve(); return commit.promise } : undefined)
   const medium = mode === 'offline' ? undefined : mountStorage()
   async function rows(id = parent.id): Promise<ActivityRow[]> {

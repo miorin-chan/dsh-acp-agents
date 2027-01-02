@@ -675,19 +675,21 @@ function AcpSettingsPanelBody({
         )}
       </KnobsPanel>
 
-      <AcpAgentEditorModal
-        open={editorState !== undefined}
-        mode={editorState?.mode ?? 'add'}
-        existingIds={existingIds}
-        presets={presets}
-        editingProfile={editorState?.mode === 'edit' ? editorState.profile : undefined}
-        initialPreset={editorState?.mode === 'add' ? editorState.initialPreset : undefined}
-        saving={editorSaving}
-        t={t}
-        onClose={() => { if (!editorSaving) setEditorState(undefined) }}
-        onSave={handleSaveEditor}
-        onRestoreBaseline={handleRestoreBaseline}
-      />
+      {editorState !== undefined && (
+        <AcpAgentEditorModal
+          open
+          existingIds={existingIds}
+          presets={presets}
+          saving={editorSaving}
+          t={t}
+          onClose={() => { if (!editorSaving) setEditorState(undefined) }}
+          onSave={handleSaveEditor}
+          onRestoreBaseline={handleRestoreBaseline}
+          {...editorState.mode === 'edit'
+            ? { mode: 'edit' as const, editingProfile: editorState.profile }
+            : { mode: 'add' as const, ...editorState.initialPreset !== undefined ? { initialPreset: editorState.initialPreset } : {} }}
+        />
+      )}
 
       {deleteTarget !== undefined && (
         <Modal

@@ -428,7 +428,7 @@ test('NativeSessionBridge republishes cold api-session/added after detach on dis
   const ctx = new Context()
   const native = createMemoryNativeSessions(ctx)
   const added: Record<string, unknown>[] = []
-  ctx.on('api-session/added', ((summary: Record<string, unknown>) => {
+  ctx.on('api-session/added' as never, ((summary: Record<string, unknown>) => {
     added.push(summary)
     native.callLog.push(`added:${String(summary.sessionId)}`)
   }) as never)
@@ -487,7 +487,7 @@ test('NativeSessionBridge republishes cold api-session/added after detach on dis
   const ctxDegraded = new Context()
   createMemoryNativeSessions(ctxDegraded)
   const degradedAdded: Record<string, unknown>[] = []
-  ctxDegraded.on('api-session/added', ((summary: Record<string, unknown>) => {
+  ctxDegraded.on('api-session/added' as never, ((summary: Record<string, unknown>) => {
     degradedAdded.push(summary)
   }) as never)
   ctxDegraded.provide('sessionQuery', {
@@ -1096,7 +1096,7 @@ test('NativeSessionBridge adopts agentless blank sessions in place, refuses live
   const liveAgentCtx = new Context()
   const liveAgent = { id: agentBlankId, ctx: liveAgentCtx, session: agentBlankSession }
 
-  Object.assign(ctx.get('agents') as Record<string, unknown>, {
+  Object.assign(ctx.get('agents') as unknown as Record<string, unknown>, {
     get: (id: string) => (id === agentBlankId ? liveAgent : undefined),
     turnBoundaryOf(session: { events: { type: string; data: Record<string, unknown> }[] }) {
       let lastTurn = 0
@@ -1294,7 +1294,7 @@ test('NativeSessionBridge mounts owned AgentHandles via agents.create/resume to 
   const ctx = new Context()
   const native = createMemoryNativeSessions(ctx)
   const added: Record<string, unknown>[] = []
-  ctx.on('api-session/added', ((summary: Record<string, unknown>) => {
+  ctx.on('api-session/added' as never, ((summary: Record<string, unknown>) => {
     added.push(summary)
   }) as never)
 

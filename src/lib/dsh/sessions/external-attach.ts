@@ -60,7 +60,7 @@ export interface ExternalAttachHost {
   }): Promise<AcpSessionProcess>
   bindProcessToRecord(record: ConversationRecord, process: AcpSessionProcess, preserveConfigWhenEmpty?: boolean): void
   activeModelOf(record: ConversationRecord, process?: AcpSessionProcess): string
-  slot(id: string): { runtime?: AcpSessionProcess }
+  setActiveRuntime(id: string, process: AcpSessionProcess): void
   syncBridgeModelAndContext(record: ConversationRecord, process?: AcpSessionProcess): void
   notifyStateChanged(): void
   scheduleIdleTimer(record: ConversationRecord): void
@@ -274,7 +274,7 @@ export async function attachExternalSessionImpl(
     if (child) child.conversationId = id
     sink.record = record
     host.records.set(id, record)
-    host.slot(id).runtime = process
+    host.setActiveRuntime(id, process)
     registered = true
     host.syncBridgeModelAndContext(record, process)
     host.notifyStateChanged()

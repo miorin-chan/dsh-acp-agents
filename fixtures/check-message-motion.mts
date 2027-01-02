@@ -177,7 +177,10 @@ function assertStill(frames: Frame[]) {
   assert.ok(frames.every(frame => frame.box === null), 'nothing flies')
   const opened = frames.findIndex(visible)
   assert.ok(opened > 0 && frames.slice(opened).every(visible), 'the message appears once and stays')
-  const left = frames.findLastIndex(frame => frame.home !== null)
+  let left = -1
+  for (let i = frames.length - 1; i >= 0; i -= 1) {
+    if (frames[i]!.home !== null) { left = i; break }
+  }
   return { openedMs: Math.round(frames[opened]!.at - frames[left]!.at) }
 }
 

@@ -11,14 +11,13 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { isRecord, type ExtractedToolFields } from '../../acp-client.js'
-import type { DshLoggedAnswer, DshLoggedQuestion } from '../elicitation-log.js'
+import type { ExtractedToolFields } from '../../acp-client.js'
+import type { DshLoggedQuestion } from '../elicitation-log.js'
 import type { NativeTokenUsage } from '../token-usage.js'
-import type { AcpPlanItem, AcpPromptAttachment, AcpToolStatus, AcpWakeMeta } from '../../session-protocol.js'
+import type { AcpPlanItem, AcpPromptAttachment, AcpToolStatus } from '../../session-protocol.js'
 import {
   CORDIS_ROOT,
   advanceStep,
-  appendAttemptUsage,
   closeActiveBlock,
   commitAssistantStream,
   deferElicitationIfToolsOpen,
@@ -35,7 +34,6 @@ import {
   queueToolResult,
   toTurnEndReason,
   type CreateNativeSessionInput,
-  type ElicitationBinding,
   type ElicitationOutcome,
   type NativeAgentDefaultModelService,
   type NativeAgentsService,
@@ -47,10 +45,8 @@ import {
   type NativeSessionStoreService,
   type NativeTurnEndReason,
   type NativeWorkingDirectoryService,
-  type NativeWorkspaceLike,
   type NativeWorkspaceRegistryService,
   type OpenNativeTurnInput,
-  type ToolState,
   type TurnState,
 } from './stream.js'
 import {
@@ -70,7 +66,6 @@ import {
   classifyToolForAdvertisement,
   mergeToolFields,
   normalizeTodoStatus,
-  parseTodoToolInput,
   safeJsonStringify,
 } from './tool-mapper.js'
 
@@ -92,7 +87,10 @@ export class NativeSessionBridge {
   }
 
   private agentRegistry(): NativeAgentsService | undefined {
-    const rootCtx = (this.ctx as unknown as Readonly<Record<symbol, Context | undefined>>)[CORDIS_ROOT]
+    const rawRoot: unknown = Reflect.get(this.ctx, CORDIS_ROOT)
+    const rootCtx = typeof rawRoot === 'object' && rawRoot !== null && 'get' in rawRoot && typeof rawRoot.get === 'function'
+      ? rawRoot as Pick<Context, 'get'>
+      : undefined
     return (rootCtx === undefined ? undefined : getService<NativeAgentsService>(rootCtx, 'agents'))
       ?? getService<NativeAgentsService>(this.ctx, 'agents')
   }
@@ -645,9 +643,7 @@ export class NativeSessionBridge {
         arguments: '{}',
         title: fields.title ?? acpToolCallId,
         ...nextStatus === undefined ? {} : { status: nextStatus },
-        advertised: false,
-        resultReady: false,
-        settled: false,
+        phase: { kind: 'pending' },
         cwd: turn.cwd,
       }
       turn.tools.set(acpToolCallId, state)
@@ -655,7 +651,7 @@ export class NativeSessionBridge {
     state.sawAcpToolUpdate = true
     mergeToolFields(state, fields, nextStatus)
 
-    if (!state.advertised) {
+    if (state.phase.kind === 'pending') {
       const spec = classifyToolForAdvertisement(state)
       if (spec.name === 'acp_tool' && (state.status === 'pending' || state.status === undefined)) {
         return
@@ -663,7 +659,7 @@ export class NativeSessionBridge {
       advertiseToolState(this.ctx, handle.session, turn, state, spec)
     }
 
-    if (state.advertised && !state.resultReady && (state.status === 'completed' || state.status === 'failed')) {
+    if (state.phase.kind === 'advertised' && (state.status === 'completed' || state.status === 'failed')) {
       queueToolResult(handle.session, turn, state, (s, t) => this.flushSettledToolBatch(s, t))
     }
   }
@@ -685,12 +681,12 @@ export class NativeSessionBridge {
     if (turn.elicitationBindings.has(requestId)) return
 
     const matched = toolCallId !== undefined ? turn.tools.get(toolCallId) : undefined
-    if (matched !== undefined && !matched.settled) {
-      if (matched.advertised && matched.name === 'ask_user_question') {
+    if (matched !== undefined && matched.phase.kind !== 'settled') {
+      if (matched.phase.kind !== 'pending' && matched.name === 'ask_user_question') {
         turn.elicitationBindings.set(requestId, { kind: 'tool', acpToolCallId: matched.acpToolCallId })
         return
       }
-      if (!matched.advertised) {
+      if (matched.phase.kind === 'pending') {
         matched.advertisedQuestions = questions
         advertiseToolState(this.ctx, handle.session, turn, matched, {
           name: 'ask_user_question',
@@ -743,7 +739,7 @@ export class NativeSessionBridge {
     }
 
     const state = turn.tools.get(binding.acpToolCallId)
-    if (state === undefined || state.settled) return
+    if (state === undefined || state.phase.kind === 'settled') return
     applyElicitationOutcome(handle.session, turn, state, outcome, (s, t) => this.flushSettledToolBatch(s, t))
   }
 
@@ -842,19 +838,19 @@ export class NativeSessionBridge {
     const turn = this.turns.get(sessionId)
     if (turn !== undefined && !turn.closed && handle !== undefined) {
       for (const state of turn.tools.values()) {
-        if (!state.advertised && !state.settled) {
+        if (state.phase.kind === 'pending') {
           advertiseToolState(this.ctx, handle.session, turn, state)
         }
       }
       commitAssistantStream(this.ctx, handle.session, turn, [], usage, contextUsedTokens)
       for (const state of turn.pendingResults.splice(0)) {
-        if (!state.settled) {
+        if (state.phase.kind !== 'settled') {
           appendToolResult(handle.session, turn, state)
         }
       }
       for (const state of turn.tools.values()) {
-        if (state.advertised && !state.settled) {
-          state.resultReady = true
+        if (state.phase.kind === 'advertised' || state.phase.kind === 'result-ready') {
+          state.phase = { kind: 'result-ready' }
           appendInterruptedToolResult(handle.session, turn, state, reason)
         }
       }
@@ -1020,14 +1016,14 @@ export class NativeSessionBridge {
       )
       if (binding.outcome !== undefined) {
         applyElicitationOutcome(session, turn, state, binding.outcome, (s, t) => this.flushSettledToolBatch(s, t), false)
-        state.resultReady = true
+        state.phase = { kind: 'result-ready' }
         state.status = binding.outcome.kind === 'accepted' ? 'completed' : 'failed'
         turn.openToolIds.delete(state.dshCallId)
         appendToolResult(session, turn, state)
         turn.stepSettledTools = true
       } else if (interruptReason !== undefined) {
-        state.questionVerdict = 'cancelled'
-        state.resultReady = true
+        state.questionOutcome = { kind: 'cancelled' }
+        state.phase = { kind: 'result-ready' }
         appendInterruptedToolResult(session, turn, state, interruptReason)
         turn.stepSettledTools = true
       }
@@ -1039,7 +1035,7 @@ export class NativeSessionBridge {
     commitAssistantStream(this.ctx, session, turn)
     const ready = turn.pendingResults.splice(0)
     for (const state of ready) {
-      if (!state.settled) {
+      if (state.phase.kind !== 'settled') {
         appendToolResult(session, turn, state)
       }
     }

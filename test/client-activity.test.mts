@@ -5,9 +5,10 @@ import {
   assertEightLocaleParity,
   createObservableSource,
   createTestContext,
+  installDomEnvironment,
 } from '@miorin/dsh-plugin-test-kit'
-import { createElement, type ComponentType } from 'react'
-import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
+import { act, createElement, type ComponentType } from 'react'
+import type { Root } from 'react-dom/client'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 import type { ActivityRow } from '../src/lib/activity.ts'
 import { toUrl } from './sse-mock.mts'
@@ -17,10 +18,11 @@ const ACTIVITY_CONTENT = 'conversation.session.panel.activity.item.content'
 const ACTIVITY_ICON = 'conversation.session.panel.activity.icon'
 const CONFIG_SLOT = 'plugins.bundle.config'
 const TOOL_VIEW_SLOT = 'tool.call.toolview'
-const globals = globalThis as Record<string, unknown>
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, appRequire)
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://host.invalid/harness/' })
+const { document } = dom
+const { createRoot } = await import('react-dom/client')
 
-type Labels = Record<string, string>
 type ContentSlotProps = {
   sessionId: string
   itemId: string
@@ -44,8 +46,9 @@ type ProjectedItem = {
 function page(testCase: TestContext, withSessionActivities = true) {
   const clock = testCase.mock.timers
   clock.enable({ apis: ['Date', 'setTimeout'], now: 1000000 })
-  const doc = Object.assign(new EventTarget(), { hidden: false, baseURI: 'https://host.invalid/harness/' })
-  globals.document = doc
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+  document.body.innerHTML = '<div id="root"></div>'
+  const container = document.querySelector('#root')!
   const requests: { url: URL; signal: AbortSignal; resolve: (response: Response) => void }[] = []
   testCase.mock.method(globalThis, 'fetch', (rawInput: string | URL | Request, options: RequestInit) => {
     const url = toUrl(rawInput)
@@ -95,29 +98,32 @@ function page(testCase: TestContext, withSessionActivities = true) {
     return origSlotInject(name, install as () => void | (() => void))
   }
   const origSlotRegister = ctx.slots.register
-  ctx.slots.register = (options: Record<string, unknown>, component: ComponentType<ContentSlotProps>) => {
-    slots.push({ name: String(options.name), options, component })
-    return origSlotRegister(options as { name: string }, component)
-  }
+  ctx.slots.register = (<P extends Record<string, unknown>>(options: { name: string } & Record<string, unknown>, component: (props: P) => unknown) => {
+    slots.push({ name: String(options.name), options, component: component as unknown as ComponentType<ContentSlotProps> })
+    return origSlotRegister(options, component)
+  }) as typeof ctx.slots.register
   const applyCtx = (_includeActivities: boolean) => {
     plugin.apply(ctx)
   }
   applyCtx(withSessionActivities)
   const translations = ctx.locale.getNamespace('acpAgents')!
-  let tree: ReactTestRenderer | undefined
+  let root: Root | undefined
   const releases: (() => void)[] = []
   async function unmount() {
-    await act(() => tree?.unmount())
-    tree = undefined
+    if (root !== undefined) {
+      const current = root
+      root = undefined
+      await act(async () => { current.unmount() })
+    }
   }
   testCase.after(async () => {
     for (const release of releases.splice(0)) release()
     await unmount()
     ctx.disposeSync()
-    delete globals.document
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
   })
   return {
-    requests, slots, translations, ctx, activitySources, applyCtx, unmount,
+    requests, slots, translations, ctx, activitySources, applyCtx, unmount, container,
     setSessionRunning(sessionId: string, next: boolean) {
       runningBySession.set(sessionId, next)
       sessionsList.set({
@@ -140,34 +146,28 @@ function page(testCase: TestContext, withSessionActivities = true) {
         },
       }
     },
-    get tree() { return tree! },
     async showDrawer(sessionId: string, itemId: string) {
-      const labels = translations[ctx.locale.getSnapshot().active]
+      const labels = translations[ctx.locale.getSnapshot().active]!
       const props: ContentSlotProps = {
         sessionId,
         itemId,
-        t: (key, args = {}) => labels[key].replace(/\{(\w+)\}/g, (_, name: string) => String(args[name])),
+        t: (key, args = {}) => labels[key]!.replace(/\{(\w+)\}/g, (_, name: string) => String(args[name])),
       }
       const contentSlot = slots.find(slot => slot.name === ACTIVITY_CONTENT)!
       await act(async () => {
-        const element = createElement(contentSlot.component, props)
-        if (tree) tree.update(element)
-        else tree = create(element)
+        if (root === undefined) root = createRoot(container)
+        root.render(createElement(contentSlot.component, props))
       })
     },
     async respond(index: number, rows: unknown[]) {
-      await act(async () => requests[index].resolve(Response.json({ rows })))
+      await act(async () => { requests[index]!.resolve(Response.json({ rows })) })
     },
-    async tick(ms: number) { await act(async () => clock.tick(ms)) },
+    async tick(ms: number) { await act(async () => { clock.tick(ms) }) },
     async visibility(hidden: boolean) {
-      doc.hidden = hidden
-      await act(async () => { doc.dispatchEvent(new Event('visibilitychange')) })
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')) })
     },
   }
-}
-
-function text(node: ReactTestInstance): string {
-  return node.children.map(child => typeof child === 'string' ? child : child.type === 'style' ? '' : text(child)).join(' ')
 }
 
 function row(id: string, state: ActivityRow['state']): ActivityRow {
@@ -202,6 +202,7 @@ test('sessionPanelActivities source projects expand actions, weights, disambigua
   const p = page(t)
   assert.equal(p.activitySources.length, 1)
   const [source] = p.activitySources
+  assert.ok(source)
   assert.equal(source.id, 'acp-activity')
   assert.equal(source.order, 210)
   assert.equal(source.title(), 'ACP 运行详情')
@@ -277,45 +278,45 @@ test('expanded activity content drawer renders multiline prompt, live timer, exa
   const second = { ...row('B', 'running'), title: first.title, agentName: 'agent-2', model: 'model B' }
 
   const obs = p.observe(sessionId)
-  assert.deepEqual(p.requests[0].url.searchParams.getAll('sessionId'), [sessionId])
+  assert.deepEqual(p.requests[0]!.url.searchParams.getAll('sessionId'), [sessionId])
   await p.respond(0, [first, second, { ...first, id: 'invalid', agentName: {} }])
   assert.equal(obs.getSnapshot().length, 2)
 
   await p.showDrawer(sessionId, 'missing')
-  assert.equal(p.tree.toJSON(), null)
+  assert.equal(p.container.innerHTML, '')
 
   await p.showDrawer(sessionId, 'B')
-  const panelB = () => p.tree.root.findByType('dl')
-  assert.match(text(panelB()), /model B/)
-  assert.doesNotMatch(text(panelB()), /原始任务/)
+  const panelB = () => p.container.querySelector('dl')!
+  assert.match(panelB().textContent ?? '', /model B/)
+  assert.doesNotMatch(panelB().textContent ?? '', /原始任务/)
 
   await p.showDrawer(sessionId, 'A')
-  const stateNode = () => p.tree.root.findByProps({ className: 'acp-activity-state' })
-  const stateDot = () => stateNode().findByProps({ 'data-primitive': 'StateDot' })
-  const promptNodes = () => p.tree.root.findAllByProps({ className: 'acp-prompt' })
-  assert.equal(p.tree.root.findAllByType('style').length, 0, 'activity drawer must not mount per-instance <style>')
-  assert.equal(stateNode().props['data-state'], 'running')
-  assert.equal(stateDot().props['data-state'], 'ongoing')
-  assert.equal(text(stateNode()).trim(), '进行中')
-  assert.deepEqual(promptNodes()[0].children, [prompt])
+  const stateNode = () => p.container.querySelector<HTMLElement>('.acp-activity-state')!
+  const stateDot = () => stateNode().querySelector<HTMLElement>('[data-primitive="StateDot"]')!
+  const promptNodes = () => p.container.querySelectorAll<HTMLElement>('.acp-prompt')
+  assert.equal(p.container.querySelectorAll('style').length, 0, 'activity drawer must not mount per-instance <style>')
+  assert.equal(stateNode().getAttribute('data-state'), 'running')
+  assert.equal(stateDot().getAttribute('data-state'), 'ongoing')
+  assert.equal(stateNode().textContent?.trim(), '进行中')
+  assert.equal(promptNodes()[0]!.textContent, prompt)
   for (const value of ['codex', 'astra', 'read file', '9', '1:02']) {
-    assert.ok(text(panelB()).includes(value), value)
+    assert.ok((panelB().textContent ?? '').includes(value), value)
   }
 
   await p.tick(1000)
-  assert.match(text(panelB()), /1:03/)
+  assert.match(panelB().textContent ?? '', /1:03/)
 
   await p.tick(1500)
   const settled = { ...first, state: 'timeout' as const, endedAt: Date.now() }
   await p.respond(1, [second, settled])
-  assert.equal(stateNode().props['data-state'], 'timeout')
-  assert.equal(stateDot().props['data-state'], 'error')
-  assert.equal(text(stateNode()).trim(), '已超时')
-  assert.doesNotMatch(text(panelB()), /read file|model B/)
-  assert.deepEqual(promptNodes()[0].children, [prompt])
-  const frozenText = text(panelB())
+  assert.equal(stateNode().getAttribute('data-state'), 'timeout')
+  assert.equal(stateDot().getAttribute('data-state'), 'error')
+  assert.equal(stateNode().textContent?.trim(), '已超时')
+  assert.doesNotMatch(panelB().textContent ?? '', /read file|model B/)
+  assert.equal(promptNodes()[0]!.textContent, prompt)
+  const frozenText = panelB().textContent ?? ''
   await p.tick(2000)
-  assert.equal(text(panelB()), frozenText, 'terminal elapsed time is frozen')
+  assert.equal(panelB().textContent ?? '', frozenText, 'terminal elapsed time is frozen')
 })
 
 test('a delegation waiting for its parent stays live in the summary, hover card and drawer', async t => {
@@ -324,18 +325,19 @@ test('a delegation waiting for its parent stays live in the summary, hover card 
   const waiting = { ...row('A', 'awaitingApproval'), agentName: 'agent-1' }
   await p.respond(0, [waiting])
   const [item] = obs.getSnapshot()
+  assert.ok(item)
   assert.equal(item.status, 'waiting')
   assert.equal(item.weight, undefined)
   assert.equal(item.text, `等待主智能体审批 · ${waiting.title} · agent-1`)
   assert.equal(item.details?.statusText, '等待主智能体审批')
   await p.showDrawer('parent', 'A')
-  assert.match(text(p.tree.root), /等待主智能体审批/u)
+  assert.match(p.container.textContent ?? '', /等待主智能体审批/u)
   await p.tick(1000)
-  assert.match(text(p.tree.root), /1:03/u)
+  assert.match(p.container.textContent ?? '', /1:03/u)
   await p.tick(1500)
   await p.respond(1, [{ ...waiting, state: 'running' }])
-  assert.equal(obs.getSnapshot()[0].text, `${waiting.title} · agent-1`)
-  assert.match(text(p.tree.root), /进行中/u)
+  assert.equal(obs.getSnapshot()[0]!.text, `${waiting.title} · agent-1`)
+  assert.match(p.container.textContent ?? '', /进行中/u)
 })
 
 test('stays empty for an idle session without valid activity and does not poll', async t => {
@@ -356,7 +358,7 @@ test('ending the parent turn during discovery refetches once to pick up a late b
   const obs = p.observe('parent')
   p.setSessionRunning('parent', false)
   assert.equal(p.requests.length, 1)
-  assert.equal(p.requests[0].signal.aborted, false)
+  assert.equal(p.requests[0]!.signal.aborted, false)
   await p.respond(0, [])
   assert.equal(p.requests.length, 2)
   await p.respond(1, [row('late', 'running')])
@@ -368,10 +370,10 @@ test('ending the parent turn during discovery refetches once to pick up a late b
 test('an idle session retries a failed first read, restores history, then stops polling', async t => {
   const p = page(t)
   const obs = p.observe('past')
-  await act(async () => p.requests[0].resolve(new Response(null, { status: 503 })))
+  await act(async () => { p.requests[0]!.resolve(new Response(null, { status: 503 })) })
   await p.tick(8000)
   assert.equal(p.requests.length, 2, 'the first failure is retried')
-  await act(async () => p.requests[1].resolve(new Response(null, { status: 503 })))
+  await act(async () => { p.requests[1]!.resolve(new Response(null, { status: 503 })) })
   await p.tick(8000)
   assert.equal(p.requests.length, 2, 'consecutive failures back off')
   await p.tick(8000)
@@ -387,13 +389,13 @@ test('a temporarily unavailable background call retries and an access denial cle
   const obs = p.observe('background')
   await p.respond(0, [row('active', 'running')])
   await p.tick(2500)
-  await act(async () => p.requests[1].resolve(new Response(null, { status: 503 })))
+  await act(async () => { p.requests[1]!.resolve(new Response(null, { status: 503 })) })
   assert.equal(obs.getSnapshot()[0]?.details?.statusText, '进行中', 'transient failure preserves the row')
   await p.tick(8000)
   await p.respond(2, [row('active', 'running')])
   assert.equal(obs.getSnapshot()[0]?.details?.statusText, '进行中')
   await p.tick(2500)
-  await act(async () => p.requests[3].resolve(new Response(null, { status: 403 })))
+  await act(async () => { p.requests[3]!.resolve(new Response(null, { status: 403 })) })
   assert.deepEqual(obs.getSnapshot(), [])
   await p.tick(60000)
   assert.equal(p.requests.length, 4)
@@ -404,11 +406,11 @@ test('session switches, hidden pages and releases abort pending work and discard
   const one = p.observe('one')
   one.release()
   const two = p.observe('two')
-  assert.ok(p.requests[0].signal.aborted)
+  assert.ok(p.requests[0]!.signal.aborted)
   await p.respond(0, [row('stale', 'running')])
   assert.deepEqual(two.getSnapshot(), [])
   await p.visibility(true)
-  assert.ok(p.requests[1].signal.aborted)
+  assert.ok(p.requests[1]!.signal.aborted)
   await p.respond(1, [row('also stale', 'running')])
   await p.tick(60000)
   assert.deepEqual(two.getSnapshot(), [])
@@ -420,7 +422,7 @@ test('session switches, hidden pages and releases abort pending work and discard
   two.release()
   const three = p.observe('three')
   three.release()
-  assert.ok(p.requests[3].signal.aborted)
+  assert.ok(p.requests[3]!.signal.aborted)
   await p.visibility(true)
   await p.visibility(false)
   assert.equal(p.requests.length, 4)

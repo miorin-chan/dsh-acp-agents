@@ -3,6 +3,7 @@ import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import type { ActivityRow } from '../src/lib/activity.ts'
+import { deferred } from '../fixtures/session-harness.mts'
 import { startActivity } from '../lib/activity.js'
 import { openActivityStore } from '../lib/dsh/delegation/activity.js'
 import { apply } from '../index.js'
@@ -128,7 +129,7 @@ test('an early permission request survives agent publication and stays out of hi
   t.after(() => fixture.dispose())
   const { publish } = fixture.start()
   const activity = startActivity({ id: 'task', title: 'Review', profile: 'codex', prompt: 'Review' },
-    entry => publish('A', entry))
+    (entry: ActivityRow) => publish('A', entry))
   activity.running({ toolCalls: 1, awaitingApproval: true })
   activity.published('agent-1')
   publish('A', row('task', 'starting'))
@@ -170,7 +171,7 @@ test('keeps every active run plus the 32 most recently finished and never restor
 })
 
 test('shows concurrent finishes immediately, flushes the latest snapshot and retries failed durability once at shutdown', async () => {
-  const firstWrite = Promise.withResolvers<void>()
+  const firstWrite = deferred<void>()
   let attempts = 0
   const fixture = host({ beforeWrite: async () => {
     attempts++
@@ -199,7 +200,7 @@ test('shows concurrent finishes immediately, flushes the latest snapshot and ret
 })
 
 test('closes storage acquired after the owner unloads during startup', async () => {
-  const opened = Promise.withResolvers<void>()
+  const opened = deferred<void>()
   const fixture = host({ beforeOpen: () => opened.promise })
   const store = fixture.start()
   store.publish('A', row('quick', 'completed'))
@@ -214,7 +215,7 @@ test('preserves quick cold-start runs, merges durable history and survives optio
   const seed = host()
   seed.start().publish('A', row('previous', 'completed'))
   await seed.dispose()
-  const opened = Promise.withResolvers<void>()
+  const opened = deferred<void>()
   const fixture = host({ disk: seed.disk, beforeOpen: () => opened.promise })
   const { publish } = fixture.start()
   publish('A', row('quick', 'completed', 2))
@@ -236,9 +237,9 @@ test('preserves quick cold-start runs, merges durable history and survives optio
 })
 
 test('the registered ask_acp tool can start and finish before storage becomes available', async () => {
-  const opened = Promise.withResolvers<void>()
+  const opened = deferred<void>()
   const fixture = host({ beforeOpen: () => opened.promise })
-  const done = Promise.withResolvers<{ stopReason: string, output: never[] }>()
+  const done = deferred<{ stopReason: string, output: never[] }>()
   type Ask = (args: unknown, exec: unknown) => Promise<{ state: string }>
   let ask: Ask | undefined
   apply({ ...fixture.ctx,

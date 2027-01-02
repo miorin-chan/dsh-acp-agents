@@ -36,6 +36,7 @@ import {
   Tooltip,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { modelOptions } from '@miorin/acp-client/core'
 import { isComposingEvent, isExclusiveModifier } from '@miorin/workbench-ui/keyboard'
@@ -88,21 +89,6 @@ export { buildOfflineHeroOptions }
 const COMPOSER_CARD_SELECTOR = '[data-composer-card]'
 const COMPOSER_EDITOR_SELECTOR = '[data-composer-input][contenteditable="true"]'
 const HIGHLIGHTED_CANDIDATE_SELECTOR = '[data-trigger-menu] [role="listbox"][aria-activedescendant]'
-
-interface DynamicSlotHost {
-  inject(slot: string, callback: () => () => void): () => void
-  register(
-    options: {
-      readonly name: string
-      readonly id?: string
-      readonly order?: number
-      readonly priority?: number
-      readonly locale?: string
-      readonly select?: (owner: Record<string, unknown>) => unknown
-    },
-    component: (props: Record<string, unknown>) => unknown,
-  ): () => void
-}
 
 interface ComposerEnterHandler {
   readonly anchor: HTMLElement
@@ -950,7 +936,7 @@ export function attachNativeInputIntegration(
   const { t, tConv, openDialog } = options
   const fallbackSubmission = createSubmissionRuntime()
   const activeSubmission = options.submissionRuntime ?? fallbackSubmission
-  const slots = scope.slots as unknown as DynamicSlotHost
+  const { slots } = scope
   const stopStore = store.start(false)
   let disposed = false
 
@@ -979,8 +965,13 @@ export function attachNativeInputIntegration(
     for (const stop of placeholderRegs.values()) stop()
     placeholderRegs.clear()
   }
-  const renderPlaceholder = (props: Record<string, unknown>) => (
-    <AcpInputPlaceholder {...props} store={store} t={t} tConv={tConv} />
+  const renderPlaceholder = (props: PropsRuntime<'conversation.input.placeholder'> & { readonly matched: string }) => (
+    <AcpInputPlaceholder
+      {...props}
+      store={store}
+      t={t}
+      tConv={tConv}
+    />
   )
   const syncPlaceholders = (): void => {
     if (disposed || !placeholderSlotReady) return
@@ -1046,7 +1037,7 @@ export function attachNativeInputIntegration(
   const stopFrameSlot = slots.inject('conversation.hero.frame', () => slots.register({
     name: 'conversation.hero.frame',
     id: 'acp-input-keymap',
-  }, props => <AcpHeroInputFrame>{props.children as ReactNode}</AcpHeroInputFrame>))
+  }, props => <AcpHeroInputFrame>{props.children}</AcpHeroInputFrame>))
 
   bridge.syncBlocks()
   const offStore = store.subscribe(() => {

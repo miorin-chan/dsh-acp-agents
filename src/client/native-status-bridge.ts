@@ -22,21 +22,18 @@ interface NativeSessionsStatusHost {
   refresh?(): Promise<void>
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
+const hasFn = (v: Record<string, unknown>, k: string): boolean => typeof v[k] === 'function'
+
+function isSessionsStatusHost(candidate: unknown): candidate is NativeSessionsStatusHost {
+  return isRecord(candidate) && isRecord(candidate.list)
+    && hasFn(candidate.list, 'getSnapshot') && hasFn(candidate.list, 'subscribe')
+    && hasFn(candidate, 'handleSessionStatus')
+}
+
 function readSessionsStatusHost(scope: Pick<Context, 'get'>): NativeSessionsStatusHost | undefined {
-  const candidate = (scope as { get?(name: string): unknown }).get?.('sessions') as
-    | {
-      readonly list?: { getSnapshot?: unknown; subscribe?: unknown }
-      handleSessionStatus?: unknown
-    }
-    | undefined
-  if (
-    typeof candidate?.list?.getSnapshot === 'function'
-    && typeof candidate.list.subscribe === 'function'
-    && typeof candidate.handleSessionStatus === 'function'
-  ) {
-    return candidate as unknown as NativeSessionsStatusHost
-  }
-  return undefined
+  const candidate = (scope as { get?(name: string): unknown }).get?.('sessions')
+  return isSessionsStatusHost(candidate) ? candidate : undefined
 }
 
 interface PendingInteractionHost {
@@ -48,13 +45,13 @@ interface PendingInteractionHost {
   ) => () => void
 }
 
+function isPendingInteractionHost(candidate: unknown): candidate is PendingInteractionHost {
+  return isRecord(candidate) && hasFn(candidate, 'registerPendingInteraction')
+}
+
 function readPendingInteractionHost(scope: Pick<Context, 'get'>): PendingInteractionHost | undefined {
-  const candidate = (scope as { get?(name: string): unknown }).get?.('uiSession') as
-    | { registerPendingInteraction?: unknown }
-    | undefined
-  return typeof candidate?.registerPendingInteraction === 'function'
-    ? candidate as unknown as PendingInteractionHost
-    : undefined
+  const candidate = (scope as { get?(name: string): unknown }).get?.('uiSession')
+  return isPendingInteractionHost(candidate) ? candidate : undefined
 }
 
 export interface NativeStatusBridge {
@@ -148,23 +145,23 @@ export function createNativeStatusBridge(
     for (const raw of snapshot.state?.conversations ?? []) {
       const conv = currentConversation(snapshot, raw.id) ?? raw
       if (conv.released || conv.cancelling || snapshot.cancellingIds.includes(conv.id)) continue
-      const pendingPerms = 'pendingPermissionRequests' in conv
-        ? (conv as AcpConversationView).pendingPermissionRequests
-        : conv.pendingPermissions
-      const permToken = pendingPerms !== undefined
-        ? pendingPerms[0]?.requestId
-        : (conv.pendingPermission ? 'pending' : undefined)
-      if (permToken !== undefined && permToken !== '') {
+      const pickToken = (
+        reqs: readonly { readonly requestId: string }[] | undefined,
+        flag: boolean,
+      ): string | undefined => (reqs !== undefined ? reqs[0]?.requestId : flag ? 'pending' : undefined)
+      const permToken = pickToken(
+        'pendingPermissionRequests' in conv ? (conv as AcpConversationView).pendingPermissionRequests : conv.pendingPermissions,
+        conv.pendingPermission,
+      )
+      if (permToken) {
         desired.set(conv.id, { key: `acp-permission:${conv.id}:${permToken}`, kind: 'approval' })
         continue
       }
-      const pendingQs = 'pendingQuestionRequests' in conv
-        ? (conv as AcpConversationView).pendingQuestionRequests
-        : conv.pendingQuestions
-      const qToken = pendingQs !== undefined
-        ? pendingQs[0]?.requestId
-        : (conv.pendingQuestion ? 'pending' : undefined)
-      if (qToken !== undefined && qToken !== '') {
+      const qToken = pickToken(
+        'pendingQuestionRequests' in conv ? (conv as AcpConversationView).pendingQuestionRequests : conv.pendingQuestions,
+        conv.pendingQuestion,
+      )
+      if (qToken) {
         desired.set(conv.id, { key: `acp-question:${conv.id}:${qToken}`, kind: 'question' })
       }
     }

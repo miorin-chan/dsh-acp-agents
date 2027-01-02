@@ -10,7 +10,6 @@ import type { Domain, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import {
   AcpError,
   modelOptions,
-  observeCatalog,
   optionValues,
   validateConfigOptionValue,
   type AcpConfigOption,

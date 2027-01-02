@@ -7,9 +7,8 @@
  * @module @miorin/dsh-acp-agents/client/session-docks
  */
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
-  Button,
   FileTypeIcon,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -20,11 +19,9 @@ import {
   IconSendOutlineRegular,
   IconTrashOutlineRegular,
   InlineEditor,
-  StateDot,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
-import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import type { AcpQueuedPrompt } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import type { AcpOptimisticPrompt } from './session-store.js'

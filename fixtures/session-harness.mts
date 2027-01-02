@@ -3,7 +3,22 @@ import { Context } from '@deepseek-ai/cordis'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { createFakeAcp, type FakeAgentOptions } from './fake-agent.mts'
-import { normalizeConfig, type ProfileConfig } from '../lib/acp-client.js'
+import { normalizeConfig } from '../lib/acp-client.js'
+import type { ProfileConfig } from '../src/lib/acp-client.ts'
+
+export function deferred<T = void>(): {
+  promise: Promise<T>
+  resolve: (value: T | PromiseLike<T>) => void
+  reject: (reason?: unknown) => void
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
 import { registerSessionRoutes } from '../lib/dsh/sessions/routes.js'
 
@@ -311,7 +326,7 @@ export function createMemoryNativeSessions(
     await data.flush()
     const detach = sessions.enter(session)
     sessions.announce(session)
-    const agentsSvc = ctx.get('agents') as { turnBoundaryOf(target: MemoryNativeSession): { readonly lastTurn: number } }
+    const agentsSvc = ctx.get('agents') as unknown as { turnBoundaryOf(target: MemoryNativeSession): { readonly lastTurn: number } }
     const agent: MemoryNativeAgent = {
       id,
       ctx: new Context(),
@@ -395,10 +410,10 @@ export function createMemoryNativeSessions(
     },
   })
 
-  ctx.on('agent/assistant-stream', ((payload: { agent: { session: { id: string } }; frame: Record<string, unknown> }) => {
+  ctx.on('agent/assistant-stream' as never, ((payload: { agent: { session: { id: string } }; frame: Record<string, unknown> }) => {
     streams.push({ sessionId: payload.agent.session.id, frame: payload.frame })
   }) as never)
-  ctx.on('api-session/status', ((sessionId: string, running: boolean) => {
+  ctx.on('api-session/status' as never, ((sessionId: string, running: boolean) => {
     statuses.push({ sessionId, running })
   }) as never)
 

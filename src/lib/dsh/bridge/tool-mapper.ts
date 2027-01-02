@@ -23,8 +23,6 @@ import {
   type TurnState,
 } from './stream.js'
 
-const CORDIS_ROOT = Symbol.for('cordis.root')
-
 const LANG_BY_EXT: Readonly<Record<string, string>> = {
   '.ts': 'ts',
   '.tsx': 'tsx',
@@ -319,9 +317,7 @@ export function advertiseSyntheticQuestion(
     arguments: args,
     title: questions[0]?.question ?? 'ask_user_question',
     status: 'in_progress',
-    advertised: false,
-    resultReady: false,
-    settled: false,
+    phase: { kind: 'pending' },
     advertisedQuestions: questions,
     sawAcpToolUpdate: false,
     cwd: turn.cwd,
@@ -341,8 +337,7 @@ export function applyElicitationOutcome(
   settleIfOpen = true,
 ): void {
   if (outcome.kind === 'accepted') {
-    state.questionVerdict = 'accepted'
-    const existing = state.questionAnswers ?? []
+    const existing = state.questionOutcome?.kind === 'accepted' ? state.questionOutcome.answers : []
     const advertised = state.advertisedQuestions ?? []
     let incoming = outcome.answers
     if (advertised.length > 0) {
@@ -371,16 +366,16 @@ export function applyElicitationOutcome(
     const merged = new Map<string, DshLoggedAnswer>()
     for (const answer of existing) merged.set(answer.id, answer)
     for (const answer of incoming) merged.set(answer.id, answer)
-    state.questionAnswers = [...merged.values()]
+    state.questionOutcome = { kind: 'accepted', answers: [...merged.values()] }
   } else if (outcome.kind === 'declined') {
-    state.questionVerdict = 'declined'
+    state.questionOutcome = { kind: 'declined' }
   } else {
-    if (state.questionVerdict !== 'accepted' && state.questionVerdict !== 'declined') {
-      state.questionVerdict = 'cancelled'
+    if (state.questionOutcome?.kind !== 'accepted' && state.questionOutcome?.kind !== 'declined') {
+      state.questionOutcome = { kind: 'cancelled' }
     }
   }
 
-  if (settleIfOpen && !state.sawAcpToolUpdate && !state.resultReady) {
+  if (settleIfOpen && !state.sawAcpToolUpdate && state.phase.kind !== 'result-ready' && state.phase.kind !== 'settled') {
     state.status = outcome.kind === 'accepted' ? 'completed' : 'failed'
     queueToolResult(session, turn, state, flushSettledToolBatch)
   }
@@ -393,7 +388,7 @@ export function advertiseToolState(
   state: ToolState,
   spec = classifyToolForAdvertisement(state),
 ): void {
-  if (state.advertised) return
+  if (state.phase.kind !== 'pending') return
   if ((turn.stepSettledTools || turn.stepHasAssistantMessage) && turn.openToolIds.size === 0) {
     commitAssistantStream(ctx, session, turn)
     advanceStep(session, turn)
@@ -416,7 +411,7 @@ export function advertiseToolState(
       arguments: state.arguments,
     }],
   ])
-  state.advertised = true
+  state.phase = { kind: 'advertised' }
   turn.openToolIds.add(state.dshCallId)
 }
 
@@ -431,7 +426,7 @@ export function mergeToolFields(state: ToolState, fields: ExtractedToolFields, n
   if (fields.locations !== undefined) state.locations = [...fields.locations]
   if (fields.rawInput !== undefined) state.rawInput = fields.rawInput
   if (fields.detail !== undefined) state.detail = fields.detail
-  if (nextStatus !== undefined && !state.resultReady && !state.settled) state.status = nextStatus
+  if (nextStatus !== undefined && state.phase.kind !== 'result-ready' && state.phase.kind !== 'settled') state.status = nextStatus
 }
 
 export function classifyToolForAdvertisement(state: ToolState): {
@@ -726,19 +721,28 @@ export function appendToolResult(session: NativeSessionLike, turn: TurnState, st
   let errorObj: { readonly name: string; readonly code: string; readonly reason: string } | undefined
 
   if (state.name === 'ask_user_question') {
-    if (state.questionVerdict === 'declined') {
-      isError = true
-      text = 'the user cancelled ask_user_question'
-      errorObj = { name: 'UserQuestionError', code: 'ASK_CANCELLED', reason: text }
-    } else if (state.questionVerdict === 'cancelled') {
-      isError = true
-      text = 'ask_user_question was aborted before the user answered'
-      errorObj = { name: 'UserQuestionError', code: 'ASK_ABORTED', reason: text }
-    } else if (state.questionAnswers !== undefined && state.questionAnswers.length > 0) {
-      isError = false
-      text = JSON.stringify({ answers: state.questionAnswers })
-    } else {
-      text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+    switch (state.questionOutcome?.kind) {
+      case 'declined':
+        isError = true
+        text = 'the user cancelled ask_user_question'
+        errorObj = { name: 'UserQuestionError', code: 'ASK_CANCELLED', reason: text }
+        break
+      case 'cancelled':
+        isError = true
+        text = 'ask_user_question was aborted before the user answered'
+        errorObj = { name: 'UserQuestionError', code: 'ASK_ABORTED', reason: text }
+        break
+      case 'accepted':
+        if (state.questionOutcome.answers.length > 0) {
+          isError = false
+          text = JSON.stringify({ answers: state.questionOutcome.answers })
+        } else {
+          text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+        }
+        break
+      case undefined:
+        text = state.output ?? state.detail ?? (failed ? `${state.title} failed` : `${state.title} completed`)
+        break
     }
   } else if (state.name === 'todo_write') {
     const todos = state.advertisedTodos
@@ -869,7 +873,7 @@ export function appendToolResultEvent(
     },
   }
   session.append([['tool/result', resultData, { surfaceOp: 'append' }]])
-  state.settled = true
+  state.phase = { kind: 'settled' }
   turn.openToolIds.delete(state.dshCallId)
 }
 
@@ -880,8 +884,8 @@ export function appendInterruptedToolResult(
   reason: NativeTurnEndReason,
 ): void {
   if (state.name === 'ask_user_question') {
-    if (state.questionVerdict !== 'accepted' && state.questionVerdict !== 'declined') {
-      state.questionVerdict = 'cancelled'
+    if (state.questionOutcome?.kind !== 'accepted' && state.questionOutcome?.kind !== 'declined') {
+      state.questionOutcome = { kind: 'cancelled' }
     }
     appendToolResult(session, turn, state)
     return

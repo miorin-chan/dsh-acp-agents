@@ -85,7 +85,7 @@ test('single-select preserves exact wire values separately from stripped display
     },
   })
   assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
+  if (!parsed.ok || parsed.value === undefined) return
 
   assert.equal(parsed.value.questions.length, 1)
   const q = parsed.value.questions[0]!
@@ -146,20 +146,20 @@ test('companion custom-answer fields pair by _meta, suffix, and standalone other
     },
   })
   assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
+  if (!parsed.ok || parsed.value === undefined) return
 
   assert.equal(parsed.value.questions.length, 2)
   const runtime = parsed.value.questions[0]!
   assert.equal(runtime.kind, 'select')
   if (runtime.kind !== 'select') return
   assert.equal(runtime.allowCustom, true)
-  assert.deepEqual(runtime.options.map(o => o.label), ['node', 'deno'])
+  assert.deepEqual(runtime.options.map((o: { label: string }) => o.label), ['node', 'deno'])
 
   const color = parsed.value.questions[1]!
   assert.equal(color.kind, 'select')
   if (color.kind !== 'select') return
   assert.equal(color.allowCustom, true)
-  assert.deepEqual(color.options.map(o => o.label), ['red', 'blue'])
+  assert.deepEqual(color.options.map((o: { label: string }) => o.label), ['red', 'blue'])
 
   const companionAnswers = [
     { id: 'runtime', selected: [], custom: 'bun' },
@@ -194,12 +194,12 @@ test('companion custom-answer fields pair by _meta, suffix, and standalone other
     },
   })
   assert.equal(singleStandaloneOther.ok, true)
-  if (!singleStandaloneOther.ok) return
+  if (!singleStandaloneOther.ok || singleStandaloneOther.value === undefined) return
   assert.equal(singleStandaloneOther.value.questions.length, 1)
   const onlyQ = singleStandaloneOther.value.questions[0]!
   assert.equal(onlyQ.kind, 'select')
   if (onlyQ.kind !== 'select') return
-  assert.deepEqual(onlyQ.options.map(o => o.label), ['a', 'b'])
+  assert.deepEqual(onlyQ.options.map((o: { label: string }) => o.label), ['a', 'b'])
   const encodedSingle = encodeFormElicitationAnswers(singleStandaloneOther.value, [
     { id: 'choice', selected: [], custom: 'c' },
   ])
@@ -241,7 +241,7 @@ test('open oneOf string branch allows direct custom input and multi-select enfor
     },
   })
   assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
+  if (!parsed.ok || parsed.value === undefined) return
 
   const tags = parsed.value.questions[1]!
   assert.equal(tags.kind, 'select')
@@ -257,7 +257,7 @@ test('open oneOf string branch allows direct custom input and multi-select enfor
 
   assert.equal(encodeFormElicitationAnswers(parsed.value, [
     { id: 'branch', selected: [], custom: 'feat/elicitation' },
-    { id: 'tags', selected: tags.options.map(o => o.value) },
+    { id: 'tags', selected: tags.options.map((o: { value: string }) => o.value) },
   ]).ok, false)
 
   const okAnswers = [
@@ -302,7 +302,7 @@ test('validates boolean, text bounds/pattern safety, number/integer bounds, opti
     },
   })
   assert.equal(form.ok, true)
-  if (!form.ok) return
+  if (!form.ok || form.value === undefined) return
 
   assert.equal(form.value.questions[0]?.kind, 'boolean')
   assert.equal(form.value.questions[2]?.kind, 'number')
@@ -355,7 +355,7 @@ test('validates boolean, text bounds/pattern safety, number/integer bounds, opti
     requestedSchema: { type: 'object', properties: {} },
   })
   assert.equal(empty.ok, true)
-  if (!empty.ok) return
+  if (!empty.ok || empty.value === undefined) return
   assert.equal(empty.value.questions[0]?.kind, 'boolean')
   const confirmYes = [{ id: empty.value.questions[0]!.id, selected: ['true'] }]
   assert.deepEqual(encodeFormElicitationAnswers(empty.value, confirmYes), {
@@ -431,7 +431,7 @@ test('parses and encodes live agy acp 1.5.26 elicitation/create payload for both
     },
   })
   assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
+  if (!parsed.ok || parsed.value === undefined) return
 
   assert.equal(parsed.value.questions.length, 1)
   const q = parsed.value.questions[0]!

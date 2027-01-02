@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import type { FakeAgentOptions } from '../fixtures/fake-agent.mts'
-import { startAcpRun } from '../lib/acp.js'
+import { deferred } from '../fixtures/session-harness.mts'
+import { startAcpRun as rawStartAcpRun } from '../lib/acp.js'
 import type { AcpActivity, AcpRunSpec } from '../src/lib/acp.ts'
+const startAcpRun = rawStartAcpRun as unknown as typeof import('../src/lib/acp.ts').startAcpRun
 
 async function observe(agent: FakeAgentOptions, overrides: Partial<AcpRunSpec> = {}) {
   const snapshots: AcpActivity[] = []
@@ -63,7 +65,7 @@ test('reports the peer default, legacy model or unknown without a requested mode
 
 test('publishes only a waiting flag until the last permission is answered, withdrawn or abandoned', async () => {
   const options = [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }]
-  const answer = Promise.withResolvers<string>()
+  const answer = deferred<string>()
   const { snapshots } = await observe({ async onPrompt(_params, api) {
     const first = api.requestPermission({ options, title: 'private details' }, 1)
     const second = api.requestPermission({ options, title: 'review' }, 2)

@@ -55,7 +55,16 @@ export async function startAcpRun(
       onNotificationError: spec.onNotificationError ?? ((error, method) => {
         spec.onDiagnostic?.(`ACP notification handler "${method}" failed: ${error instanceof Error ? error.message : String(error)}`)
       }),
-      spawn: spec.spawn as unknown as CoreAcpRunSpec['spawn'],
+      spawn: (childSpec) => {
+        const handle = spec.spawn(childSpec)
+        return {
+          ...handle.stdin === undefined ? {} : { stdin: handle.stdin },
+          ...handle.stdout === undefined ? {} : { stdout: handle.stdout },
+          done: handle.done,
+          terminate: () => handle.terminate(),
+          waitForExit: (signal) => handle.waitForExit(signal),
+        }
+      },
     },
   )
   return {

@@ -14,13 +14,19 @@ import type { AcpSessionStore } from './session-store.js'
 
 type InteractionsChunk = typeof import('./interactions-chunk.js')
 
-interface Owner {
-  process: AcpProcessView
-  conversation?: AcpConversationSummary
-  pendingPermissions?: AcpConversationSummary['pendingPermissions']
-  pendingQuestions?: AcpConversationSummary['pendingQuestions']
-  frontmost?: 'permission' | 'question'
-}
+type AttentionOwner =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'permission'; readonly pending: NonNullable<AcpConversationSummary['pendingPermissions']> }
+  | { readonly kind: 'question'; readonly pending: NonNullable<AcpConversationSummary['pendingQuestions']> }
+
+type Owner =
+  | { readonly kind: 'process'; readonly process: AcpProcessView }
+  | {
+      readonly kind: 'conversation'
+      readonly process: AcpProcessView
+      readonly conversation: AcpConversationSummary
+      readonly attention: AttentionOwner
+    }
 
 interface Review {
   kind: 'permission' | 'question'
@@ -75,44 +81,46 @@ export function attachActivityHub(
       const pendingQuestions = stopping || cancelling || conversation?.released ? undefined : conversation?.pendingQuestions
       const firstPerm = pendingPermissions?.[0]
       const firstQuestion = pendingQuestions?.[0]
-      const frontmost: Owner['frontmost'] = firstPerm !== undefined && (firstQuestion === undefined || firstPerm.at <= firstQuestion.at)
-        ? 'permission'
+      const attention: AttentionOwner = firstPerm !== undefined && (firstQuestion === undefined || firstPerm.at <= firstQuestion.at)
+        ? { kind: 'permission', pending: pendingPermissions! }
         : firstQuestion !== undefined
-          ? 'question'
-          : undefined
-      const attention = frontmost !== undefined
+          ? { kind: 'question', pending: pendingQuestions! }
+          : { kind: 'none' }
+      const hasAttention = attention.kind !== 'none'
       const title = conversationId === undefined ? t('processPreload')
         : conversation ? conversation.title.trim() || t('newConversation') : profileLabel
-      const meta = frontmost === 'permission' && pendingPermissions !== undefined
-        ? t('processPending', { count: pendingPermissions.length })
-        : frontmost === 'question' && pendingQuestions !== undefined
-          ? t('processPendingQuestions', { count: pendingQuestions.length })
+      const isPerm = attention.kind === 'permission'
+      const isQ = attention.kind === 'question'
+      const front = isPerm ? firstPerm : isQ ? firstQuestion : undefined
+      const meta = isPerm
+        ? t('processPending', { count: attention.pending.length })
+        : isQ
+          ? t('processPendingQuestions', { count: attention.pending.length })
           : cancelling ? t('cancelling') : processStatusText(process, t)
-      const frontTitle = frontmost === 'permission' ? firstPerm?.title : firstQuestion?.title
-      const frontAt = frontmost === 'permission' ? firstPerm?.at : firstQuestion?.at
-      owners.set(id, { process, conversation, pendingPermissions, pendingQuestions, frontmost })
+      owners.set(
+        id,
+        conversation !== undefined
+          ? { kind: 'conversation', process, conversation, attention }
+          : { kind: 'process', process },
+      )
       rows.push({
         id,
         title,
         meta,
-        kindLabel: frontmost === 'permission'
-          ? t('permissionTag')
-          : frontmost === 'question'
-            ? t('questionTag')
-            : t('navLabel'),
+        kindLabel: t(isPerm ? 'permissionTag' : isQ ? 'questionTag' : 'navLabel'),
         subtitle: conversationId !== undefined && !conversation ? process.cwd : profileLabel,
-        tooltip: [title, `${profileLabel} · ${process.cwd}`, meta, frontTitle].filter(Boolean).join('\n'),
-        timestamp: frontAt ?? process.startedAt,
-        urgency: attention ? 'attention' : stopping || cancelling ? 'warning' : status === 'idle' ? 'info' : 'active',
-        tone: frontmost === 'question'
+        tooltip: [title, `${profileLabel} · ${process.cwd}`, meta, front?.title].filter(Boolean).join('\n'),
+        timestamp: front?.at ?? process.startedAt,
+        urgency: hasAttention ? 'attention' : stopping || cancelling ? 'warning' : status === 'idle' ? 'info' : 'active',
+        tone: isQ
           ? 'brand'
-          : !attention && !cancelling && status === 'idle' && conversation?.status === 'error'
+          : !hasAttention && !cancelling && status === 'idle' && conversation?.status === 'error'
             ? 'error'
             : undefined,
         current: conversationId !== undefined ? conversationId === active.conversationId
           : active.view === 'hero' && catalog?.staged?.id === id && active.profileId === process.profileId && active.cwd === process.cwd,
         interactive: !!conversation || (conversationId === undefined && !stopping),
-        ariaHasPopup: attention ? 'dialog' : undefined,
+        ariaHasPopup: hasAttention ? 'dialog' : undefined,
         active: selected?.processId === id,
       })
     }
@@ -165,75 +173,51 @@ export function attachActivityHub(
       onActivate(id, context) {
         const owner = owners.get(id)
         if (disposed || selected || !owner) return
-        const { process, conversation, pendingPermissions, pendingQuestions, frontmost } = owner
-        if (!conversation) {
+        if (owner.kind === 'process') {
+          const { process } = owner
           if (process.conversationId !== undefined || process.status === 'stopping' || (catalog?.staged && catalog.staged.id !== id)) return
           context.closePopover()
           store.focusStagedHero(process.profileId, process.cwd)
           openHeroForStaged(process.profileId, process.cwd)
           return
         }
-        if (frontmost === 'permission') {
-          const requestId = pendingPermissions?.[0]?.requestId
-          if (!requestId) return navigate(conversation.id, context)
-          if (!store.isPending(conversation.id, requestId)) return
-          selected = { kind: 'permission', processId: id, conversation, requestId, anchor: context.rowElement, trigger: context.event }
-          publish()
-          return
-        }
-        if (frontmost === 'question') {
-          const requestId = pendingQuestions?.[0]?.requestId
-          if (!requestId) return navigate(conversation.id, context)
-          if (!store.isQuestionPending(conversation.id, requestId)) return
-          selected = { kind: 'question', processId: id, conversation, requestId, anchor: context.rowElement, trigger: context.event }
-          publish()
-          return
-        }
-        return navigate(conversation.id, context)
+        const { conversation, attention } = owner
+        if (attention.kind === 'none') return navigate(conversation.id, context)
+        const requestId = attention.pending[0]?.requestId
+        if (!requestId) return navigate(conversation.id, context)
+        const isPending = attention.kind === 'permission'
+          ? store.isPending(conversation.id, requestId)
+          : store.isQuestionPending(conversation.id, requestId)
+        if (!isPending) return
+        selected = { kind: attention.kind, processId: id, conversation, requestId, anchor: context.rowElement, trigger: context.event }
+        publish()
       },
       renderOverlay(overlay) {
         const current = useSyncExternalStore(subscribe, () => selected)
         if (!current) return null
+        const shared = {
+          ...current,
+          store,
+          t,
+          tConv,
+          onReview: (requestId: string) => {
+            const owner = owners.get(current.processId)
+            if (selected !== current || owner?.kind !== 'conversation'
+              || owner.conversation.id !== current.conversation.id
+              || owner.attention.kind !== current.kind
+              || !owner.attention.pending.some(item => item.requestId === requestId)) return
+            selected = { ...current, requestId }
+            publish()
+          },
+          onClose: () => { if (selected === current) { selected = undefined; publish() } },
+          openSource: () => navigate(current.conversation.id, overlay),
+          focusHeading: overlay.focusHeading,
+        }
         return (
           <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
-            {mod => current.kind === 'question' ? (
-              <mod.QuestionReview
-                key={current.requestId}
-                {...current}
-                store={store}
-                t={t}
-                tConv={tConv}
-                tQuestion={tQuestion}
-                onReview={requestId => {
-                  const owner = owners.get(current.processId)
-                  if (selected !== current || owner?.conversation?.id !== current.conversation.id
-                    || !owner.pendingQuestions?.some(item => item.requestId === requestId)) return
-                  selected = { ...current, requestId }
-                  publish()
-                }}
-                onClose={() => { if (selected === current) { selected = undefined; publish() } }}
-                openSource={() => navigate(current.conversation.id, overlay)}
-                focusHeading={overlay.focusHeading}
-              />
-            ) : (
-              <mod.PermissionReview
-                key={current.requestId}
-                {...current}
-                store={store}
-                t={t}
-                tConv={tConv}
-                onReview={requestId => {
-                  const owner = owners.get(current.processId)
-                  if (selected !== current || owner?.conversation?.id !== current.conversation.id
-                    || !owner.pendingPermissions?.some(item => item.requestId === requestId)) return
-                  selected = { ...current, requestId }
-                  publish()
-                }}
-                onClose={() => { if (selected === current) { selected = undefined; publish() } }}
-                openSource={() => navigate(current.conversation.id, overlay)}
-                focusHeading={overlay.focusHeading}
-              />
-            )}
+            {mod => current.kind === 'question'
+              ? <mod.QuestionReview key={current.requestId} {...shared} tQuestion={tQuestion} />
+              : <mod.PermissionReview key={current.requestId} {...shared} />}
           </LazyPanel>
         )
       },

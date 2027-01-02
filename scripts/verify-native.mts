@@ -7,7 +7,9 @@ import test, { after, before, type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
-import { startAcpRun, type AcpRunSpec } from '../lib/acp.js'
+import { startAcpRun as rawStartAcpRun } from '../lib/acp.js'
+import type { AcpRunSpec } from '../src/lib/acp.ts'
+const startAcpRun = rawStartAcpRun as unknown as typeof import('../src/lib/acp.ts').startAcpRun
 
 const name = 'acp-native-fixture'
 const windows = process.platform === 'win32'
@@ -115,7 +117,14 @@ function launch(t: TestContext, command: string, args: string[], options: Pick<A
     assert.ok(child)
     assert.equal(await child.waitForExit(AbortSignal.timeout(3000)), true)
     const outcome = await child.done
-    const events = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const events = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line) as {
+      method: string
+      cwd: string
+      pid: number
+      argv?: string[]
+      id?: unknown
+      params: { protocolVersion: number; cwd: string; mcpServers: unknown[]; sessionId?: string; prompt?: unknown; value?: unknown }
+    })
     assert.deepEqual(events.map(event => event.method), [...methods, 'eof'])
     const [agent, init, session] = events
     assert.equal(realpathSync(agent.cwd), cwd)

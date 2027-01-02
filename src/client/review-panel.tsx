@@ -17,14 +17,12 @@ export interface ReviewQueueItem {
   readonly title?: string
 }
 
-interface ReviewEntryState<T> {
-  readonly key: string
-  readonly entry: T | undefined
-  readonly attempt: number
-  readonly error: string | undefined
-  readonly missing: boolean
-  readonly closing: boolean
-}
+type ReviewEntryState<T> =
+  | { readonly phase: 'loading'; readonly key: string; readonly attempt: number }
+  | { readonly phase: 'error'; readonly key: string; readonly attempt: number; readonly error: string }
+  | { readonly phase: 'ready'; readonly key: string; readonly entry: T; readonly error?: string | undefined }
+  | { readonly phase: 'missing'; readonly key: string; readonly entry?: T | undefined }
+  | { readonly phase: 'closing'; readonly key: string; readonly entry?: T | undefined }
 
 export interface ReviewConversationEntryOptions<T> {
   readonly store: AcpSessionStore
@@ -37,13 +35,44 @@ export interface ReviewConversationEntryOptions<T> {
 }
 
 function initialEntryState<T>(key: string, initial: T | undefined): ReviewEntryState<T> {
-  return {
-    key,
-    entry: initial,
-    attempt: 0,
-    error: undefined,
-    missing: false,
-    closing: false,
+  return initial !== undefined
+    ? { phase: 'ready', key, entry: initial }
+    : { phase: 'loading', key, attempt: 0 }
+}
+
+function entryOfState<T>(state: ReviewEntryState<T>): T | undefined {
+  switch (state.phase) {
+    case 'ready':
+    case 'missing':
+    case 'closing':
+      return state.entry
+    case 'loading':
+    case 'error':
+      return undefined
+  }
+}
+
+function errorOfState<T>(state: ReviewEntryState<T>): string | undefined {
+  switch (state.phase) {
+    case 'error':
+    case 'ready':
+      return state.error
+    case 'loading':
+    case 'missing':
+    case 'closing':
+      return undefined
+  }
+}
+
+function attemptOfState<T>(state: ReviewEntryState<T>): number {
+  switch (state.phase) {
+    case 'loading':
+    case 'error':
+      return state.attempt
+    case 'ready':
+    case 'missing':
+    case 'closing':
+      return 0
   }
 }
 
@@ -71,7 +100,10 @@ export function useReviewConversationEntry<T>({
   const ownerPresent = (): boolean => processId === undefined || Boolean(store.getSnapshot().state?.processes?.some(
     process => process.id === processId && process.conversationId === conversationId && process.status !== 'stopping',
   ))
-  const expired = current.missing || !snapshot.activityHub || !ownerPresent() || !isStillPending(store, conversationId, requestId)
+  const expired = current.phase === 'missing'
+    || !snapshot.activityHub
+    || !ownerPresent()
+    || !isStillPending(store, conversationId, requestId)
 
   const updateState = (updater: (base: ReviewEntryState<T>) => ReviewEntryState<T>): void => {
     setState(prev => updater(prev.key === key ? prev : initialEntryState(key, initial)))
@@ -80,38 +112,83 @@ export function useReviewConversationEntry<T>({
   useLayoutEffect(() => {
     setState(prev => {
       const base = prev.key === key ? prev : initialEntryState(key, initial)
-      if (!expired || base.missing) return prev.key === key ? prev : base
-      return { ...base, missing: true }
+      if (!expired || base.phase === 'missing' || base.phase === 'closing') return prev.key === key ? prev : base
+      const entry = entryOfState(base)
+      return { phase: 'missing', key, ...entry === undefined ? {} : { entry } }
     })
   }, [key, initial, expired])
 
+  const attempt = attemptOfState(current)
   useEffect(() => {
-    if (initial !== undefined || expired || current.closing) return
+    if (initial !== undefined || expired || current.phase === 'closing') return
     const controller = new AbortController()
     void loadConversation(conversationId, controller.signal).then(detail => {
       if (controller.signal.aborted) return
       const match = detail?.id === conversationId && !detail.released && !detail.cancelling
         ? pickEntryRef.current(detail, requestId)
         : undefined
-      updateState(base => match !== undefined ? { ...base, entry: match } : { ...base, missing: true })
+      updateState(base => {
+        if (base.phase === 'closing') return base
+        if (match !== undefined) return { phase: 'ready', key, entry: match }
+        const entry = entryOfState(base)
+        return { phase: 'missing', key, ...entry === undefined ? {} : { entry } }
+      })
     }).catch(reason => {
       if (controller.signal.aborted) return
-      updateState(base => ({ ...base, error: String(reason) }))
+      const message = String(reason)
+      updateState(base => {
+        switch (base.phase) {
+          case 'ready':
+            return { ...base, error: message }
+          case 'loading':
+          case 'error':
+            return { phase: 'error', key, attempt: base.attempt, error: message }
+          case 'missing':
+          case 'closing':
+            return base
+        }
+      })
     })
     return () => controller.abort()
-  }, [key, conversationId, requestId, initial, expired, current.closing, current.attempt])
+  }, [key, conversationId, requestId, initial, expired, current.phase, attempt])
 
-  const setError = (error: string | undefined): void => updateState(base => ({ ...base, error }))
-  const retry = (): void => updateState(base => ({ ...base, error: undefined, attempt: base.attempt + 1 }))
-  const close = (): void => updateState(base => ({ ...base, closing: true }))
+  const setError = (error: string | undefined): void => updateState(base => {
+    switch (base.phase) {
+      case 'ready':
+        return { ...base, error }
+      case 'loading':
+        return error === undefined ? base : { phase: 'error', key, attempt: base.attempt, error }
+      case 'error':
+        return error === undefined ? { phase: 'loading', key, attempt: base.attempt } : { ...base, error }
+      case 'missing':
+      case 'closing':
+        return base
+    }
+  })
+  const retry = (): void => updateState(base => {
+    switch (base.phase) {
+      case 'error':
+      case 'loading':
+        return { phase: 'loading', key, attempt: base.attempt + 1 }
+      case 'ready':
+        return { ...base, error: undefined }
+      case 'missing':
+      case 'closing':
+        return base
+    }
+  })
+  const close = (): void => updateState(base => {
+    const entry = entryOfState(base)
+    return { phase: 'closing', key, ...entry === undefined ? {} : { entry } }
+  })
 
   return {
     snapshot,
-    entry: current.entry,
-    error: current.error,
+    entry: entryOfState(current),
+    error: errorOfState(current),
     setError,
     retry,
-    closing: current.closing,
+    closing: current.phase === 'closing',
     close,
     expired,
     ownerPresent,

@@ -89,12 +89,14 @@ export type AcpDelegationResult = (StartedAcpDelegation | CompletedAcpDelegation
 export function delegationDepth(agent: Agent | undefined): number {
   if (agent === undefined) return 0
   try {
-    const header = (agent as unknown as { session?: { header?: unknown } }).session?.header
-    const options = (agent as unknown as { options?: { subagentDepth?: unknown } }).options
+    const rawSession: unknown = Reflect.get(agent, 'session')
+    const header: unknown = isRecord(rawSession) ? rawSession.header : undefined
+    const rawOptions: unknown = Reflect.get(agent, 'options')
+    const subagentDepth: unknown = isRecord(rawOptions) ? rawOptions.subagentDepth : undefined
     const persisted = isRecord(header) && Number.isSafeInteger(header.delegationDepth)
       ? header.delegationDepth as number
       : 0
-    const runtime = Number.isSafeInteger(options?.subagentDepth) ? options?.subagentDepth as number : 0
+    const runtime = Number.isSafeInteger(subagentDepth) ? subagentDepth as number : 0
     return Math.max(Math.max(persisted, 0), Math.max(runtime, 0))
   } catch {
     return Number.MAX_SAFE_INTEGER

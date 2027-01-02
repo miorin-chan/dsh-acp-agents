@@ -27,6 +27,7 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { Button, IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -34,6 +35,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { mountPluginStyle } from '@miorin/workbench-ui/style'
@@ -116,12 +118,15 @@ interface SessionsListLike {
   readonly list: ObservableSnapshot<{ readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>> }>
 }
 
+function isSessionsListLike(candidate: unknown): candidate is SessionsListLike {
+  if (typeof candidate !== 'object' || candidate === null || !('list' in candidate)) return false
+  const list = candidate.list as { readonly getSnapshot?: unknown; readonly subscribe?: unknown } | null | undefined
+  return typeof list?.getSnapshot === 'function' && typeof list.subscribe === 'function'
+}
+
 function readSessionsService(scope: OptionalServiceScope): SessionsListLike | undefined {
-  const candidate = scope.get?.('sessions') as { readonly list?: { getSnapshot?: unknown; subscribe?: unknown } } | undefined
-  if (typeof candidate?.list?.getSnapshot === 'function' && typeof candidate.list.subscribe === 'function') {
-    return candidate as unknown as SessionsListLike
-  }
-  return undefined
+  const candidate = scope.get?.('sessions')
+  return isSessionsListLike(candidate) ? candidate : undefined
 }
 
 interface ActivityLocaleLike {
@@ -403,7 +408,8 @@ export function apply(ctx: PluginContext): void {
   const tQuestion = bindQuestionLocale(ctx.locale as { bind?(ns: string): (key: string, vars?: Record<string, unknown>) => string })
 
   ctx.inject(['layout'], (scope: PluginContext & Pick<Context, 'layout' | 'get' | 'provide'>) => {
-    const nativeSessions = () => scope.get('sessions') as unknown as ISessions | undefined
+    const optScope: OptionalServiceScope = scope
+    const nativeSessions = () => scope.get('sessions') as ISessions | undefined
     const store = new AcpSessionStore(
       async () => { await nativeSessions()?.refresh() },
       (id, text) => syncNativeDraft(scope, id, text),
@@ -545,8 +551,8 @@ export function apply(ctx: PluginContext): void {
         if (!signal.aborted && !sessions.list.getSnapshot().byId[id]) await sessions.refresh()
       }
       if (signal.aborted) return false
-      const workspace = (scope as unknown as OptionalServiceScope).get?.('uiWorkspace') as
-        { openSession?(target: SessionId): void } | undefined
+      const workspace = optScope.get?.('uiWorkspace') as
+        | { openSession?(target: SessionId): void } | undefined
       if (!workspace?.openSession) return false
       workspace.openSession(id)
       selectNativeMain()
@@ -554,7 +560,6 @@ export function apply(ctx: PluginContext): void {
     }
 
     const openHeroForStaged = (_profileId: string, cwd: string): void => {
-      const optScope = scope as unknown as OptionalServiceScope
       const workspaces = optScope.get?.('workspaces') as
         | { readonly list?: { getSnapshot?(): { readonly items?: readonly { readonly workspaceId?: string; readonly path?: string }[] } } }
         | undefined
@@ -613,7 +618,7 @@ export function apply(ctx: PluginContext): void {
         id => { void openNativeSession(id as SessionId, new AbortController().signal) },
         listener => ctx.locale.subscribe?.(listener),
         (processId, point) => {
-          readContextMenus((scope as unknown as OptionalServiceScope).get?.('contextMenus'))?.open?.(
+          readContextMenus(optScope.get?.('contextMenus'))?.open?.(
             { kind: 'acpProcess', value: { processId } },
             point,
           )

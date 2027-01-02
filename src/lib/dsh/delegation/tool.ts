@@ -122,7 +122,7 @@ export function createTool(
 ): ToolDefinition {
   const resolveProfiles = getProfiles ?? (() => config.profiles)
   const profileIds = resolveProfiles().map((profile) => profile.id)
-  const definition = {
+  const definition: ToolDefinition = {
     name: config.toolName,
     description: [
       'Delegate one standalone task to an external ACP agent. Background results arrive by notice.',
@@ -245,6 +245,6 @@ export function createTool(
         ...call.additionalDirectories === undefined ? {} : { additionalDirectories: call.additionalDirectories },
       }, { overrides, publish })
     },
-  } as unknown as ToolDefinition
+  }
   return definition
 }

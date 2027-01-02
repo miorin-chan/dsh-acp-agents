@@ -413,19 +413,6 @@ export function applyProfileOverridePatch(
   return { enabled, permission, sessionPermission, idleTimeoutMs, autoLoad }
 }
 
-function readBooleanOverride(
-  raw: Record<string, unknown>,
-  key: string,
-  current: boolean | undefined,
-  defaultValue: boolean,
-): boolean | undefined {
-  if (!(key in raw)) return current
-  const value = raw[key]
-  if (value === null) return undefined
-  if (typeof value === 'boolean') return value === defaultValue ? undefined : value
-  throw new AcpSettingsValidationError(`${key} must be a boolean or null`)
-}
-
 export function withCustomProfileRuntime(
   entry: StoredProfileDefinition,
   resolved: {

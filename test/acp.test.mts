@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { safeDiagnostic, startAcpRun, startupCleanupDiagnostic } from '../lib/acp.js'
+import { safeDiagnostic, startAcpRun as rawStartAcpRun, startupCleanupDiagnostic } from '../lib/acp.js'
+const startAcpRun = rawStartAcpRun as unknown as typeof import('../src/lib/acp.ts').startAcpRun
 import {
   AcpConnection,
   AcpSessionProcess,
@@ -11,10 +12,11 @@ import {
   DSH_ACP_CLIENT_INFO,
   extractToolFields,
 } from '../lib/acp-client.js'
-import type { AcpRunSpec } from '../lib/acp.js'
+import type { AcpRunSpec } from '../src/lib/acp.ts'
 import type { ResolvedSubagentStartRequest, SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import type { FakeAcp } from '../fixtures/fake-agent.mts'
+import { deferred } from '../fixtures/session-harness.mts'
 
 function request(signal: AbortSignal): ResolvedSubagentStartRequest {
   return {
@@ -64,7 +66,7 @@ async function runWithPromptBytes(writeFrames: (stdout: PassThrough) => void): P
     },
   })
   const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
-    spawn(launch) {
+    spawn(launch: Parameters<typeof fake.spawn>[0]) {
       const child = fake.spawn(launch)
       assert.ok(child.stdout instanceof PassThrough)
       stdout = child.stdout
@@ -555,7 +557,7 @@ for (const reason of ['configuration', 'timeout', 'cancellation'] as const) {
 test('replaces an unexpected process cleanup exception with a safe caller diagnostic', async () => {
   const fake = createFakeAcp({ protocolVersion: 2, exitsOnEof: false })
   await assert.rejects(startAcpRun(request(new AbortController().signal), spec(fake, {
-    spawn(launch) {
+    spawn(launch: Parameters<typeof fake.spawn>[0]) {
       const child = fake.spawn(launch)
       return {
         ...child,
@@ -617,7 +619,7 @@ test('rejects dispose when waitForExit reports the range never quiesced', async 
     spec(fake, {
       disposeEofGraceMs: 20,
       disposeGraceMs: 20,
-      onDiagnostic: (message) => { diagnostics.push(message) },
+      onDiagnostic: (message: string) => { diagnostics.push(message) },
     }),
   )
   await run.result
@@ -659,7 +661,7 @@ test('bounds the wait for a cancelled prompt and reserves time for EOF within th
   })
   const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
     disposeEofGraceMs: 40,
-    spawn(spec) {
+    spawn(spec: Parameters<typeof fake.spawn>[0]) {
       const child = fake.spawn(spec)
       const write = t.mock.method(child.stdin!, 'write')
       writes = () => write.mock.callCount()
@@ -857,7 +859,7 @@ test('one-shot ask forwards cached tool details and counts only denied answers',
   })
   const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
     permission: 'ask',
-    async onPermission(entry) {
+    async onPermission(entry: { toolCallId?: string; command?: string }) {
       switch (entry.toolCallId) {
         case 'build':
           command = entry.command
@@ -934,7 +936,7 @@ test('one-shot ask skips ambiguous options and requests outside the live prompt'
 
 test('one-shot ask withdraws only the cancelled review and ignores its late answer', async () => {
   const signals: AbortSignal[] = []
-  const answer = Promise.withResolvers<string>()
+  const answer = deferred<string>()
   let outcomes: unknown[] = []
   const fake = createFakeAcp({
     async onPrompt(_params, api) {
@@ -948,7 +950,7 @@ test('one-shot ask withdraws only the cancelled review and ignores its late answ
   })
   const run = await startAcpRun(request(new AbortController().signal), spec(fake, {
     permission: 'ask',
-    onPermission(_entry, signal) {
+    onPermission(_entry: unknown, signal: AbortSignal) {
       signals.push(signal)
       return answer.promise
     },
@@ -981,7 +983,7 @@ for (const finish of ['abort', 'complete'] as const) {
     })
     const run = await startAcpRun(request(controller.signal), spec(fake, {
       permission: 'ask',
-      onPermission(_entry, pending) {
+      onPermission(_entry: unknown, pending: AbortSignal) {
         signal = pending
         return new Promise(() => {})
       },

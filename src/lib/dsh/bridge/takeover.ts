@@ -106,6 +106,15 @@ export function lastLoggedPressureTokens(host: TakeoverHost, sessionId: string):
  * Reserve the handoff after settling the old turn but before relinquishing the writer.
  * Returns the latest durable prompt-side pressure sample logged before release.
  */
+function isNativeAgentLike(value: unknown, sessionId: string): value is NativeAgentLike {
+  if (!isRecord(value) || value.id !== sessionId) return false
+  return true
+}
+
+function hasNativeSession(agent: NativeAgentLike): boolean {
+  return isRecord(agent.session) && typeof agent.session.id === 'string' && typeof agent.session.append === 'function'
+}
+
 export async function releaseToDsh(host: TakeoverHost, sessionId: string, reserve?: () => Promise<void>): Promise<number | undefined> {
   await host.awaitOpeningTurn(sessionId)
   if (host.hasOpenTurn(sessionId)) {
@@ -115,18 +124,19 @@ export async function releaseToDsh(host: TakeoverHost, sessionId: string, reserv
   const releasedPressureTokens = lastLoggedPressureTokens(host, sessionId)
   await host.hibernate(sessionId)
   const resolved = await requireSessionController(host).resolveAgent(sessionId)
-  if (!isRecord(resolved) || resolved.error !== undefined || !isRecord(resolved.agent) || resolved.agent.id !== sessionId) {
+  if (!isRecord(resolved) || resolved.error !== undefined || !isNativeAgentLike(resolved.agent, sessionId)) {
     const error = isRecord(resolved) ? resolved.error : undefined
     const detail = isRecord(error) && typeof error.message === 'string' && error.message.trim() !== ''
       ? error.message
       : 'Could not activate native DSH agent'
     throw new AcpError('session', detail)
   }
-  const agent = resolved.agent as unknown as NativeAgentLike
+  const agent = resolved.agent
   const presets = getService<NativeAgentPresetsService>(host.ctx, 'agentPresets')
   if (
     presets === undefined
     || agent.ctx === undefined
+    || !hasNativeSession(agent)
     || typeof presets.composedPreset !== 'function'
     || typeof presets.select !== 'function'
   ) {

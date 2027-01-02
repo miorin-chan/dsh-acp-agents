@@ -6,15 +6,16 @@ import {
   assertEightLocaleParity,
   createMemoryStorage as createBrowserMemoryStorage,
   createTestContext,
+  installDomEnvironment,
 } from '@miorin/dsh-plugin-test-kit'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
-import { createElement, type ComponentType } from 'react'
-import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
+import { act, createElement, type ComponentType } from 'react'
+import type { Root } from 'react-dom/client'
 import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { createMemoryNativeSessions } from '../fixtures/session-harness.mts'
 import { loadClientBundle, createUiPrimitivesStub } from '../fixtures/ui-primitives-stub.mts'
-import { ACP_PRESETS, normalizeConfig, type ProfileConfig } from '../lib/acp-client.js'
+import { ACP_PRESETS, normalizeConfig, type ProfileConfig } from '@miorin/acp-client/core'
 import { createProvider } from '../lib/dsh/delegation/provider.js'
 import { AcpRuntimeSettingsStore } from '../lib/dsh/sessions/runtime-settings.js'
 import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
@@ -22,9 +23,8 @@ import {
   DEFAULT_IDLE_TIMEOUT_MS,
   MAX_IDLE_TIMEOUT_MS,
   SETTINGS_API_PATH,
-  type AcpEffectiveSettingsView,
-  type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
+import type { AcpEffectiveSettingsView, AcpSettingsResponse } from '../src/lib/session-protocol.ts'
 import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
 import { SETTINGS_NS, settingsLabels } from '../lib/client/settings-locales.js'
 import { SETTINGS_LOCALE_DICT as deSettings } from '../lib/client/locales/de-chunk.js'
@@ -35,6 +35,71 @@ import { SETTINGS_LOCALE_DICT as ptSettings } from '../lib/client/locales/pt-chu
 import { SETTINGS_LOCALE_DICT as ruSettings } from '../lib/client/locales/ru-chunk.js'
 
 const appRequire = createRequire(import.meta.url)
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+const { window, document } = dom
+const { createRoot } = await import('react-dom/client')
+
+function mountSettingsRoot(t: TestContext): { root: Root; container: HTMLElement } {
+  document.body.innerHTML = '<div id="root"></div>'
+  const container = document.querySelector<HTMLElement>('#root')!
+  const root = createRoot(container)
+  t.after(async () => {
+    await act(async () => { root.unmount() })
+    document.body.innerHTML = ''
+  })
+  return { root, container }
+}
+
+function setDomValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto = el instanceof window.HTMLTextAreaElement
+    ? window.HTMLTextAreaElement.prototype
+    : window.HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  assert.ok(setter, 'value setter exists')
+  setter.call(el, value)
+  el.dispatchEvent(new window.Event('input', { bubbles: true }))
+  el.dispatchEvent(new window.Event('change', { bubbles: true }))
+}
+
+function findButtonByText(root: ParentNode, text: string): HTMLButtonElement {
+  const match = [...root.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === text)
+  assert.ok(match, `expected button with text "${text}"`)
+  return match
+}
+
+function findButtonByAria(root: ParentNode, ariaLabel: string): HTMLButtonElement {
+  const match = root.querySelector<HTMLButtonElement>(`button[data-primitive="Button"][aria-label="${CSS.escape(ariaLabel)}"]`)
+    ?? [...root.querySelectorAll<HTMLButtonElement>('button[data-primitive="Button"]')].find(btn => btn.getAttribute('aria-label') === ariaLabel)
+  assert.ok(match, `expected button with aria-label "${ariaLabel}"`)
+  return match
+}
+
+function findSwitchByAria(root: ParentNode, ariaLabel: string): HTMLButtonElement {
+  const match = [...root.querySelectorAll<HTMLButtonElement>('[data-primitive="Switch"]')].find(el => el.getAttribute('aria-label') === ariaLabel)
+  assert.ok(match, `expected switch with aria-label "${ariaLabel}"`)
+  return match
+}
+
+function findFieldByAria(root: ParentNode, ariaLabel: string): HTMLInputElement | HTMLTextAreaElement {
+  const match = [...root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].find(el => el.getAttribute('aria-label') === ariaLabel)
+  assert.ok(match, `expected field with aria-label "${ariaLabel}"`)
+  return match
+}
+
+async function flushMicrotasks(turns = 8): Promise<void> {
+  for (let i = 0; i < turns; i += 1) await Promise.resolve()
+}
 
 function createMemoryStorage(ctx: Context) {
   const domains = new Map<string, { tables: Record<string, Record<string, unknown>>; global: unknown }>()
@@ -199,7 +264,7 @@ test('the default mode and agent persist and update the live catalog without reo
   const state = first.manager.state()
   assert.equal(state.defaultMode, 'last')
   assert.equal(state.defaultProfileId, 'claude')
-  assert.deepEqual(state.profiles.map(profile => profile.id), ['codex', 'claude'])
+  assert.deepEqual(state.profiles.map((profile: { id: string }) => profile.id), ['codex', 'claude'])
   assert.deepEqual(state.processes, [])
 
   const restored = makeHarness(t, { existingStorage: first.store.domains })
@@ -253,8 +318,8 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(initialBody.settings.profiles[1]?.autoLoad, false)
 
   const stateChanges: { kind: string; immediate: boolean }[] = []
-  const offManager = first.manager.subscribe(change => {
-    if (change.kind === 'state') stateChanges.push(change)
+  const offManager = first.manager.subscribe((change: { kind: string; immediate?: boolean }) => {
+    if (change.kind === 'state') stateChanges.push({ kind: change.kind, immediate: Boolean(change.immediate) })
   })
   const revBeforeAutoLoad = first.manager.stateRevision
 
@@ -438,8 +503,8 @@ test('GET/POST /api/acp-agents/settings persists overrides, clears with null/res
   assert.equal(baselineAuto.manager.state().profiles[0]?.autoLoad, true)
 
   const autoEvents: { kind: string; immediate: boolean }[] = []
-  const offAuto = baselineAuto.manager.subscribe(ev => {
-    if (ev.kind === 'state') autoEvents.push(ev)
+  const offAuto = baselineAuto.manager.subscribe((ev: { kind: string; immediate?: boolean }) => {
+    if (ev.kind === 'state') autoEvents.push({ kind: ev.kind, immediate: Boolean(ev.immediate) })
   })
   const revAuto0 = baselineAuto.manager.stateRevision
   await baselineAuto.settingsStore.applyPatch({ profiles: { eager: { autoLoad: false } } })
@@ -665,7 +730,7 @@ test('live per-profile permission overrides apply immediately to delegation and 
     codexProfile,
     h.config,
     undefined,
-    profile => h.settingsStore.delegationPermissionOf(profile),
+    (profile: { id: string }) => h.settingsStore.delegationPermissionOf(profile),
   )
 
   const resultText = (result: { readonly output: readonly { readonly type: string; readonly text?: string }[] }) =>
@@ -754,6 +819,8 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
     defaultDelegation: false,
     sessions: true,
     defaultSessions: true,
+    defaultMode: 'native',
+    defaultDefaultMode: 'native',
     mcpServers: [],
     defaultMcpServers: [],
     sessionIdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
@@ -849,7 +916,9 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
               : currentSettings.delegation,
           sessions: typeof patch.sessions === 'boolean' ? patch.sessions : currentSettings.sessions,
           defaultMode: patch.defaultMode === null ? 'native'
-            : typeof patch.defaultMode === 'string' ? patch.defaultMode : currentSettings.defaultMode,
+            : (patch.defaultMode === 'native' || patch.defaultMode === 'acp' || patch.defaultMode === 'last')
+              ? patch.defaultMode
+              : currentSettings.defaultMode,
           defaultProfileId: patch.defaultProfileId === null ? undefined
             : typeof patch.defaultProfileId === 'string' ? patch.defaultProfileId : currentSettings.defaultProfileId,
           mcpServers: patch.mcpServers === null
@@ -912,219 +981,169 @@ test('plugins.bundle.config renders detail-page knobs, validates input, saves pa
   const ConfigComponent = configSlot.component as ComponentType<Record<string, unknown>>
 
   // Summary view returns null without loading settings chunk or registering its locale.
-  let summaryTree: ReactTestRenderer | undefined
+  const summaryMount = mountSettingsRoot(t)
   await act(async () => {
-    summaryTree = create(createElement(ConfigComponent, { view: 'summary', t: tFn }))
+    summaryMount.root.render(createElement(ConfigComponent, { view: 'summary', t: tFn }))
   })
-  assert.equal(summaryTree!.toJSON(), null)
+  assert.equal(summaryMount.container.innerHTML, '')
   assert.equal(fakeCtx.locale.hasNamespace(SETTINGS_NS), false)
-  await act(async () => { summaryTree!.unmount() })
+  await act(async () => { summaryMount.root.unmount() })
 
   // Page view loads settings chunk lazily, registers its locale, and renders controls.
-  let tree: ReactTestRenderer | undefined
+  const { root, container } = mountSettingsRoot(t)
   await act(async () => {
-    tree = create(createElement(ConfigComponent, { view: 'page', t: tFn }))
+    root.render(createElement(ConfigComponent, { view: 'page', t: tFn }))
+    await flushMicrotasks()
   })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
   assert.ok(fakeCtx.locale.hasNamespace(SETTINGS_NS))
-  const root = tree!.root
 
-  const findSwitches = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Switch')
-  const findInputs = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'Input')
-  const findSegments = (): ReactTestInstance[] => root.findAll(n => n.props['data-primitive'] === 'SegmentedControl')
+  const findSwitches = () => [...container.querySelectorAll<HTMLButtonElement>('[data-primitive="Switch"]')]
+  const findInputs = () => [...container.querySelectorAll<HTMLInputElement>('input[data-primitive="Input"]')]
+  const findSegments = () => [...container.querySelectorAll<HTMLElement>('[data-primitive="SegmentedControl"]')]
 
-  assert.deepEqual(findSwitches().map(n => [n.props['aria-label'], n.props['aria-checked']]), [
-    [settingsLabels.en.sessionsTitle, true],
-    [settingsLabels.en.delegationTitle, false],
-    [`Codex — ${settingsLabels.en.agentEnabledLabel}`, true],
-    [`Codex — ${settingsLabels.en.profileAutoLoadLabel}`, false],
+  assert.deepEqual(findSwitches().map(n => [n.getAttribute('aria-label'), n.getAttribute('aria-checked')]), [
+    [settingsLabels.en.sessionsTitle, 'true'],
+    [settingsLabels.en.delegationTitle, 'false'],
+    [`Codex — ${settingsLabels.en.agentEnabledLabel}`, 'true'],
+    [`Codex — ${settingsLabels.en.profileAutoLoadLabel}`, 'false'],
   ])
-  assert.equal(root.findAllByProps({ 'data-dsh-default-view': '' }).length, 0)
+  assert.equal(container.querySelectorAll('[data-dsh-default-view]').length, 0)
   assert.equal(postedPatches.length, 0)
   assert.equal(findInputs().length, 2)
-  assert.equal(findInputs()[0]!.props.value, '15')
-  assert.equal(findInputs()[1]!.props.value, '')
+  assert.equal(findInputs()[0]!.value, '15')
+  assert.equal(findInputs()[1]!.value, '')
   assert.equal(findSegments().length, 2)
   for (const row of findSegments()) {
-    const buttons = row.findAll(n => n.props['data-segment'] !== undefined)
-    assert.deepEqual(buttons.map(n => n.props['data-segment']), ['reject', 'ask', 'allow'])
-    assert.deepEqual(buttons.map(n => n.children.join('')), ['Reject', 'Ask', 'Allow'])
+    const buttons = [...row.querySelectorAll<HTMLButtonElement>('[data-segment]')]
+    assert.deepEqual(buttons.map(n => n.getAttribute('data-segment')), ['reject', 'ask', 'allow'])
+    assert.deepEqual(buttons.map(n => n.textContent ?? ''), ['Reject', 'Ask', 'Allow'])
   }
-  assert.ok(root.find(n => n.type === 'p' && n.children.includes(settingsLabels.en.permAskHint)))
+  assert.ok([...container.querySelectorAll('p')].some(p => p.textContent === settingsLabels.en.permAskHint))
 
-  const defaultModeBtn = () => root.find(n =>
-    n.props['data-primitive'] === 'Button' && n.props['aria-label'] === settingsLabels.en.defaultModeTitle,
-  )
+  const defaultModeBtn = () => findButtonByAria(container, settingsLabels.en.defaultModeTitle)
   for (const [id, label] of [
     ['acp', settingsLabels.en.defaultModeAcp],
     ['last', settingsLabels.en.defaultModeLast],
     ['native', settingsLabels.en.defaultModeNative],
   ] as const) {
-    await act(async () => { defaultModeBtn().props.onClick() })
-    await act(async () => { root.findByProps({ 'data-menu-item': id }).props.onClick() })
+    await act(async () => { defaultModeBtn().click() })
+    await act(async () => { document.querySelector<HTMLElement>(`[data-menu-item="${id}"]`)!.click() })
+    await act(async () => { await flushMicrotasks() })
     assert.deepEqual(postedPatches.at(-1), { defaultMode: id === 'native' ? null : id })
-    assert.equal(defaultModeBtn().props.title, label)
+    assert.equal(defaultModeBtn().getAttribute('title'), label)
   }
 
-  const defaultAgent = () => root.find(n =>
-    n.props['data-primitive'] === 'Button' && n.props['aria-label'] === settingsLabels.en.defaultProfileTitle,
-  )
+  const defaultAgent = () => findButtonByAria(container, settingsLabels.en.defaultProfileTitle)
   for (const id of ['codex', '']) {
-    await act(async () => { defaultAgent().props.onClick() })
-    await act(async () => { root.findByProps({ 'data-menu-item': id }).props.onClick() })
+    await act(async () => { defaultAgent().click() })
+    await act(async () => { document.querySelector<HTMLElement>(`[data-menu-item="${id}"]`)!.click() })
+    await act(async () => { await flushMicrotasks() })
     assert.deepEqual(postedPatches.at(-1), { defaultProfileId: id || null })
-    assert.equal(defaultAgent().props.title, id ? 'Codex' : settingsLabels.en.defaultProfileFirst)
+    assert.equal(defaultAgent().getAttribute('title'), id ? 'Codex' : settingsLabels.en.defaultProfileFirst)
   }
 
   // Toggle delegation (ask_acp) switch on.
-  await act(async () => {
-    ;(findSwitches()[1]!.props.onClick as () => void)()
-  })
+  await act(async () => { findSwitches()[1]!.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { delegation: true })
-  assert.equal(findSwitches()[1]!.props['aria-checked'], true)
+  assert.equal(findSwitches()[1]!.getAttribute('aria-checked'), 'true')
 
   // Global MCP textarea rejects invalid JSON without posting, then saves valid entries and resets to null.
-  const globalMcpArea = root.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.globalMcpTitle)
-  const globalMcpSaveBtn = root.find(n =>
-    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.globalMcpSave),
-  )
+  const globalMcpArea = findFieldByAria(container, settingsLabels.en.globalMcpTitle)
+  const globalMcpSaveBtn = findButtonByText(container, settingsLabels.en.globalMcpSave)
   const patchesBeforeMcpError = postedPatches.length
   for (const invalidMcp of ['{broken', '{"name":"not-array"}', JSON.stringify([{ name: 'dup', command: 'a' }, { name: 'dup', command: 'b' }])]) {
-    await act(async () => {
-      ;(globalMcpArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: invalidMcp } })
-    })
-    await act(async () => {
-      ;(globalMcpSaveBtn.props.onClick as () => void)()
-    })
+    await act(async () => { setDomValue(globalMcpArea, invalidMcp) })
+    await act(async () => { globalMcpSaveBtn.click() })
     assert.equal(postedPatches.length, patchesBeforeMcpError, `expected rejection for ${invalidMcp}`)
-    assert.ok(root.findAll(n => n.type === 'p' && n.props.role === 'alert').length >= 1)
+    assert.ok(container.querySelectorAll('p[role="alert"]').length >= 1)
   }
 
   const validGlobalMcp = [{ type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: {} }]
-  await act(async () => {
-    ;(globalMcpArea.props.onChange as (e: { target: { value: string } }) => void)({
-      target: { value: JSON.stringify(validGlobalMcp) },
-    })
-  })
-  await act(async () => {
-    ;(globalMcpSaveBtn.props.onClick as () => void)()
-  })
+  await act(async () => { setDomValue(globalMcpArea, JSON.stringify(validGlobalMcp)) })
+  await act(async () => { globalMcpSaveBtn.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { mcpServers: validGlobalMcp })
 
-  const globalMcpCard = root.find(n => n.props['data-acp-global-mcp'] === '')
-  const globalMcpResetBtn = globalMcpCard.find(n =>
-    n.props['data-primitive'] === 'Button'
-    && n.props['aria-label'] === `${settingsLabels.en.globalMcpReset} · ${settingsLabels.en.globalMcpTitle}`,
-  )
-  await act(async () => {
-    ;(globalMcpResetBtn.props.onClick as () => void)()
-  })
+  const globalMcpCard = container.querySelector<HTMLElement>('[data-acp-global-mcp]')!
+  const globalMcpResetBtn = findButtonByAria(globalMcpCard, `${settingsLabels.en.globalMcpReset} · ${settingsLabels.en.globalMcpTitle}`)
+  await act(async () => { globalMcpResetBtn.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { mcpServers: null })
 
   // Invalid idle minutes input shows alert feedback without posting to the Host.
   const patchesBeforeIdleError = postedPatches.length
-  await act(async () => {
-    ;(findInputs()[0]!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '9999' } })
-  })
-  await act(async () => {
-    ;(findInputs()[0]!.props.onBlur as () => void)()
-  })
+  await act(async () => { findInputs()[0]!.focus(); setDomValue(findInputs()[0]!, '9999') })
+  await act(async () => { findInputs()[0]!.blur() })
   assert.equal(postedPatches.length, patchesBeforeIdleError)
-  const alerts = root.findAll(n => n.type === 'p' && n.props.role === 'alert')
-  assert.ok(alerts.some(node => node.children.join('').includes('0 to 1440')))
+  const alerts = [...container.querySelectorAll('p[role="alert"]')]
+  assert.ok(alerts.some(node => (node.textContent ?? '').includes('0 to 1440')))
 
   // Valid idle minutes input commits minutes * 60_000.
-  await act(async () => {
-    ;(findInputs()[0]!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '30' } })
-  })
-  await act(async () => {
-    ;(findInputs()[0]!.props.onBlur as () => void)()
-  })
+  await act(async () => { findInputs()[0]!.focus(); setDomValue(findInputs()[0]!, '30') })
+  await act(async () => { findInputs()[0]!.blur() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { sessionIdleTimeoutMs: 30 * 60_000 })
 
   // The middle choice edits the delegation policy only.
-  const delegationAskBtn = findSegments()[0]!.find(n => n.props['data-segment'] === 'ask')
-  await act(async () => {
-    ;(delegationAskBtn.props.onClick as () => void)()
-  })
+  const delegationAskBtn = findSegments()[0]!.querySelector<HTMLButtonElement>('[data-segment="ask"]')!
+  await act(async () => { delegationAskBtn.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { permission: 'ask' } } })
 
   // Per-profile idle minutes input rejects invalid value without posting, commits 0 for keep-alive, and clears back to null.
   const patchesBeforeProfileIdleError = postedPatches.length
-  await act(async () => {
-    ;(findInputs()[1]!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '9999' } })
-  })
-  await act(async () => {
-    ;(findInputs()[1]!.props.onBlur as () => void)()
-  })
+  await act(async () => { findInputs()[1]!.focus(); setDomValue(findInputs()[1]!, '9999') })
+  await act(async () => { findInputs()[1]!.blur() })
   assert.equal(postedPatches.length, patchesBeforeProfileIdleError)
-  assert.ok(root.findAll(n => n.type === 'p' && n.props.role === 'alert').length >= 1)
+  assert.ok(container.querySelectorAll('p[role="alert"]').length >= 1)
 
-  await act(async () => {
-    ;(findInputs()[1]!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '0' } })
-  })
-  await act(async () => {
-    ;(findInputs()[1]!.props.onBlur as () => void)()
-  })
+  await act(async () => { findInputs()[1]!.focus(); setDomValue(findInputs()[1]!, '0') })
+  await act(async () => { findInputs()[1]!.blur() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { idleTimeoutMs: 0 } } })
-  assert.equal(findInputs()[1]!.props.value, '0')
+  assert.equal(findInputs()[1]!.value, '0')
 
-  const codexCard = root.find(n => n.props['data-acp-profile-settings'] === 'codex')
-  const profileIdleResetBtn = codexCard.find(n =>
-    n.props['data-primitive'] === 'Button'
-    && n.props['aria-label'] === `${settingsLabels.en.idleTimeoutReset} · Codex — ${settingsLabels.en.profileIdleLabel}`,
-  )
-  await act(async () => {
-    ;(profileIdleResetBtn.props.onClick as () => void)()
-  })
+  const codexCard = container.querySelector<HTMLElement>('[data-acp-profile-settings="codex"]')!
+  const profileIdleResetBtn = findButtonByAria(codexCard, `${settingsLabels.en.idleTimeoutReset} · Codex — ${settingsLabels.en.profileIdleLabel}`)
+  await act(async () => { profileIdleResetBtn.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { idleTimeoutMs: null } } })
-  assert.equal(findInputs()[1]!.props.value, '')
+  assert.equal(findInputs()[1]!.value, '')
 
   // Per-profile autoLoad switch toggles on, reveals its Reset button, and resets back to null.
-  const findAutoLoadResetBtn = () => codexCard.findAll(n =>
-    n.props['data-primitive'] === 'Button'
-    && n.props['aria-label'] === `${settingsLabels.en.idleTimeoutReset} · Codex — ${settingsLabels.en.profileAutoLoadLabel}`,
-  )
+  const findAutoLoadResetBtn = () => [...codexCard.querySelectorAll<HTMLButtonElement>('button[data-primitive="Button"]')]
+    .filter(btn => btn.getAttribute('aria-label') === `${settingsLabels.en.idleTimeoutReset} · Codex — ${settingsLabels.en.profileAutoLoadLabel}`)
   assert.equal(findAutoLoadResetBtn().length, 0)
-  const autoLoadSwitch = () => root.find(n =>
-    n.props['data-primitive'] === 'Switch'
-    && n.props['aria-label'] === `Codex — ${settingsLabels.en.profileAutoLoadLabel}`,
-  )
-  await act(async () => {
-    ;(autoLoadSwitch().props.onClick as () => void)()
-  })
+  const autoLoadSwitch = () => findSwitchByAria(container, `Codex — ${settingsLabels.en.profileAutoLoadLabel}`)
+  await act(async () => { autoLoadSwitch().click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { autoLoad: true } } })
-  assert.equal(autoLoadSwitch().props['aria-checked'], true)
+  assert.equal(autoLoadSwitch().getAttribute('aria-checked'), 'true')
   assert.equal(findAutoLoadResetBtn().length, 1)
-  await act(async () => {
-    ;(findAutoLoadResetBtn()[0]!.props.onClick as () => void)()
-  })
+  await act(async () => { findAutoLoadResetBtn()[0]!.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { profiles: { codex: { autoLoad: null } } })
-  assert.equal(autoLoadSwitch().props['aria-checked'], false)
+  assert.equal(autoLoadSwitch().getAttribute('aria-checked'), 'false')
   assert.equal(findAutoLoadResetBtn().length, 0)
 
   // Toggle interactive sessions switch off.
-  await act(async () => {
-    ;(findSwitches()[0]!.props.onClick as () => void)()
-  })
+  await act(async () => { findSwitches()[0]!.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { sessions: false })
 
   // Click Reset overrides -> sends { reset: true }.
-  const resetAllBtn = root.find(n =>
-    n.props['data-primitive'] === 'Button'
-    && n.children.includes(settingsLabels.en.resetAll),
-  )
-  await act(async () => {
-    ;(resetAllBtn.props.onClick as () => void)()
-  })
+  const resetAllBtn = findButtonByText(container, settingsLabels.en.resetAll)
+  await act(async () => { resetAllBtn.click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(postedPatches.at(-1), { reset: true })
-  assert.equal(findSwitches()[0]!.props['aria-checked'], true)
-  assert.equal(findSwitches()[1]!.props['aria-checked'], false)
-  assert.equal(findSwitches()[2]!.props['aria-checked'], true)
-  assert.equal(findSwitches()[3]!.props['aria-checked'], false)
+  assert.equal(findSwitches()[0]!.getAttribute('aria-checked'), 'true')
+  assert.equal(findSwitches()[1]!.getAttribute('aria-checked'), 'false')
+  assert.equal(findSwitches()[2]!.getAttribute('aria-checked'), 'true')
+  assert.equal(findSwitches()[3]!.getAttribute('aria-checked'), 'false')
   assert.equal(local.getItem('dsh.acp-agents.default-expanded.v1'), null)
-  assert.equal(findInputs()[0]!.props.value, '15')
-
-  await act(async () => { tree!.unmount() })
+  assert.equal(findInputs()[0]!.value, '15')
 })
 
 test('agent registry supports presets, upsert/edit/restore/delete, per-agent enable/disable, and paired invalid rejections', async t => {
@@ -1171,7 +1190,7 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
   assert.equal(disableRes.status, 200)
   const disabledBody = (await disableRes.json()) as AcpSettingsResponse
   assert.equal(disabledBody.settings.profiles.find(p => p.id === 'codex')?.enabled, false)
-  assert.deepEqual(first.manager.state().profiles.map(p => p.id), ['claude'])
+  assert.deepEqual(first.manager.state().profiles.map((p: { id: string }) => p.id), ['claude'])
   await waitUntil(() => first.manager.state().staged === undefined)
   await waitUntil(() => first.manager.conversation(codexConvId)?.live === false)
 
@@ -1216,8 +1235,8 @@ test('agent registry supports presets, upsert/edit/restore/delete, per-agent ena
   assert.equal(addedEntry.definition.autoLoad, true)
   assert.equal(addedEntry.autoLoad, true)
   assert.equal(addedEntry.defaultAutoLoad, false)
-  assert.equal(first.manager.state().profiles.find(p => p.id === 'opencode')?.autoLoad, true)
-  assert.deepEqual(first.manager.state().profiles.map(p => p.id), ['claude', 'opencode'])
+  assert.equal(first.manager.state().profiles.find((p: { id: string; autoLoad?: boolean }) => p.id === 'opencode')?.autoLoad, true)
+  assert.deepEqual(first.manager.state().profiles.map((p: { id: string }) => p.id), ['claude', 'opencode'])
 
   // Edit baseline claude launch args, verify edited flag, then restore baseline.
   const editBaselineRes = await first.callRoute(SETTINGS_API_PATH, {
@@ -1367,9 +1386,8 @@ async function openAgentEditor(t: TestContext, writeClipboard: (text: string) =>
     return new Response(null, { status: 404 })
   }
 
-  let tree: ReactTestRenderer | undefined
-  t.after(async () => {
-    await act(async () => { tree?.unmount() })
+  const { root, container } = mountSettingsRoot(t)
+  t.after(() => {
     globals.IS_REACT_ACT_ENVIRONMENT = prevActEnv
     globals.EventSource = prevEventSource
     globals.fetch = prevFetch
@@ -1388,32 +1406,30 @@ async function openAgentEditor(t: TestContext, writeClipboard: (text: string) =>
   const tFn = fakeCtx.locale.bind(SETTINGS_NS)
 
   await act(async () => {
-    tree = create(createElement(ConfigComponent, { view: 'page', t: tFn }))
+    root.render(createElement(ConfigComponent, { view: 'page', t: tFn }))
+    await flushMicrotasks()
   })
-  const root = tree!.root
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
 
   // Quick templates strip offers OpenCode (not yet configured).
-  const quickStrip = root.find(n => n.props['data-acp-quick-templates'] === '')
-  const opencodeQuickBtn = quickStrip.find(n => n.props['data-primitive'] === 'Button' && n.children.includes('OpenCode'))
-  await act(async () => {
-    ;(opencodeQuickBtn.props.onClick as () => void)()
-  })
+  const quickStrip = container.querySelector<HTMLElement>('[data-acp-quick-templates]')!
+  const opencodeQuickBtn = findButtonByText(quickStrip, 'OpenCode')
+  await act(async () => { opencodeQuickBtn.click() })
 
   // Modal opens prefilled with OpenCode template + live launch command preview.
-  const modal = root.find(n => n.props['data-primitive'] === 'Modal')
-  const field = (label: string) => modal.find(n =>
-    (n.type === 'textarea' || n.type === 'input') && n.props['aria-label'] === label,
-  )
-  const change = (label: string, value: string) => act(async () => {
-    field(label).props.onChange({ target: { value } })
-  })
+  const modal = () => container.querySelector<HTMLElement>('[data-primitive="Modal"]')!
+  const field = (label: string) => findFieldByAria(modal(), label)
+  const change = (label: string, value: string) => act(async () => { setDomValue(field(label), value) })
   const select = (method: 'form' | 'json') => act(async () => {
-    modal.find(n => n.props['data-segment'] === method).props.onClick()
+    modal().querySelector<HTMLButtonElement>(`[data-segment="${method}"]`)!.click()
   })
-  const button = (label: string) => modal.find(n => n.type === 'button' && n.children.includes(label))
-  const copy = () => act(async () => { button(settingsLabels.en.jsonCopy).props.onClick() })
-  const alerts = () => modal.findAll(n => n.props.role === 'alert').map(n => n.children.join(''))
-  return { host, tree: tree!, root, modal, field, change, select, button, copy, alerts }
+  const button = (label: string) => findButtonByText(modal(), label)
+  const copy = async () => {
+    await act(async () => { button(settingsLabels.en.jsonCopy).click() })
+    await act(async () => { await flushMicrotasks() })
+  }
+  const alerts = () => [...modal().querySelectorAll('[role="alert"]')].map(n => n.textContent ?? '')
+  return { host, container, modal, field, change, select, button, copy, alerts }
 }
 
 const labels = settingsLabels.en
@@ -1428,35 +1444,35 @@ for (const [label, invalid, error, valid, key, expected] of [
   test(`agent editor keeps an invalid ${label} draft and accepts corrections`, async t => {
     const { modal, field, change, select } = await openAgentEditor(t)
     const toggle = () => act(async () => {
-      modal.find(n => n.type === 'button' && n.props.className === 'acp-editor-advanced-toggle').props.onClick()
+      modal().querySelector<HTMLButtonElement>('button.acp-editor-advanced-toggle')!.click()
     })
     await toggle()
     await change(label, invalid)
     await toggle()
     await select('json')
-    assert.equal(modal.find(n => n.props['data-segment'] === 'form').props['data-selected'], true)
-    assert.equal(field(label).props.value, invalid)
-    const alert = modal.find(n => n.props.role === 'alert')
-    assert.ok(alert.children.join('').includes(error))
-    assert.ok(alert.parent!.find(n => n.type === 'label' && n.children.includes(label)))
+    assert.equal(modal().querySelector('[data-segment="form"]')?.getAttribute('data-selected'), 'true')
+    assert.equal(field(label).value, invalid)
+    const alert = modal().querySelector('[role="alert"]')!
+    assert.ok((alert.textContent ?? '').includes(error))
+    assert.ok([...(alert.parentElement?.querySelectorAll('label') ?? [])].some(n => n.textContent === label))
     await change(label, valid)
     await select('json')
     await select('form')
     await select('json')
-    assert.deepEqual(JSON.parse(field(labels.jsonEditorLabel).props.value)[key], expected)
+    assert.deepEqual(JSON.parse(field(labels.jsonEditorLabel).value)[key], expected)
   })
 }
 
-function assertJsonAlert(textarea: ReactTestInstance, invalid: boolean) {
-  const fieldNode = textarea.parent!.type === 'div' ? textarea : textarea.parent!
-  const wrap = fieldNode.parent!
-  const alert = wrap.find(n => n.props.role === 'alert')
-  const header = wrap.find(n => n.props.className === 'acp-editor-json-head')
-  assert.ok(wrap.children.indexOf(header) < wrap.children.indexOf(alert))
-  assert.ok(wrap.children.indexOf(alert) < wrap.children.indexOf(fieldNode))
-  if (invalid) assert.ok(alert.props.id)
-  assert.equal(textarea.props['aria-describedby'], invalid ? alert.props.id : undefined)
-  assert.equal(textarea.props['aria-invalid'], invalid || undefined)
+function assertJsonAlert(textarea: HTMLTextAreaElement | HTMLInputElement, invalid: boolean) {
+  const wrap = textarea.closest('.acp-editor-json-wrap')!
+  const alert = wrap.querySelector('[role="alert"]')!
+  const header = wrap.querySelector('.acp-editor-json-head')!
+  const children = [...wrap.children]
+  assert.ok(children.indexOf(header) < children.indexOf(alert))
+  assert.ok(children.indexOf(alert) < children.indexOf(textarea))
+  if (invalid) assert.ok(alert.id)
+  assert.equal(textarea.getAttribute('aria-describedby'), invalid ? alert.id : null)
+  assert.equal(textarea.getAttribute('aria-invalid'), invalid ? 'true' : null)
 }
 
 test('agent editor allows JSON import from a blank form and rejects invalid JSON copies without writing', async t => {
@@ -1465,7 +1481,7 @@ test('agent editor allows JSON import from a blank form and rejects invalid JSON
     writes.push(text)
     return true
   })
-  await act(async () => { button(labels.editorBlankTemplate).props.onClick() })
+  await act(async () => { button(labels.editorBlankTemplate).click() })
   await select('json')
   for (const [invalid, error] of [
     ['{broken', labels.errJsonInvalid],
@@ -1477,13 +1493,13 @@ test('agent editor allows JSON import from a blank form and rejects invalid JSON
     assert.deepEqual(writes, [])
     assert.equal(alerts().length, 1)
     assert.ok(alerts()[0]?.includes(error))
-    assert.equal(field(labels.jsonEditorLabel).props.value, invalid)
+    assert.equal(field(labels.jsonEditorLabel).value, invalid)
     assertJsonAlert(field(labels.jsonEditorLabel), true)
   }
   await change(labels.jsonEditorLabel, '{"id":"new","command":"run"}')
   assert.deepEqual(alerts(), [])
-  assert.equal(field(labels.jsonEditorLabel).props['aria-describedby'], undefined)
-  assert.equal(field(labels.jsonEditorLabel).props['aria-invalid'], undefined)
+  assert.equal(field(labels.jsonEditorLabel).getAttribute('aria-describedby'), null)
+  assert.equal(field(labels.jsonEditorLabel).getAttribute('aria-invalid'), null)
 })
 
 test('agent editor reports clipboard failures and lets the user retry the current JSON', async t => {
@@ -1494,12 +1510,12 @@ test('agent editor reports clipboard failures and lets the user retry the curren
     return attempts === 3
   })
   await select('json')
-  const original = field(labels.jsonEditorLabel).props.value
+  const original = field(labels.jsonEditorLabel).value
   for (let i = 0; i < 2; i++) {
     await copy()
     assert.deepEqual(alerts(), [labels.errCopyFailed])
     assertJsonAlert(field(labels.jsonEditorLabel), false)
-    assert.equal(field(labels.jsonEditorLabel).props.value, original)
+    assert.equal(field(labels.jsonEditorLabel).value, original)
   }
   await copy()
   assert.deepEqual(alerts(), [])
@@ -1510,50 +1526,42 @@ test('agent editor reports clipboard failures and lets the user retry the curren
 })
 
 test('agent editor ignores a late clipboard result after editing the JSON', async t => {
-  const write = Promise.withResolvers<boolean>()
+  const write = deferred<boolean>()
   const { change, select, copy, button, alerts } = await openAgentEditor(t, () => write.promise)
   await select('json')
   await copy()
   await change(settingsLabels.en.jsonEditorLabel, '{broken')
-  await act(async () => { write.resolve(true) })
+  await act(async () => { write.resolve(true); await flushMicrotasks() })
   assert.ok(button(settingsLabels.en.jsonCopy))
   assert.deepEqual(alerts(), [])
 })
 
 test('detail-page UI supports templates, Form/JSON bidirectional editing, shareable JSON redaction, enable toggle, and delete confirm', async t => {
   const copiedTexts: string[] = []
-  const { host, tree, root, modal } = await openAgentEditor(t, async text => {
+  const { host, container, modal } = await openAgentEditor(t, async text => {
     copiedTexts.push(text)
     return true
   })
-  const preview = modal.find(n => n.props['data-primitive'] === 'CommandText')
-  assert.equal(preview.children.join(''), 'opencode acp')
-  assert.ok(modal.find(n => n.type === 'p' && n.children.includes(settingsLabels.en.permAskHint)))
-  const askButtons = modal.findAll(n => n.props['data-segment'] === 'ask')
-  assert.deepEqual(askButtons.map(n => n.props['data-selected']), [false, true])
-  await act(async () => {
-    ;(askButtons[0]!.props.onClick as () => void)()
-  })
+  const preview = modal().querySelector('[data-primitive="CommandText"]')!
+  assert.equal(preview.textContent, 'opencode acp')
+  assert.ok([...modal().querySelectorAll('p')].some(p => p.textContent === settingsLabels.en.permAskHint))
+  const askButtons = [...modal().querySelectorAll<HTMLButtonElement>('[data-segment="ask"]')]
+  assert.deepEqual(askButtons.map(n => n.getAttribute('data-selected')), ['false', 'true'])
+  await act(async () => { askButtons[0]!.click() })
 
   // Switch to JSON tab, verify serialized JSON, edit with secret env, copy shareable JSON (omits env!).
-  const methodSeg = modal.find(n => n.props['data-primitive'] === 'SegmentedControl' && n.props['data-value'] === 'form')
-  const jsonTabBtn = methodSeg.find(n => n.props['data-segment'] === 'json')
-  await act(async () => {
-    ;(jsonTabBtn.props.onClick as () => void)()
-  })
-  const jsonArea = modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel)
-  assert.match(String(jsonArea.props.value), /"command": "opencode"/u)
-  assert.match(String(jsonArea.props.value), /"permission": "ask"/u)
+  const methodSeg = modal().querySelector<HTMLElement>('[data-primitive="SegmentedControl"][data-value="form"]')!
+  const jsonTabBtn = () => modal().querySelector<HTMLButtonElement>('[data-segment="json"]')!
+  await act(async () => { methodSeg.querySelector<HTMLButtonElement>('[data-segment="json"]')!.click() })
+  const jsonArea = () => findFieldByAria(modal(), settingsLabels.en.jsonEditorLabel)
+  assert.match(jsonArea().value, /"command": "opencode"/u)
+  assert.match(jsonArea().value, /"permission": "ask"/u)
 
   // Invalid JSON blocks switching back to Form and shows alert.
-  await act(async () => {
-    ;(jsonArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '{broken' } })
-  })
-  const formTabBtn = modal.find(n => n.props['data-segment'] === 'form')
-  await act(async () => {
-    ;(formTabBtn.props.onClick as () => void)()
-  })
-  assert.ok(modal.findAll(n => n.type === 'p' && n.props.role === 'alert').length === 1)
+  await act(async () => { setDomValue(jsonArea(), '{broken') })
+  const formTabBtn = () => modal().querySelector<HTMLButtonElement>('[data-segment="form"]')!
+  await act(async () => { formTabBtn().click() })
+  assert.equal(modal().querySelectorAll('p[role="alert"]').length, 1)
 
   // Valid JSON with env, boolean/string sessionOptions, and mcpServers -> shareable JSON omits env and MCP env/headers.
   const validJson = JSON.stringify({
@@ -1570,35 +1578,21 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
     permission: 'ask',
     autoLoad: true,
   }, null, 2)
-  await act(async () => {
-    ;(jsonArea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: validJson } })
-  })
-  assert.equal(modal.find(n => n.props['data-primitive'] === 'CommandText').children.join(''), 'opencode acp --stdio')
-  const renderedTree = JSON.stringify(tree!.toJSON())
-  assert.ok(renderedTree.includes('fs (stdio:') && renderedTree.includes('docs (http:'))
+  await act(async () => { setDomValue(jsonArea(), validJson) })
+  assert.equal(modal().querySelector('[data-primitive="CommandText"]')?.textContent, 'opencode acp --stdio')
+  const renderedText = modal().textContent ?? ''
+  assert.ok(renderedText.includes('fs (stdio:') && renderedText.includes('docs (http:'))
 
   // Round-trip back to Form -> Advanced options preserves boolean vs quoted string sessionOptions and mcpServers.
-  await act(async () => {
-    ;(formTabBtn.props.onClick as () => void)()
-  })
-  const advancedToggle = modal.find(n => n.type === 'button' && n.props.className === 'acp-editor-advanced-toggle')
-  await act(async () => {
-    ;(advancedToggle.props.onClick as () => void)()
-  })
-  const sessionOptArea = modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldSessionOptions)
-  assert.equal(sessionOptArea.props.value, 'fast=true\nliteral="true"')
-  const profileMcpArea = modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldMcpServers)
-  assert.match(String(profileMcpArea.props.value), /"name": "fs"/u)
-  const editorAutoLoadSwitch = modal.find(n =>
-    n.props['data-primitive'] === 'Switch' && n.props['aria-label'] === settingsLabels.en.fieldAutoLoad,
-  )
-  assert.equal(editorAutoLoadSwitch.props['aria-checked'], true)
+  await act(async () => { formTabBtn().click() })
+  await act(async () => { modal().querySelector<HTMLButtonElement>('button.acp-editor-advanced-toggle')!.click() })
+  assert.equal(findFieldByAria(modal(), settingsLabels.en.fieldSessionOptions).value, 'fast=true\nliteral="true"')
+  assert.match(findFieldByAria(modal(), settingsLabels.en.fieldMcpServers).value, /"name": "fs"/u)
+  assert.equal(findSwitchByAria(modal(), settingsLabels.en.fieldAutoLoad).getAttribute('aria-checked'), 'true')
 
   // Return to JSON tab and confirm lossless round-trip of boolean true vs string "true", autoLoad, and shareable JSON redaction.
-  await act(async () => {
-    ;(jsonTabBtn.props.onClick as () => void)()
-  })
-  const roundTripped = JSON.parse(String(modal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel).props.value)) as {
+  await act(async () => { jsonTabBtn().click() })
+  const roundTripped = JSON.parse(jsonArea().value) as {
     permission: string
     autoLoad?: boolean
     sessionOptions: Record<string, unknown>
@@ -1609,10 +1603,8 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   assert.deepEqual(roundTripped.sessionOptions, { fast: true, literal: 'true' })
   assert.deepEqual(roundTripped.mcpServers.map(s => s.name), ['fs', 'docs'])
 
-  const copyBtn = modal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.jsonCopy))
-  await act(async () => {
-    ;(copyBtn.props.onClick as () => void)()
-  })
+  await act(async () => { findButtonByText(modal(), settingsLabels.en.jsonCopy).click() })
+  await act(async () => { await flushMicrotasks() })
   assert.equal(copiedTexts.length, 1)
   assert.equal(JSON.parse(copiedTexts[0]!).autoLoad, true)
   assert.equal(copiedTexts[0]!.includes('top-secret'), false, 'shareable JSON copy must omit env values')
@@ -1621,118 +1613,75 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   assert.equal(copiedTexts[0]!.includes('mcp-hdr-secret'), false, 'shareable JSON copy must omit MCP header values')
   assert.equal(copiedTexts[0]!.includes('"headers"'), false, 'shareable JSON copy must omit MCP headers block')
 
-  const saveBtn = modal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.createAgent))
-  await act(async () => {
-    ;(saveBtn.props.onClick as () => void)()
-  })
+  await act(async () => { findButtonByText(modal(), settingsLabels.en.createAgent).click() })
+  await act(async () => { await flushMicrotasks() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
 
   // New agent card appears immediately in the list.
-  const opencodeCard = root.find(n => n.props['data-acp-profile-settings'] === 'opencode')
-  assert.ok(opencodeCard !== undefined)
+  const opencodeCard = container.querySelector<HTMLElement>('[data-acp-profile-settings="opencode"]')!
+  assert.ok(opencodeCard)
   assert.equal(host.settingsStore.activeProfiles().some(p => p.id === 'opencode'), true)
 
   // Toggle OpenCode off -> collapses inline controls (including autoLoad) and disables on Host.
-  const opencodeSwitch = opencodeCard.find(n =>
-    n.props['data-primitive'] === 'Switch'
-    && n.props['aria-label'] === `OpenCode Local — ${settingsLabels.en.agentEnabledLabel}`,
-  )
-  await act(async () => {
-    ;(opencodeSwitch.props.onClick as () => void)()
-  })
+  await act(async () => { findSwitchByAria(opencodeCard, `OpenCode Local — ${settingsLabels.en.agentEnabledLabel}`).click() })
+  await act(async () => { await flushMicrotasks() })
   assert.equal(host.settingsStore.activeProfiles().some(p => p.id === 'opencode'), false)
-  const opencodeCardDisabled = root.find(n => n.props['data-acp-profile-settings'] === 'opencode')
-  assert.equal(opencodeCardDisabled.props['data-acp-profile-disabled'], 'true')
-  assert.equal(opencodeCardDisabled.findAll(n => n.props['data-primitive'] === 'SegmentedControl').length, 0)
-  assert.equal(opencodeCardDisabled.findAll(n => n.props['data-primitive'] === 'Switch').length, 1)
+  const opencodeCardDisabled = container.querySelector<HTMLElement>('[data-acp-profile-settings="opencode"]')!
+  assert.equal(opencodeCardDisabled.getAttribute('data-acp-profile-disabled'), 'true')
+  assert.equal(opencodeCardDisabled.querySelectorAll('[data-primitive="SegmentedControl"]').length, 0)
+  assert.equal(opencodeCardDisabled.querySelectorAll('[data-primitive="Switch"]').length, 1)
 
   // Delete OpenCode via confirm modal.
-  const deleteBtn = opencodeCardDisabled.find(n =>
-    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.deleteAgent),
-  )
-  await act(async () => {
-    ;(deleteBtn.props.onClick as () => void)()
-  })
-  const confirmModal = root.find(n => n.props['data-primitive'] === 'Modal')
-  const confirmDeleteBtn = confirmModal.find(n =>
-    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.deleteConfirmAction),
-  )
-  await act(async () => {
-    ;(confirmDeleteBtn.props.onClick as () => void)()
-  })
-  assert.equal(root.findAll(n => n.props['data-acp-profile-settings'] === 'opencode').length, 0)
+  await act(async () => { findButtonByText(opencodeCardDisabled, settingsLabels.en.deleteAgent).click() })
+  await act(async () => { findButtonByText(modal(), settingsLabels.en.deleteConfirmAction).click() })
+  await act(async () => { await flushMicrotasks() })
+  assert.ok(!container.querySelector('[data-acp-profile-settings="opencode"]'))
   assert.equal(host.settingsStore.view().profiles.some(p => p.id === 'opencode'), false)
 
   // Clicking "+ Add agent" and choosing the Codex template when "codex" already exists suggests "codex-2" and validates form errors.
-  const addBtn = root.find(n =>
-    n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.addAgent),
-  )
-  await act(async () => {
-    ;(addBtn.props.onClick as () => void)()
-  })
-  const addModal = root.find(n => n.props['data-primitive'] === 'Modal')
-  const templateRow = addModal.find(n => n.props['data-acp-editor-templates'] === '')
-  const codexTplBtn = templateRow.find(n => n.props['data-primitive'] === 'Button' && n.children.includes('Codex'))
-  await act(async () => {
-    ;(codexTplBtn.props.onClick as () => void)()
-  })
-  const modeOptions = addModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldSessionOptions)
-  assert.equal(modeOptions.props.value, '', 'the preset does not pin its preferred mode')
-  assert.ok(addModal.find(n => n.type === 'span' && n.children.includes(settingsLabels.en.presetModeHint.replace('{mode}', 'agent'))))
-  await act(async () => {
-    modeOptions.props.onChange({ target: { value: 'mode=read-only' } })
-  })
-  await act(async () => { addModal.find(n => n.props['data-segment'] === 'json').props.onClick() })
-  const modeJson = addModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel)
-  const parsed = JSON.parse(String(modeJson.props.value))
+  await act(async () => { findButtonByText(container, settingsLabels.en.addAgent).click() })
+  const templateRow = modal().querySelector<HTMLElement>('[data-acp-editor-templates]')!
+  await act(async () => { findButtonByText(templateRow, 'Codex').click() })
+  const modeOptions = findFieldByAria(modal(), settingsLabels.en.fieldSessionOptions)
+  assert.equal(modeOptions.value, '', 'the preset does not pin its preferred mode')
+  assert.ok([...modal().querySelectorAll('span')].some(s => s.textContent === settingsLabels.en.presetModeHint.replace('{mode}', 'agent')))
+  await act(async () => { setDomValue(modeOptions, 'mode=read-only') })
+  await act(async () => { jsonTabBtn().click() })
+  const parsed = JSON.parse(jsonArea().value) as Record<string, unknown>
   assert.equal(parsed.presetMode, 'agent')
   assert.deepEqual(parsed.sessionOptions, { mode: 'read-only' })
   const args = ['', ' padded ', 'two\nlines', 'A&B', 'C:\\Program Files\\example']
   const withArgs = { ...parsed, args }
-  await act(async () => { modeJson.props.onChange({ target: { value: JSON.stringify(withArgs) } }) })
-  await act(async () => {
-    addModal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.jsonCopy)).props.onClick()
-  })
+  await act(async () => { setDomValue(jsonArea(), JSON.stringify(withArgs)) })
+  await act(async () => { findButtonByText(modal(), settingsLabels.en.jsonCopy).click() })
+  await act(async () => { await flushMicrotasks() })
   assert.deepEqual(JSON.parse(copiedTexts.at(-1)!), withArgs)
-  await act(async () => { addModal.find(n => n.props['data-segment'] === 'form').props.onClick() })
-  const previewArgs = () => addModal.find(n => n.props['data-primitive'] === 'CommandText').children.join('')
-  assert.equal(previewArgs(), 'npx "" " padded " "two\\nlines" A&B "C:\\\\Program Files\\\\example"')
-  const idInput = addModal.find(n => n.props['data-primitive'] === 'Input' && n.props['aria-label'] === settingsLabels.en.fieldId)
-  assert.equal(idInput.props.value, 'codex-2')
+  await act(async () => { formTabBtn().click() })
+  assert.equal(modal().querySelector('[data-primitive="CommandText"]')?.textContent, 'npx "" " padded " "two\\nlines" A&B "C:\\\\Program Files\\\\example"')
+  const idInput = findFieldByAria(modal(), settingsLabels.en.fieldId)
+  assert.equal(idInput.value, 'codex-2')
 
   // Reject duplicate ID "codex" in add mode without posting.
-  await act(async () => {
-    ;(idInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'codex' } })
-  })
-  const addSubmitBtn = addModal.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.createAgent))
-  await act(async () => {
-    ;(addSubmitBtn.props.onClick as () => void)()
-  })
-  assert.ok(addModal.findAll(n => n.type === 'p' && n.props.role === 'alert').some(n => n.children.join('').includes('already exists')))
+  await act(async () => { setDomValue(idInput, 'codex') })
+  await act(async () => { findButtonByText(modal(), settingsLabels.en.createAgent).click() })
+  assert.ok([...modal().querySelectorAll('p[role="alert"]')].some(n => (n.textContent ?? '').includes('already exists')))
 
   // Fix ID to "codex-2" and submit via form mode.
-  await act(async () => {
-    ;(idInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'codex-2' } })
-  })
-  await act(async () => {
-    ;(addSubmitBtn.props.onClick as () => void)()
-  })
+  await act(async () => { setDomValue(idInput, 'codex-2') })
+  await act(async () => { findButtonByText(modal(), settingsLabels.en.createAgent).click() })
+  await act(async () => { await flushMicrotasks() })
   const saved = host.settingsStore.view().profiles.find(p => p.id === 'codex-2')
   assert.equal(saved?.source, 'custom')
-  assert.equal(saved.definition.presetMode, 'agent')
-  assert.deepEqual(saved.definition.sessionOptions, { mode: 'read-only' })
-  assert.deepEqual(saved.definition.args, args)
+  assert.equal(saved?.definition.presetMode, 'agent')
+  assert.deepEqual(saved?.definition.sessionOptions, { mode: 'read-only' })
+  assert.deepEqual(saved?.definition.args, args)
 
   // Reopening the saved profile keeps argv intact until the user edits the line-based field.
-  const savedCard = root.find(n => n.props['data-acp-profile-settings'] === 'codex-2')
-  await act(async () => {
-    savedCard.find(n => n.props['data-primitive'] === 'Button' && n.children.includes(settingsLabels.en.editAgent)).props.onClick()
-  })
-  const editModal = root.find(n => n.props['data-primitive'] === 'Modal')
-  await act(async () => { editModal.find(n => n.props['data-segment'] === 'json').props.onClick() })
-  const reopened = editModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.jsonEditorLabel)
-  assert.deepEqual(JSON.parse(String(reopened.props.value)).args, args)
-  await act(async () => { editModal.find(n => n.props['data-segment'] === 'form').props.onClick() })
-  const lines = editModal.find(n => n.type === 'textarea' && n.props['aria-label'] === settingsLabels.en.fieldArgs)
-  await act(async () => { lines.props.onChange({ target: { value: '  -y  \n\n @example/acp ' } }) })
-  assert.equal(editModal.find(n => n.props['data-primitive'] === 'CommandText').children.join(''), 'npx -y @example/acp')
+  const savedCard = container.querySelector<HTMLElement>('[data-acp-profile-settings="codex-2"]')!
+  await act(async () => { findButtonByText(savedCard, settingsLabels.en.editAgent).click() })
+  await act(async () => { jsonTabBtn().click() })
+  assert.deepEqual(JSON.parse(jsonArea().value).args, args)
+  await act(async () => { formTabBtn().click() })
+  await act(async () => { setDomValue(findFieldByAria(modal(), settingsLabels.en.fieldArgs), '  -y  \n\n @example/acp ') })
+  assert.equal(modal().querySelector('[data-primitive="CommandText"]')?.textContent, 'npx -y @example/acp')
 })

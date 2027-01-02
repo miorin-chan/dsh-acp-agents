@@ -8,10 +8,5 @@
     "jsx": "react-jsx",
     "noEmit": true
   },
-  "include": [
-    "scripts/build.mts",
-    "scripts/sync-types.mts",
-    "scripts/shots.mts",
-    "scripts/shots/**/*.mts"
-  ]
+  "include": ["scripts/**/*.mts", "test/**/*.mts"]
 }

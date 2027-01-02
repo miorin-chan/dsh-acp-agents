@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { build } from 'esbuild'
 import { makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import type { AcpConversationView, AcpStateView } from '../src/lib/session-protocol.ts'
 import type * as SessionStore from '../src/client/session-store.ts'
 import { createMockSseStream, toUrl, type MockSseStream } from './sse-mock.mts'
 
-const compiled = await build({
-  entryPoints: [fileURLToPath(new URL('../src/client/session-store.ts', import.meta.url))],
-  bundle: true, write: false, format: 'esm', platform: 'node', target: 'es2022',
-})
-const { AcpSessionStore, readConversationState } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`) as typeof SessionStore
+const { AcpSessionStore, readConversationState } = (await import('../lib/client/session-store.js')) as unknown as typeof SessionStore
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 
 function conversation(id: string, revision: number, status: AcpConversationView['status'] = 'idle'): AcpConversationView {
   return {
@@ -109,7 +113,7 @@ test('rewind can inspect the effective blank-session recipient without changing 
 })
 
 test('a lost response and two reopened clients recover one committed follow-up without replay', async t => {
-  const first = Promise.withResolvers<string>()
+  const first = deferred<string>()
   const received: unknown[] = []
   const host = makeHarness(t, {
     sessionId: 'original',

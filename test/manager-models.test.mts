@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { FakeAgentApi } from '../fixtures/fake-agent.mts'
-import { makeHarness, waitUntil } from '../fixtures/session-harness.mts'
+import { deferred, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
 import { conversationDomain } from '../lib/dsh/sessions/schema.js'
 
@@ -37,8 +37,8 @@ test('Hero changes the model first, re-resolves effort and stores only actual re
   await pending
   assert.deepEqual(changes, [['model', 'm2'], ['effort2', '']])
   const catalog = h.manager.state().observedCatalogs?.codex
-  assert.deepEqual(catalog?.effortsByModel.m1.map(item => item.id), ['low', 'medium'])
-  assert.deepEqual(catalog?.effortsByModel.m2.map(item => item.id), ['', 'high'])
+  assert.deepEqual(catalog?.effortsByModel.m1.map((item: { id: string }) => item.id), ['low', 'medium'])
+  assert.deepEqual(catalog?.effortsByModel.m2.map((item: { id: string }) => item.id), ['', 'high'])
   const id = await h.manager.act({ ...create, stagedId })
   assert.ok(id)
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
@@ -85,7 +85,7 @@ test('partial Hero success keeps the real model, blocks promotion and allows exp
 
 for (const mode of ['prompt', 'queue_send'] as const) {
   test(`restoring an unavailable effort before ${mode} leaves native history, attachments and pending rows intact`, async t => {
-    const finish = Promise.withResolvers<string>()
+    const finish = deferred<string>()
     const h = makeHarness(t, count => count === 0
       ? { ...agent, configOptions: first, onPrompt: () => finish.promise }
       : { ...agent, configOptions: [first[0], select('effort', 'medium', 'medium')] })
@@ -121,7 +121,7 @@ for (const mode of ['prompt', 'queue_send'] as const) {
 }
 
 test('a live agent dropping all options blocks steering and automatic dequeue until explicit confirmation', async t => {
-  const finish = Promise.withResolvers<string>()
+  const finish = deferred<string>()
   let peer: FakeAgentApi | undefined
   const h = makeHarness(t, { ...agent, configOptions: first, steering: true,
     onPrompt(_, api) { peer = api; return finish.promise },
@@ -148,7 +148,7 @@ test('a live agent dropping all options blocks steering and automatic dequeue un
 })
 
 test('a conflict while persisting an automatic dispatch reverts the exact pending row', async t => {
-  const finish = Promise.withResolvers<string>()
+  const finish = deferred<string>()
   let peer: FakeAgentApi | undefined
   const h = makeHarness(t, { ...agent, configOptions: first,
     onPrompt(_, api) { peer = api; return finish.promise },
@@ -190,7 +190,7 @@ test('a missing receipt cannot be cleared by silently trusting the same cached s
 })
 
 test('a send during preload validates the ready client before creating the first native turn', async t => {
-  const gate = Promise.withResolvers<void>()
+  const gate = deferred<void>()
   const h = makeHarness(t, { ...agent, configOptions: [select('model', 'retired', 'm1')], onSessionNew: () => gate.promise })
   await h.ready
   const staging = h.manager.act({ action: 'stage', ...hero })
@@ -240,14 +240,14 @@ test('older records seed an offline catalog without guessing lastUsed or opening
   const restored = makeHarness(t, {}, {}, {}, h.domains)
   await restored.ready
   const state = restored.manager.state()
-  assert.deepEqual(state.observedCatalogs?.codex.models.map(m => m.id), ['m1', 'm2'])
+  assert.deepEqual(state.observedCatalogs?.codex.models.map((m: { id: string }) => m.id), ['m1', 'm2'])
   assert.equal(state.observedCatalogs?.codex.effortsByModel.m2, undefined)
   assert.equal(state.conversations[0].lastUsed, undefined)
   assert.equal(restored.acps.length, 0)
 })
 
 test('steering that starts a new turn records the newly advertised effort only upon acceptance', async t => {
-  const finish = Promise.withResolvers<string>()
+  const finish = deferred<string>()
   let peer: FakeAgentApi | undefined
   const h = makeHarness(t, { ...agent, configOptions: [first[0]], steering: true,
     onPrompt(_, api) { peer = api; return finish.promise },
@@ -267,13 +267,13 @@ test('steering that starts a new turn records the newly advertised effort only u
 
 test('observed options, offline preferences, lastExecutor, and preferredOptions persist across restarts', async t => {
   const mode = select('mode', 'default', 'default', 'plan')
-  const h = makeHarness(t, { ...agent, presetMode: 'auto', configOptions: [...first, mode] })
+  const h = makeHarness(t, { ...agent, configOptions: [...first, mode] }, { presetMode: 'auto' })
   await h.ready
 
   // Stage with an explicit Hero mode override; baseline observed_options keeps the agent default, not 'plan'.
   const stagedId = await h.manager.act({ action: 'stage', ...hero, preferredOptions: { mode: 'plan' } })
   assert.ok(stagedId)
-  assert.equal(h.manager.state().staged?.configOptions.find(o => o.id === 'mode')?.currentValue, 'plan')
+  assert.equal(h.manager.state().staged?.configOptions.find((o: { id: string; currentValue?: unknown }) => o.id === 'mode')?.currentValue, 'plan')
   await h.manager.act({ action: 'unstage', id: stagedId })
 
   // Offline profile_config and profile_model validate against observed catalog and update preferences.
@@ -308,6 +308,6 @@ test('observed options, offline preferences, lastExecutor, and preferredOptions 
   const id = await reopened.manager.act({ ...create, preferredOptions: { mode: 'plan', removed_opt: 'x' } })
   assert.ok(id)
   await waitUntil(() => reopened.manager.conversation(id)?.status === 'idle')
-  assert.equal(reopened.manager.conversation(id)?.configOptions.find(o => o.id === 'mode')?.currentValue, 'plan')
-  assert.equal(reopened.manager.state().observedOptions?.codex.find(o => o.id === 'mode')?.currentValue, 'default')
+  assert.equal(reopened.manager.conversation(id)?.configOptions.find((o: { id: string; currentValue?: unknown }) => o.id === 'mode')?.currentValue, 'plan')
+  assert.equal(reopened.manager.state().observedOptions?.codex.find((o: { id: string; currentValue?: unknown }) => o.id === 'mode')?.currentValue, 'default')
 })

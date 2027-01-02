@@ -10,6 +10,14 @@ import {
   addLocalPlugin, bySel, byText, clickControl, fixtureReply, fixtureText, open, openSessionMenu,
   prepare, q, runDisposableWebProfile, sendDraft, sessionProjectKey, typeDraft, withEnvironment, type Page,
 } from '@miorin/dsh-web-drive'
+import type {} from '../fixtures/check-activity-hub.mts'
+import type {} from '../fixtures/check-composer.mts'
+import type {} from '../fixtures/check-message-motion.mts'
+import type {} from '../fixtures/check-model-presets.mts'
+import type {} from '../fixtures/check-takeover-preset.mts'
+import type {} from '../fixtures/web-agent.mts'
+import type {} from '../assets/promo/soundtrack.mts'
+import type {} from '../assets/promo/takeover/capture.mts'
 
 const acp = resolve(import.meta.dirname, '..')
 const inWorkspace = existsSync(resolve(acp, '../dsh-session-caesura/scripts/build.mjs'))

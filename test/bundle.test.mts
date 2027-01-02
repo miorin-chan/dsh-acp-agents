@@ -196,7 +196,7 @@ test('settings and tool-row chunks load lazily and clean up styles on dispose', 
     ownerProps: { view: 'page' },
   })
   await healthy.roots.act(async () => { await flush() })
-  assert.ok(healthy.loaded.loadedChunks.includes('client.settings.js'))
+  assert.ok((healthy.loaded.loadedChunks as readonly string[]).includes('client.settings.js'))
   assert.deepEqual(Object.keys(healthy.ctx.locale.getNamespace('acpSettings') ?? {}).sort(), ['en', 'zh'])
 
   await healthy.roots.mountSlotAsync(healthy.ctx.slots.require('tool.call.toolview'), {
@@ -212,7 +212,7 @@ test('settings and tool-row chunks load lazily and clean up styles on dispose', 
     },
   })
   await healthy.roots.act(async () => { await flush() })
-  assert.ok(healthy.loaded.loadedChunks.includes('client.tool-row.js'))
+  assert.ok((healthy.loaded.loadedChunks as readonly string[]).includes('client.tool-row.js'))
   assert.ok(healthy.dom.document.head.querySelector('style[data-plugin="dsh-acp-agents/tool-row"]'))
 })
 

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createFakeAcp, type FakeAgentApi, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
-import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
+import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, deferred, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { AcpError, AcpSessionProcess, DSH_ACP_CLIENT_INFO, normalizeConfig } from '../lib/acp-client.js'
+import type { AcpSessionChangeEvent } from '../src/lib/companion.ts'
+import type { AcpConfigOption, AcpPendingQuestion } from '../src/lib/session-protocol.ts'
 import { AcpRuntimeSettingsStore } from '../lib/dsh/sessions/runtime-settings.js'
 import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
 import { SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
@@ -493,14 +495,15 @@ for (const method of ['session/resume', 'session/load']) {
     assert.equal(saved.canLoadSession, true)
     assert.equal(saved.canDeleteSession, true)
     await h.manager.restoreAfterArchive(id)
-    await h.ctx.sessionController.resolveAgent(id) // The Web client opens the restored row before continuing.
+    const controller = h.ctx.get('sessionController') as { resolveAgent(sessionId: string): Promise<unknown> }
+    await controller.resolveAgent(id) // The Web client opens the restored row before continuing.
     assert.equal(h.acps.length, 1)
     if (method === 'session/resume') await h.manager.act({ action: 'restart', id })
     await h.manager.act({ action: 'prompt', id, text: 'After' })
     await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
     const requests = h.acps.flatMap(fake => fake.recorded)
     assert.deepEqual(requests.filter(r => r.method === 'session/new' || r.method === 'session/delete').map(r => r.method), ['session/new'])
-    assert.deepEqual(h.acps[1]!.recorded.filter(r => [method, 'session/prompt'].includes(r.method)).map(r => [r.method, r.params.sessionId]), [
+    assert.deepEqual(h.acps[1]!.recorded.filter(r => [method, 'session/prompt'].includes(r.method)).map(r => [r.method, (r.params as { sessionId?: string }).sessionId]), [
       [method, 'original'], ['session/prompt', 'original'],
     ])
     assert.deepEqual(userTexts(h.native.stored.get(id)!.events), ['Before', 'After'])
@@ -521,7 +524,7 @@ test('an immediate user prompt waits for archive shutdown before reconnecting to
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
   assert.equal(h.manager.conversation(id)?.live, true)
   assert.equal(h.acps.length, 2)
-  assert.deepEqual(h.acps[1]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, r.params.sessionId]), [
+  assert.deepEqual(h.acps[1]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, (r.params as { sessionId?: string }).sessionId]), [
     ['session/resume', 'original'], ['session/prompt', 'original'],
   ])
 })
@@ -763,7 +766,7 @@ test('does not assume that an unconfirmed interactive fallback has replaced full
   }, { presetMode: 'agent' })
   await assert.rejects(h.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() }), /configOptions/u)
   assert.equal(h.manager.state().staged, undefined)
-  assert.equal(h.acps[0].recorded.find(call => call.method === 'session/set_config_option')?.params.value, 'workspace-write')
+  assert.equal((h.acps[0]!.recorded.find(call => call.method === 'session/set_config_option')?.params as { value?: unknown } | undefined)?.value, 'workspace-write')
 })
 
 test('shows a safe preset fallback across preload and promotion until the user switches mode', async t => {
@@ -813,15 +816,15 @@ test('persists per-profile model and effort across sessions and restarts without
   assert.ok(id2 !== undefined)
   await waitUntil(() => h.manager.conversation(id2)?.status === 'idle')
   const opts2 = h.manager.conversation(id2)!.configOptions
-  assert.equal(opts2.find(o => o.id === 'model')?.currentValue, 'm2')
-  assert.equal(opts2.find(o => o.id === 'thought_level')?.currentValue, 'high')
-  assert.equal(opts2.find(o => o.id === 'mode')?.currentValue, 'agent')
+  assert.equal(opts2.find((o: AcpConfigOption) => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(opts2.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(opts2.find((o: AcpConfigOption) => o.id === 'mode')?.currentValue, 'agent')
 
   // Staged Hero preload also inherits m2 + high, and updating effort via stage_config updates persisted preference.
   const stagedId = await h.manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
   assert.ok(stagedId !== undefined)
-  assert.equal(h.manager.state().staged?.configOptions.find(o => o.id === 'model')?.currentValue, 'm2')
-  assert.equal(h.manager.state().staged?.configOptions.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(h.manager.state().staged?.configOptions.find((o: AcpConfigOption) => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(h.manager.state().staged?.configOptions.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, 'high')
   await h.manager.act({ action: 'stage_config', id: stagedId, optionId: 'thought_level', value: 'low' })
   await h.manager.act({ action: 'unstage', id: stagedId })
 
@@ -841,16 +844,16 @@ test('persists per-profile model and effort across sessions and restarts without
   assert.ok(id3 !== undefined)
   await waitUntil(() => h2.manager.conversation(id3)?.status === 'idle')
   const opts3 = h2.manager.conversation(id3)!.configOptions
-  assert.equal(opts3.find(o => o.id === 'model')?.currentValue, 'm2')
-  assert.equal(opts3.find(o => o.id === 'thought_level')?.currentValue, 'low')
-  assert.equal(opts3.find(o => o.id === 'mode')?.currentValue, 'agent')
+  assert.equal(opts3.find((o: AcpConfigOption) => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(opts3.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, 'low')
+  assert.equal(opts3.find((o: AcpConfigOption) => o.id === 'mode')?.currentValue, 'agent')
 
   // Resuming Session 1 via session/load still restores Session 1's own saved config (high + plan), not Session 3's.
   await h2.manager.act({ action: 'restart', id: id1 })
   const resumed1 = h2.manager.conversation(id1)!.configOptions
-  assert.equal(resumed1.find(o => o.id === 'model')?.currentValue, 'm2')
-  assert.equal(resumed1.find(o => o.id === 'thought_level')?.currentValue, 'high')
-  assert.equal(resumed1.find(o => o.id === 'mode')?.currentValue, 'plan')
+  assert.equal(resumed1.find((o: AcpConfigOption) => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(resumed1.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(resumed1.find((o: AcpConfigOption) => o.id === 'mode')?.currentValue, 'plan')
 })
 
 test('skips and clears stale remembered model or effort cleanly and falls back to profile defaults', async t => {
@@ -888,8 +891,8 @@ test('skips and clears stale remembered model or effort cleanly and falls back t
   assert.ok(id2 !== undefined)
   await waitUntil(() => h.manager.conversation(id2)?.status === 'idle')
   const opts2 = h.manager.conversation(id2)!.configOptions
-  assert.equal(opts2.find(o => o.id === 'model')?.currentValue, 'm1')
-  assert.equal(opts2.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(opts2.find((o: AcpConfigOption) => o.id === 'model')?.currentValue, 'm1')
+  assert.equal(opts2.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, 'high')
   // Stale preferences record has been cleared from storage.
   assert.equal(h.domains.get(conversationDomain.name)?.tables.preferences?.codex, undefined)
 })
@@ -934,8 +937,8 @@ test('explicit settings edits clear conflicting remembered preferences while hyd
   await settings.applyPatch({ profiles: { codex: { sessionPermission: 'allow' } } })
   const staged2 = await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
   assert.ok(staged2 !== undefined)
-  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'model')?.currentValue, 'm2')
-  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(manager.state().staged?.configOptions.find((o: AcpConfigOption) => o.id === 'model')?.currentValue, 'm2')
+  assert.equal(manager.state().staged?.configOptions.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, 'high')
   await manager.act({ action: 'unstage', id: staged2 })
 
   // Editing profile.model in Settings clears remembered model while preserving remembered effort.
@@ -944,8 +947,8 @@ test('explicit settings edits clear conflicting remembered preferences while hyd
   })
   const staged3 = await manager.act({ action: 'stage', profileId: 'codex', cwd: process.cwd() })
   assert.ok(staged3 !== undefined)
-  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'model')?.currentValue, 'm3')
-  assert.equal(manager.state().staged?.configOptions.find(o => o.id === 'thought_level')?.currentValue, 'high')
+  assert.equal(manager.state().staged?.configOptions.find((o: AcpConfigOption) => o.id === 'model')?.currentValue, 'm3')
+  assert.equal(manager.state().staged?.configOptions.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, 'high')
   await manager.act({ action: 'unstage', id: staged3 })
   assert.deepEqual(store.domains.get(conversationDomain.name)?.tables.preferences?.codex, { effort: 'high' })
 })
@@ -1146,7 +1149,7 @@ test('interactive sessions advertise elicitation.form, never auto-resolve it und
   }))
   assert.equal(okRes.status, 200)
 
-  await waitUntil(() => h.manager.conversation(id)?.pendingQuestionRequests.some(item => item.requestId !== req1.requestId) === true)
+  await waitUntil(() => h.manager.conversation(id)?.pendingQuestionRequests.some((item: AcpPendingQuestion) => item.requestId !== req1.requestId) === true)
   const req2 = h.manager.conversation(id)!.pendingQuestionRequests[0]!
   const declineRes = await actionRoute.fetch(new Request(`http://dsh.local${SESSION_API_PREFIX}/action`, {
     method: 'POST',
@@ -1515,7 +1518,7 @@ test('selects session/resume vs session/load by resumeHistoryMode and supports r
     spawn: bothReplay.spawn,
     resumeSessionId: 'sess-3',
     resumeHistoryMode: 'replay',
-    onReplayUpdate: update => { replayed.push(update) },
+    onReplayUpdate: (update: Record<string, unknown>) => { replayed.push(update) },
   }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
   assert.ok(bothReplay.recorded.some(r => r.method === 'session/load'))
   assert.equal(bothReplay.recorded.some(r => r.method === 'session/resume'), false)
@@ -1843,7 +1846,7 @@ test('maps non-normal ACP StopReason values to native V4 turn/end while keeping 
 })
 
 test('handles $/cancel_request for pending permission and elicitation requests cleanly', async t => {
-  const registered = Promise.withResolvers<void>()
+  const registered = deferred<void>()
   let permOutcome: unknown
   let elicitOutcome: unknown
   const h = makeHarness(t, {
@@ -1871,7 +1874,7 @@ test('handles $/cancel_request for pending permission and elicitation requests c
   let observedPermId: string | undefined
   let observedQuestionId: string | undefined
   const service = h.manager.createCompanionService(h.ready)
-  t.after(service.subscribe(change => {
+  t.after(service.subscribe((change: AcpSessionChangeEvent) => {
     if (change.kind !== 'conversation') return
     const view = service.getConversation(change.id)
     if (!view?.pendingPermission || !view.pendingQuestion) return
@@ -1975,7 +1978,7 @@ test('a turn arriving during preflight blocks ordinary handoff until the user co
   await h.manager.dispose()
   assert.deepEqual(h.native.resolvedAgents, [id])
   assert.equal(h.acps.length, 2)
-  assert.deepEqual(h.acps[1]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, r.params.sessionId]), [
+  assert.deepEqual(h.acps[1]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, (r.params as { sessionId?: string }).sessionId]), [
     ['session/delete', 'original'],
   ])
 })
@@ -2066,7 +2069,7 @@ test('storage refusing writes rejects handoff before activation and keeps the or
   assert.equal(resumed.manager.isAcpOwned(id), true)
   await resumed.manager.act({ action: 'prompt', id, text: 'Continue' })
   await waitUntil(() => resumed.manager.conversation(id)?.status === 'idle')
-  assert.deepEqual(resumed.acps[0]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, r.params.sessionId]), [
+  assert.deepEqual(resumed.acps[0]!.recorded.filter(r => r.method.startsWith('session/')).map(r => [r.method, (r.params as { sessionId?: string }).sessionId]), [
     ['session/resume', 'remote'], ['session/prompt', 'remote'],
   ])
   assert.deepEqual(userTexts(resumed.native.stored.get(id)!.events), ['History', 'Continue'])
@@ -2090,7 +2093,7 @@ test('failed storage preflight leaves an active turn intact even on forced hando
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
   await h.manager.act({ action: 'prompt', id, text: 'Still ACP' })
   await waitUntil(() => h.manager.conversation(id)?.status === 'idle')
-  assert.deepEqual(h.acps[0]!.recorded.filter(r => r.method === 'session/prompt').map(r => promptTextOf(r.params)), ['In progress', 'Still ACP'])
+  assert.deepEqual(h.acps[0]!.recorded.filter(r => r.method === 'session/prompt').map(r => promptTextOf(r.params as Record<string, unknown>)), ['In progress', 'Still ACP'])
 })
 
 test('an uncommitted handoff never publishes DSH ownership and explicit retry commits and deletes only once', async t => {
@@ -2310,7 +2313,7 @@ test('release reuses live idle connection, backgrounds cold-spawn delete drained
   createMemoryNativeSessions(ctx)
   const legacyId = 'session-77777777-1111-4111-8111-777777777777'
   store.domains.set(conversationDomain.name, {
-    version: conversationDomain.version,
+    global: undefined,
     tables: {
       conversations: {
         [legacyId]: {
@@ -2392,7 +2395,7 @@ test('rememberSelection persists empty effort when advertised and rejects unadve
   const id2 = await h2.manager.act({ action: 'create', profileId: 'codex', cwd: process.cwd(), initialPrompt: 'Second' })
   assert.ok(id2 !== undefined)
   await waitUntil(() => h2.manager.conversation(id2)?.status === 'idle')
-  assert.equal(h2.manager.conversation(id2)!.configOptions.find(o => o.id === 'thought_level')?.currentValue, '')
+  assert.equal(h2.manager.conversation(id2)!.configOptions.find((o: AcpConfigOption) => o.id === 'thought_level')?.currentValue, '')
 
   // Rejected counterparts: unadvertised "" rejects without overwriting "high"; whitespace-only is ignored by rememberSelection.
   const strictHarness = makeHarness(t, () => ({
@@ -2526,11 +2529,11 @@ test('blank-session handling adopts agentless blank sessions, mints fresh ids fo
     }
     return { lastTurn }
   }
-  Object.assign(h.ctx.get('agents') as Record<string, unknown>, {
+  Object.assign(h.ctx.get('agents') as unknown as Record<string, unknown>, {
     get: (id: string) => (id === agentBlankId ? liveAgent : undefined),
     turnBoundaryOf,
   })
-  Object.assign(h.ctx.get('workingDirectory') as Record<string, unknown>, {
+  Object.assign(h.ctx.get('workingDirectory') as unknown as Record<string, unknown>, {
     get: (target: unknown) => (target === liveAgent ? worktreeCwd : undefined),
   })
   Object.assign(h.native.workspace, { sessionIds: [agentBlankId] })

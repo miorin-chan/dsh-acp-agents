@@ -10,32 +10,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { isRecord } from '../../acp-client.js'
 import type { DshLoggedAnswer, DshLoggedQuestion } from '../elicitation-log.js'
 import { splitTurnUsageForContext, type NativeTokenUsage } from '../token-usage.js'
-import type { AcpPlanItem, AcpPromptAttachment, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from '../../session-protocol.js'
+import type { AcpPromptAttachment, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from '../../session-protocol.js'
 
 export const CORDIS_ROOT = Symbol.for('cordis.root')
-
-const LANG_BY_EXT: Readonly<Record<string, string>> = {
-  '.ts': 'ts',
-  '.tsx': 'tsx',
-  '.mts': 'ts',
-  '.cts': 'ts',
-  '.js': 'js',
-  '.jsx': 'jsx',
-  '.mjs': 'js',
-  '.cjs': 'js',
-  '.json': 'json',
-  '.yml': 'yaml',
-  '.yaml': 'yaml',
-  '.md': 'markdown',
-  '.css': 'css',
-  '.html': 'html',
-  '.py': 'python',
-  '.rs': 'rust',
-  '.go': 'go',
-  '.sh': 'bash',
-  '.zsh': 'bash',
-  '.sql': 'sql',
-}
 
 export interface NativeSessionEventLike {
   readonly type: string
@@ -167,6 +144,17 @@ export type BufferedBlock =
   | { readonly type: 'reasoning'; text: string }
   | { readonly type: 'text'; text: string; messageId?: string }
 
+export type ToolPhase =
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'advertised' }
+  | { readonly kind: 'result-ready' }
+  | { readonly kind: 'settled' }
+
+export type ToolQuestionOutcome =
+  | { readonly kind: 'accepted'; readonly answers: DshLoggedAnswer[] }
+  | { readonly kind: 'declined' }
+  | { readonly kind: 'cancelled' }
+
 export interface ToolState {
   readonly acpToolCallId: string
   readonly dshCallId: string
@@ -183,16 +171,13 @@ export interface ToolState {
   rawInput?: unknown
   detail?: string
   status?: AcpToolStatus
-  advertised: boolean
-  resultReady: boolean
-  settled: boolean
+  phase: ToolPhase
   filePath?: string
   offset?: number
   limit?: number
   advertisedQuestions?: readonly DshLoggedQuestion[]
   advertisedTodos?: readonly LoggedTodoItem[]
-  questionAnswers?: DshLoggedAnswer[]
-  questionVerdict?: 'accepted' | 'declined' | 'cancelled'
+  questionOutcome?: ToolQuestionOutcome
   sawAcpToolUpdate?: boolean
   cwd: string
 }
@@ -576,7 +561,7 @@ export function queueToolResult(
   state: ToolState,
   flushSettledToolBatch: (session: NativeSessionLike, turn: TurnState) => void,
 ): void {
-  state.resultReady = true
+  state.phase = { kind: 'result-ready' }
   turn.openToolIds.delete(state.dshCallId)
   turn.pendingResults.push(state)
   if (turn.openToolIds.size === 0) {

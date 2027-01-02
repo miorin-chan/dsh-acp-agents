@@ -29,7 +29,7 @@ function windows(t: TestContext, files: Record<string, string>) {
     await spawnAcpChild({
       signal: controller.signal,
       command, args: argv, cwd, env, disposeGraceMs: 100,
-      spawn(spec) {
+      spawn(spec: { cwd: string; env: Readonly<Record<string, string>>; argv: readonly string[] }) {
         assert.equal(spec.cwd, cwd)
         assert.deepEqual(spec.env, env)
         launches.push([...spec.argv])

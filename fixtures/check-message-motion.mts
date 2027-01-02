@@ -15,7 +15,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import {
   addLocalPlugin, bySel, byText, click, clickControl, open, openPackage, packageDetail, prepare, q, withEnvironment,
   type Page,
-} from '../../../packages/dsh-plugin-shots/dist/index.js'
+} from '@miorin/dsh-web-drive'
 
 type Rect = readonly [left: number, top: number, width: number, height: number]
 interface Frame {

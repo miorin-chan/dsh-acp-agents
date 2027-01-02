@@ -18,10 +18,11 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+import { demoPresetFor, seedDemoPreset } from '@miorin/dsh-plugin-shots'
 import {
-  addLocalPlugin, bySel, byText, click, clickControl, demoPresetFor, fixtureReply, fixtureText, open, prepare, q,
-  seedDemoPreset, sendMessage, withEnvironment, type Page,
-} from '../../../packages/dsh-plugin-shots/dist/index.js'
+  addLocalPlugin, bySel, byText, click, clickControl, fixtureReply, fixtureText, open, prepare, q,
+  sendMessage, withEnvironment, type Page,
+} from '@miorin/dsh-web-drive'
 
 const pluginDir = resolve(import.meta.dirname, '..')
 const workspaceDefaultPresetDir = resolve(pluginDir, '../dsh-workspace-default-preset')

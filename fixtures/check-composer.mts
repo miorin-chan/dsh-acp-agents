@@ -6,8 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { appendFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { withEnvironment } from '../../../packages/dsh-plugin-shots/dist/index.js'
-import { bySel, byText, open, sleep } from '../../../tools/dsh-web-drive/lib/page.mts'
+import { bySel, byText, open, prepareWebProfile, sleep, withEnvironment } from '@miorin/dsh-web-drive'
 
 delete process.env.DSH_PROFILE_DIR
 const parent = await realpath(tmpdir())
@@ -27,11 +26,7 @@ createInterface({ input: process.stdin }).on('line', line => {
 })`)
   for (const scheme of ['light', 'dark'] as const) {
     const home = join(fixture, scheme)
-    execFileSync(process.execPath, [
-      resolve('tools/dsh-web-dev.mts'), 'prepare',
-      '--workspace', workspace, '--home', home,
-      '--prebuilt-plugin', resolve('plugins/dsh-acp-agents'),
-    ], { timeout: 45000, cwd: workspace })
+    await prepareWebProfile({ home, workspace, plugins: [{ directory: resolve('plugins/dsh-acp-agents'), prebuilt: true }] })
     await withEnvironment({ home, workspace }, {
       async seed() {
         const profiles = Array.from({ length: 24 }, (_, i) => ({

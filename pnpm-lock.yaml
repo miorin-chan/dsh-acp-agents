@@ -109,8 +109,8 @@ importers:
         specifier: 0.1.5
         version: 0.1.5(react@19.3.1)
       '@miorin/dsh-plugin-shots':
-        specifier: 0.1.6
-        version: 0.1.6
+        specifier: 0.1.7
+        version: 0.1.7
       '@miorin/dsh-plugin-test-kit':
         specifier: 0.1.2
         version: 0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -129,6 +129,9 @@ importers:
       '@miorin/dsh-sidebar-anchors':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
+      '@miorin/dsh-web-drive':
+        specifier: 0.1.0
+        version: 0.1.0
       '@miorin/workbench-ui':
         specifier: 0.1.1
         version: 0.1.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -1092,8 +1095,8 @@ packages:
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
 
-  '@miorin/dsh-plugin-shots@0.1.6':
-    resolution: {integrity: sha512-vGMN+HLAr0m13sBgyQK6YA68Oe+/mvWte2zKoCdITmY5Pia6FKiGSw5PiquGznmmjoF1RdeERL6WxrhnUXZNDw==}
+  '@miorin/dsh-plugin-shots@0.1.7':
+    resolution: {integrity: sha512-VQ1v8UTiKK9PsMeYh2j00Ieiv0u9dSSl1ykVScNSaraFgP+h6/lZsgYrEKQs39uPK/xTHKa89PmWiLzHUIedVw==}
     engines: {node: ^22.18.0 || >=24.11.0}
     hasBin: true
 
@@ -1133,6 +1136,11 @@ packages:
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
+
+  '@miorin/dsh-web-drive@0.1.0':
+    resolution: {integrity: sha512-L6cNNgDXSZYeZTAZCJtMF0gUWp4LCJj7CMEqeJvzlbllASW9wP7eY1EqK2OBv8Uz6v4G5E0OWMl6lLKv0MvLNw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
+    hasBin: true
 
   '@miorin/vitrine-shots@0.1.0':
     resolution: {integrity: sha512-DRm2NtggxWmy9OhUyF30p4dKk1dnL8W9BiEaCQP6Eye+JOZBESWrNQmeLJIAdIZJdxC1cAucgbZ7xJSBZ5A2Xw==}
@@ -2354,8 +2362,9 @@ snapshots:
     dependencies:
       react: 19.3.1
 
-  '@miorin/dsh-plugin-shots@0.1.6':
+  '@miorin/dsh-plugin-shots@0.1.7':
     dependencies:
+      '@miorin/dsh-web-drive': 0.1.0
       '@miorin/vitrine-shots': 0.1.0
 
   '@miorin/dsh-plugin-test-kit@0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
@@ -2375,6 +2384,10 @@ snapshots:
   '@miorin/dsh-sidebar-anchors@0.1.0(react@19.3.1)':
     dependencies:
       react: 19.3.1
+
+  '@miorin/dsh-web-drive@0.1.0':
+    dependencies:
+      '@miorin/vitrine-shots': 0.1.0
 
   '@miorin/vitrine-shots@0.1.0': {}
 

@@ -2,9 +2,7 @@
 import assert from 'node:assert/strict'
 import { appendFile, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { openPluginDetail, openSessionMenu, typeDraft } from '@miorin/dsh-plugin-shots'
-import { runDisposableWebProfile } from '../../../tools/dsh-web-drive/lib/harness.mts'
-import { bySel, byText, dismissWelcomeNotice } from '../../../tools/dsh-web-drive/lib/page.mts'
+import { bySel, byText, dismissWelcomeNotice, openPluginDetail, openSessionMenu, runDisposableWebProfile, typeDraft } from '@miorin/dsh-web-drive'
 
 const acp = resolve(import.meta.dirname, '..')
 const presets = resolve(acp, '../dsh-model-presets')

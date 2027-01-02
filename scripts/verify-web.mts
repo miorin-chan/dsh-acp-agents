@@ -8,12 +8,11 @@ import test from 'node:test'
 import { zstdDecompressSync } from 'node:zlib'
 import {
   addLocalPlugin, bySel, byText, clickControl, fixtureReply, fixtureText, open, openSessionMenu,
-  prepare, q, sendDraft, sessionProjectKey, typeDraft, withEnvironment, type Page,
-} from '@miorin/dsh-plugin-shots'
+  prepare, q, runDisposableWebProfile, sendDraft, sessionProjectKey, typeDraft, withEnvironment, type Page,
+} from '@miorin/dsh-web-drive'
 
 const acp = resolve(import.meta.dirname, '..')
-const workspaceDriver = new URL('../../../tools/dsh-web-drive/lib/harness.mts', import.meta.url)
-const inWorkspace = existsSync(workspaceDriver)
+const inWorkspace = existsSync(resolve(acp, '../dsh-session-caesura/scripts/build.mjs'))
 const prefix = 'dsh-acp-verify-'
 const companions = ['session-rewind', 'session-caesura', 'quick-phrases', 'session-sounds']
 const card = '[data-dsh-session-caesura]'
@@ -38,7 +37,6 @@ async function seed({ home }: { home: string }) {
 async function withProfile(combined: boolean, run: (ctx: Profile) => Promise<void>) {
   const peers = combined ? companions.map(name => `dsh-${name}`) : []
   if (inWorkspace) {
-    const { runDisposableWebProfile } = await import(workspaceDriver.href)
     const plugins = peers.map(name => resolve(acp, '..', name))
     for (const cwd of plugins) execFileSync(process.execPath, ['scripts/build.mjs', '--check'], { cwd })
     return runDisposableWebProfile({ plugins: [acp, ...plugins], prefix, environment: { seed } }, run)

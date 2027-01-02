@@ -12,9 +12,9 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { join, resolve } from 'node:path'
 
+import { assertDisposableHome, bySel, byText, dismissWelcomeNotice, open, sleep, startDshWebServer, withDisposableDir } from '@miorin/dsh-web-drive'
+
 const HERE = import.meta.dirname, PLUGIN = resolve(HERE, '../../..'), ROOT = resolve(PLUGIN, '../..')
-const { withDisposableDir, startDshWebServer, assertDisposableHome } = await import(join(ROOT, 'tools/dsh-web-drive/lib/harness.mts'))
-const { open, bySel, byText, dismissWelcomeNotice, sleep } = await import(join(ROOT, 'tools/dsh-web-drive/lib/page.mts'))
 const VIEW = { width: 1100, height: 620, mobile: false, deviceScaleFactor: 2 }
 const INPUT = '[data-composer-input][contenteditable="true"]'
 const ASK = '播放队列这段代码太乱，帮我重构一下', NEXT = '后半段接着改完'

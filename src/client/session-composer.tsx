@@ -39,7 +39,7 @@ import {
   useDismissOnOutsidePointer,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { createPortal } from '@miorin/dsh-client-micro-ui/portal'
+import { createPortal } from '@miorin/workbench-ui/portal'
 import { modelChoice, observeCatalog } from '../lib/model-catalog.js'
 import type { AcpTarget, ModelPresetsService } from './model-presets.js'
 import type { AcpConfigOption, AcpConfigValue, AcpModeFallback, AcpProfileView } from '../lib/session-protocol.js'

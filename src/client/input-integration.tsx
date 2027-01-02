@@ -40,8 +40,8 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
-import { createPortal } from '@miorin/dsh-client-micro-ui/portal'
-import { isComposingEvent, isExclusiveModifier } from '@miorin/dsh-client-micro-ui/keyboard'
+import { createPortal } from '@miorin/workbench-ui/portal'
+import { isComposingEvent, isExclusiveModifier } from '@miorin/workbench-ui/keyboard'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   ComposerAttachment,

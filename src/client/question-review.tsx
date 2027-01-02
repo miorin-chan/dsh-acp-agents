@@ -36,7 +36,7 @@ import {
   Tooltip,
   type MarkdownLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
+import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import {
   ComposerNotice,
   InteractionPanel,

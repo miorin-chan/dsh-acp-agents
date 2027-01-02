@@ -24,7 +24,7 @@ import {
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
+import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import { ReleaseDialog } from './release-dialog.js'

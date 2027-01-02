@@ -34,7 +34,7 @@ import {
   type DiffBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
-import { isComposingEvent } from '@miorin/dsh-client-micro-ui/keyboard'
+import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import type { AcpPendingPermission, AcpQueuedPrompt } from '../lib/session-protocol.js'
 import type { ConversationT, SessionT } from './locale.js'
 import type { AcpOptimisticPrompt } from './session-store.js'

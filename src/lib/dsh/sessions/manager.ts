@@ -58,19 +58,19 @@ import {
   type PermissionPolicy,
   type ProfileConfig,
   type ResumeSessionLaunch,
-} from './acp-client.js'
+} from '../../acp-client.js'
 import type {
   AcpSessionChangeEvent,
   AcpSessionsService,
-} from './companion.js'
-import { readWorkspaceAdditionalDirectories } from './dsh/context.js'
+} from '../../companion.js'
+import { readWorkspaceAdditionalDirectories } from '../context.js'
 import {
   buildDshLoggedAnswers,
   toDshLoggedQuestions,
   type DshLoggedAnswer,
   type DshLoggedQuestion,
-} from './dsh/elicitation-log.js'
-import { NativeSessionBridge, type NativeTurnEndReason } from './native-session-bridge.js'
+} from '../elicitation-log.js'
+import { NativeSessionBridge, type NativeTurnEndReason } from '../bridge/index.js'
 import {
   sameMcpServers,
   sameProfileLaunchConfig,
@@ -98,7 +98,7 @@ import {
   type AcpStateView,
   type AcpToolStatus,
   type AcpWakeMeta,
-} from './session-protocol.js'
+} from '../../session-protocol.js'
 import {
   conversationDomain,
   type ActionRequest,
@@ -106,15 +106,51 @@ import {
   type HeroPreferenceRecord,
   type ObservedCatalogRecord,
   type ProfilePreference,
-} from './session-schema.js'
+} from './schema.js'
 
 type ConfigChange = Extract<ActionRequest, {
   action: 'config' | 'stage_config' | 'config_model' | 'stage_config_model' | 'config_confirm' | 'stage_config_confirm'
 }>
 type ConfigTarget = Pick<ConversationRecord, 'id' | 'profileId' | 'configOptions' | 'modelConfigConflict'>
 
+import {
+  DEFAULT_AUTONOMOUS_QUIET_MS,
+  isAutonomousContentUpdate,
+  parseAutonomousOutcome,
+  parseAutonomousWakeMeta,
+  parseIsoTimestampMs,
+  turnEndReasonForStopReason,
+  type ActiveAutonomousTurn,
+  type AutonomousOutcome,
+} from './autonomous-turn.js'
+import { attachExternalSessionImpl } from './external-attach.js'
+import {
+  applyOfflineProfileConfigValue,
+  applyOfflineProfileModelValue,
+  cloneConfigOptions,
+  cloneObservedCatalog,
+  launchPreferenceArgsOf,
+  persistLastExecutorPreference,
+  persistObservedProfileOptions,
+  persistProfileCatalog,
+  persistProfilePreference,
+  recordObservedProfileOptions,
+  rememberProfileSelection,
+  setLastExecutorPreference,
+  setProfilePreference,
+  type PreferencesState,
+} from './preferences.js'
+import {
+  clearStagedIdleTimer,
+  disposeStaged,
+  scheduleStagedIdleTimer,
+  type StagedHost,
+  type StagedRuntime,
+  type StagedSink,
+} from './staged-client.js'
+import { decodeSessionContentUpdate } from './autonomous-turn.js'
+
 const TITLE_LIMIT = 80
-const DEFAULT_AUTONOMOUS_QUIET_MS = 1_200
 
 export class AcpOwnershipError extends AcpError {
   constructor() {
@@ -128,14 +164,6 @@ export class AcpHandoffStorageError extends AcpError {
   }
 }
 
-interface ActiveAutonomousTurn {
-  readonly explicit: boolean
-  quietTimer?: ReturnType<typeof setTimeout>
-}
-
-type AutonomousOutcome =
-  | Extract<NativeTurnEndReason, { kind: 'error' }>
-  | { readonly kind: 'stop'; readonly reason: string }
 
 export interface AcpSessionManagerOptions {
   readonly autonomousQuietMs?: number
@@ -156,28 +184,6 @@ interface ManagedChild {
   stopping: boolean
 }
 
-interface StagedSink {
-  record: ConversationRecord | undefined
-}
-
-interface StagedRuntime {
-  readonly id: string
-  readonly profileId: string
-  readonly profileLabel: string
-  readonly profileSnapshot: ProfileConfig
-  readonly mcpServersSnapshot: readonly AcpMcpServerConfig[]
-  readonly cwd: string
-  status: 'starting' | 'ready'
-  configOptions: ConversationRecord['configOptions']
-  modelConfigConflict?: string
-  promoting?: boolean
-  readonly controller: AbortController
-  readonly sink: StagedSink
-  ready: Promise<AcpSessionProcess>
-  process: AcpSessionProcess | undefined
-  idleTimer: ReturnType<typeof setTimeout> | undefined
-  cancelled: boolean
-}
 
 export type SessionChange = AcpSessionChangeEvent
 
@@ -222,59 +228,6 @@ function promptTitleFallback(text: string, attachments?: readonly AcpPromptAttac
   return firstLine(raw)
 }
 
-function toolStatus(value: unknown): AcpToolStatus | undefined {
-  if (value === 'pending' || value === 'in_progress' || value === 'completed' || value === 'failed') return value
-  return undefined
-}
-
-function parseIsoTimestampMs(raw: unknown): number | undefined {
-  if (typeof raw !== 'string' || raw.trim() === '') return undefined
-  const ms = Date.parse(raw)
-  return Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : undefined
-}
-
-function turnEndReasonForStopReason(stopReason: string | undefined, localCancelled: boolean): NativeTurnEndReason {
-  if (localCancelled || stopReason === 'cancelled') return { kind: 'cancelled' }
-  if (stopReason === 'max_tokens') return { kind: 'max-tokens' }
-  if (stopReason === 'refusal') {
-    return { kind: 'error', message: 'The ACP agent refused to continue this turn.', code: 'ACP_REFUSAL' }
-  }
-  if (stopReason === 'max_turn_requests') {
-    return { kind: 'error', message: 'The ACP agent reached its maximum per-turn request limit.', code: 'ACP_MAX_TURN_REQUESTS' }
-  }
-  return { kind: 'completed' }
-}
-
-function cloneObservedCatalog(catalog: AcpObservedCatalog): ObservedCatalogRecord {
-  return {
-    models: catalog.models.map(entry => ({ ...entry })),
-    effortsByModel: Object.fromEntries(
-      Object.entries(catalog.effortsByModel).map(([modelId, efforts]) => [
-        modelId,
-        efforts.map(effort => ({ ...effort })),
-      ]),
-    ),
-  }
-}
-
-function cloneConfigOptions(options: readonly AcpConfigOption[]): ConversationRecord['configOptions'] {
-  return options.map(option => ({
-    id: option.id,
-    name: option.name,
-    ...option.description === undefined ? {} : { description: option.description },
-    ...option.category === undefined ? {} : { category: option.category },
-    type: option.type,
-    currentValue: option.currentValue,
-    ...option.options === undefined ? {} : { options: option.options.map(choice => ({ ...choice })) },
-    ...option.groups === undefined ? {} : {
-      groups: option.groups.map(group => ({
-        ...group.group === undefined ? {} : { group: group.group },
-        name: group.name,
-        options: group.options.map(choice => ({ ...choice })),
-      })),
-    },
-  }))
-}
 
 function readWorkingDirectory(ctx: Pick<Context, 'get'>): string | undefined {
   return ((ctx as { get?: (name: string) => unknown }).get?.('workingDirectory') as { readonly defaultDirectory?: string } | undefined)?.defaultDirectory
@@ -329,70 +282,7 @@ interface SessionRuntimeSlot {
   turnContextUsed?: number
 }
 
-type DecodedContentUpdate =
-  | { readonly kind: 'user_text'; readonly text: string }
-  | { readonly kind: 'message'; readonly text: string; readonly messageId?: string }
-  | { readonly kind: 'thought'; readonly text: string }
-  | {
-      readonly kind: 'tool'
-      readonly toolCallId: string
-      readonly fields: ExtractedToolFields
-      readonly status?: AcpToolStatus
-    }
-  | { readonly kind: 'plan'; readonly entries: AcpPlanItem[] }
-  | { readonly kind: 'usage'; readonly usage: NonNullable<ReturnType<typeof readUsage>> }
 
-function decodePlanEntries(raw: unknown): AcpPlanItem[] {
-  if (!Array.isArray(raw)) return []
-  return raw.flatMap(item => isRecord(item) && typeof item.content === 'string'
-    ? [{
-        content: item.content,
-        status: typeof item.status === 'string' ? item.status : 'pending',
-        ...typeof item.priority === 'string' ? { priority: item.priority } : {},
-      }]
-    : [])
-}
-
-function decodeSessionContentUpdate(update: Record<string, unknown>): DecodedContentUpdate | undefined {
-  switch (update.sessionUpdate) {
-    case 'user_message_chunk': {
-      const text = contentBlockText(update.content)
-      return text !== undefined && text !== '' ? { kind: 'user_text', text } : undefined
-    }
-    case 'agent_message_chunk': {
-      const text = contentBlockText(update.content)
-      if (text === undefined || text === '') return undefined
-      const messageId = typeof update.messageId === 'string' && update.messageId !== '' ? update.messageId : undefined
-      return { kind: 'message', text, ...messageId === undefined ? {} : { messageId } }
-    }
-    case 'agent_thought_chunk': {
-      const text = contentBlockText(update.content)
-      return text !== undefined && text !== '' ? { kind: 'thought', text } : undefined
-    }
-    case 'tool_call':
-    case 'tool_call_update': {
-      const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : undefined
-      if (toolCallId === undefined) return undefined
-      const status = toolStatus(update.status)
-      return {
-        kind: 'tool',
-        toolCallId,
-        fields: extractToolFields(update),
-        ...status === undefined ? {} : { status },
-      }
-    }
-    case 'plan':
-      return { kind: 'plan', entries: decodePlanEntries(update.entries) }
-    case 'usage_update': {
-      const usage = readUsage(update)
-      return usage !== undefined ? { kind: 'usage', usage } : undefined
-    }
-    default:
-      return undefined
-  }
-}
-
-/** Owns thin ACP session bindings, native `Session` streaming, and live ACP processes. */
 export class AcpSessionManager {
   private readonly bridge: NativeSessionBridge
   private readonly records = new Map<string, ConversationRecord>()
@@ -1316,227 +1206,33 @@ export class AcpSessionManager {
   }
 
   /** Attach an existing external ACP CLI session into a new native DSH `Session` (`session/load` or `session/resume`). */
-  async attachExternalSession(input: AcpAttachExternalSessionInput): Promise<string> {
-    this.assertSessionsEnabled()
-    const profile = this.profileOf(input.profileId)
-    if (!isAbsolute(input.cwd)) throw new AcpError('configuration', 'the working directory must be absolute')
-    const externalSessionId = input.sessionId.trim()
-    if (externalSessionId === '') throw new AcpError('configuration', 'external sessionId is required')
-    for (const existing of this.records.values()) {
-      if (existing.profileId === profile.id && existing.acpSessionId === externalSessionId) {
-        throw new AcpError('session', `external ACP session "${externalSessionId}" is already attached in DSH`)
-      }
-    }
-    this.assertWorkspaceMatchesCwd(input.workspaceId, input.cwd)
 
-    const id = newSessionId()
-    const childId = newId()
-    const sink: StagedSink = { record: undefined }
-    const replayUpdates: Record<string, unknown>[] = []
-    const controller = new AbortController()
-
-    let process: AcpSessionProcess | undefined
-    let nativeAttempted = false
-    let registered = false
-    const assertNotDuplicateExternal = (): void => {
-      for (const existing of this.records.values()) {
-        if (existing.profileId === profile.id && existing.acpSessionId === externalSessionId) {
-          throw new AcpError('session', `external ACP session "${externalSessionId}" is already attached in DSH`)
-        }
-      }
-    }
-    try {
-      process = await this.startSessionProcess({
-        profile,
-        cwd: input.cwd,
-        workspaceId: input.workspaceId,
-        childId,
-        signal: controller.signal,
-        getRecord: () => sink.record,
-        launchOverrides: {
-          resumeSessionId: externalSessionId,
-          resumeHistoryMode: 'replay',
-          onReplayUpdate: update => { replayUpdates.push(update) },
-        },
-      })
-
-      if (this.disposal !== undefined) {
-        throw new AcpError('session', 'the ACP session manager is closed')
-      }
-      assertNotDuplicateExternal()
-
-      let derivedTitle = input.title?.trim().slice(0, TITLE_LIMIT) ?? ''
-      let titlePinned = derivedTitle !== ''
-      let replayedUpdatedAt: number | undefined
-      for (const update of replayUpdates) {
-        if (update.sessionUpdate !== 'session_info_update') continue
-        const parsedUpdatedAt = parseIsoTimestampMs(update.updatedAt)
-        if (parsedUpdatedAt !== undefined) replayedUpdatedAt = parsedUpdatedAt
-        if (!titlePinned) {
-          if (typeof update.title === 'string' && update.title.trim() !== '') {
-            derivedTitle = truncateSafe(update.title.trim(), TITLE_LIMIT)
-          } else if (update.title === null) {
-            derivedTitle = ''
-          }
-        }
-      }
-      if (derivedTitle === '') {
-        let firstText: string | undefined
-        for (const update of replayUpdates) {
-          if (update.sessionUpdate !== 'user_message_chunk') continue
-          const text = contentBlockText(update.content)
-          if (text !== undefined && text.trim() !== '') {
-            firstText = text
-            break
-          }
-        }
-        derivedTitle = firstText !== undefined ? firstLine(firstText) : externalSessionId.slice(0, TITLE_LIMIT)
-      }
-
-      const now = Date.now()
-      const record: ConversationRecord = {
-        id,
-        profileId: profile.id,
-        profileLabel: profile.label,
-        title: derivedTitle,
-        cwd: input.cwd,
-        ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
-        createdAt: now,
-        updatedAt: replayedUpdatedAt ?? now,
-        revision: 1,
-        status: 'idle',
-        configOptions: [],
-        ...titlePinned ? { titlePinned: true } : {},
-      }
-      this.bindProcessToRecord(record, process)
-      const model = this.activeModelOf(record, process)
-
-      let openedNative = false
-      let turnOpen = false
-      let pendingUserText = ''
-      const flushUserTurn = async (): Promise<void> => {
-        if (pendingUserText === '') return
-        const prompt = pendingUserText
-        pendingUserText = ''
-        if (turnOpen) {
-          await this.bridge.settleTurn(id, { kind: 'completed' })
-          turnOpen = false
-        }
-        if (!openedNative) {
-          nativeAttempted = true
-          await this.bridge.createSession({
-            sessionId: id,
-            cwd: input.cwd,
-            ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
-            title: derivedTitle,
-            prompt,
-            profileId: profile.id,
-            model,
-          })
-          openedNative = true
-          turnOpen = true
-        } else {
-          await this.bridge.openTurn({
-            sessionId: id,
-            cwd: input.cwd,
-            profileId: profile.id,
-            model,
-            prompt,
-          })
-          turnOpen = true
-        }
-      }
-
-      const ensureTurnForReplay = async (): Promise<void> => {
-        await flushUserTurn()
-        if (!openedNative) {
-          nativeAttempted = true
-          await this.bridge.createEmptySession({
-            sessionId: id,
-            cwd: input.cwd,
-            ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
-            title: derivedTitle,
-          })
-          openedNative = true
-        }
-        if (!turnOpen) {
-          await this.bridge.openTurn({
-            sessionId: id,
-            cwd: input.cwd,
-            profileId: profile.id,
-            model,
-          })
-          turnOpen = true
-        }
-      }
-
-      for (const update of replayUpdates) {
-        const decoded = decodeSessionContentUpdate(update)
-        if (decoded === undefined) continue
-        switch (decoded.kind) {
-          case 'user_text':
-            pendingUserText += decoded.text
-            break
-          case 'message':
-            await ensureTurnForReplay()
-            this.bridge.pushMessageDelta(id, decoded.text, decoded.messageId)
-            break
-          case 'thought':
-            await ensureTurnForReplay()
-            this.bridge.pushThoughtDelta(id, decoded.text)
-            break
-          case 'tool':
-            await ensureTurnForReplay()
-            this.bridge.upsertTool(id, decoded.toolCallId, decoded.fields, decoded.status)
-            break
-          case 'plan':
-            record.plan = { entries: decoded.entries, updatedAt: Date.now() }
-            await ensureTurnForReplay()
-            this.bridge.writeTodos(id, decoded.entries)
-            break
-          case 'usage':
-            record.usage = decoded.usage
-            break
-        }
-      }
-
-      await flushUserTurn()
-      if (turnOpen) {
-        await this.bridge.settleTurn(id, { kind: 'completed' })
-      }
-      if (!openedNative) {
-        nativeAttempted = true
-        await this.bridge.createEmptySession({
-          sessionId: id,
-          cwd: input.cwd,
-          ...input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId },
-          title: derivedTitle,
-        })
-      }
-
-      assertNotDuplicateExternal()
-      const child = this.children.get(childId)
-      if (child) child.conversationId = id
-      sink.record = record
-      this.records.set(id, record)
-      this.slot(id).runtime = process
-      registered = true
-      this.syncBridgeModelAndContext(record, process)
-      this.catalogRevision += 1
-      this.emit({ kind: 'state', immediate: true })
-      this.scheduleIdleTimer(record)
-      await this.persist(id)
-      return id
-    } catch (error) {
-      if (nativeAttempted && !registered) {
-        await this.bridge.hibernate(id, false).catch(cleanupError => {
-          this.ctx.logger.warn(`acp-agents: failed to clean up native session during attach rollback: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`)
-        })
-      }
-      await this.disposeProcess(process)
-      throw error
-    }
+  /** Attach an existing external ACP CLI session into a new native DSH `Session` (`session/load` or `session/resume`). */
+  attachExternalSession(input: AcpAttachExternalSessionInput): Promise<string> {
+    return attachExternalSessionImpl({
+      ctx: this.ctx,
+      bridge: this.bridge,
+      records: this.records,
+      children: this.children,
+      disposal: this.disposal,
+      assertSessionsEnabled: () => this.assertSessionsEnabled(),
+      profileOf: id => this.profileOf(id),
+      assertWorkspaceMatchesCwd: (workspaceId, cwd) => this.assertWorkspaceMatchesCwd(workspaceId, cwd),
+      startSessionProcess: params => this.startSessionProcess(params),
+      bindProcessToRecord: (record, process, preserve) => this.bindProcessToRecord(record, process, preserve),
+      activeModelOf: (record, process) => this.activeModelOf(record, process),
+      slot: id => this.slot(id),
+      syncBridgeModelAndContext: (record, process) => this.syncBridgeModelAndContext(record, process),
+      notifyStateChanged: () => {
+        this.catalogRevision += 1
+        this.emit({ kind: 'state', immediate: true })
+      },
+      scheduleIdleTimer: record => this.scheduleIdleTimer(record),
+      persist: id => this.persist(id),
+      disposeProcess: process => this.disposeProcess(process),
+    }, input)
   }
+
 
   private snapshotProfiles(): ReadonlyMap<string, ProfileConfig> {
     return this.runtimeSettings !== undefined
@@ -1544,36 +1240,56 @@ export class AcpSessionManager {
       : this.profiles
   }
 
-  private setPreference(profileId: string, model: string | undefined, effort: string | undefined): void {
-    const prev = this.preferences.get(profileId)
-    if (model === prev?.model && effort === prev?.effort) return
-    if (model === undefined && effort === undefined) {
-      this.preferences.delete(profileId)
-    } else {
-      this.preferences.set(profileId, {
-        ...model === undefined ? {} : { model },
-        ...effort === undefined ? {} : { effort },
-      })
-    }
-    void this.persistPreference(profileId)
-  }
 
-  private launchPreferenceArgs(profileId: string): {
-    readonly preferredModel?: string
-    readonly preferredEffort?: string
-    readonly onStalePreference?: (field: 'model' | 'effort', value: string, reason: string) => void
-  } {
-    const pref = this.preferences.get(profileId)
-    if (pref === undefined || (pref.model === undefined && pref.effort === undefined)) return {}
+  private get prefsState(): PreferencesState {
+    const self = this
     return {
-      ...pref.model === undefined ? {} : { preferredModel: pref.model },
-      ...pref.effort === undefined ? {} : { preferredEffort: pref.effort },
-      onStalePreference: (field, value) => {
-        const current = this.preferences.get(profileId)
-        if (current?.[field] !== value) return
-        this.setPreference(profileId, field === 'model' ? undefined : current.model, field === 'effort' ? undefined : current.effort)
+      ctx: this.ctx,
+      preferences: this.preferences,
+      catalogs: this.catalogs,
+      observedOptions: this.observedOptions,
+      mutatedObservedOptions: this.mutatedObservedOptions,
+      mutatedPreferences: this.mutatedPreferences,
+      profileWrites: this.profileWrites,
+      get lastExecutor() { return self.lastExecutor },
+      set lastExecutor(value) { self.lastExecutor = value },
+      get mutatedLastExecutor() { return self.mutatedLastExecutor },
+      set mutatedLastExecutor(value) { self.mutatedLastExecutor = value },
+      get domain() { return self.domain },
+      get preferencesTable() { return self.preferencesTable },
+      get isDisposed() { return self.disposal !== undefined },
+      knownProfile: profileId => this.knownProfile(profileId),
+      profileOf: profileId => this.profileOf(profileId),
+      notifyCatalogChanged: () => {
+        this.catalogRevision += 1
+        this.emit({ kind: 'state', immediate: true })
       },
     }
+  }
+
+  private get stagedHost(): StagedHost {
+    const self = this
+    return {
+      get isDisposed() { return self.disposal !== undefined },
+      get current() { return self.staged },
+      clearCurrentIf: target => { if (self.staged === target) self.staged = undefined },
+      isApplying: target => self.applying.has(target),
+      idleTimeoutMsOf: profileId => self.idleTimeoutMsOf(profileId),
+      markChildStopping: id => { const child = self.children.get(id); if (child) child.stopping = true },
+      notifyStateChanged: () => {
+        self.catalogRevision += 1
+        self.emit({ kind: 'state', immediate: true })
+      },
+      disposeProcess: process => self.disposeProcess(process),
+    }
+  }
+
+  private setPreference(profileId: string, model: string | undefined, effort: string | undefined): void {
+    setProfilePreference(this.prefsState, profileId, model, effort)
+  }
+
+  private launchPreferenceArgs(profileId: string) {
+    return launchPreferenceArgsOf(this.prefsState, profileId)
   }
 
   private rememberSelection(
@@ -1583,221 +1299,53 @@ export class AcpSessionManager {
     beforeOptions: readonly AcpConfigOption[],
     afterOptions: readonly AcpConfigOption[],
   ): void {
-    if (typeof requestedValue !== 'string') return
-    const profile = this.knownProfile(profileId)
-    const { model: beforeModel, effort: beforeEffort } = modelOptions(beforeOptions, profile)
-    const { model: afterModel, effort: afterEffort } = modelOptions(afterOptions, profile)
-
-    const isModel = optionId === beforeModel?.id || optionId === afterModel?.id
-    const isEffort = !isModel && (optionId === beforeEffort?.id || optionId === afterEffort?.id)
-    if (!isModel && !isEffort) return
-
-    const afterEffortChoices = afterEffort !== undefined ? optionValues(afterEffort) : []
-    const effortChoices = afterEffortChoices.length > 0
-      ? afterEffortChoices
-      : (beforeEffort !== undefined ? optionValues(beforeEffort) : [])
-    if (requestedValue === '') {
-      if (!isEffort || !effortChoices.includes('')) return
-    } else if (requestedValue.trim() === '') {
-      return
-    }
-
-    const prev = this.preferences.get(profileId)
-    let nextModel = prev?.model
-    let nextEffort = prev?.effort
-    if (isModel) {
-      nextModel = typeof afterModel?.currentValue === 'string' && afterModel.currentValue.trim() !== ''
-        ? afterModel.currentValue
-        : requestedValue
-      if (nextEffort !== undefined && afterEffort !== undefined) {
-        if (afterEffortChoices.length > 0 && !afterEffortChoices.includes(nextEffort)) nextEffort = undefined
-      }
-    } else {
-      nextEffort = typeof afterEffort?.currentValue === 'string'
-        && (afterEffort.currentValue.trim() !== '' || (afterEffort.currentValue === '' && effortChoices.includes('')))
-        ? afterEffort.currentValue
-        : requestedValue
-    }
-    this.setPreference(profileId, nextModel, nextEffort)
+    rememberProfileSelection(this.prefsState, profileId, optionId, requestedValue, beforeOptions, afterOptions)
   }
 
   private setLastExecutor(target: HeroPreferenceRecord | undefined): void {
-    if (
-      this.lastExecutor?.kind === target?.kind
-      && (this.lastExecutor?.kind !== 'acp' || (target?.kind === 'acp' && this.lastExecutor.profileId === target.profileId))
-    ) {
-      return
-    }
-    this.lastExecutor = target
-    void this.persistLastExecutor()
+    setLastExecutorPreference(this.prefsState, target)
   }
 
   private persistLastExecutor(): Promise<void> {
-    if (this.disposal !== undefined) return Promise.resolve()
-    const table = this.domain?.table('ui_state')
-    if (table === undefined) {
-      this.mutatedLastExecutor = true
-      return Promise.resolve()
-    }
-    const snapshot = this.lastExecutor
-    return this.writeProfile('__ui_state__', async () => {
-      if (this.lastExecutor !== snapshot) return
-      if (snapshot === undefined) await table.delete('hero')
-      else await table.put('hero', snapshot)
-    })
+    return persistLastExecutorPreference(this.prefsState)
   }
 
-  private recordObservedOptions(
-    profileId: string,
-    options: readonly AcpConfigOption[],
-    isInitialBaseline: boolean,
-  ): void {
-    if (options.length === 0) return
-    const prev = this.observedOptions.get(profileId)
-    const cloned = cloneConfigOptions(options)
-    const next = isInitialBaseline || prev === undefined
-      ? cloned
-      : cloned.map(opt => {
-          const prior = prev.find(candidate => candidate.id === opt.id && candidate.type === opt.type)
-          if (prior === undefined) return opt
-          if (opt.type === 'boolean') return { ...opt, currentValue: prior.currentValue }
-          const values = optionValues(opt)
-          if (typeof prior.currentValue === 'string' && (values.length === 0 || values.includes(prior.currentValue))) {
-            return { ...opt, currentValue: prior.currentValue }
-          }
-          return opt
-        })
-    if (prev !== undefined && JSON.stringify(prev) === JSON.stringify(next)) return
-    this.observedOptions.set(profileId, next)
-    void this.persistObservedOptions(profileId)
+  private recordObservedOptions(profileId: string, options: readonly AcpConfigOption[], replace: boolean): void {
+    recordObservedProfileOptions(this.prefsState, profileId, options, replace)
   }
 
   private persistObservedOptions(profileId: string): Promise<void> {
-    if (this.disposal !== undefined) return Promise.resolve()
-    const table = this.domain?.table('observed_options')
-    if (table === undefined) {
-      this.mutatedObservedOptions.add(profileId)
-      return Promise.resolve()
-    }
-    const snapshot = this.observedOptions.get(profileId)
-    return this.writeProfile(profileId, async () => {
-      if (this.observedOptions.get(profileId) !== snapshot) return
-      if (snapshot === undefined || snapshot.length === 0) await table.delete(profileId)
-      else await table.put(profileId, snapshot)
-    })
+    return persistObservedProfileOptions(this.prefsState, profileId)
   }
 
   private applyOfflineProfileConfig(profileId: string, optionId: string, value: AcpConfigValue): void {
-    const profile = this.profileOf(profileId)
-    if (typeof value !== 'string') {
-      throw new AcpError('configuration', `option "${optionId}" is not a persisted profile model/effort preference`)
-    }
-    const baseOptions = this.observedOptions.get(profile.id) ?? []
-    const catalog = this.catalogs.get(profile.id)
-    const { model: modelOpt, effort: effortOpt } = modelOptions(baseOptions, profile)
-    const modelId = modelOpt?.id ?? profile.modelConfigId ?? 'model'
-    const effortId = effortOpt?.id ?? profile.effortConfigId ?? 'effort'
-    const isModel = optionId === modelId
-    const isEffort = !isModel && optionId === effortId
-    if (!isModel && !isEffort) {
-      throw new AcpError('configuration', `option "${optionId}" is not a persisted profile model/effort preference`)
-    }
-
-    const prev = this.preferences.get(profile.id)
-    if (isModel) {
-      if (value.trim() === '') throw new AcpError('configuration', `Model "${value}" is unavailable`)
-      if (catalog !== undefined && catalog.models.length > 0 && !catalog.models.some(item => item.id === value)) {
-        throw new AcpError('configuration', `Model "${value}" is unavailable`)
-      }
-      if ((catalog === undefined || catalog.models.length === 0) && modelOpt?.type === 'select') {
-        validateConfigOptionValue(modelOpt, value)
-      }
-      let nextEffort = prev?.effort
-      const knownEfforts = catalog !== undefined && Object.hasOwn(catalog.effortsByModel, value)
-        ? catalog.effortsByModel[value]
-        : undefined
-      if (nextEffort !== undefined && knownEfforts !== undefined && !knownEfforts.some(item => item.id === nextEffort)) {
-        nextEffort = undefined
-      }
-      this.setPreference(profile.id, value, nextEffort)
-    } else {
-      const currentModel = prev?.model
-        ?? profile.model
-        ?? (typeof modelOpt?.currentValue === 'string' && modelOpt.currentValue.trim() !== '' ? modelOpt.currentValue : undefined)
-      const knownEfforts = currentModel !== undefined && catalog !== undefined && Object.hasOwn(catalog.effortsByModel, currentModel)
-        ? catalog.effortsByModel[currentModel]
-        : undefined
-      const fallbackChoices = effortOpt?.type === 'select' ? optionValues(effortOpt) : []
-      if (knownEfforts !== undefined) {
-        if (!knownEfforts.some(item => item.id === value)) {
-          throw new AcpError('configuration', `Model "${currentModel}" offers no reasoning effort "${value}"`)
-        }
-      } else if (fallbackChoices.length > 0) {
-        if (!fallbackChoices.includes(value)) {
-          throw new AcpError('configuration', `Reasoning effort "${value}" is unavailable`)
-        }
-      } else if (value.trim() === '') {
-        throw new AcpError('configuration', `Reasoning effort "${value}" is unavailable`)
-      }
-      this.setPreference(profile.id, prev?.model, value)
-    }
-    this.catalogRevision += 1
-    this.emit({ kind: 'state', immediate: true })
+    applyOfflineProfileConfigValue(this.prefsState, profileId, optionId, value)
   }
 
   private applyOfflineProfileModel(profileId: string, model: string, effort: string | undefined): void {
-    const profile = this.profileOf(profileId)
-    const catalog = this.catalogs.get(profile.id)
-    if (catalog !== undefined && catalog.models.length > 0 && !catalog.models.some(item => item.id === model)) {
-      throw new AcpError('configuration', `Model "${model}" is unavailable`)
-    }
-    if (effort !== undefined) {
-      const knownEfforts = catalog !== undefined && Object.hasOwn(catalog.effortsByModel, model)
-        ? catalog.effortsByModel[model]
-        : undefined
-      if (knownEfforts !== undefined && !knownEfforts.some(item => item.id === effort)) {
-        throw new AcpError('configuration', `Model "${model}" offers no reasoning effort "${effort}"`)
-      }
-    }
-    this.setPreference(profile.id, model, effort)
-    this.catalogRevision += 1
-    this.emit({ kind: 'state', immediate: true })
+    applyOfflineProfileModelValue(this.prefsState, profileId, model, effort)
   }
 
   private persistPreference(profileId: string): Promise<void> {
-    if (this.disposal !== undefined) return Promise.resolve()
-    const table = this.preferencesTable
-    if (table === undefined) {
-      this.mutatedPreferences.add(profileId)
-      return Promise.resolve()
-    }
-    const snapshot = this.preferences.get(profileId)
-    return this.writeProfile(profileId, async () => {
-      if (this.preferences.get(profileId) !== snapshot) return
-      if (snapshot === undefined || (snapshot.model === undefined && snapshot.effort === undefined)) {
-        await table.delete(profileId)
-      } else {
-        await table.put(profileId, snapshot)
-      }
-    })
+    return persistProfilePreference(this.prefsState, profileId)
   }
 
   private persistCatalog(profileId: string, catalog: ObservedCatalogRecord): void {
-    const table = this.domain?.table('observed_catalog')
-    if (table === undefined || this.disposal !== undefined) return
-    void this.writeProfile(profileId, async () => {
-      if (this.catalogs.get(profileId) === catalog) await table.put(profileId, catalog)
-    })
+    persistProfileCatalog(this.prefsState, profileId, catalog)
   }
 
-  private writeProfile(profileId: string, write: () => Promise<void>): Promise<void> {
-    const previous = this.profileWrites.get(profileId) ?? Promise.resolve()
-    const next = previous.then(write).catch(error => {
-      this.ctx.logger.warn(`acp-agents: interactive profile write failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
-    this.profileWrites.set(profileId, next)
-    return next
+  private clearStagedIdleTimer(target: StagedRuntime): void {
+    clearStagedIdleTimer(target)
   }
+
+  private scheduleStagedIdleTimer(target: StagedRuntime): void {
+    scheduleStagedIdleTimer(this.stagedHost, target)
+  }
+
+  private disposeStaged(target: StagedRuntime): Promise<void> {
+    return disposeStaged(this.stagedHost, target)
+  }
+
 
   private onRuntimeSettingsChanged(source: SettingsChangeSource): void {
     if (this.disposal !== undefined || this.runtimeSettings === undefined) return
@@ -2065,53 +1613,6 @@ export class AcpSessionManager {
     return this.disconnect(child.conversationId)
   }
 
-  private clearStagedIdleTimer(target: StagedRuntime): void {
-    if (target.idleTimer !== undefined) {
-      clearTimeout(target.idleTimer)
-      target.idleTimer = undefined
-    }
-  }
-
-  private scheduleStagedIdleTimer(target: StagedRuntime): void {
-    this.clearStagedIdleTimer(target)
-    const timeoutMs = this.idleTimeoutMsOf(target.profileId)
-    if (
-      this.disposal !== undefined
-      || timeoutMs <= 0
-      || this.staged !== target
-      || target.status !== 'ready'
-      || target.promoting || this.applying.has(target)
-      || target.cancelled
-    ) {
-      return
-    }
-    const timer = setTimeout(() => {
-      target.idleTimer = undefined
-      if (this.disposal !== undefined || this.staged !== target || target.promoting || this.applying.has(target) || target.cancelled) return
-      void this.disposeStaged(target)
-    }, timeoutMs)
-    timer.unref?.()
-    target.idleTimer = timer
-  }
-
-  private async disposeStaged(target: StagedRuntime): Promise<void> {
-    this.clearStagedIdleTimer(target)
-    const child = this.children.get(target.id)
-    if (child) child.stopping = true
-    target.cancelled = true
-    if (this.staged === target) {
-      this.staged = undefined
-      this.catalogRevision += 1
-      this.emit({ kind: 'state', immediate: true })
-    }
-    const process = target.process
-    target.process = undefined
-    target.controller.abort(new AcpError('session', 'ACP client loading was cancelled'))
-    const [settled] = await Promise.allSettled([target.ready, this.disposeProcess(process)])
-    if (settled.status === 'fulfilled' && settled.value !== process) {
-      await this.disposeProcess(settled.value)
-    }
-  }
 
   private startSessionProcess(params: {
     readonly profile: ProfileConfig
@@ -3680,20 +3181,14 @@ export class AcpSessionManager {
     ) {
       return
     }
-    const source = typeof data?.source === 'string' && data.source.trim() !== '' ? data.source.trim() : 'acp:autonomous'
-    const trigger = typeof data?.trigger === 'string' && data.trigger.trim() !== '' ? data.trigger.trim() : undefined
-    const summary = typeof data?.summary === 'string' ? data.summary.trim() : ''
-    this.openAcpAutonomousTurn(record, { source, ...trigger === undefined ? {} : { trigger }, summary }, true)
+    this.openAcpAutonomousTurn(record, parseAutonomousWakeMeta(data), true)
   }
 
   private maybeSettleAcpAutonomousFromPayload(
     record: ConversationRecord,
     data: Record<string, unknown> | undefined,
   ): void {
-    const outcome: AutonomousOutcome = typeof data?.error === 'string'
-      ? { kind: 'error', message: data.error, ...typeof data.errorCode === 'string' ? { code: data.errorCode } : {} }
-      : { kind: 'stop', reason: typeof data?.stopReason === 'string' ? data.stopReason : 'end_turn' }
-    void this.settleAutonomousTurn(record, outcome)
+    void this.settleAutonomousTurn(record, parseAutonomousOutcome(data))
   }
 
   private scheduleAutonomousQuietSettle(record: ConversationRecord): void {
@@ -3718,11 +3213,6 @@ export class AcpSessionManager {
       void this.settleAutonomousTurn(record, { kind: 'stop', reason: 'end_turn' })
     }, delayMs)
     active.quietTimer.unref?.()
-  }
-
-  private isAutonomousContentUpdate(update: Record<string, unknown>): boolean {
-    const decoded = decodeSessionContentUpdate(update)
-    return decoded !== undefined && decoded.kind !== 'user_text' && decoded.kind !== 'usage'
   }
 
   private handleLiveNotification(
@@ -3818,7 +3308,7 @@ export class AcpSessionManager {
       && this.getSlot(record.id)?.autonomousTurn === undefined
       && record.status !== 'running'
       && record.status !== 'starting'
-      && this.isAutonomousContentUpdate(update)
+      && isAutonomousContentUpdate(update)
     ) {
       const trigger = typeof extMeta?.trigger === 'string' && extMeta.trigger.trim() !== ''
         ? extMeta.trigger.trim()

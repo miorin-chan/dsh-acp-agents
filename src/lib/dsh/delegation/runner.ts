@@ -18,8 +18,8 @@ import {
   resolveTimeoutMs,
   startupCleanupDiagnostic,
   type ProfileConfig,
-} from './acp-client.js'
-import { startActivity, type PublishActivity, type TerminalState } from './activity.js'
+} from '../../acp-client.js'
+import { startActivity, type PublishActivity, type TerminalState } from '../../activity.js'
 import type { AcpRunOverrides } from './provider.js'
 
 /**

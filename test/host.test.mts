@@ -4,8 +4,8 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { apply } from '../index.js'
-import { acpSettingsDomain } from '../lib/runtime-settings.js'
-import { conversationDomain } from '../lib/session-schema.js'
+import { acpSettingsDomain } from '../lib/dsh/sessions/runtime-settings.js'
+import { conversationDomain } from '../lib/dsh/sessions/schema.js'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 
 function fakeContext(spawn?: (spec: unknown) => unknown) {

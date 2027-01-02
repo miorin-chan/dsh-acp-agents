@@ -10,7 +10,7 @@
 
 import { z } from 'zod'
 import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domain'
-import { MAX_IMAGE_BASE64_LENGTH, NATIVE_TARGET_ID } from './session-protocol.js'
+import { MAX_IMAGE_BASE64_LENGTH, NATIVE_TARGET_ID } from '../../session-protocol.js'
 
 const configValue = z.union([z.string(), z.boolean()])
 const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=|[A-Za-z0-9+/][AQgw]==)$/

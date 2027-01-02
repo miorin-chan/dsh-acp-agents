@@ -40,6 +40,7 @@ import {
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
+import { matchesMedia } from '@miorin/workbench-ui/media'
 import { createPortal } from '@miorin/workbench-ui/portal'
 import { modelChoice, observeCatalog } from '@miorin/acp-client/core'
 import type { AcpTarget, ModelPresetsService } from './model-presets.js'
@@ -315,7 +316,7 @@ export function AcpModelEffortSelector({
     }
     if (pane === 'model' || pane === 'effort') {
       const field = menu.current?.querySelector<HTMLInputElement>('input')
-      if (field && !window.matchMedia?.('(pointer: coarse)').matches) field.focus()
+      if (field && !matchesMedia('(pointer: coarse)')) field.focus()
       else {
         const current = menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')
         ;(current ?? menu.current?.querySelector<HTMLElement>('.acp-model-option'))?.focus()

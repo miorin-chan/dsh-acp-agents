@@ -8,7 +8,7 @@ import {
   singleLineTitle,
   truncateSafe,
   type AcpPermissionRequest,
-} from './acp-client.js'
+} from '../../acp-client.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {

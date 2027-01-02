@@ -18,14 +18,14 @@ import {
   singleLineTitle,
   type AcpAgentsConfig,
   type ProfileConfig,
-} from './acp-client.js'
-import type { PublishActivity } from './activity.js'
+} from '../../acp-client.js'
+import type { PublishActivity } from '../../activity.js'
 import {
   canDelegate,
   delegationDepth,
   runAcpDelegation,
   type AcpDelegationResult,
-} from './delegation.js'
+} from './runner.js'
 import type { AcpRunOverrides } from './provider.js'
 
 export { canDelegate, delegationDepth }

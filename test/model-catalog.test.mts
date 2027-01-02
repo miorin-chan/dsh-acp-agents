@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { modelChoice, modelConflict, observeCatalog } from '../lib/acp-client.js'
-import { actionSchema, conversationDomain } from '../lib/session-schema.js'
+import { actionSchema, conversationDomain } from '../lib/dsh/sessions/schema.js'
 
 const profile = { modelConfigId: 'engine', effortConfigId: 'depth' }
 const first = { id: 'engine', name: 'Engine', type: 'select', currentValue: 'a/1',

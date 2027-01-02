@@ -12,7 +12,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { AcpError, AcpModelConflictError, AcpQueueChangedError, AcpQueueStorageError } from './acp-client.js'
+import { AcpError, AcpModelConflictError, AcpQueueChangedError, AcpQueueStorageError } from '../../acp-client.js'
 import {
   emptyResponse,
   encodeSseComment,
@@ -21,11 +21,11 @@ import {
   readJsonBody,
   registerFetchRoutes,
   SSE_RESPONSE_HEADERS,
-} from './http-bridge.js'
+} from '../../http-bridge.js'
 import { AcpSettingsValidationError, type AcpRuntimeSettingsStore } from './runtime-settings.js'
-import { AcpHandoffStorageError, AcpOwnershipError, type AcpSessionManager, type SessionChange } from './session-manager.js'
-import { MAX_ACTION_BODY_BYTES, SETTINGS_API_PATH } from './session-protocol.js'
-import { actionSchema } from './session-schema.js'
+import { AcpHandoffStorageError, AcpOwnershipError, type AcpSessionManager, type SessionChange } from './manager.js'
+import { MAX_ACTION_BODY_BYTES, SETTINGS_API_PATH } from '../../session-protocol.js'
+import { actionSchema } from './schema.js'
 
 export const SESSION_API_PREFIX = '/api/acp-agents/sessions'
 const STREAM_COALESCE_MS = 50

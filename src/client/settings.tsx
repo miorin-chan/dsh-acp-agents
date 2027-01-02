@@ -9,25 +9,21 @@
  * @module @miorin/dsh-acp-agents/client/settings
  */
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import {
   Button,
   IconAgentPresetOutlineRegular,
   IconAgentsOutlineMedium,
   IconAlarmClockOutlineMedium,
   IconChevronDownOutlineRegular,
-  IconEditOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
-  IconTrashOutlineRegular,
   IconWindowOutlineMedium,
   Input,
   Menu,
   Modal,
-  SegmentedControl,
   StateDot,
   Switch,
-  Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -36,6 +32,7 @@ import {
   KNOBS_INPUT_GROUP_CLASS,
   KnobItem,
   KnobRow,
+  KnobTextarea,
   KnobsPanel,
   knobResetButtonProps,
   knobsFeedbackKey,
@@ -45,11 +42,10 @@ import {
   useKnobNumberDraft,
   useKnobSave,
 } from '@miorin/dsh-plugin-knobs-ui'
-import { ACP_PRESETS, type PermissionPolicy } from '@miorin/acp-client/core'
+import { ACP_PRESETS } from '@miorin/acp-client/core'
 import {
   ACP_DEFAULT_MODES,
   DEFAULT_IDLE_TIMEOUT_MS,
-  MAX_IDLE_TIMEOUT_MINUTES,
   SETTINGS_API_PATH,
   type AcpDefaultMode,
   type AcpEffectiveSettingsView,
@@ -62,7 +58,13 @@ import {
   type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
 import { fetchBridge, type ClientRequestOptions } from '@miorin/dsh-http-bridge/client'
-import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
+import {
+  AcpProfileSettingsCard,
+  msToMinutesString,
+  parseIdleMinutes,
+  type ProfileFailedEntry,
+  type ProfilePendingEntry,
+} from './AcpProfileSettingsCard.js'
 import { AcpAgentEditorModal, parseMcpServersText, usePermissionOptions } from './agent-editor.js'
 import type { SETTINGS_NS } from './settings-locales.js'
 import agentEditorCss from './styles/agent-editor.css'
@@ -117,28 +119,6 @@ const DEFAULT_SETTINGS: AcpEffectiveSettingsView = {
 function formatMcpServersDraft(servers: readonly AcpMcpServerConfig[] | undefined): string {
   if (servers === undefined || servers.length === 0) return ''
   return JSON.stringify(servers, null, 2)
-}
-
-function msToMinutesString(ms: number): string {
-  return String(Math.max(0, Math.round(ms / 60_000)))
-}
-
-function buildProfileIdleDrafts(profiles: AcpEffectiveSettingsView['profiles']): Readonly<Record<string, string>> {
-  const drafts: Record<string, string> = {}
-  for (const profile of profiles) {
-    const ms = profile.idleTimeoutMs ?? null
-    drafts[profile.id] = ms === null ? '' : msToMinutesString(ms)
-  }
-  return drafts
-}
-
-function parseIdleMinutes(raw: string): number | undefined {
-  const trimmed = raw.trim()
-  if (trimmed === '') return undefined
-  const parsed = Number(trimmed)
-  return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= MAX_IDLE_TIMEOUT_MINUTES
-    ? parsed * 60_000
-    : undefined
 }
 
 function omitKey<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
@@ -198,22 +178,6 @@ export type AcpSettingsPanelProps = PluginConfigViewProps & PropsLocale<typeof S
   readonly onSettingsSaved?: (settings: AcpEffectiveSettingsView) => void
 }
 
-interface ProfilePendingEntry {
-  readonly enabled?: boolean
-  readonly permission?: PermissionPolicy
-  readonly sessionPermission?: PermissionPolicy
-  readonly idleTimeoutMs?: number | null
-  readonly autoLoad?: boolean
-}
-
-interface ProfileFailedEntry {
-  readonly enabled?: boolean
-  readonly permission?: boolean
-  readonly sessionPermission?: boolean
-  readonly idleTimeoutMs?: boolean
-  readonly autoLoad?: boolean
-}
-
 type EditorDialogState =
   | { readonly mode: 'add'; readonly initialPreset?: AcpPresetView }
   | { readonly mode: 'edit'; readonly profile: AcpProfileSettingsView }
@@ -237,8 +201,7 @@ function AcpSettingsPanelBody({
   const [defaultProfileOpen, setDefaultProfileOpen] = useState(false)
   const [globalMcpDraft, setGlobalMcpDraft] = useState<string>('')
   const [globalMcpError, setGlobalMcpError] = useState<string | undefined>(undefined)
-  const [profileIdleDrafts, setProfileIdleDrafts] = useState<Readonly<Record<string, string>>>({})
-  const [profileIdleErrors, setProfileIdleErrors] = useState<Readonly<Record<string, string>>>({})
+  const [profileResetSeq, setProfileResetSeq] = useState(0)
   const [pendingProfiles, setPendingProfiles] = useState<Readonly<Record<string, ProfilePendingEntry>>>({})
   const [failedProfiles, setFailedProfiles] = useState<Readonly<Record<string, ProfileFailedEntry>>>({})
   const [editorState, setEditorState] = useState<EditorDialogState | undefined>(undefined)
@@ -254,56 +217,18 @@ function AcpSettingsPanelBody({
   const globalMcpId = useId()
   const profilesBaseId = useId()
 
-  const prevServerIdleDraftsRef = useRef<Readonly<Record<string, string>>>({})
-
   const applySettingsView = (
     raw: AcpEffectiveSettingsView,
-    options?: {
-      readonly resetAllProfileIdle?: boolean
-      readonly resetProfileIdleIds?: readonly string[]
-    },
+    options?: { readonly resetAllProfileIdle?: boolean },
   ): AcpEffectiveSettingsView => {
     const normalized: AcpEffectiveSettingsView = {
       ...raw,
       presets: raw.presets ?? ACP_PRESETS,
     }
-    const prevServerDrafts = prevServerIdleDraftsRef.current
-    const nextServerDrafts = buildProfileIdleDrafts(normalized.profiles)
-    prevServerIdleDraftsRef.current = nextServerDrafts
-    const resetSet = new Set(options?.resetProfileIdleIds ?? [])
     setSettings(normalized)
     setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
     setGlobalMcpError(undefined)
-    setProfileIdleDrafts(prevDrafts => {
-      const next: Record<string, string> = {}
-      for (const profile of normalized.profiles) {
-        const id = profile.id
-        const serverValue = nextServerDrafts[id] ?? ''
-        if (options?.resetAllProfileIdle || resetSet.has(id)) {
-          next[id] = serverValue
-          continue
-        }
-        const prevDraft = prevDrafts[id]
-        const prevServer = prevServerDrafts[id]
-        if (prevDraft !== undefined && prevServer !== undefined && prevDraft !== prevServer) {
-          next[id] = prevDraft
-        } else {
-          next[id] = serverValue
-        }
-      }
-      return next
-    })
-    setProfileIdleErrors(prevErrors => {
-      if (options?.resetAllProfileIdle) return {}
-      const next: Record<string, string> = {}
-      for (const profile of normalized.profiles) {
-        const id = profile.id
-        if (resetSet.has(id)) continue
-        const existingError = prevErrors[id]
-        if (existingError !== undefined) next[id] = existingError
-      }
-      return next
-    })
+    if (options?.resetAllProfileIdle) setProfileResetSeq(seq => seq + 1)
     return normalized
   }
 
@@ -325,10 +250,7 @@ function AcpSettingsPanelBody({
 
   const persistPatch = async (
     patch: AcpSettingsPatch,
-    options?: {
-      readonly resetAllProfileIdle?: boolean
-      readonly resetProfileIdleIds?: readonly string[]
-    },
+    options?: { readonly resetAllProfileIdle?: boolean },
   ): Promise<boolean> => {
     try {
       const updated = await api.saveSettings(patch)
@@ -412,10 +334,6 @@ function AcpSettingsPanelBody({
 
   const permissionOptions = usePermissionOptions(t)
 
-  const clearProfileIdleError = (profileId: string): void => {
-    setProfileIdleErrors(prev => omitKey(prev, profileId))
-  }
-
   const commitGlobalMcp = (): void => {
     const parsed = parseMcpServersText(globalMcpDraft)
     if (!parsed.ok) {
@@ -442,10 +360,7 @@ function AcpSettingsPanelBody({
       ...prev,
       [profileId]: { ...prev[profileId], [field]: false },
     }))
-    const ok = await persistPatch(
-      { profiles: { [profileId]: patch } },
-      patch.idleTimeoutMs !== undefined ? { resetProfileIdleIds: [profileId] } : undefined,
-    )
+    const ok = await persistPatch({ profiles: { [profileId]: patch } })
     setPendingProfiles(prev => {
       const current = prev[profileId]
       if (current === undefined) return prev
@@ -506,7 +421,7 @@ function AcpSettingsPanelBody({
             onClick={() => {
               idleNumber.cancel()
               setGlobalMcpError(undefined)
-              setProfileIdleErrors({})
+              setProfileResetSeq(seq => seq + 1)
               setFailedProfiles({})
               void saveResetAll.commit(true)
             }}
@@ -675,9 +590,10 @@ function AcpSettingsPanelBody({
             </div>
           </div>
           <p className="acp-editor-hint">{t('globalMcpDesc')}</p>
-          <textarea
+          <KnobTextarea
             id={globalMcpId}
             className="acp-editor-textarea"
+            tall
             rows={4}
             aria-label={t('globalMcpTitle')}
             value={globalMcpDraft}
@@ -718,240 +634,24 @@ function AcpSettingsPanelBody({
             <p className="acp-settings-empty">{t('profilesEmpty')}</p>
           </KnobItem>
         ) : (
-          settings.profiles.map(profile => {
-            const pending = pendingProfiles[profile.id]
-            const failed = failedProfiles[profile.id]
-            const activeEnabled = pending?.enabled ?? (profile.enabled !== false)
-            const delegationValue = pending?.permission ?? profile.permission
-            const sessionValue = pending?.sessionPermission ?? profile.sessionPermission
-            const autoLoadValue = pending?.autoLoad ?? profile.autoLoad
-            const enabledBusy = pending?.enabled !== undefined
-            const delegationBusy = pending?.permission !== undefined
-            const sessionBusy = pending?.sessionPermission !== undefined
-            const idleBusy = pending?.idleTimeoutMs !== undefined
-            const autoLoadBusy = pending?.autoLoad !== undefined
-            const effectiveProfileIdleMs = profile.idleTimeoutMs ?? null
-            const defaultProfileIdleMs = profile.defaultIdleTimeoutMs ?? null
-            const currentProfileIdleDraft = profileIdleDrafts[profile.id]
-              ?? (effectiveProfileIdleMs === null ? '' : msToMinutesString(effectiveProfileIdleMs))
-            const currentProfileIdleError = profileIdleErrors[profile.id]
-
-            const failedBusy = failed?.enabled
-              ? enabledBusy
-              : failed?.permission
-                ? delegationBusy
-                : failed?.sessionPermission
-                  ? sessionBusy
-                  : failed?.idleTimeoutMs
-                    ? idleBusy
-                    : failed?.autoLoad
-                      ? autoLoadBusy
-                      : undefined
-            const activeFeedback = failedBusy !== undefined
-              ? feedbackOf(failedBusy, true)
-              : feedbackOf(enabledBusy || delegationBusy || sessionBusy || idleBusy || autoLoadBusy, false)
-
-            const commitProfileIdleDraft = (): void => {
-              if (currentProfileIdleDraft.trim() === '' && defaultProfileIdleMs === null) {
-                clearProfileIdleError(profile.id)
-                if (effectiveProfileIdleMs !== null) {
-                  void commitProfileField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
-                }
-                return
-              }
-              const nextMs = parseIdleMinutes(currentProfileIdleDraft)
-              if (nextMs === undefined) {
-                setProfileIdleErrors(prev => ({ ...prev, [profile.id]: t('idleTimeoutInvalid') }))
-                return
-              }
-              clearProfileIdleError(profile.id)
-              if (!canEdit || nextMs === effectiveProfileIdleMs) return
-              void commitProfileField(profile.id, 'idleTimeoutMs', nextMs, { idleTimeoutMs: nextMs })
-            }
-
-            return (
-              <KnobItem
-                key={profile.id}
-                className="acp-settings-profile-card"
-                data-acp-profile-settings={profile.id}
-                data-acp-profile-disabled={activeEnabled ? undefined : 'true'}
-              >
-                <div className="acp-settings-profile-head">
-                  <div className="acp-settings-profile-lead">
-                    <span className="acp-settings-profile-icon" aria-hidden="true">
-                      <IconAgentPresetOutlineRegular size={16} />
-                    </span>
-                    <div className="acp-settings-profile-meta">
-                      <div className="acp-settings-profile-title-row">
-                        <span className="acp-settings-profile-title">{profile.label}</span>
-                        {!activeEnabled && <Tag>{t('agentDisabledHint')}</Tag>}
-                        {profile.source === 'custom' && <Tag>{t('agentCustomBadge')}</Tag>}
-                        {profile.source === 'baseline' && profile.edited && <Tag>{t('agentEditedBadge')}</Tag>}
-                        {enabledBusy && <StateDot state="ongoing" size={10} />}
-                      </div>
-                      <span className="acp-settings-profile-cmd" title={profile.commandSummary}>
-                        {profile.commandSummary}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="acp-settings-profile-actions">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<IconEditOutlineRegular size={14} />}
-                      aria-label={`${t('editAgent')} ${profile.label}`}
-                      disabled={!canEdit}
-                      onClick={() => setEditorState({ mode: 'edit', profile })}
-                    >
-                      {t('editAgent')}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<IconTrashOutlineRegular size={14} />}
-                      aria-label={`${t('deleteAgent')} ${profile.label}`}
-                      disabled={!canEdit}
-                      onClick={() => setDeleteTarget(profile)}
-                    >
-                      {t('deleteAgent')}
-                    </Button>
-                    <Switch
-                      checked={activeEnabled}
-                      label={`${profile.label} — ${t('agentEnabledLabel')}`}
-                      disabled={!canEdit || enabledBusy}
-                      onChange={next => {
-                        if (!canEdit || next === (profile.enabled !== false)) return
-                        void commitProfileField(profile.id, 'enabled', next, { enabled: next })
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {activeEnabled && (
-                  <div className="acp-settings-profile-controls">
-                    <div className="acp-settings-profile-line">
-                      <span className="acp-settings-profile-label">
-                        {t('delegationPermLabel')}
-                        {delegationBusy && <StateDot state="ongoing" size={10} />}
-                      </span>
-                      <SegmentedControl
-                        id={`${profilesBaseId}-${profile.id}-delegation`}
-                        label={`${profile.label} — ${t('delegationPermLabel')}`}
-                        value={delegationValue}
-                        options={permissionOptions}
-                        disabled={!canEdit || delegationBusy}
-                        onChange={next => {
-                          if (!canEdit || next === profile.permission) return
-                          void commitProfileField(profile.id, 'permission', next, { permission: next })
-                        }}
-                      />
-                    </div>
-                    <div className="acp-settings-profile-line">
-                      <span className="acp-settings-profile-label">
-                        {t('sessionPermLabel')}
-                        {sessionBusy && <StateDot state="ongoing" size={10} />}
-                      </span>
-                      <SegmentedControl
-                        id={`${profilesBaseId}-${profile.id}-session`}
-                        label={`${profile.label} — ${t('sessionPermLabel')}`}
-                        value={sessionValue}
-                        options={permissionOptions}
-                        disabled={!canEdit || sessionBusy}
-                        onChange={next => {
-                          if (!canEdit || next === profile.sessionPermission) return
-                          void commitProfileField(profile.id, 'sessionPermission', next, { sessionPermission: next })
-                        }}
-                      />
-                    </div>
-                    <div className="acp-settings-profile-line">
-                      <span className="acp-settings-profile-label">
-                        {t('profileIdleLabel')}
-                        {idleBusy && <StateDot state="ongoing" size={10} />}
-                      </span>
-                      <div className={KNOBS_INPUT_GROUP_CLASS}>
-                        <Input
-                          id={`${profilesBaseId}-${profile.id}-idle`}
-                          className="acp-settings-idle-input"
-                          inputMode="numeric"
-                          aria-label={`${profile.label} — ${t('profileIdleLabel')}`}
-                          placeholder={`${t('profileIdleInherit')} (${msToMinutesString(settings.sessionIdleTimeoutMs)})`}
-                          value={currentProfileIdleDraft}
-                          disabled={!canEdit || idleBusy}
-                          onChange={event => {
-                            setProfileIdleDrafts(prev => ({ ...prev, [profile.id]: event.target.value }))
-                            clearProfileIdleError(profile.id)
-                          }}
-                          onBlur={commitProfileIdleDraft}
-                          onKeyDown={event => {
-                            if (isComposingEvent(event)) return
-                            if (event.key === 'Enter') {
-                              event.preventDefault()
-                              commitProfileIdleDraft()
-                            }
-                          }}
-                        />
-                        <Button
-                          {...knobResetButtonProps(t('idleTimeoutReset'), `${profile.label} — ${t('profileIdleLabel')}`)}
-                          icon={<IconRefreshOutlineRegular />}
-                          disabled={
-                            !canEdit
-                            || idleBusy
-                            || effectiveProfileIdleMs === defaultProfileIdleMs
-                          }
-                          onPointerDown={event => { event.preventDefault() }}
-                          onClick={() => {
-                            clearProfileIdleError(profile.id)
-                            setProfileIdleDrafts(prev => ({
-                              ...prev,
-                              [profile.id]: defaultProfileIdleMs === null ? '' : msToMinutesString(defaultProfileIdleMs),
-                            }))
-                            void commitProfileField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
-                          }}
-                        />
-                      </div>
-                    </div>
-                    <div className="acp-settings-profile-line">
-                      <span className="acp-settings-profile-label">
-                        {t('profileAutoLoadLabel')}
-                        {autoLoadBusy && <StateDot state="ongoing" size={10} />}
-                      </span>
-                      <div className={KNOBS_INPUT_GROUP_CLASS}>
-                        {profile.autoLoad !== profile.defaultAutoLoad && (
-                          <Button
-                            {...knobResetButtonProps(t('idleTimeoutReset'), `${profile.label} — ${t('profileAutoLoadLabel')}`)}
-                            icon={<IconRefreshOutlineRegular />}
-                            disabled={!canEdit || autoLoadBusy}
-                            onClick={() => {
-                              void commitProfileField(profile.id, 'autoLoad', profile.defaultAutoLoad, { autoLoad: null })
-                            }}
-                          />
-                        )}
-                        <Switch
-                          checked={autoLoadValue}
-                          label={`${profile.label} — ${t('profileAutoLoadLabel')}`}
-                          disabled={!canEdit || autoLoadBusy}
-                          onChange={next => {
-                            if (!canEdit || next === profile.autoLoad) return
-                            void commitProfileField(profile.id, 'autoLoad', next, { autoLoad: next })
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {currentProfileIdleError !== undefined ? (
-                  <p className="knobs-feedback" role="alert">
-                    {currentProfileIdleError}
-                  </p>
-                ) : activeFeedback !== undefined && (
-                  <p className="knobs-feedback" role={knobsFeedbackTone(activeFeedback)}>
-                    {t(activeFeedback)}
-                  </p>
-                )}
-              </KnobItem>
-            )
-          })
+          settings.profiles.map(profile => (
+            <AcpProfileSettingsCard
+              key={profile.id}
+              profile={profile}
+              baseId={profilesBaseId}
+              globalIdleTimeoutMs={settings.sessionIdleTimeoutMs}
+              canEdit={canEdit}
+              sourceStatus={sourceStatus}
+              pending={pendingProfiles[profile.id]}
+              failed={failedProfiles[profile.id]}
+              permissionOptions={permissionOptions}
+              resetSeq={profileResetSeq}
+              t={t}
+              onEdit={target => setEditorState({ mode: 'edit', profile: target })}
+              onDelete={target => setDeleteTarget(target)}
+              onCommitField={commitProfileField}
+            />
+          ))
         )}
 
         {quickPresets.length > 0 && (

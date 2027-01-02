@@ -24,11 +24,11 @@ import {
   type AcpDeadline,
   type PermissionPolicy,
   type ProfileConfig,
-} from './acp-client.js'
-import { startAcpRun } from './acp.js'
-import { readWorkspaceAdditionalDirectories } from './dsh/context.js'
-import type { DelegationPermissions } from './delegation-permissions.js'
-import type { AcpMcpServerConfig } from './session-protocol.js'
+} from '../../acp-client.js'
+import { startAcpRun } from '../../acp.js'
+import { readWorkspaceAdditionalDirectories } from '../context.js'
+import type { DelegationPermissions } from './permissions.js'
+import type { AcpMcpServerConfig } from '../../session-protocol.js'
 
 /** The tool's running deadline and any per-invocation model or effort selection. */
 export interface AcpRunOverride {

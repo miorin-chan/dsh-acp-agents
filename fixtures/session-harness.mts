@@ -4,8 +4,8 @@ import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { createFakeAcp, type FakeAgentOptions } from './fake-agent.mts'
 import { normalizeConfig, type ProfileConfig } from '../lib/acp-client.js'
-import { AcpSessionManager } from '../lib/session-manager.js'
-import { registerSessionRoutes } from '../lib/session-routes.js'
+import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
+import { registerSessionRoutes } from '../lib/dsh/sessions/routes.js'
 
 export interface RecordedNativeEvent {
   readonly seq: number

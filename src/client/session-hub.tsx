@@ -7,7 +7,7 @@ import {
   type ActivitySource,
 } from '@miorin/dsh-activity-bus'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
-import { useLazyChunk, type LazyChunkLoader } from './lazy-chunk.js'
+import { LazyPanel, type LazyPart } from '@miorin/dsh-client-micro-ui/lazy-panel'
 import { bindQuestionLocale, type ConversationT, type QuestionT, type SessionT } from './locale.js'
 import { processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
@@ -40,9 +40,10 @@ export function attachActivityHub(
   openConversation: (id: string) => void,
   onLocale: (listener: () => void) => (() => void) | undefined,
   openProcessMenu: (processId: string, point: { readonly x: number; readonly y: number }) => void,
-  interactionsLoader: LazyChunkLoader<InteractionsChunk>,
+  interactionsPart: LazyPart<InteractionsChunk>,
   tQuestion: QuestionT = bindQuestionLocale(undefined),
 ) {
+  const tLazy = (key: 'loading' | 'load.failed' | 'retry'): string => t(key as Parameters<SessionT>[0])
   if (!isActivityHubV1(candidate)) return () => {}
   const hub = candidate
 
@@ -192,49 +193,49 @@ export function attachActivityHub(
       },
       renderOverlay(overlay) {
         const current = useSyncExternalStore(subscribe, () => selected)
-        const interactions = useLazyChunk(interactionsLoader, current !== undefined)
         if (!current) return null
-        if (interactions.mod === undefined) {
-          if (interactions.error === undefined) return null
-          return (
-            <div className="acp-lazy-error" role="alert" data-acp-interactions-error="">
-              <span>{interactions.error}</span>
-              <Button variant="outline" size="sm" onClick={interactions.retry}>{t('permissionRetry')}</Button>
-            </div>
-          )
-        }
-        if (current.kind === 'question') {
-          return (
-            <interactions.mod.QuestionReview
-              key={current.requestId}
-              {...current}
-              store={store}
-              t={t}
-              tConv={tConv}
-              tQuestion={tQuestion}
-              onReview={requestId => {
-                const owner = owners.get(current.processId)
-                if (selected !== current || owner?.conversation?.id !== current.conversation.id
-                  || !owner.pendingQuestions?.some(item => item.requestId === requestId)) return
-                selected = { ...current, requestId }
-                publish()
-              }}
-              onClose={() => { if (selected === current) { selected = undefined; publish() } }}
-              openSource={() => navigate(current.conversation.id, overlay)}
-              focusHeading={overlay.focusHeading}
-            />
-          )
-        }
-        return <interactions.mod.PermissionReview key={current.requestId} {...current} store={store} t={t} tConv={tConv}
-          onReview={requestId => {
-            const owner = owners.get(current.processId)
-            if (selected !== current || owner?.conversation?.id !== current.conversation.id
-              || !owner.pendingPermissions?.some(item => item.requestId === requestId)) return
-            selected = { ...current, requestId }
-            publish()
-          }}
-          onClose={() => { if (selected === current) { selected = undefined; publish() } }}
-          openSource={() => navigate(current.conversation.id, overlay)} focusHeading={overlay.focusHeading} />
+        return (
+          <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
+            {mod => current.kind === 'question' ? (
+              <mod.QuestionReview
+                key={current.requestId}
+                {...current}
+                store={store}
+                t={t}
+                tConv={tConv}
+                tQuestion={tQuestion}
+                onReview={requestId => {
+                  const owner = owners.get(current.processId)
+                  if (selected !== current || owner?.conversation?.id !== current.conversation.id
+                    || !owner.pendingQuestions?.some(item => item.requestId === requestId)) return
+                  selected = { ...current, requestId }
+                  publish()
+                }}
+                onClose={() => { if (selected === current) { selected = undefined; publish() } }}
+                openSource={() => navigate(current.conversation.id, overlay)}
+                focusHeading={overlay.focusHeading}
+              />
+            ) : (
+              <mod.PermissionReview
+                key={current.requestId}
+                {...current}
+                store={store}
+                t={t}
+                tConv={tConv}
+                onReview={requestId => {
+                  const owner = owners.get(current.processId)
+                  if (selected !== current || owner?.conversation?.id !== current.conversation.id
+                    || !owner.pendingPermissions?.some(item => item.requestId === requestId)) return
+                  selected = { ...current, requestId }
+                  publish()
+                }}
+                onClose={() => { if (selected === current) { selected = undefined; publish() } }}
+                openSource={() => navigate(current.conversation.id, overlay)}
+                focusHeading={overlay.focusHeading}
+              />
+            )}
+          </LazyPanel>
+        )
       },
     }
     unregister = hub.registerSource(source)

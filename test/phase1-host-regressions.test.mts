@@ -20,15 +20,15 @@ import {
   packageVersion,
   parseFormElicitationRequest,
 } from '../lib/acp-client.js'
-import { openActivityStore } from '../lib/activity-store.js'
-import { canDelegate, delegationDepth } from '../lib/delegation.js'
-import { NativeSessionBridge } from '../lib/native-session-bridge.js'
-import { createProvider } from '../lib/provider.js'
-import { AcpRuntimeSettingsStore, acpSettingsDomain } from '../lib/runtime-settings.js'
-import { AcpSessionManager } from '../lib/session-manager.js'
-import { SESSION_API_PREFIX } from '../lib/session-routes.js'
-import { actionSchema, type ConversationRecord, type StoredPrompt } from '../lib/session-schema.js'
-import { createTool } from '../lib/tool.js'
+import { openActivityStore } from '../lib/dsh/delegation/activity.js'
+import { canDelegate, delegationDepth } from '../lib/dsh/delegation/runner.js'
+import { NativeSessionBridge } from '../lib/dsh/bridge/index.js'
+import { createProvider } from '../lib/dsh/delegation/provider.js'
+import { AcpRuntimeSettingsStore, acpSettingsDomain } from '../lib/dsh/sessions/runtime-settings.js'
+import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
+import { SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
+import { actionSchema, type ConversationRecord, type StoredPrompt } from '../lib/dsh/sessions/schema.js'
+import { createTool } from '../lib/dsh/delegation/tool.js'
 
 test('stripReadEnvelope preserves inner </content> literals and non-enveloped files', async () => {
   const ctx = new Context()

@@ -11,7 +11,8 @@ import questionCss from './styles/question.css'
 
 export { AcpApprovalDock, buildDiffLabels } from './approval-dock.js'
 export { PermissionNotice, PermissionReview } from './permission-review.js'
-export { AcpQuestionDock, QuestionNotice, QuestionReview } from './question-review.js'
+export { AcpQuestionDock } from './question-dock.js'
+export { QuestionNotice, QuestionReview } from './question-review-panel.js'
 export { AcpSessionDialogs } from './session-dialogs.js'
 
 export const INTERACTIONS_STYLES = `${approvalDialogsCss}\n${questionCss}\n`

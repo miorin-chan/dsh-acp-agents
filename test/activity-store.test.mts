@@ -4,7 +4,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import type { ActivityRow } from '../src/lib/activity.ts'
 import { startActivity } from '../lib/activity.js'
-import { openActivityStore } from '../lib/activity-store.js'
+import { openActivityStore } from '../lib/dsh/delegation/activity.js'
 import { apply } from '../index.js'
 
 function row(id: string, state: ActivityRow['state'], startedAt = 1): ActivityRow {

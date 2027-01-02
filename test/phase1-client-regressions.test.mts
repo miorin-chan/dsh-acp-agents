@@ -135,7 +135,11 @@ async function bundleClientModule(
     loader: { '.css': 'text' },
     external: ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/dsh-client-ui-primitives'],
     define: options?.loadSettingsImpl !== undefined
-      ? { __DSH_LOAD_SETTINGS__: options.loadSettingsImpl }
+      ? {
+          __DSH_LOAD_SETTINGS__: options.loadSettingsImpl,
+          __DSH_LOAD_INTERACTIONS__: 'globalThis.__TEST_LOAD_NOOP__',
+          __DSH_LOAD_TOOL_ROW__: 'globalThis.__TEST_LOAD_NOOP__',
+        }
       : {},
   })
   const primitives = options?.primitivesStub ?? createDetailedPrimitivesStub()
@@ -816,19 +820,24 @@ test('session-composer and hero-seat ignore IME keyCode 229 navigation keys', as
 
 test('LazyAcpSettingsPanel surfaces chunk load failure with Retry instead of silent null', async t => {
   const root = mountRoot(t)
+  const warnings: unknown[][] = []
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args) })
   let calls = 0
   const indexMod = await bundleClientModule('src/client/index.tsx', {
     loadSettingsImpl: 'globalThis.__TEST_LOAD_SETTINGS__',
   })
   const g = globalThis as Record<string, unknown>
-  g.__TEST_LOAD_SETTINGS__ = () => {
+  g.__TEST_LOAD_NOOP__ = Object.assign(() => new Promise(() => {}), { prefetch: () => Promise.resolve() })
+  t.after(() => { delete g.__TEST_LOAD_NOOP__ })
+  const loader = Object.assign(() => {
     calls += 1
     if (calls === 1) return Promise.reject(new Error('network chunk failed'))
     return Promise.resolve({
       settingsLabels: { en: {} },
       AcpSettingsPanel: () => h('div', { 'data-settings-loaded': '' }, 'Loaded'),
     })
-  }
+  }, { prefetch: () => Promise.resolve() })
+  g.__TEST_LOAD_SETTINGS__ = loader
   t.after(() => { delete g.__TEST_LOAD_SETTINGS__ })
 
   const ctx = createTestContext({ activeLocale: 'en' })
@@ -841,14 +850,16 @@ test('LazyAcpSettingsPanel surfaces chunk load failure with Retry instead of sil
   })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
 
-  const errBox = document.querySelector('[data-acp-settings-error]')
-  assert.ok(errBox)
-  assert.match(errBox.textContent ?? '', /network chunk failed/u)
+  const alertEl = document.querySelector('[role="alert"]')
+  assert.ok(alertEl)
+  assert.match(alertEl.textContent ?? '', /load\.failed/u)
+  assert.ok(warnings.some(args => args.some(arg => String(arg).includes('network chunk failed'))))
 
-  const retryBtn = errBox.querySelector('button')!
+  const retryBtn = alertEl.parentElement?.querySelector('button')
+  assert.ok(retryBtn)
   await act(async () => { retryBtn.click() })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
-  assert.ok(!document.querySelector('[data-acp-settings-error]'))
+  assert.ok(!document.querySelector('[role="alert"]'))
   assert.ok(document.querySelector('[data-settings-loaded]'))
 })
 

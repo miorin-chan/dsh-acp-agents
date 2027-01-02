@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import type { FakeAgentApi } from '../fixtures/fake-agent.mts'
 import { makeHarness, waitUntil } from '../fixtures/session-harness.mts'
-import { SESSION_API_PREFIX } from '../lib/session-routes.js'
-import { actionSchema, conversationDomain } from '../lib/session-schema.js'
+import { SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
+import { actionSchema, conversationDomain } from '../lib/dsh/sessions/schema.js'
 
 const agent = { sessionId: 'original', sessionCapabilities: { resume: true, delete: true }, promptCapabilities: { image: true } }
 const file = { type: 'image', name: 'photo.png', mediaType: 'image/png', data: 'aW1hZ2U=' } as const

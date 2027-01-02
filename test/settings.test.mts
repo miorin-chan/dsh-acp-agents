@@ -15,9 +15,9 @@ import { createFakeAcp, type FakeAgentOptions } from '../fixtures/fake-agent.mts
 import { createMemoryNativeSessions } from '../fixtures/session-harness.mts'
 import { loadClientBundle, createUiPrimitivesStub } from '../fixtures/ui-primitives-stub.mts'
 import { ACP_PRESETS, normalizeConfig, type ProfileConfig } from '../lib/acp-client.js'
-import { createProvider } from '../lib/provider.js'
-import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
-import { AcpSessionManager } from '../lib/session-manager.js'
+import { createProvider } from '../lib/dsh/delegation/provider.js'
+import { AcpRuntimeSettingsStore } from '../lib/dsh/sessions/runtime-settings.js'
+import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   MAX_IDLE_TIMEOUT_MS,
@@ -25,7 +25,7 @@ import {
   type AcpEffectiveSettingsView,
   type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
-import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes.js'
+import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
 import { SETTINGS_NS, settingsLabels } from '../lib/client/settings-locales.js'
 import { SETTINGS_LOCALE_DICT as deSettings } from '../lib/client/locales/de-chunk.js'
 import { SETTINGS_LOCALE_DICT as esSettings } from '../lib/client/locales/es-chunk.js'
@@ -1448,11 +1448,12 @@ for (const [label, invalid, error, valid, key, expected] of [
 }
 
 function assertJsonAlert(textarea: ReactTestInstance, invalid: boolean) {
-  const wrap = textarea.parent!
+  const fieldNode = textarea.parent!.type === 'div' ? textarea : textarea.parent!
+  const wrap = fieldNode.parent!
   const alert = wrap.find(n => n.props.role === 'alert')
   const header = wrap.find(n => n.props.className === 'acp-editor-json-head')
   assert.ok(wrap.children.indexOf(header) < wrap.children.indexOf(alert))
-  assert.ok(wrap.children.indexOf(alert) < wrap.children.indexOf(textarea))
+  assert.ok(wrap.children.indexOf(alert) < wrap.children.indexOf(fieldNode))
   if (invalid) assert.ok(alert.props.id)
   assert.equal(textarea.props['aria-describedby'], invalid ? alert.props.id : undefined)
   assert.equal(textarea.props['aria-invalid'], invalid || undefined)

@@ -5,6 +5,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConversationSummary } from '../lib/session-protocol.js'
 import { remoteDeleteTarget, type AcpReleaseBlocker } from '@miorin/acp-client/core'
+import { KNOBS_DANGER_CLASS } from '@miorin/dsh-plugin-knobs-ui'
 import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
 import { releaseBlockersForConversation } from './session-actions.js'
 
@@ -62,7 +63,7 @@ export function ReleaseDialog({
             <Button
               variant="outline"
               size="sm"
-              className="acp-danger-btn"
+              className={`${KNOBS_DANGER_CLASS} acp-danger-btn`}
               data-acp-release-force=""
               disabled={actionsDisabled}
               onClick={() => onConfirm(confirmedDeleteId, true)}

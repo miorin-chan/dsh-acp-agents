@@ -3,8 +3,8 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type { DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { jsonResponse, registerFetchRoute } from './http-bridge.js'
-import type { ActivityRow, PublishActivity } from './activity.js'
+import { jsonResponse, registerFetchRoute } from '../../http-bridge.js'
+import type { ActivityRow, PublishActivity } from '../../activity.js'
 
 const HISTORY_LIMIT = 32
 const PENDING_SESSION_LIMIT = 256

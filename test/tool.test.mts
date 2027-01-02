@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { normalizeConfig } from '../lib/acp-client.js'
-import { canDelegate, createTool, delegationDepth } from '../lib/tool.js'
-import { createRunOverrides } from '../lib/provider.js'
+import { canDelegate, createTool, delegationDepth } from '../lib/dsh/delegation/tool.js'
+import { createRunOverrides } from '../lib/dsh/delegation/provider.js'
 import type { ActivityRow } from '../src/lib/activity.ts'
 
 interface RecordedCall {

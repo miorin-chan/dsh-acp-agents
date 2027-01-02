@@ -3,7 +3,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { AcpError, readTokenUsage, readUsage } from '../lib/acp-client.js'
 import { splitTurnUsageForContext } from '../lib/dsh/token-usage.js'
-import { NativeSessionBridge } from '../lib/native-session-bridge.js'
+import { NativeSessionBridge } from '../lib/dsh/bridge/index.js'
 import {
   assertDeepSeekMessagesInvariants,
   assertV4ToolInvariants,

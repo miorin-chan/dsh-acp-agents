@@ -9,6 +9,7 @@
  */
 
 import { modalSelector, observeComposition } from '@deepseek-ai/dsh-client-ui-primitives'
+import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import { currentConversation, type AcpSessionStore } from './session-store.js'
 
 const DEFAULT_STOP_SEQUENCE_MS = 500
@@ -56,7 +57,7 @@ export function attachAcpStopShortcut(
     if (
       event.code !== 'Escape' || event.repeat || event.defaultPrevented
       || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey
-      || event.isComposing || composition.guards(event)
+      || isComposingEvent(event) || composition.guards(event)
       || document.querySelector(modalSelector) !== null
       || document.querySelector('dialog[open]') !== null
     ) {

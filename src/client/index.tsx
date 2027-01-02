@@ -65,7 +65,7 @@ import { AcpSessionStore, type WorkspacePresetDefaultsLike } from './session-sto
 import type { AcpSettingsPanelProps } from './settings.js'
 import type { SETTINGS_NS as SettingsNsType } from './settings-locales.js'
 import { attachAcpStopShortcut } from './shortcut.js'
-import { createLazyChunkLoader, useLazyChunk } from './lazy-chunk.js'
+import { createLazyPart, LazyPanel, type PanelFile } from '@miorin/dsh-client-micro-ui/lazy-panel'
 import activityCss from './styles/activity.css'
 import composerCss from './styles/composer.css'
 import docksCss from './styles/docks.css'
@@ -76,9 +76,9 @@ type InteractionsChunk = typeof import('./interactions-chunk.js')
 type ToolRowChunk = typeof import('./tool-row-chunk.js')
 type LocaleChunk = typeof import('./locales/ja-chunk.js')
 
-declare const __DSH_LOAD_SETTINGS__: () => Promise<SettingsChunk>
-declare const __DSH_LOAD_INTERACTIONS__: () => Promise<InteractionsChunk>
-declare const __DSH_LOAD_TOOL_ROW__: () => Promise<ToolRowChunk>
+declare const __DSH_LOAD_SETTINGS__: PanelFile<SettingsChunk>
+declare const __DSH_LOAD_INTERACTIONS__: PanelFile<InteractionsChunk>
+declare const __DSH_LOAD_TOOL_ROW__: PanelFile<ToolRowChunk>
 declare const __DSH_LOAD_LOCALE_DE__: () => Promise<LocaleChunk>
 declare const __DSH_LOAD_LOCALE_ES__: () => Promise<LocaleChunk>
 declare const __DSH_LOAD_LOCALE_FR__: () => Promise<LocaleChunk>
@@ -285,23 +285,22 @@ export function apply(ctx: PluginContext): void {
     ensureLocale(localeLike.getSnapshot?.().active)
   })
 
-  let settingsLocaleDisposer: (() => void) | undefined
-  const settingsLoader = createLazyChunkLoader('settings', () => __DSH_LOAD_SETTINGS__().then(mod => {
-    if (!disposed && settingsLocaleDisposer === undefined) {
-      settingsLocaleDisposer = ctx.locale.register(SETTINGS_NS, mod.settingsLabels)
-    }
-    return mod
-  }))
-  const interactionsLoader = createLazyChunkLoader('interactions', () => __DSH_LOAD_INTERACTIONS__(), mod => (
+  const settingsPart = createLazyPart(__DSH_LOAD_SETTINGS__, mod => [
+    mod,
+    ctx.locale.register(SETTINGS_NS, mod.settingsLabels),
+  ])
+  const interactionsPart = createLazyPart(__DSH_LOAD_INTERACTIONS__, mod => [
+    mod,
     mountPluginStyle('dsh-acp-agents/interactions', mod.INTERACTIONS_STYLES, {
       attributes: { 'data-dsh-acp-agents-interactions': 'true' },
-    })
-  ))
-  const toolRowLoader = createLazyChunkLoader('tool-row', () => __DSH_LOAD_TOOL_ROW__(), mod => (
+    }),
+  ])
+  const toolRowPart = createLazyPart(__DSH_LOAD_TOOL_ROW__, mod => [
+    mod,
     mountPluginStyle('dsh-acp-agents/tool-row', mod.TOOL_ROW_STYLES, {
       attributes: { 'data-dsh-acp-agents-tool-row': 'true' },
-    })
-  ))
+    }),
+  ])
 
   ctx.effect(() => () => {
     disposed = true
@@ -309,51 +308,38 @@ export function apply(ctx: PluginContext): void {
     for (const stop of localeDisposers.splice(0).reverse()) stop()
     loadedLocales.clear()
     inflightLocales.clear()
-    settingsLocaleDisposer?.()
-    settingsLocaleDisposer = undefined
-    toolRowLoader.dispose()
-    interactionsLoader.dispose()
-    settingsLoader.dispose()
+    toolRowPart.dispose()
+    interactionsPart.dispose()
+    settingsPart.dispose()
   }, 'acp-agents: lazy chunks and extra locales')
 
   const tActivity = ctx.locale.bind?.(NS)
   const tSession = ctx.locale.bind?.(SESSION_NS)
+  const tLazy = (key: 'loading' | 'load.failed' | 'retry'): string => (
+    tSession ? tSession(key as Parameters<typeof tSession>[0]) : key
+  )
 
   function LazyAcpSettingsPanel(props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) {
-    const state = useLazyChunk(settingsLoader, props.view === 'page')
     if (props.view !== 'page') return null
-    if (state.mod === undefined) {
-      if (state.error === undefined) return null
-      return (
-        <div className="acp-settings-load-error" role="alert" data-acp-settings-error="">
-          <p>{`${tActivity ? tActivity('error') : 'Failed'}: ${state.error}`}</p>
-          <Button variant="outline" size="sm" onClick={state.retry}>
-            {tSession ? tSession('permissionRetry') : 'Retry'}
-          </Button>
-        </div>
-      )
-    }
-    const panelProps: AcpSettingsPanelProps = {
-      ...props,
-      onSettingsSaved: next => activeStore?.notifySettingsChanged(next.sessions),
-    }
-    return <state.mod.AcpSettingsPanel {...panelProps} />
+    return (
+      <LazyPanel part={settingsPart} t={tLazy} Button={Button}>
+        {mod => {
+          const panelProps: AcpSettingsPanelProps = {
+            ...props,
+            onSettingsSaved: next => activeStore?.notifySettingsChanged(next.sessions),
+          }
+          return <mod.AcpSettingsPanel {...panelProps} />
+        }}
+      </LazyPanel>
+    )
   }
 
   function LazyAcpToolRow(props: Parameters<ToolRowChunk['AcpToolRow']>[0]) {
-    const state = useLazyChunk(toolRowLoader, true)
-    if (state.mod === undefined) {
-      if (state.error === undefined) return null
-      return (
-        <div className="acp-lazy-error" role="alert" data-acp-tool-row-error="">
-          <span>{state.error}</span>
-          <Button variant="outline" size="sm" onClick={state.retry}>
-            {tSession ? tSession('permissionRetry') : 'Retry'}
-          </Button>
-        </div>
-      )
-    }
-    return <state.mod.AcpToolRow {...props} />
+    return (
+      <LazyPanel part={toolRowPart} t={tLazy} Button={Button}>
+        {mod => <mod.AcpToolRow {...props} />}
+      </LazyPanel>
+    )
   }
 
   function LazyAcpSessionDialogs({ store, dialogs, t }: {
@@ -362,20 +348,12 @@ export function apply(ctx: PluginContext): void {
     readonly t: NonNullable<typeof tSession>
   }) {
     const request = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot)
-    const state = useLazyChunk(interactionsLoader, request !== null)
     if (request === null) return null
-    if (state.mod === undefined) {
-      if (state.error === undefined) return null
-      return (
-        <div className="acp-lazy-error" role="alert" data-acp-interactions-error="">
-          <span>{state.error}</span>
-          <Button variant="outline" size="sm" onClick={state.retry}>
-            {t('permissionRetry')}
-          </Button>
-        </div>
-      )
-    }
-    return <state.mod.AcpSessionDialogs store={store} dialogs={dialogs} t={t} tConv={tConv} />
+    return (
+      <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
+        {mod => <mod.AcpSessionDialogs store={store} dialogs={dialogs} t={t} tConv={tConv} />}
+      </LazyPanel>
+    )
   }
 
   ctx.effect(() => ctx.slots.inject(CONFIG_SLOT, () => ctx.slots.register({
@@ -614,7 +592,7 @@ export function apply(ctx: PluginContext): void {
         tConv,
         tQuestion,
         openDialog: request => { sessionDialogs.open(request) },
-        interactionsLoader,
+        interactionsPart,
       }), 'acp-agents: native conversation takeover')
     }
 
@@ -640,7 +618,7 @@ export function apply(ctx: PluginContext): void {
             point,
           )
         },
-        interactionsLoader,
+        interactionsPart,
         tQuestion,
       ), 'acp-agents: interactive session activities')
     })

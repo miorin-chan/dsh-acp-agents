@@ -4,9 +4,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
 import { normalizeConfig } from '../lib/acp-client.js'
-import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
-import { AcpSessionManager } from '../lib/session-manager.js'
-import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes.js'
+import { AcpRuntimeSettingsStore } from '../lib/dsh/sessions/runtime-settings.js'
+import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
+import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
 import { SETTINGS_API_PATH } from '../lib/session-protocol.js'
 import {
   ACP_SESSIONS_SERVICE,

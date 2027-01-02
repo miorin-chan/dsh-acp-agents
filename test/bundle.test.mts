@@ -74,7 +74,7 @@ test('split bundles satisfy byte budgets, emit source maps, and isolate chunks b
 
   const clientMap = JSON.parse(readFileSync(new URL('../client.js.map', import.meta.url), 'utf8')) as { sources: string[] }
   const clientForbidden = clientMap.sources.filter(source => (
-    /(?:settings|agent-editor|question-review|permission-review|review-panel|release-dialog|approval-dock|session-dialogs|dsh-interaction-ui|dsh-plugin-knobs-ui|tool-row|locales\/(?:de|es|fr|ja|pt|ru))/u.test(source)
+    /(?:settings|AcpProfileSettingsCard|agent-editor|question-review|question-review-panel|question-dock|question-draft-store|question-validation|permission-review|review-panel|release-dialog|approval-dock|session-dialogs|dsh-interaction-ui|dsh-plugin-knobs-ui|tool-row|locales\/(?:de|es|fr|ja|pt|ru))/u.test(source)
   ))
   assert.deepEqual(clientForbidden, [], 'client.js must exclude lazy chunks and non-baseline locales')
 
@@ -163,7 +163,8 @@ test('settings and tool-row chunks load lazily, surface Retry on failure, and cl
     ownerProps: { view: 'page' },
   })
   await failing.roots.act(async () => { await flush() })
-  assert.ok(settingsView.container.querySelector('[data-acp-settings-error] button'))
+  assert.ok(settingsView.container.querySelector('[role="alert"]'))
+  assert.ok(settingsView.container.querySelector('button'))
   assert.ok(warnings.length >= 1)
 
   const toolView = await failing.roots.mountSlotAsync(failing.ctx.slots.require('tool.call.toolview'), {
@@ -179,7 +180,8 @@ test('settings and tool-row chunks load lazily, surface Retry on failure, and cl
     },
   })
   await failing.roots.act(async () => { await flush() })
-  assert.ok(toolView.container.querySelector('[data-acp-tool-row-error] button'))
+  assert.ok(toolView.container.querySelector('[role="alert"]'))
+  assert.ok(toolView.container.querySelector('button'))
   assert.ok(warnings.length >= 2)
 
   // Separate test isolates DOM teardown cleanly.

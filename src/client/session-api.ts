@@ -33,11 +33,15 @@ export function eventsUrl(activeId?: string): string {
   return url.toString()
 }
 
-async function readJson(response: Response): Promise<unknown> {
+type JsonReadResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string }
+
+async function readJson(response: Response): Promise<JsonReadResult> {
   try {
-    return await response.json()
-  } catch {
-    return undefined
+    return { ok: true, value: await response.json() }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
 
@@ -55,7 +59,17 @@ export async function loadState(signal: AbortSignal, sinceRevision?: number): Pr
   if (sinceRevision !== undefined) url.searchParams.set('sinceRevision', String(sinceRevision))
   const response = await fetchBridge(url, { signal })
   if (response.status === 204) return undefined
-  const data = await readJson(response)
+  const parsed = await readJson(response)
+  if (!parsed.ok) {
+    throw new AcpApiError(
+      'state',
+      response.ok
+        ? `Invalid JSON in ACP state response (${response.status}): ${parsed.error}`
+        : `ACP state request failed (${response.status}): invalid JSON (${parsed.error})`,
+      response.status,
+    )
+  }
+  const data = parsed.value
   if (!response.ok || typeof data !== 'object' || data === null) {
     throw new AcpApiError('state', messageOf(data) ?? `ACP state request failed (${response.status})`, response.status)
   }
@@ -73,7 +87,17 @@ export async function loadConversation(
   if (sinceRevision !== undefined) url.searchParams.set('sinceRevision', String(sinceRevision))
   const response = await fetchBridge(url, { signal })
   if (response.status === 204) return undefined
-  const data = await readJson(response) as AcpConversationDetail | undefined
+  const parsed = await readJson(response)
+  if (!parsed.ok) {
+    throw new AcpApiError(
+      'conversation',
+      response.ok
+        ? `Invalid JSON in ACP conversation response (${response.status}): ${parsed.error}`
+        : `ACP conversation request failed (${response.status}): invalid JSON (${parsed.error})`,
+      response.status,
+    )
+  }
+  const data = parsed.value as AcpConversationDetail | undefined
   if (!response.ok || data === undefined || typeof data !== 'object' || data.conversation === undefined) {
     throw new AcpApiError(
       'conversation',
@@ -91,7 +115,17 @@ export async function runAction(request: AcpActionRequest, signal: AbortSignal):
     json: request,
     signal,
   })
-  const data = await readJson(response) as AcpActionResult | undefined
+  const parsed = await readJson(response)
+  if (!parsed.ok) {
+    throw new AcpApiError(
+      'action',
+      response.ok
+        ? `Invalid JSON in ACP action response (${response.status}): ${parsed.error}`
+        : `ACP action failed (${response.status}): invalid JSON (${parsed.error})`,
+      response.status,
+    )
+  }
+  const data = parsed.value as AcpActionResult | undefined
   if (!response.ok || !data || data.ok !== true) {
     const code = data?.ok === false && typeof data.error?.code === 'string' ? data.error.code : 'action'
     throw new AcpApiError(

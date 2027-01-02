@@ -40,8 +40,16 @@ async function loadRows(sessionId: string, signal: AbortSignal): Promise<readonl
   })
   if (response.status === 401 || response.status === 403 || response.status === 404) return EMPTY
   if (!response.ok) throw new Error(`ACP activity request failed (${response.status})`)
-  const data: unknown = await response.json()
-  if (data === null || typeof data !== 'object' || !('rows' in data) || !Array.isArray(data.rows)) return EMPTY
+  let data: unknown
+  try {
+    data = await response.json()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`ACP activity response contained invalid JSON: ${detail}`, { cause: error })
+  }
+  if (data === null || typeof data !== 'object' || !('rows' in data) || !Array.isArray(data.rows)) {
+    throw new Error('ACP activity response payload is missing a rows array')
+  }
   const rows = data.rows.filter(isRow)
   return rows.length > 0 ? rows : EMPTY
 }
@@ -78,7 +86,10 @@ export function createActivityFeed() {
     let retryDelayMs = 0
     try {
       rows = await loadRows(id, request.signal)
-    } catch {
+    } catch (error) {
+      if (feed.request === request) {
+        console.warn('[dsh-acp-agents] Failed to refresh ACP activity feed', error)
+      }
       // A failed read tells us nothing about whether the session has background work or history.
       retryDelayMs = Math.min(MAX_RETRY_MS, feed.retryDelayMs * 2 || DISCOVERY_POLL_MS)
     }

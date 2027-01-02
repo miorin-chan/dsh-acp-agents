@@ -255,9 +255,12 @@ export class AcpPromptQueue {
 
   /** Only called after durable release. The release record also fences recovery after a crash. */
   async discard(id: string): Promise<void> {
-    const queue = this.queues.get(id)
-    if (!queue) return
-    this.queues.delete(id)
-    for (const itemId of queue.rows.keys()) await this.table?.delete(itemId)
+    if (!this.queues.has(id) && !this.busy(id)) return
+    await this.serialize(id, async table => {
+      const queue = this.queues.get(id)
+      if (!queue) return
+      this.queues.delete(id)
+      for (const itemId of queue.rows.keys()) await table.delete(itemId)
+    })
   }
 }

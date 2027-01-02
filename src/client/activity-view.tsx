@@ -7,19 +7,6 @@ import type { NS } from './locale.js'
 
 type Translate = TranslateNS<typeof NS>
 
-const CSS = `
-.acp-activity-details { min-width: 0; margin: 0 6px 6px; padding: 8px 10px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.45; }
-.acp-activity-state { display: inline-flex; align-items: center; gap: 6px; margin-block-end: 6px; color: var(--dsw-alias-label-secondary); font-weight: 500; }
-.acp-activity-state[data-state=starting], .acp-activity-state[data-state=running] { color: var(--dsw-alias-state-business-primary); }
-.acp-activity-state[data-state=timeout], .acp-activity-state[data-state=error], .acp-activity-state[data-state=refusal], .acp-activity-state[data-state=max-tokens] { color: var(--dsw-alias-state-error-primary); }
-.acp-activity-details dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 4px 12px; margin: 0; }
-.acp-activity-details dt, .acp-activity-details dd { min-width: 0; overflow-wrap: anywhere; }
-.acp-activity-details dt { color: var(--dsw-alias-label-secondary); }
-.acp-activity-details dd { margin: 0; font-variant-numeric: tabular-nums; }
-.acp-activity-details .acp-prompt-label, .acp-activity-details .acp-prompt { grid-column: 1 / -1; }
-.acp-activity-details .acp-prompt { margin-block-end: 4px; white-space: pre-wrap; font-variant-numeric: normal; }
-`
-
 function activityDotState(state: ActivityRow['state']): StateDotState {
   if (state === 'starting' || state === 'running') return 'ongoing'
   if (state === 'awaitingApproval') return 'idle'
@@ -72,7 +59,6 @@ export function AcpActivityItemContent({ feed, sessionId, itemId, t }: {
   const elapsed = duration(row, now)
   return (
     <div className="acp-activity-details" data-acp-activity-details={itemId}>
-      <style>{CSS}</style>
       <div className="acp-activity-state" data-state={row.state}>
         <StateDot state={activityDotState(row.state)} size={6} />
         <span>{t(row.state)}</span>

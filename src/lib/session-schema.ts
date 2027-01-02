@@ -13,13 +13,14 @@ import type { DomainSpec, DomainTableSpec } from '@deepseek-ai/dsh-storage-domai
 import { MAX_IMAGE_BASE64_LENGTH, NATIVE_TARGET_ID } from './session-protocol.js'
 
 const configValue = z.union([z.string(), z.boolean()])
+const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=|[A-Za-z0-9+/][AQgw]==)$/
 
 const promptAttachmentSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('image'),
     mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
     data: z.string().min(1).max(MAX_IMAGE_BASE64_LENGTH).refine(
-      value => Buffer.from(value, 'base64').toString('base64') === value,
+      value => value.length % 4 === 0 && CANONICAL_BASE64.test(value),
       { message: 'Image data must be canonical base64.' },
     ),
     name: z.string().min(1).max(500).optional(),
@@ -175,7 +176,7 @@ const queuedTarget = { id: z.string().min(1), itemId: z.uuid(), version: z.numbe
 
 /** One Client action, validated before it reaches the session manager. */
 export const actionSchema = z.discriminatedUnion('action', [
-  z.object({
+  z.strictObject({
     action: z.literal('create'),
     profileId: z.string().min(1),
     cwd: z.string().min(1),
@@ -187,7 +188,7 @@ export const actionSchema = z.discriminatedUnion('action', [
     stagedId: z.string().min(1).optional(),
     preferredOptions: z.record(z.string().min(1), configValue).optional(),
   }),
-  z.object({
+  z.strictObject({
     action: z.literal('attach_external'),
     profileId: z.string().min(1),
     sessionId: z.string().min(1),
@@ -195,7 +196,7 @@ export const actionSchema = z.discriminatedUnion('action', [
     workspaceId: z.string().min(1).optional(),
     title: z.string().max(200).optional(),
   }),
-  z.object({
+  z.strictObject({
     action: z.literal('stage'),
     profileId: z.string().min(1),
     cwd: z.string().min(1),
@@ -205,19 +206,19 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('profile_config'), profileId: z.string().min(1), optionId: z.string().min(1), value: configValue }),
   z.strictObject({ action: z.literal('profile_model'), profileId: z.string().min(1), ...modelChoice }),
   z.strictObject({ action: z.literal('stop_process'), id: z.uuid() }),
-  z.object({ action: z.literal('unstage'), id: z.string().min(1).optional() }),
-  z.object({ action: z.literal('stage_config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
+  z.strictObject({ action: z.literal('unstage'), id: z.string().min(1).optional() }),
+  z.strictObject({ action: z.literal('stage_config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
   z.strictObject({ action: z.literal('stage_config_model'), id: z.string().min(1), ...modelChoice }),
   z.strictObject({ action: z.literal('config_model'), id: z.string().min(1), ...modelChoice }),
   z.strictObject({ action: z.literal('stage_config_confirm'), id: z.string().min(1) }),
   z.strictObject({ action: z.literal('config_confirm'), id: z.string().min(1) }),
-  z.object({
+  z.strictObject({
     action: z.literal('prompt'),
     id: z.string().min(1),
     text: z.string().max(200_000),
     attachments: z.array(promptAttachmentSchema).max(32).optional(),
   }),
-  z.object({
+  z.strictObject({
     action: z.literal('steer'),
     id: z.string().min(1),
     text: z.string().max(200_000),
@@ -235,23 +236,23 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('queue_edit'), ...queuedTarget, text: z.string().max(200_000) }),
   z.strictObject({ action: z.literal('queue_remove'), ...queuedTarget }),
   z.strictObject({ action: z.literal('queue_send'), ...queuedTarget, mode: z.enum(['prompt', 'steer']) }),
-  z.object({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),
-  z.object({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
-  z.object({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
-  z.object({
+  z.strictObject({ action: z.literal('cancel'), id: z.string().min(1), force: z.boolean().optional() }),
+  z.strictObject({ action: z.literal('config'), id: z.string().min(1), optionId: z.string().min(1), value: configValue }),
+  z.strictObject({ action: z.literal('permission'), id: z.string().min(1), requestId: z.string().min(1), optionId: z.string().optional() }),
+  z.strictObject({
     action: z.literal('question'),
     id: z.string().min(1),
     requestId: z.string().min(1),
     outcome: z.enum(['accept', 'decline']),
-    answers: z.array(z.object({
+    answers: z.array(z.strictObject({
       id: z.string().min(1),
       selected: z.array(z.string()),
       custom: z.string().max(100_000).optional(),
     })).max(100).optional(),
   }),
-  z.object({ action: z.literal('disconnect'), id: z.string().min(1) }),
+  z.strictObject({ action: z.literal('disconnect'), id: z.string().min(1) }),
   z.strictObject({ action: z.literal('restart'), id: z.string().min(1) }),
-  z.object({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),
+  z.strictObject({ action: z.literal('rename'), id: z.string().min(1), title: z.string().min(1).max(200) }),
   z.strictObject({
     action: z.literal('release'),
     id: z.string().min(1),

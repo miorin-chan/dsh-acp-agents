@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import test, { after, before, type TestContext } from 'node:test'
@@ -32,12 +32,44 @@ for (const key of ['SystemRoot', 'ComSpec', 'PATHEXT', 'WINDIR']) {
 }
 const clearParent = Object.fromEntries(Object.keys(process.env).map(key => [key, undefined]))
 
+function resolveNpmInvocation(): { readonly command: string; readonly argsPrefix: readonly string[] } {
+  const npmExecPath = process.env.npm_execpath
+  if (npmExecPath && basename(npmExecPath) === 'npm-cli.js' && existsSync(npmExecPath)) {
+    return { command: process.execPath, argsPrefix: [npmExecPath] }
+  }
+  const execDir = dirname(process.execPath)
+  const bundledCandidates = windows
+    ? [resolve(execDir, 'node_modules/npm/bin/npm-cli.js'), resolve(execDir, '../lib/node_modules/npm/bin/npm-cli.js')]
+    : [resolve(execDir, '../lib/node_modules/npm/bin/npm-cli.js'), resolve(execDir, 'node_modules/npm/bin/npm-cli.js')]
+  for (const candidate of bundledCandidates) {
+    if (existsSync(candidate)) return { command: process.execPath, argsPrefix: [candidate] }
+  }
+  const pathDirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
+  for (const dir of pathDirs) {
+    if (windows) {
+      const cli = resolve(dir, 'node_modules/npm/bin/npm-cli.js')
+      if (existsSync(cli)) return { command: process.execPath, argsPrefix: [cli] }
+    } else {
+      const binPath = resolve(dir, 'npm')
+      if (existsSync(binPath)) {
+        try {
+          const target = realpathSync(binPath)
+          if (basename(target) === 'npm-cli.js') return { command: process.execPath, argsPrefix: [target] }
+        } catch {
+          // Fall back to executing the resolved npm binary directly.
+        }
+        return { command: binPath, argsPrefix: [] }
+      }
+    }
+  }
+  assert.fail('Could not locate npm-cli.js or npm on PATH')
+}
+
 before(() => {
-  const npm = process.env.npm_execpath
-  assert.ok(npm && basename(npm) === 'npm-cli.js', 'Run with npm run test:native')
+  const npm = resolveNpmInvocation()
   writeFileSync(join(cwd, 'package.json'), '{"name":"native-check","private":true}')
-  execFileSync(process.execPath, [
-    npm, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund',
+  execFileSync(npm.command, [
+    ...npm.argsPrefix, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund',
     '--no-package-lock', '--install-links', resolve(import.meta.dirname, '../fixtures/native-agent'),
   ], { cwd, env, timeout: 30_000, stdio: 'inherit' })
   assert.ok(lstatSync(join(cwd, 'node_modules', name)).isDirectory())

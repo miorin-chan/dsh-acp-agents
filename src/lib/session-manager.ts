@@ -110,6 +110,7 @@ export class AcpHandoffStorageError extends AcpError {
 }
 
 interface ActiveAutonomousTurn {
+  readonly explicit: boolean
   quietTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -379,7 +380,8 @@ export class AcpSessionManager {
   private readonly slots = new Map<string, SessionRuntimeSlot>()
   private readonly archiveStops = new Map<string, Promise<void>>()
   private readonly pendingRemoteDeletes = new Set<Promise<void>>()
-  private readonly writingTitles = new Set<string>()
+  private readonly writingTitles = new Map<string, number>()
+  private readonly titleWrites = new Map<string, Promise<void>>()
   private readonly titleSeq = new Map<string, number>()
   private readonly children = new Map<string, ManagedChild>()
   private readonly writes = new Map<string, Promise<boolean>>()
@@ -519,10 +521,17 @@ export class AcpSessionManager {
       this.clearCheckpoint(id)
       this.titleSeq.delete(id)
       this.writingTitles.delete(id)
+      this.titleWrites.delete(id)
       const slot = this.getSlot(id)
       const live = slot?.runtime
       if (slot?.start !== undefined) slot.startCancelled = true
       this.records.delete(id)
+      const target = !record.released ? remoteDeleteTarget(record) : null
+      let remoteDeletedOnLive = false
+      if (target !== null && live !== undefined && !live.isClosed && live.sessionId === target) {
+        await this.deleteRemoteBestEffort(record, target, live)
+        remoteDeletedOnLive = true
+      }
       await this.stopRuntime(id)
       await this.bridge.hibernate(id, false)
       this.pruneSlotIfIdle(id)
@@ -543,16 +552,10 @@ export class AcpSessionManager {
         await task
         if (this.writes.get(id) === task) this.writes.delete(id)
       }
-      if (!record.released) {
-        const target = remoteDeleteTarget(record)
-        if (target !== null) {
-          const remoteTask = this.deleteRemoteBestEffort(
-            record,
-            target,
-            live !== undefined && !live.isClosed ? live : undefined,
-          ).finally(() => { this.pendingRemoteDeletes.delete(remoteTask) })
-          this.pendingRemoteDeletes.add(remoteTask)
-        }
+      if (target !== null && !remoteDeletedOnLive) {
+        const remoteTask = this.deleteRemoteBestEffort(record, target)
+          .finally(() => { this.pendingRemoteDeletes.delete(remoteTask) })
+        this.pendingRemoteDeletes.add(remoteTask)
       }
     }
     if (changed) {
@@ -892,43 +895,49 @@ export class AcpSessionManager {
       case 'queue_remove': {
         const { id } = request
         const record = this.recordOf(id)
-        let runtime = this.getSlot(id)?.runtime
+        const initialRuntime = this.getSlot(id)?.runtime
         if (request.action === 'enqueue') {
           this.profileOf(record.profileId)
-          this.assertSelection(record, runtime)
+          this.assertSelection(record, initialRuntime)
           // The first checkpoint can predate session/new. Never rely on that placeholder once the recipient is known.
           const saved = this.table?.get(id)
           if (!saved || saved.profileId !== record.profileId || saved.acpSessionId !== record.acpSessionId) {
             if (!await this.persist(id)) throw new AcpQueueStorageError()
           }
-          if (request.attachments?.length && runtime) buildAcpPromptBlocks(request.text, request.attachments, runtime.promptCapabilities)
+          if (request.attachments?.length && initialRuntime) {
+            buildAcpPromptBlocks(request.text, request.attachments, initialRuntime.promptCapabilities)
+          }
         }
+        let preparedRuntime: AcpSessionProcess | undefined
         await this.followUps.act(request, () => {
           this.assertSessionsEnabled()
           if (this.archiveStops.has(id)) throw new AcpError('session', 'This ACP session is being archived')
           const target = this.recordOf(id)
           if (request.action === 'queue_send') {
-            this.assertSelection(target, this.getSlot(id)?.runtime)
-            // Reject a stale button before persisting a dispatch claim. No delivery was attempted.
             const slot = this.getSlot(id)
+            const currentRuntime = slot?.runtime
+            this.assertSelection(target, currentRuntime)
+            // Reject a stale button before persisting a dispatch claim. No delivery was attempted.
             if (target.status === 'starting' || slot?.start || slot?.waking || slot?.cancelling
-              || this.hasPendingPermission(id) || this.hasPendingQuestion(id)
-              || (runtime && runtime !== slot?.runtime)) throw new AcpQueueChangedError()
+              || this.hasPendingPermission(id) || this.hasPendingQuestion(id)) throw new AcpQueueChangedError()
             if (request.mode === 'prompt' && this.isTurnActive(target)) throw new AcpQueueChangedError()
-            if (request.mode === 'steer' && (slot?.autonomousTurn || !runtime?.canSteer
+            if (request.mode === 'steer' && (slot?.autonomousTurn || !currentRuntime?.canSteer
               || (target.status !== 'running' && target.status !== 'idle'))) throw new AcpQueueChangedError()
           }
           return target
         }, async () => {
-          if (!runtime) {
+          let currentRuntime = this.getSlot(id)?.runtime
+          if (!currentRuntime) {
             await this.restart(id)
-            runtime = this.getSlot(id)?.runtime
-            if (!runtime) throw new AcpQueueChangedError()
+            currentRuntime = this.getSlot(id)?.runtime
+            if (!currentRuntime) throw new AcpQueueChangedError()
           }
+          preparedRuntime = currentRuntime
         }, (row, mode) => {
           this.assertSessionsEnabled()
           this.assertAcpOwner(id)
-          if (this.archiveStops.has(id) || (runtime && runtime !== this.getSlot(id)?.runtime)) {
+          const currentRuntime = this.getSlot(id)?.runtime
+          if (this.archiveStops.has(id) || (preparedRuntime && preparedRuntime !== currentRuntime)) {
             throw new AcpError('session', 'The ACP session disconnected before sending the follow-up')
           }
           return mode === 'steer' ? this.steer(id, row.text, row.attachments) : this.prompt(id, row.text, row.attachments)
@@ -1274,6 +1283,15 @@ export class AcpSessionManager {
     const controller = new AbortController()
 
     let process: AcpSessionProcess | undefined
+    let nativeAttempted = false
+    let registered = false
+    const assertNotDuplicateExternal = (): void => {
+      for (const existing of this.records.values()) {
+        if (existing.profileId === profile.id && existing.acpSessionId === externalSessionId) {
+          throw new AcpError('session', `external ACP session "${externalSessionId}" is already attached in DSH`)
+        }
+      }
+    }
     try {
       process = await this.startSessionProcess({
         profile,
@@ -1290,9 +1308,9 @@ export class AcpSessionManager {
       })
 
       if (this.disposal !== undefined) {
-        await this.disposeProcess(process)
         throw new AcpError('session', 'the ACP session manager is closed')
       }
+      assertNotDuplicateExternal()
 
       let derivedTitle = input.title?.trim().slice(0, TITLE_LIMIT) ?? ''
       let titlePinned = derivedTitle !== ''
@@ -1352,6 +1370,7 @@ export class AcpSessionManager {
           turnOpen = false
         }
         if (!openedNative) {
+          nativeAttempted = true
           await this.bridge.createSession({
             sessionId: id,
             cwd: input.cwd,
@@ -1378,6 +1397,7 @@ export class AcpSessionManager {
       const ensureTurnForReplay = async (): Promise<void> => {
         await flushUserTurn()
         if (!openedNative) {
+          nativeAttempted = true
           await this.bridge.createEmptySession({
             sessionId: id,
             cwd: input.cwd,
@@ -1432,6 +1452,7 @@ export class AcpSessionManager {
         await this.bridge.settleTurn(id, { kind: 'completed' })
       }
       if (!openedNative) {
+        nativeAttempted = true
         await this.bridge.createEmptySession({
           sessionId: id,
           cwd: input.cwd,
@@ -1440,11 +1461,13 @@ export class AcpSessionManager {
         })
       }
 
+      assertNotDuplicateExternal()
       const child = this.children.get(childId)
       if (child) child.conversationId = id
       sink.record = record
       this.records.set(id, record)
       this.slot(id).runtime = process
+      registered = true
       this.syncBridgeModelAndContext(record, process)
       this.catalogRevision += 1
       this.emit({ kind: 'state', immediate: true })
@@ -1452,6 +1475,11 @@ export class AcpSessionManager {
       await this.persist(id)
       return id
     } catch (error) {
+      if (nativeAttempted && !registered) {
+        await this.bridge.hibernate(id, false).catch(cleanupError => {
+          this.ctx.logger.warn(`acp-agents: failed to clean up native session during attach rollback: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`)
+        })
+      }
       await this.disposeProcess(process)
       throw error
     }
@@ -3006,7 +3034,7 @@ export class AcpSessionManager {
         record.stopReason = undefined
         const currentSlot = this.slot(id)
         currentSlot.cancelling = false
-        currentSlot.autonomousTurn = {}
+        currentSlot.autonomousTurn = { explicit: false }
         await this.bridge.openTurn({
           sessionId: id,
           cwd: record.cwd,
@@ -3036,7 +3064,7 @@ export class AcpSessionManager {
   ): Promise<void> {
     const id = record.id
     const profile = this.knownProfile(record.profileId)
-    const timeoutMs = resolveTimeoutMs(this.config.sessionTimeoutMs, profile?.timeoutMs)
+    const timeoutMs = resolveTimeoutMs(profile?.timeoutMs, this.config.sessionTimeoutMs)
     this.assertSelection(record, process)
     const promptBlocks = buildAcpPromptBlocks(trimmed, options.attachments, process.promptCapabilities)
     const previousStatus = record.status
@@ -3414,6 +3442,22 @@ export class AcpSessionManager {
     this.settlePendingQuestionAt(record, slot, list, index, entry, { kind: 'cancelled' }, true)
   }
 
+  private writeSessionTitle(id: string, cwd: string, title: string): Promise<void> {
+    this.writingTitles.set(id, (this.writingTitles.get(id) ?? 0) + 1)
+    const previous = this.titleWrites.get(id) ?? Promise.resolve()
+    const task = previous.catch(() => {}).then(async () => {
+      if (!this.records.has(id)) return
+      await this.bridge.writeTitle(id, cwd, title)
+    }).finally(() => {
+      const remaining = (this.writingTitles.get(id) ?? 1) - 1
+      if (remaining <= 0) this.writingTitles.delete(id)
+      else this.writingTitles.set(id, remaining)
+      if (this.titleWrites.get(id) === task) this.titleWrites.delete(id)
+    })
+    this.titleWrites.set(id, task)
+    return task
+  }
+
   private async rename(id: string, title: string): Promise<void> {
     const record = this.recordOf(id)
     const trimmed = title.trim().slice(0, TITLE_LIMIT)
@@ -3421,12 +3465,7 @@ export class AcpSessionManager {
     record.title = trimmed
     record.titlePinned = true
     this.titleSeq.set(id, (this.titleSeq.get(id) ?? 0) + 1)
-    this.writingTitles.add(id)
-    try {
-      await this.bridge.writeTitle(id, record.cwd, trimmed)
-    } finally {
-      this.writingTitles.delete(id)
-    }
+    await this.writeSessionTitle(id, record.cwd, trimmed)
     this.bump(record, { touchTime: true, immediate: true })
     await this.persist(id)
   }
@@ -3556,7 +3595,7 @@ export class AcpSessionManager {
     void this.persist(record.id)
   }
 
-  private openAcpAutonomousTurn(record: ConversationRecord, wake: AcpWakeMeta): void {
+  private openAcpAutonomousTurn(record: ConversationRecord, wake: AcpWakeMeta, explicit: boolean): void {
     const id = record.id
     if (this.getSlot(id)?.autonomousTurn !== undefined || record.status === 'running' || record.status === 'starting') return
     this.clearIdleTimer(id)
@@ -3566,7 +3605,7 @@ export class AcpSessionManager {
     record.stopReason = undefined
     const slot = this.slot(id)
     slot.cancelling = false
-    slot.autonomousTurn = {}
+    slot.autonomousTurn = { explicit }
     void this.bridge.openTurn({
       sessionId: id, cwd: record.cwd, profileId: record.profileId, model: this.activeModelOf(record), wake,
     })
@@ -3590,8 +3629,7 @@ export class AcpSessionManager {
     const source = typeof data?.source === 'string' && data.source.trim() !== '' ? data.source.trim() : 'acp:autonomous'
     const trigger = typeof data?.trigger === 'string' && data.trigger.trim() !== '' ? data.trigger.trim() : undefined
     const summary = typeof data?.summary === 'string' ? data.summary.trim() : ''
-    this.openAcpAutonomousTurn(record, { source, ...trigger === undefined ? {} : { trigger }, summary })
-    this.scheduleAutonomousQuietSettle(record)
+    this.openAcpAutonomousTurn(record, { source, ...trigger === undefined ? {} : { trigger }, summary }, true)
   }
 
   private maybeSettleAcpAutonomousFromPayload(
@@ -3615,6 +3653,8 @@ export class AcpSessionManager {
       clearTimeout(active.quietTimer)
       active.quietTimer = undefined
     }
+    // Explicitly framed autonomous turns close on explicit end, process exit, or cancel.
+    if (active.explicit && slot?.cancelling !== true) return
     if (this.hasPendingPermission(id) || this.hasPendingQuestion(id)) return
     if ((slot?.openTools?.size ?? 0) > 0) return
     const delayMs = slot?.cancelling === true ? Math.min(this.autonomousQuietMs, 250) : this.autonomousQuietMs
@@ -3670,7 +3710,7 @@ export class AcpSessionManager {
       && slot?.start === undefined
       && slot?.waking !== true
     ) {
-      this.openAcpAutonomousTurn(record, { source: 'acp:autonomous', summary: '' })
+      this.openAcpAutonomousTurn(record, { source: 'acp:autonomous', summary: '' }, false)
       enqueue()
       this.scheduleAutonomousQuietSettle(record)
       return true
@@ -3734,7 +3774,7 @@ export class AcpSessionManager {
         source: 'acp:autonomous',
         ...trigger === undefined ? {} : { trigger },
         summary,
-      })
+      }, false)
     }
 
     this.applyUpdate(record, update)
@@ -3746,9 +3786,8 @@ export class AcpSessionManager {
   private applySyncedTitle(record: ConversationRecord, nextTitle: string): boolean {
     if (record.title === nextTitle) return false
     record.title = nextTitle
-    this.writingTitles.add(record.id)
-    void this.bridge.writeTitle(record.id, record.cwd, nextTitle).finally(() => {
-      this.writingTitles.delete(record.id)
+    void this.writeSessionTitle(record.id, record.cwd, nextTitle).catch(error => {
+      this.ctx.logger.warn(`acp-agents: failed to persist synced session title: ${error instanceof Error ? error.message : String(error)}`)
     })
     return true
   }

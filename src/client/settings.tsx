@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/client/settings
  */
 
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   IconAgentPresetOutlineRegular,
@@ -63,6 +63,7 @@ import {
   type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
 import { fetchBridge, type ClientRequestOptions } from '@miorin/dsh-http-bridge/client'
+import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import { AcpAgentEditorModal, parseMcpServersText, usePermissionOptions } from './agent-editor.js'
 import type { SETTINGS_NS } from './settings-locales.js'
 
@@ -528,16 +529,56 @@ function AcpSettingsPanelBody({
   const globalMcpId = useId()
   const profilesBaseId = useId()
 
-  const applySettingsView = (raw: AcpEffectiveSettingsView): AcpEffectiveSettingsView => {
+  const prevServerIdleDraftsRef = useRef<Readonly<Record<string, string>>>({})
+
+  const applySettingsView = (
+    raw: AcpEffectiveSettingsView,
+    options?: {
+      readonly resetAllProfileIdle?: boolean
+      readonly resetProfileIdleIds?: readonly string[]
+    },
+  ): AcpEffectiveSettingsView => {
     const normalized: AcpEffectiveSettingsView = {
       ...raw,
       presets: raw.presets ?? ACP_PRESETS,
     }
+    const prevServerDrafts = prevServerIdleDraftsRef.current
+    const nextServerDrafts = buildProfileIdleDrafts(normalized.profiles)
+    prevServerIdleDraftsRef.current = nextServerDrafts
+    const resetSet = new Set(options?.resetProfileIdleIds ?? [])
     setSettings(normalized)
     setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
     setGlobalMcpError(undefined)
-    setProfileIdleDrafts(buildProfileIdleDrafts(normalized.profiles))
-    setProfileIdleErrors({})
+    setProfileIdleDrafts(prevDrafts => {
+      const next: Record<string, string> = {}
+      for (const profile of normalized.profiles) {
+        const id = profile.id
+        const serverValue = nextServerDrafts[id] ?? ''
+        if (options?.resetAllProfileIdle || resetSet.has(id)) {
+          next[id] = serverValue
+          continue
+        }
+        const prevDraft = prevDrafts[id]
+        const prevServer = prevServerDrafts[id]
+        if (prevDraft !== undefined && prevServer !== undefined && prevDraft !== prevServer) {
+          next[id] = prevDraft
+        } else {
+          next[id] = serverValue
+        }
+      }
+      return next
+    })
+    setProfileIdleErrors(prevErrors => {
+      if (options?.resetAllProfileIdle) return {}
+      const next: Record<string, string> = {}
+      for (const profile of normalized.profiles) {
+        const id = profile.id
+        if (resetSet.has(id)) continue
+        const existingError = prevErrors[id]
+        if (existingError !== undefined) next[id] = existingError
+      }
+      return next
+    })
     return normalized
   }
 
@@ -546,7 +587,7 @@ function AcpSettingsPanelBody({
     void api.fetchSettings(controller.signal).then(
       response => {
         if (controller.signal.aborted) return
-        applySettingsView(response.settings)
+        applySettingsView(response.settings, { resetAllProfileIdle: true })
         setStatus('ready')
       },
       () => {
@@ -557,10 +598,16 @@ function AcpSettingsPanelBody({
     return () => { controller.abort() }
   }, [api])
 
-  const persistPatch = async (patch: AcpSettingsPatch): Promise<boolean> => {
+  const persistPatch = async (
+    patch: AcpSettingsPatch,
+    options?: {
+      readonly resetAllProfileIdle?: boolean
+      readonly resetProfileIdleIds?: readonly string[]
+    },
+  ): Promise<boolean> => {
     try {
       const updated = await api.saveSettings(patch)
-      onSettingsSaved?.(applySettingsView(updated.settings))
+      onSettingsSaved?.(applySettingsView(updated.settings, options))
       return true
     } catch {
       return false
@@ -569,7 +616,7 @@ function AcpSettingsPanelBody({
 
   const saveIdleTimeout = useKnobSave<number | null>(next => persistPatch({ sessionIdleTimeoutMs: next }))
   const saveGlobalMcp = useKnobSave<readonly AcpMcpServerConfig[] | null>(next => persistPatch({ mcpServers: next }))
-  const saveResetAll = useKnobSave<boolean>(() => persistPatch({ reset: true }))
+  const saveResetAll = useKnobSave<boolean>(() => persistPatch({ reset: true }, { resetAllProfileIdle: true }))
 
   const canEdit = status === 'ready'
   const sourceStatus = status === 'error' ? 'unavailable' : status
@@ -670,7 +717,10 @@ function AcpSettingsPanelBody({
       ...prev,
       [profileId]: { ...prev[profileId], [field]: false },
     }))
-    const ok = await persistPatch({ profiles: { [profileId]: patch } })
+    const ok = await persistPatch(
+      { profiles: { [profileId]: patch } },
+      patch.idleTimeoutMs !== undefined ? { resetProfileIdleIds: [profileId] } : undefined,
+    )
     setPendingProfiles(prev => {
       const current = prev[profileId]
       if (current === undefined) return prev
@@ -1108,6 +1158,7 @@ function AcpSettingsPanelBody({
                           }}
                           onBlur={commitProfileIdleDraft}
                           onKeyDown={event => {
+                            if (isComposingEvent(event)) return
                             if (event.key === 'Enter') {
                               event.preventDefault()
                               commitProfileIdleDraft()
@@ -1122,6 +1173,7 @@ function AcpSettingsPanelBody({
                             || idleBusy
                             || effectiveProfileIdleMs === defaultProfileIdleMs
                           }
+                          onPointerDown={event => { event.preventDefault() }}
                           onClick={() => {
                             clearProfileIdleError(profile.id)
                             setProfileIdleDrafts(prev => ({

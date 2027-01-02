@@ -160,13 +160,14 @@ const DIAGNOSTIC_TRUNCATION_SUFFIX = '\n[diagnostic truncated]'
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder()
 
-export function packageVersion(): string {
-  try {
-    const raw = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as unknown
-    return isRecord(raw) && typeof raw.version === 'string' && raw.version !== '' ? raw.version : '0.0.0'
-  } catch {
-    return '0.0.0'
+export function packageVersion(url: string = import.meta.url): string {
+  const rel = url.includes('/src/lib/') ? '../../package.json' : '../package.json'
+  const packageUrl = new URL(rel, url)
+  const raw = JSON.parse(readFileSync(packageUrl, 'utf8')) as unknown
+  if (!isRecord(raw) || typeof raw.version !== 'string' || raw.version === '') {
+    throw new Error(`Invalid package.json version at ${packageUrl.href}`)
   }
+  return raw.version
 }
 
 export const CLIENT_VERSION = packageVersion()
@@ -1270,6 +1271,7 @@ export class AcpConnection {
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
   private partialLine = ''
+  private partialLineBytes = 0
   private closed = false
 
   constructor(
@@ -1278,6 +1280,7 @@ export class AcpConnection {
     private readonly onNotification: (method: string, params: unknown) => void,
     private readonly onRequest: (method: string, params: unknown, respond: Respond, id: JsonRpcId) => void,
     private readonly onClose?: (error: Error) => void,
+    private readonly onDiagnostic?: (message: string) => void,
   ) {
     // Always observe async stdin/stdout errors (for example EPIPE on a dead or
     // failed child) so they fail pending RPCs instead of crashing the host process.
@@ -1298,20 +1301,25 @@ export class AcpConnection {
     // ACP delimits messages with LF. U+2028 and U+2029 can occur inside JSON strings.
     let start = 0
     for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
-      if (this.partialLine.length + (end - start) > MAX_LINE_BYTES) {
+      const segment = chunk.slice(start, end)
+      if (this.partialLineBytes + Buffer.byteLength(segment, 'utf8') > MAX_LINE_BYTES) {
         this.close(new AcpError('process', 'the agent wrote an oversized ACP protocol line'))
         return
       }
-      const line = this.partialLine + chunk.slice(start, end)
+      const line = this.partialLine + segment
       this.partialLine = ''
+      this.partialLineBytes = 0
       this.handleLine(line)
       if (this.closed) return
       start = end + 1
     }
-    this.partialLine += chunk.slice(start)
-    if (this.partialLine.length > MAX_LINE_BYTES) {
+    const tail = chunk.slice(start)
+    this.partialLineBytes += Buffer.byteLength(tail, 'utf8')
+    if (this.partialLineBytes > MAX_LINE_BYTES) {
       this.close(new AcpError('process', 'the agent wrote an oversized ACP protocol line'))
+      return
     }
+    this.partialLine += tail
   }
 
   private readonly onStdoutEnd = (): void => {
@@ -1460,8 +1468,11 @@ export class AcpConnection {
       if (message.id === undefined) {
         try {
           this.onNotification(message.method, message.params)
-        } catch {
-          // Notifications are advisory; a handler bug must not corrupt the stream.
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error)
+          const diagnostic = `acp-agents: ACP notification handler "${message.method}" failed: ${detail}`
+          if (this.onDiagnostic !== undefined) this.onDiagnostic(diagnostic)
+          else console.warn(diagnostic)
         }
         return
       }
@@ -1485,8 +1496,15 @@ export class AcpConnection {
     const pending = this.pending.get(message.id)
     if (pending === undefined) return
     this.pending.delete(message.id)
-    if (isRecord(message.error) && typeof message.error.code === 'number') {
-      pending.reject(new AcpRpcError(message.error.code, typeof message.error.message === 'string' ? message.error.message : 'ACP error'))
+    if ('error' in message && message.error !== undefined) {
+      if (isRecord(message.error) && typeof message.error.code === 'number' && Number.isFinite(message.error.code)) {
+        pending.reject(new AcpRpcError(
+          message.error.code,
+          typeof message.error.message === 'string' ? message.error.message : 'ACP error',
+        ))
+        return
+      }
+      pending.reject(new AcpError('process', 'the agent returned a malformed JSON-RPC error payload'))
       return
     }
     pending.resolve(message.result)

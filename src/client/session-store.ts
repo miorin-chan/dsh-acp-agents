@@ -121,6 +121,7 @@ export interface SessionStoreSnapshot {
   readonly state: AcpStateView | undefined
   readonly active: AcpConversationView | undefined
   readonly activeId: string | undefined
+  readonly activeById: Readonly<Record<string, AcpConversationView>>
   readonly drafts: Readonly<Record<string, string>>
   readonly pendingEnqueues: Readonly<Record<string, readonly AcpOptimisticPrompt[]>>
   readonly blankSessions: Readonly<Record<string, BlankSessionHeroEntry>>
@@ -161,6 +162,7 @@ const EMPTY: SessionStoreSnapshot = {
   state: undefined,
   active: undefined,
   activeId: undefined,
+  activeById: {},
   drafts: {},
   pendingEnqueues: {},
   blankSessions: {},
@@ -232,11 +234,15 @@ function newQueueId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+function detailOf(snapshot: SessionStoreSnapshot, id: string): AcpConversationView | undefined {
+  return snapshot.activeById[id] ?? (snapshot.active?.id === id ? snapshot.active : undefined)
+}
+
 /** Return the newest binding summary available for `id`. */
 export function currentConversation(snapshot: SessionStoreSnapshot, id: string): AcpConversationSummary | undefined {
   const summary = snapshot.state?.conversations.find(item => item.id === id)
-  const active = snapshot.active
-  if (active?.id !== id) return summary
+  const active = detailOf(snapshot, id)
+  if (active === undefined) return summary
   if (summary && (summary.revision > active.revision || (summary.revision === active.revision && summary.released))) {
     return summary
   }
@@ -304,7 +310,7 @@ function resolveConversationView(summary: AcpConversationSummary, detail: AcpCon
 export function readConversationState(snapshot: SessionStoreSnapshot, session: string | AcpConversationSummary) {
   const summary = typeof session === 'string' ? currentConversation(snapshot, session) : session
   if (!summary || summary.released) return undefined
-  const view = resolveConversationView(summary, snapshot.active?.id === summary.id ? snapshot.active : undefined)
+  const view = resolveConversationView(summary, detailOf(snapshot, summary.id))
   if (view.released) return undefined
   return { view, readOnlyHint: readOnlyHint(snapshot, view) }
 }
@@ -416,6 +422,12 @@ function sameActiveSessionSnapshot(
     && left.live === right.live
 }
 
+interface WatchedConversation {
+  refs: number
+  detail: AcpConversationView | undefined
+  request: AbortController | undefined
+}
+
 /** Shared store backing unified Hero mode, embedded native composer controls, docks, and activity hub. */
 export class AcpSessionStore {
   private snapshot = EMPTY
@@ -433,12 +445,11 @@ export class AcpSessionStore {
   private workspaceDefaultsProvider: WorkspacePresetDefaultsLike | undefined
   private unsubWorkspaceDefaults: (() => void) | undefined
   private totalRefs = 0
-  private watchedIds = new Map<string, number>()
+  private readonly watched = new Map<string, WatchedConversation>()
   private streamSubscription: SseSubscription | undefined
   private streamKey: string | undefined
   private streamConnected = false
   private stateRequest: AbortController | undefined
-  private conversationRequest: AbortController | undefined
   private visibilityBound = false
   private disposed = false
   private lastHeroAutoLoadKey: string | undefined
@@ -630,24 +641,29 @@ export class AcpSessionStore {
   /**
    * Observe full binding details (`configOptions`, `usage`, `plan`, pending
    * permissions/questions) while an ACP-owned conversation surface is mounted.
+   * Ref-counted per conversation so split panes never cancel or clobber each other.
    */
   watchConversation(id: string): () => void {
     if (this.disposed || id === '') return () => {}
     this.totalRefs += 1
-    const prevRefs = this.watchedIds.get(id) ?? 0
-    this.watchedIds.set(id, prevRefs + 1)
+    let entry = this.watched.get(id)
+    const isFirstForId = entry === undefined
+    if (entry === undefined) {
+      entry = { refs: 1, detail: undefined, request: undefined }
+      this.watched.set(id, entry)
+    } else {
+      entry.refs += 1
+    }
     if (this.totalRefs === 1) {
       this.bindVisibility()
       void this.refreshState()
     }
     const switched = this.snapshot.activeId !== id
     if (switched) {
-      this.conversationRequest?.abort()
-      this.conversationRequest = undefined
-      this.update({ activeId: id, active: this.snapshot.active?.id === id ? this.snapshot.active : undefined })
+      this.update({ activeId: id, active: entry.detail })
     }
-    if (!this.snapshot.unavailable && (switched || prevRefs === 0)) {
-      void this.refreshConversation(true)
+    if (!this.snapshot.unavailable && (isFirstForId || entry.detail === undefined)) {
+      void this.refreshConversation(id, isFirstForId)
     }
     this.syncStream()
 
@@ -656,16 +672,28 @@ export class AcpSessionStore {
       if (released) return
       released = true
       this.totalRefs = Math.max(0, this.totalRefs - 1)
-      const count = (this.watchedIds.get(id) ?? 1) - 1
-      if (count <= 0) this.watchedIds.delete(id)
-      else this.watchedIds.set(id, count)
-      if (this.snapshot.activeId === id && !this.watchedIds.has(id)) {
-        const nextId = this.watchedIds.keys().next().value
-        this.conversationRequest?.abort()
-        this.conversationRequest = undefined
-        this.update({ activeId: nextId, active: undefined })
-        if (nextId !== undefined && !this.snapshot.unavailable) {
-          void this.refreshConversation(true)
+      const current = this.watched.get(id)
+      let removed = false
+      if (current !== undefined) {
+        current.refs -= 1
+        if (current.refs <= 0) {
+          current.request?.abort()
+          current.request = undefined
+          this.watched.delete(id)
+          removed = true
+        }
+      }
+      if (removed) {
+        const nextActiveById = omitRecordKey(this.snapshot.activeById, id)
+        if (this.snapshot.activeId === id) {
+          const nextId = this.watched.keys().next().value
+          const nextDetail = nextId !== undefined ? this.watched.get(nextId)?.detail : undefined
+          this.update({ activeId: nextId, active: nextDetail, activeById: nextActiveById })
+          if (nextId !== undefined && !this.snapshot.unavailable && nextDetail === undefined) {
+            void this.refreshConversation(nextId)
+          }
+        } else if (nextActiveById !== this.snapshot.activeById) {
+          this.update({ activeById: nextActiveById })
         }
       }
       if (this.totalRefs === 0) {
@@ -681,7 +709,6 @@ export class AcpSessionStore {
     if (this.disposed) return
     this.disposed = true
     this.totalRefs = 0
-    this.watchedIds.clear()
     this.blankSessionWorkspaces.clear()
     this.workspaceLoads.clear()
     this.unsubWorkspaceDefaults?.()
@@ -690,18 +717,19 @@ export class AcpSessionStore {
     this.lastHeroAutoLoadKey = undefined
     this.mainSessionContext = { sessionId: undefined, isBlank: false, cwd: undefined, workspaceId: undefined }
     this.stop()
+    this.watched.clear()
     this.syncActiveSessionSnapshot()
     this.listeners.clear()
     this.activeSessionListeners.clear()
   }
 
-  /** Re-read catalog state and focused binding metadata manually. */
+  /** Re-read catalog state and all watched binding metadata manually. */
   async refresh(): Promise<void> {
     if (this.disposed) return
     if (this.snapshot.unavailable) this.update({ unavailable: false })
     await this.refreshState(true)
-    if (!this.snapshot.unavailable && this.snapshot.activeId !== undefined) {
-      await this.refreshConversation(true)
+    if (!this.snapshot.unavailable && this.watched.size > 0) {
+      await Promise.all([...this.watched.keys()].map(id => this.refreshConversation(id, true)))
     }
   }
 
@@ -712,8 +740,7 @@ export class AcpSessionStore {
       this.closeStream()
       this.stateRequest?.abort()
       this.stateRequest = undefined
-      this.conversationRequest?.abort()
-      this.conversationRequest = undefined
+      this.abortWatchedRequests(true)
       this.lastHeroAutoLoadKey = undefined
       this.update({
         loaded: true,
@@ -721,6 +748,7 @@ export class AcpSessionStore {
         error: undefined,
         state: undefined,
         active: undefined,
+        activeById: {},
         stagedFocus: undefined,
         answeringPermissions: [],
         answeringQuestions: [],
@@ -1354,11 +1382,14 @@ export class AcpSessionStore {
   async answerPermission(id: string, request: AcpPendingPermission, optionId: string | undefined, panel = false): Promise<boolean> {
     const { requestId } = request
     const { answeringPermissions } = this.snapshot
-    const current = () => this.canMutate(id) && (panel
-      ? this.snapshot.activityHub && this.isPending(id, requestId)
-      : this.snapshot.active?.id === id && this.snapshot.active.pendingPermissionRequests.some(
-          item => item.requestId === requestId,
-        ))
+    const current = () => {
+      const detail = detailOf(this.snapshot, id)
+      return this.canMutate(id) && (panel
+        ? this.snapshot.activityHub && this.isPending(id, requestId)
+        : detail !== undefined && detail.pendingPermissionRequests.some(
+            item => item.requestId === requestId,
+          ))
+    }
     if (answeringPermissions.includes(requestId) || !current()) return false
     if (optionId !== undefined && !request.options.some(option => option.optionId === optionId)) return false
     this.update({ answeringPermissions: [...answeringPermissions, requestId] })
@@ -1390,12 +1421,15 @@ export class AcpSessionStore {
   ): Promise<boolean> {
     const { requestId } = entry
     const { answeringQuestions } = this.snapshot
-    const isCurrent = () => this.canMutate(id) && (
-      this.isQuestionPending(id, requestId)
-      || (this.snapshot.active?.id === id
-        && !this.snapshot.active.cancelling
-        && this.snapshot.active.pendingQuestionRequests.some(item => item.requestId === requestId))
-    )
+    const isCurrent = () => {
+      const detail = detailOf(this.snapshot, id)
+      return this.canMutate(id) && (
+        this.isQuestionPending(id, requestId)
+        || (detail !== undefined
+          && !detail.cancelling
+          && detail.pendingQuestionRequests.some(item => item.requestId === requestId))
+      )
+    }
     if (answeringQuestions.includes(requestId) || !isCurrent()) return false
     this.update({ answeringQuestions: [...answeringQuestions, requestId] })
     let accepted = false
@@ -1546,20 +1580,31 @@ export class AcpSessionStore {
             if (!receivedState) this.stateRequest?.abort()
             this.applyState(state, !receivedState)
             receivedState = true
-          } catch {
-            // Ignore malformed frame.
+          } catch (error) {
+            console.warn('[dsh-acp-agents] Malformed SSE state frame; resyncing state', error)
+            void this.refreshState(true)
           }
           return
         }
         if (event.event === 'conversation') {
           try {
             const detail = JSON.parse(event.data) as AcpConversationDetail
-            if (detail.conversation.id !== watchId || watchId !== this.snapshot.activeId) return
-            if (!receivedDetail) this.conversationRequest?.abort()
-            this.applyConversation(detail.conversation, !receivedDetail)
-            receivedDetail = true
-          } catch {
-            // Ignore malformed frame.
+            const targetId = detail.conversation.id
+            const entry = this.watched.get(targetId)
+            if (entry === undefined) return
+            const isNewForStream = targetId === watchId && !receivedDetail
+            if (isNewForStream) {
+              entry.request?.abort()
+              entry.request = undefined
+            }
+            this.applyConversation(detail.conversation, isNewForStream)
+            if (targetId === watchId) receivedDetail = true
+          } catch (error) {
+            console.warn('[dsh-acp-agents] Malformed SSE conversation frame; resyncing state', error)
+            void this.refreshState(true)
+            if (watchId !== undefined && this.watched.has(watchId)) {
+              void this.refreshConversation(watchId, true)
+            }
           }
           return
         }
@@ -1567,21 +1612,32 @@ export class AcpSessionStore {
           try {
             const payload = JSON.parse(event.data) as { readonly id?: string }
             if (payload.id !== undefined) {
-              const nextDrafts = omitRecordKey(this.snapshot.drafts, payload.id)
+              const deletedId = payload.id
+              const nextDrafts = omitRecordKey(this.snapshot.drafts, deletedId)
               const hadDraft = nextDrafts !== this.snapshot.drafts
-              const nextPendingEnqueues = omitRecordKey(this.snapshot.pendingEnqueues, payload.id)
+              const nextPendingEnqueues = omitRecordKey(this.snapshot.pendingEnqueues, deletedId)
               const hadPending = nextPendingEnqueues !== this.snapshot.pendingEnqueues
-              if (hadDraft || hadPending || this.snapshot.active?.id === payload.id) {
+              const watchedEntry = this.watched.get(deletedId)
+              if (watchedEntry !== undefined) {
+                watchedEntry.request?.abort()
+                watchedEntry.request = undefined
+                watchedEntry.detail = undefined
+              }
+              const nextActiveById = omitRecordKey(this.snapshot.activeById, deletedId)
+              const hadActiveById = nextActiveById !== this.snapshot.activeById
+              if (hadDraft || hadPending || hadActiveById || this.snapshot.active?.id === deletedId) {
                 this.update({
                   ...hadDraft ? { drafts: nextDrafts } : {},
                   ...hadPending ? { pendingEnqueues: nextPendingEnqueues } : {},
-                  ...this.snapshot.active?.id === payload.id ? { active: undefined } : {},
+                  ...hadActiveById ? { activeById: nextActiveById } : {},
+                  ...this.snapshot.active?.id === deletedId ? { active: undefined } : {},
                 })
               }
-              this.syncNativeDraft?.(payload.id, '')
+              this.syncNativeDraft?.(deletedId, '')
             }
-          } catch {
-            // Ignore malformed frame.
+          } catch (error) {
+            console.warn('[dsh-acp-agents] Malformed SSE deleted frame; resyncing state', error)
+            void this.refreshState(true)
           }
         }
       },
@@ -1611,13 +1667,20 @@ export class AcpSessionStore {
     this.streamConnected = false
   }
 
+  private abortWatchedRequests(clearDetails: boolean): void {
+    for (const entry of this.watched.values()) {
+      entry.request?.abort()
+      entry.request = undefined
+      if (clearDetails) entry.detail = undefined
+    }
+  }
+
   private stop(): void {
     this.closeStream()
     this.unbindVisibility()
     this.stateRequest?.abort()
     this.stateRequest = undefined
-    this.conversationRequest?.abort()
-    this.conversationRequest = undefined
+    this.abortWatchedRequests(false)
   }
 
   private applyState(state: AcpStateView, newStream = false): void {
@@ -1661,14 +1724,24 @@ export class AcpSessionStore {
         cancellingIds,
       })
     }
+    for (const [watchedId, entry] of this.watched) {
+      if (watchedId === this.snapshot.activeId) continue
+      const summary = state.conversations.find(conv => conv.id === watchedId)
+      if (summary !== undefined && !summary.released && (entry.detail === undefined || summary.revision > entry.detail.revision)) {
+        void this.refreshConversation(watchedId)
+      }
+    }
   }
 
   private applyConversation(conversation: AcpConversationView, newStream = false): void {
-    if (conversation.id !== this.snapshot.activeId) return
-    const prev = this.snapshot.active
-    if (!newStream && prev?.id === conversation.id && prev.revision >= conversation.revision) return
+    const entry = this.watched.get(conversation.id)
+    if (entry === undefined) return
+    const prev = entry.detail
+    if (!newStream && prev !== undefined && prev.revision >= conversation.revision) return
+    entry.detail = conversation
     this.update({
-      active: conversation,
+      activeById: { ...this.snapshot.activeById, [conversation.id]: conversation },
+      ...this.snapshot.activeId === conversation.id ? { active: conversation } : {},
       cancellingIds: conversation.status === 'running' || conversation.status === 'starting'
         ? this.snapshot.cancellingIds
         : this.snapshot.cancellingIds.filter(id => id !== conversation.id),
@@ -1732,14 +1805,14 @@ export class AcpSessionStore {
       if (this.disposed || controller.signal.aborted) return
       if (error instanceof AcpApiError && error.status === 404) {
         this.closeStream()
-        this.conversationRequest?.abort()
-        this.conversationRequest = undefined
+        this.abortWatchedRequests(true)
         this.update({
           loaded: true,
           unavailable: true,
           error: undefined,
           state: undefined,
           active: undefined,
+          activeById: {},
           stagedFocus: undefined,
         })
         return
@@ -1751,32 +1824,34 @@ export class AcpSessionStore {
     }
   }
 
-  private async refreshConversation(force = false): Promise<void> {
-    const id = this.snapshot.activeId
-    if (id === undefined) {
-      if (this.snapshot.active !== undefined) this.update({ active: undefined })
-      return
-    }
-    if (this.conversationRequest !== undefined) {
+  private async refreshConversation(id: string, force = false): Promise<void> {
+    const entry = this.watched.get(id)
+    if (entry === undefined) return
+    if (entry.request !== undefined) {
       if (!force) return
-      this.conversationRequest.abort()
+      entry.request.abort()
     }
     const controller = new AbortController()
-    this.conversationRequest = controller
+    entry.request = controller
     try {
-      const since = !force && this.snapshot.active?.id === id ? this.snapshot.active.revision : undefined
+      const since = !force ? entry.detail?.revision : undefined
       const conversation = await loadConversation(id, controller.signal, since)
-      if (controller.signal.aborted || this.snapshot.activeId !== id) return
+      if (controller.signal.aborted || this.watched.get(id) !== entry) return
       if (conversation !== undefined) this.applyConversation(conversation)
     } catch (error) {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || this.watched.get(id) !== entry) return
       if (error instanceof AcpApiError && error.status === 404) {
-        this.update({ active: undefined })
+        entry.detail = undefined
+        const nextActiveById = omitRecordKey(this.snapshot.activeById, id)
+        this.update({
+          activeById: nextActiveById,
+          ...this.snapshot.active?.id === id ? { active: undefined } : {},
+        })
         return
       }
       this.update({ error: messageOf(error) })
     } finally {
-      if (this.conversationRequest === controller) this.conversationRequest = undefined
+      if (entry.request === controller) entry.request = undefined
     }
   }
 
@@ -1785,7 +1860,7 @@ export class AcpSessionStore {
       return INACTIVE_SESSION_SNAPSHOT
     }
     const activeId = this.snapshot.activeId
-    if (activeId !== undefined && this.watchedIds.has(activeId)) {
+    if (activeId !== undefined && this.watched.has(activeId)) {
       const conv = currentConversation(this.snapshot, activeId)
       if (conv?.released) return INACTIVE_SESSION_SNAPSHOT
       return Object.freeze({

@@ -476,7 +476,7 @@ export function attachNativeTakeover(
     const snapshot = store.getSnapshot()
     const summary = currentConversation(snapshot, sessionId)
     if (summary === undefined) return { key: 'native' }
-    const detail = snapshot.active?.id === sessionId ? snapshot.active : undefined
+    const detail = snapshot.activeById[sessionId] ?? (snapshot.active?.id === sessionId ? snapshot.active : undefined)
     const usage = summary.usage ?? detail?.usage
     const usedRaw = usage?.used
     const sizeRaw = usage?.size

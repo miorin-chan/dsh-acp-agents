@@ -380,6 +380,7 @@ function clearSubmittedDraft(
   conversation: ConversationServiceLike,
   submitted: SubmittedDraft,
   attachments: readonly ComposerAttachment[],
+  card?: HTMLElement | null,
 ): void {
   // A slow receipt must not erase newer edits, including references with unchanged display text.
   const current = draftOf(shell)
@@ -387,6 +388,9 @@ function clearSubmittedDraft(
     && JSON.stringify(submitted.quotes) === JSON.stringify(current.quotes)) {
     if (submitted.text === current.text) {
       shell.setDraft('')
+      if (card?.hasAttribute('data-composer-expanded')) {
+        card.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded="true"]')?.click()
+      }
     } else if (submitted.text !== '' && current.text.startsWith(submitted.text)) {
       shell.setDraft(current.text.slice(submitted.text.length))
     }
@@ -974,6 +978,71 @@ export function attachNativeInputIntegration(
   const stopStore = store.start(false)
   let disposed = false
   const localSubmitting = new Set<string>()
+  const pendingHeroSubmit = new Map<string, {
+    readonly card: HTMLElement | null
+    readonly editorEl: HTMLElement | null
+    readonly target: Extract<ResolvedTarget, { readonly kind: 'hero' }>
+  }>()
+
+  const runHeroCreate = async (
+    sessionId: string,
+    heroTarget: {
+      readonly profileId: string
+      readonly cwd: string
+      readonly stagedId?: string | undefined
+      readonly workspaceId?: string | undefined
+      readonly draftOptions?: Readonly<Record<string, AcpConfigValue>> | undefined
+    },
+    text: string,
+    encoded: readonly AcpPromptAttachment[],
+    card: HTMLElement | null,
+    editorEl: HTMLElement | null,
+    onAcceptedCommit: () => void,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error?: string }> => {
+    let cancelMotion: (() => void) | undefined
+    let openPromise: Promise<unknown> | undefined
+    const motion = options.getFirstMessageMotion !== undefined
+      ? options.getFirstMessageMotion()
+      : readFirstMessageMotion((scope as { get?(name: string): unknown }).get?.(MESSAGE_MOTION_SERVICE))
+    const id = await store.create(heroTarget.profileId, heroTarget.cwd, text, {
+      sessionId,
+      stagedId: heroTarget.stagedId,
+      workspaceId: heroTarget.workspaceId,
+      attachments: encoded,
+      preferredOptions: heroTarget.draftOptions,
+      onAccepted: acceptedId => {
+        if (card !== null && editorEl !== null && motion !== undefined) {
+          cancelMotion = motion.fly({ card, field: editorEl, sessionId: acceptedId })
+        }
+        onAcceptedCommit()
+        if (acceptedId !== sessionId) {
+          if (options.openNativeSession === undefined) {
+            cancelMotion?.()
+          } else {
+            try {
+              openPromise = Promise.resolve(options.openNativeSession(acceptedId))
+            } catch {
+              cancelMotion?.()
+            }
+          }
+        }
+      },
+    })
+    if (id === undefined) {
+      cancelMotion?.()
+      const errorMessage = store.getSnapshot().error
+      return { ok: false, ...(errorMessage !== undefined && errorMessage !== '' ? { error: errorMessage } : {}) }
+    }
+    if (openPromise !== undefined) {
+      try {
+        const opened = await openPromise
+        if (opened === false) cancelMotion?.()
+      } catch {
+        cancelMotion?.()
+      }
+    }
+    return { ok: true }
+  }
 
   const submitSession = async (
     sessionId: string,
@@ -1023,6 +1092,29 @@ export function attachNativeInputIntegration(
         shell.submit(mode === 'steer' ? 'steer' : 'queue', source)
         return
       }
+    } else if (typeof (shell as Partial<SessionInput>).submit === 'function') {
+      const liveSnapshot = store.getSnapshot()
+      const hero = store.resolveHeroMode(sessionId, target.workspaceId)
+      if (readConversationState(liveSnapshot, sessionId) !== undefined || hero.kind !== 'acp' || hero.profileId !== target.profileId) {
+        shell.notify('error', t('queueChanged'))
+        return
+      }
+      if (target.cwd === '') return
+      const staged = liveSnapshot.state?.staged
+      const conflict = staged?.profileId === hero.profileId && staged.cwd === target.cwd ? staged.modelConfigConflict : undefined
+      if (conflict || liveSnapshot.heroBusy || liveSnapshot.heroConfigBusy || liveSnapshot.heroStageBusy) {
+        shell.notify('error', conflict ? t('modelConfigConflict', { reason: conflict }) : t('modelConfigPending'))
+        return
+      }
+      if (draftOf(shell).text.trim() === '' && attachmentIds.length === 0) return
+      pendingHeroSubmit.set(sessionId, { card, editorEl, target })
+      try {
+        shell.submit('queue', source)
+      } catch (error) {
+        pendingHeroSubmit.delete(sessionId)
+        throw error
+      }
+      return
     }
 
     const controller = new AbortController()
@@ -1052,48 +1144,23 @@ export function attachNativeInputIntegration(
           return
         }
         if (target.cwd === '') return
-        let cancelMotion: (() => void) | undefined
-        let openPromise: Promise<unknown> | undefined
-        const motion = options.getFirstMessageMotion !== undefined
-          ? options.getFirstMessageMotion()
-          : readFirstMessageMotion((scope as { get?(name: string): unknown }).get?.(MESSAGE_MOTION_SERVICE))
-        const id = await store.create(target.profileId, target.cwd, text, {
+        const result = await runHeroCreate(
           sessionId,
-          stagedId: target.staged?.id,
-          workspaceId: target.workspaceId,
-          attachments: encoded,
-          preferredOptions: target.draftOptions,
-          onAccepted: acceptedId => {
-            if (card !== null && editorEl !== null && motion !== undefined) {
-              cancelMotion = motion.fly({ card, field: editorEl, sessionId: acceptedId })
-            }
-            clearSubmittedDraft(shell, conversation, draftSnapshot, attachmentsMeta)
-            if (acceptedId !== sessionId) {
-              if (options.openNativeSession === undefined) {
-                cancelMotion?.()
-              } else {
-                try {
-                  openPromise = Promise.resolve(options.openNativeSession(acceptedId))
-                } catch {
-                  cancelMotion?.()
-                }
-              }
-            }
+          {
+            profileId: target.profileId,
+            cwd: target.cwd,
+            stagedId: target.staged?.id,
+            workspaceId: target.workspaceId,
+            draftOptions: target.draftOptions,
           },
-        })
-        if (id === undefined) {
-          cancelMotion?.()
-          const errorMessage = store.getSnapshot().error
-          if (errorMessage !== undefined && errorMessage !== '') {
-            shell.notify('error', errorMessage)
-          }
-        } else if (openPromise !== undefined) {
-          try {
-            const opened = await openPromise
-            if (opened === false) cancelMotion?.()
-          } catch {
-            cancelMotion?.()
-          }
+          text,
+          encoded,
+          card,
+          editorEl,
+          () => clearSubmittedDraft(shell, conversation, draftSnapshot, attachmentsMeta, card),
+        )
+        if (!result.ok && result.error !== undefined) {
+          shell.notify('error', result.error)
         }
         return
       }
@@ -1119,7 +1186,7 @@ export function attachNativeInputIntegration(
       } else {
         ok = await store.send(text, sessionId, encoded)
       }
-      if (ok) clearSubmittedDraft(shell, conversation, draftSnapshot, attachmentsMeta)
+      if (ok) clearSubmittedDraft(shell, conversation, draftSnapshot, attachmentsMeta, card)
     } catch (error) {
       shell.notify('error', error instanceof Error ? error.message : String(error))
     } finally {
@@ -1203,6 +1270,7 @@ export function attachNativeInputIntegration(
     }, [heroAutoLoadKey, heroCwd, heroDraftOptions, heroHasMatchingStaged, heroProfileId, heroSelectionSeq, heroWorkspaceId, sessionId, snapshot.heroStageBusy])
 
     const handleEnter = useCallback((accelerated: boolean, editor: HTMLElement, card: HTMLElement): boolean => {
+      if (card.hasAttribute('data-composer-expanded') && !accelerated) return false
       const latestSnapshot = store.getSnapshot()
       const latestWs = workspaces.find(item => item.sessionIds?.includes(sessionId) === true)
         ?? workspaces.find(item => session?.cwd?.trim() && item.path === session.cwd.trim())
@@ -1560,6 +1628,7 @@ export function attachNativeInputIntegration(
       const handler = handlers.get(card)
       if (handler === undefined || !card.contains(handler.anchor)) return
       const accelerated = Boolean(event.metaKey || event.ctrlKey)
+      if (card.hasAttribute('data-composer-expanded') && !accelerated) return
       if (handler.handleEnter(accelerated, editor, card)) {
         event.preventDefault()
         event.stopPropagation()
@@ -1753,13 +1822,81 @@ export function attachNativeInputIntegration(
       accept?: () => void,
     ) {
       const sessionId = session.sessionId
+      const pendingHero = pendingHeroSubmit.get(sessionId)
+      pendingHeroSubmit.delete(sessionId)
       const snapshot = store.getSnapshot()
       const initial = readConversationState(snapshot, sessionId)
       if (!initial) {
-        const block = heroModelBlock(sessionId)
-        if (block) return { kind: 'error' as const, text: block }
         // An outstanding or failed initial lookup cannot authorize a native send.
         if (!snapshot.state && !snapshot.unavailable) return { kind: 'error' as const }
+        const main = store.getMainSessionContext()
+        const isBlankHero = pendingHero !== undefined || (main.isBlank && main.sessionId === sessionId)
+        const heroWorkspaceId = pendingHero?.target.workspaceId ?? (isBlankHero ? main.workspaceId : undefined)
+        const hero = !snapshot.unavailable && isBlankHero
+          ? store.resolveHeroMode(sessionId, heroWorkspaceId)
+          : undefined
+        if (hero?.kind === 'acp') {
+          const block = heroModelBlock(sessionId)
+          if (block) return { kind: 'error' as const, text: block }
+          if (pendingHero !== undefined && hero.profileId !== pendingHero.target.profileId) {
+            return { kind: 'error' as const, text: t('queueChanged') }
+          }
+          if (signal?.aborted) return { kind: 'error' as const }
+          const attachmentsMeta = this.resolveDraftAttachments?.(attachmentIds) ?? []
+          if (!sameAttachments(attachmentIds, attachmentsMeta)) return { kind: 'error' as const, text: t('attachmentMissing') }
+          const uploads = this.fileUploads?.getSnapshot?.() ?? {}
+          const pendingMessage = uploadsPendingText(attachmentsMeta, uploads, tConv)
+          if (pendingMessage !== undefined) return { kind: 'error' as const, text: pendingMessage }
+          const encoded = await encodeAttachments(attachmentsMeta, uploads, t)
+          if (detached || disposed || signal?.aborted) return { kind: 'error' as const }
+          const latestSnapshot = store.getSnapshot()
+          const latestHero = store.resolveHeroMode(sessionId, heroWorkspaceId)
+          if (readConversationState(latestSnapshot, sessionId) !== undefined
+            || latestHero.kind !== 'acp'
+            || latestHero.profileId !== hero.profileId) {
+            return { kind: 'error' as const, text: t('queueChanged') }
+          }
+          const cwd = pendingHero?.target.cwd
+            ?? latestSnapshot.stagedFocus?.cwd
+            ?? main.cwd
+            ?? latestSnapshot.state?.defaultCwd
+            ?? ''
+          if (cwd === '') return { kind: 'error' as const }
+          const staged = latestSnapshot.state?.staged
+          const stagedId = pendingHero?.target.staged?.id
+            ?? (staged?.profileId === hero.profileId && staged.cwd === cwd ? staged.id : undefined)
+          const draftOptions = pendingHero?.target.draftOptions
+            ?? latestSnapshot.blankSessions[sessionId]?.draftOptions[hero.profileId]
+          const result = await runHeroCreate(
+            sessionId,
+            {
+              profileId: hero.profileId,
+              cwd,
+              stagedId,
+              workspaceId: heroWorkspaceId,
+              draftOptions,
+            },
+            text,
+            encoded,
+            pendingHero?.card ?? null,
+            pendingHero?.editorEl ?? null,
+            () => {
+              accept?.()
+              if (attachmentsMeta.length > 0) this.releaseDraftAttachments?.(attachmentsMeta)
+            },
+          )
+          if (!result.ok) {
+            const bound = sessions?.binding?.(sessionId as SessionId)
+            const shell = bound !== undefined ? this.input?.for?.(bound.ctx) : undefined
+            if (result.error !== undefined && shell?.state?.getSnapshot?.().phase === 'sending') {
+              store.clearError()
+            }
+            return { kind: 'error' as const, ...(result.error !== undefined ? { text: result.error } : {}) }
+          }
+          return { kind: 'success' as const }
+        }
+        const block = heroModelBlock(sessionId)
+        if (block) return { kind: 'error' as const, text: block }
         return original.call(this, session as never, text as never, attachmentIds as never, mode as never, signal as never, accept as never)
       }
       const reason = readOnlyMessage(initial, t)
@@ -1888,5 +2025,6 @@ export function attachNativeInputIntegration(
     stopPlaceholderSlot()
     clearPlaceholders()
     stopStore()
+    pendingHeroSubmit.clear()
   }
 }

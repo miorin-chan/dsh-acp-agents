@@ -82,7 +82,7 @@ const storedProfileOverridesSchema = z.object({
   enabled: z.boolean().optional(),
   permission: permissionSchema.optional(),
   sessionPermission: permissionSchema.optional(),
-  idleTimeoutMs: z.number().int().min(0).max(MAX_IDLE_TIMEOUT_MS).optional(),
+  idleTimeoutMs: z.number().int().min(0).max(MAX_TIMER_DELAY_MS).optional(),
   autoLoad: z.boolean().optional(),
 })
 
@@ -505,6 +505,7 @@ export class AcpRuntimeSettingsStore {
   private domain: Domain<typeof acpSettingsDomain> | undefined
   private table: KvTable<string, StoredSettingsOverrides> | undefined
   private storageFork: { dispose(): Promise<void> } | undefined
+  private patchChain: Promise<void> = Promise.resolve()
   private writeChain: Promise<void> = Promise.resolve()
   private disposal: Promise<void> | undefined
 
@@ -707,6 +708,7 @@ export class AcpRuntimeSettingsStore {
   /** Flush pending persistence and close the storage domain. */
   dispose(): Promise<void> {
     this.disposal ??= Promise.resolve().then(async () => {
+      await this.patchChain.catch(() => {})
       await this.writeChain.catch(() => {})
       await this.storageFork?.dispose().catch(() => {})
       this.storageFork = undefined
@@ -720,7 +722,13 @@ export class AcpRuntimeSettingsStore {
   }
 
   /** Validate, persist, and apply a partial settings or agent-registry patch atomically. */
-  async applyPatch(raw: unknown): Promise<AcpEffectiveSettingsView> {
+  applyPatch(raw: unknown): Promise<AcpEffectiveSettingsView> {
+    const run = this.patchChain.then(() => this.applyPatchSerial(raw))
+    this.patchChain = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private async applyPatchSerial(raw: unknown): Promise<AcpEffectiveSettingsView> {
     if (!isRecord(raw)) {
       throw new AcpSettingsValidationError('settings payload must be a JSON object')
     }
@@ -906,11 +914,12 @@ export class AcpRuntimeSettingsStore {
 
     const beforeJson = JSON.stringify(this.overrides)
     const afterJson = JSON.stringify(next)
-    this.overrides = next
     if (this.table === undefined) {
+      this.overrides = next
       this.mutatedBeforeStorage = true
     } else {
       await this.persist(next)
+      this.overrides = next
     }
     if (beforeJson !== afterJson) {
       this.notify('patch')
@@ -1115,9 +1124,10 @@ export class AcpRuntimeSettingsStore {
         if (changed) this.notify('hydrate')
       }
     } catch (error) {
-      this.ctx.logger?.warn?.(
-        `acp-agents: failed to open runtime settings storage: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      const message = `acp-agents: failed to open runtime settings storage; persisted restrictions could not be loaded: ${error instanceof Error ? error.message : String(error)}`
+      const logger = this.ctx.logger as { error?: (msg: string) => void; warn?: (msg: string) => void } | undefined
+      if (typeof logger?.error === 'function') logger.error(message)
+      else logger?.warn?.(message)
     }
   }
 

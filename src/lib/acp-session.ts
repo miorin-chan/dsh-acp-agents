@@ -533,7 +533,7 @@ function startupBudgetSignal(
   if (outer.aborted) onOuter()
   else outer.addEventListener('abort', onOuter, { once: true })
 
-  const timer = setTimeout(() => {
+  const clearTimer = scheduleLongTimeout(() => {
     timedOut = true
     controller.abort(new AcpError(stage, `ACP ${stage} timed out after ${formatTimeoutDuration(timeoutMs)}`))
   }, timeoutMs)
@@ -545,7 +545,7 @@ function startupBudgetSignal(
       return new AcpError(stage, 'ACP session startup was cancelled')
     },
     cleanup() {
-      clearTimeout(timer)
+      clearTimer()
       outer.removeEventListener('abort', onOuter)
     },
   }
@@ -672,6 +672,8 @@ export class AcpSessionProcess {
       (_method, _params, respond) => {
         respond({ error: { code: -32601, message: 'unsupported client method' } })
       },
+      undefined,
+      launch.onDiagnostic,
     )
     const processExit = child.done.then(
       (outcome) => {
@@ -942,6 +944,7 @@ export class AcpSessionProcess {
           instance.fail(error instanceof AcpError ? error : new AcpError('process', error.message))
         }
       },
+      launch.onDiagnostic,
     )
 
     const processExit = child.done.then(
@@ -1489,7 +1492,7 @@ export class AcpSessionProcess {
   private async awaitRpc<T>(stage: AcpFailureStage, invoke: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController()
     let timedOut = false
-    const timer = setTimeout(() => {
+    const clearTimer = scheduleLongTimeout(() => {
       timedOut = true
       controller.abort(new AcpError(stage, `ACP ${stage} timed out after ${formatTimeoutDuration(this.rpcTimeoutMs)}`))
     }, this.rpcTimeoutMs)
@@ -1503,7 +1506,7 @@ export class AcpSessionProcess {
           : `ACP ${stage} request was cancelled`,
       )
     } finally {
-      clearTimeout(timer)
+      clearTimer()
     }
   }
 

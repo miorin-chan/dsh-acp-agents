@@ -42,7 +42,10 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
 
   ctx.inject(['connection'], (scope: PluginContext & Pick<Context, 'connection' | 'emit' | 'on' | 'provide'>) => {
     const manager = new AcpSessionManager(scope, config, spec => ctx.subprocess.spawn(spec), settingsStore)
-    const ready = Promise.all([manager.open(), settingsReady]).then(() => undefined)
+    let isReady = false
+    const ready = Promise.all([manager.open(), settingsReady]).then(() => {
+      isReady = true
+    })
     registerSessionRoutes(scope, manager, ready, settingsStore)
     const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide
     if (typeof provide === 'function') {
@@ -53,11 +56,14 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
     const on = (scope as { on?: (event: string, listener: (...args: unknown[]) => unknown) => () => void }).on
     if (typeof on === 'function') {
       const offPreStep = on.call(scope, 'agent/pre-step', (payload: unknown, next: unknown) => {
-        const sessionId = (payload as { agent?: { session?: { id?: string } } })?.agent?.session?.id
-        if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
-          return Promise.resolve({ kind: 'reject' })
+        const check = (): unknown => {
+          const sessionId = (payload as { agent?: { session?: { id?: string } } })?.agent?.session?.id
+          if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
+            return Promise.resolve({ kind: 'reject' })
+          }
+          return typeof next === 'function' ? (next as () => unknown)() : undefined
         }
-        return typeof next === 'function' ? (next as () => unknown)() : undefined
+        return isReady ? check() : ready.then(check)
       })
       const offSessionEvent = on.call(scope, 'session/event', (session: unknown, event: unknown) => {
         const typedSession = session as { id?: string } | undefined
@@ -79,6 +85,7 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
         return rest
       })
       const stopSession = async (request: unknown): Promise<void> => {
+        if (!isReady) await ready
         const typed = request as { sessionIds?: readonly unknown[]; sessionId?: unknown } | undefined
         const rawIds = Array.isArray(typed?.sessionIds)
           ? typed.sessionIds
@@ -161,6 +168,7 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
           () => settingsStore.activeProfile(profile.id),
           () => settingsStore.globalMcpServers(),
           permissions,
+          settingsReady,
         ),
       )
       registeredProviders.set(profile.id, typeof dispose === 'function' ? dispose : () => {})
@@ -180,6 +188,7 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
       store.publish,
       () => settingsStore.activeProfiles(),
       () => settingsStore.delegationEnabled(),
+      settingsReady,
     )
     const registry: Pick<ToolRegistry, 'get' | 'getAll'> = {
       get: (name, scope) => (
@@ -210,6 +219,11 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
   }
 
   syncDelegation()
+  void settingsReady.then(() => {
+    syncDelegation()
+  }, error => {
+    ctx.logger.warn(`acp-agents: runtime settings failed to initialize: ${error instanceof Error ? error.message : String(error)}`)
+  })
   const unsubscribeDelegation = settingsStore.subscribe(syncDelegation)
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {

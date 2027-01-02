@@ -67,16 +67,16 @@ export const SESSION_STYLES = `
 [data-composer-card] button[data-acp-primary].acp-stop[data-force-stop],
 [data-composer-card] button[data-acp-primary][data-force-stop],
 .acp-send.acp-stop[data-force-stop] {
-  background: var(--dsw-alias-state-error-primary, #d92d20);
-  color: var(--dsw-alias-label-on-color, #fff);
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-on-color);
 }
 
 @media (hover: hover) {
   [data-composer-card] button[data-acp-primary].acp-stop[data-force-stop]:hover:not(:disabled),
   [data-composer-card] button[data-acp-primary][data-force-stop]:hover:not(:disabled),
   .acp-send.acp-stop[data-force-stop]:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d92d20) 88%, #000);
-    color: var(--dsw-alias-label-on-color, #fff);
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 88%, black);
+    color: var(--dsw-alias-label-on-color);
   }
 }
 
@@ -270,6 +270,7 @@ button[data-acp-hero-seat]:disabled,
 }
 
 .acp-approval-card {
+  box-sizing: border-box;
   overflow: hidden;
   width: 100%;
   max-width: var(--dsh-chat-content-width, 760px);
@@ -770,7 +771,7 @@ button[data-acp-hero-seat]:disabled,
 }
 
 .acp-model-menu button:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
 }
 
@@ -1097,11 +1098,41 @@ button[data-acp-hero-seat]:disabled,
 
 .acp-rename-form {
   display: grid;
+  gap: 8px;
+}
+
+.acp-settings-load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.acp-settings-load-error p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Doubled class outranks the host button's own text color. */
 .acp-danger.acp-danger {
   color: var(--dsw-alias-state-error-primary);
+}
+
+.acp-danger-btn.acp-danger-btn {
+  color: var(--dsw-alias-state-error-primary);
+  --dsh-button-outline-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+  --dsw-alias-interactive-bg-hover: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+}
+
+@media (hover: hover) {
+  .acp-danger-btn.acp-danger-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  }
 }
 
 .acp-release-dialog {
@@ -1365,12 +1396,13 @@ button[data-acp-hero-seat]:disabled,
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 4px;
   background: transparent;
-  color: var(--dsw-alias-bg-layer-1, #fff);
+  color: var(--dsw-alias-label-on-color);
 }
 
 .acp-question-checkbox-checked {
   border-color: var(--dsw-alias-state-business-primary);
   background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-on-color);
 }
 
 .acp-question-option-copy {
@@ -1450,6 +1482,7 @@ button[data-acp-hero-seat]:disabled,
 }
 
 .acp-question-custom-row {
+  box-sizing: border-box;
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -1572,6 +1605,14 @@ button[data-acp-hero-seat]:disabled,
 .acp-question-panel-body button.acp-question-dismiss { margin-top: 8px; color: var(--sub); padding: 3px 5px; font-size: 12px }
 @media (hover: hover) {
   .acp-question-panel-body button.acp-question-dismiss:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary) }
+}
+
+@media (pointer: coarse) {
+  .acp-question-field-input,
+  .acp-question-panel-body input,
+  .acp-question-panel-body textarea {
+    font-size: 16px;
+  }
 }
 
 @media (max-width: 720px) {
@@ -1761,5 +1802,73 @@ button[data-acp-hero-seat]:disabled,
 
 .acp-tool-row .acp-tool-io-text[data-error] {
   color: var(--dsw-alias-state-error-primary);
+}
+
+/* --- Session Panel Activity Details Drawer (mounted once at plugin level) --- */
+.acp-activity-details {
+  min-width: 0;
+  margin: 0 6px 6px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.acp-activity-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-end: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.acp-activity-state[data-state=starting],
+.acp-activity-state[data-state=running] {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.acp-activity-state[data-state=timeout],
+.acp-activity-state[data-state=error],
+.acp-activity-state[data-state=refusal],
+.acp-activity-state[data-state=max-tokens] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.acp-activity-details dl {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.acp-activity-details dt,
+.acp-activity-details dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.acp-activity-details dt {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.acp-activity-details dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.acp-activity-details .acp-prompt-label,
+.acp-activity-details .acp-prompt {
+  grid-column: 1 / -1;
+}
+
+.acp-activity-details .acp-prompt {
+  margin-block-end: 4px;
+  white-space: pre-wrap;
+  font-variant-numeric: normal;
 }
 `

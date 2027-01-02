@@ -89,6 +89,7 @@ export function createProvider(
   resolveProfile?: () => ProfileConfig | undefined,
   resolveGlobalMcpServers?: () => readonly AcpMcpServerConfig[],
   permissions?: DelegationPermissions,
+  settingsReady?: Promise<void>,
 ): SubagentProvider {
   return {
     name: `acp:${profile.id}`,
@@ -98,10 +99,11 @@ export function createProvider(
       depthLimit: false,
     },
     inheritsParentContext: false,
-    start(request) {
+    async start(request) {
+      if (settingsReady !== undefined) await settingsReady
       const active = resolveProfile ? resolveProfile() : profile
       if (active === undefined) {
-        return Promise.reject(new AcpError('configuration', `ACP profile "${profile.id}" is disabled or removed`))
+        throw new AcpError('configuration', `ACP profile "${profile.id}" is disabled or removed`)
       }
       const override = overrides?.take(request.prompt)
       const model = override?.model ?? active.model

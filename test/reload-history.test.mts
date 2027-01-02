@@ -47,6 +47,7 @@ function storage(ctx: Context, beforeWrite?: () => Promise<void>) {
 const compiled = await build({
   entryPoints: [fileURLToPath(new URL('../index.js', import.meta.url))], bundle: true,
   platform: 'node', format: 'esm', write: false,
+  define: { 'import.meta.url': JSON.stringify(new URL('../lib/acp-core.js', import.meta.url).href) },
 })
 const freshBundle = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`)
 const config = { delegation: true, profiles: [{ id: 'probe', command: 'fake-acp' }], timeoutMs: 3_000 }

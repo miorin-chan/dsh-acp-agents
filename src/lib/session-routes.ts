@@ -310,7 +310,17 @@ export function registerSessionRoutes(
         })
         if (!bodyResult.ok) return bodyResult.response
         const parsed = actionSchema.safeParse(bodyResult.value)
-        if (!parsed.success) return failure('invalid-action', 'the action is malformed', 400)
+        if (!parsed.success) {
+          const summary = parsed.error.issues
+            .slice(0, 3)
+            .map(issue => issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message)
+            .join('; ')
+          return failure(
+            'invalid-action',
+            summary !== '' ? `the action is malformed: ${summary}` : 'the action is malformed',
+            400,
+          )
+        }
         try {
           const id = await manager.act(parsed.data)
           return json({ ok: true, ...id === undefined ? {} : { id } })

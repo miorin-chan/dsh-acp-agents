@@ -121,13 +121,14 @@ function getDraftRegistry(store: AcpSessionStore): DraftRegistry {
       return
     }
     const alive = new Set<string>()
-    const active = store.getSnapshot().active
+    const snapshot = store.getSnapshot()
     for (const conv of state.conversations) {
       if (conv.released || conv.cancelling || !conv.pendingQuestion) continue
+      const detail = snapshot.activeById[conv.id] ?? (snapshot.active?.id === conv.id ? snapshot.active : undefined)
       if (conv.pendingQuestions !== undefined) {
         for (const item of conv.pendingQuestions) alive.add(draftKey(conv.id, item.requestId))
-      } else if (active?.id === conv.id) {
-        for (const item of active.pendingQuestionRequests) alive.add(draftKey(conv.id, item.requestId))
+      } else if (detail !== undefined) {
+        for (const item of detail.pendingQuestionRequests) alive.add(draftKey(conv.id, item.requestId))
       }
     }
     let changed = false

@@ -315,32 +315,64 @@ function SessionRenameModal({
   readonly tConv: ConversationT
 }) {
   const [draft, setDraft] = useState(initialTitle)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
   const inputRef = useRef<HTMLInputElement>(null)
+  const activeRef = useRef(true)
 
   useEffect(() => {
+    activeRef.current = true
     inputRef.current?.select()
+    return () => { activeRef.current = false }
   }, [])
 
-  const commit = (): void => {
+  const close = (): void => {
+    if (!submitting) onClose()
+  }
+
+  const commit = async (): Promise<void> => {
+    if (submitting) return
     const trimmed = draft.trim()
     if (trimmed === '') return
     const latest = currentConversation(store.getSnapshot(), sessionId)
-    onClose()
-    if (latest === undefined || latest.released) return
-    if (trimmed !== latest.title.trim()) void store.rename(trimmed, sessionId)
+    if (latest === undefined || latest.released || trimmed === latest.title.trim()) {
+      onClose()
+      return
+    }
+    setSubmitting(true)
+    setError(undefined)
+    const beforeErrorSeq = store.getSnapshot().errorSeq
+    let ok = false
+    try {
+      ok = await store.rename(trimmed, sessionId)
+    } catch (err) {
+      if (!activeRef.current) return
+      setSubmitting(false)
+      setError(err instanceof Error ? err.message : String(err))
+      return
+    }
+    if (!activeRef.current) return
+    if (ok) {
+      onClose()
+      return
+    }
+    const snap = store.getSnapshot()
+    const failure = snap.errorSeq !== beforeErrorSeq && snap.error ? snap.error : 'Rename failed'
+    setSubmitting(false)
+    setError(failure)
   }
 
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={close}
       title={t('rename')}
       closeLabel={tConv('close')}
       footer={(
         <div className="acp-modal-footer">
-          <Button variant="outline" size="sm" onClick={onClose}>{tConv('cancel')}</Button>
-          <Button variant="primary" size="sm" disabled={draft.trim() === ''} onClick={commit}>
-            {tConv('save')}
+          <Button variant="outline" size="sm" disabled={submitting} onClick={close}>{tConv('cancel')}</Button>
+          <Button variant="primary" size="sm" disabled={submitting || draft.trim() === ''} onClick={() => { void commit() }}>
+            {submitting ? t('working') : tConv('save')}
           </Button>
         </div>
       )}
@@ -351,14 +383,22 @@ function SessionRenameModal({
           data-modal-autofocus=""
           value={draft}
           maxLength={200}
+          disabled={submitting}
           aria-label={t('rename')}
-          onChange={event => setDraft(event.target.value)}
+          aria-invalid={error !== undefined || undefined}
+          onChange={event => {
+            setDraft(event.target.value)
+            if (error !== undefined) setError(undefined)
+          }}
           onKeyDown={event => {
             if (isComposingEvent(event)) return
-            if (event.key === 'Enter') { event.preventDefault(); commit() }
-            if (event.key === 'Escape') { event.preventDefault(); onClose() }
+            if (event.key === 'Enter') { event.preventDefault(); void commit() }
+            if (event.key === 'Escape') { event.preventDefault(); close() }
           }}
         />
+        {error !== undefined && error !== '' ? (
+          <div className="acp-release-error" role="alert">{error}</div>
+        ) : null}
       </div>
     </Modal>
   )

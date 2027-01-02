@@ -213,7 +213,14 @@ export function openActivityStore(ctx: Pick<Context, 'effect' | 'fiber' | 'get' 
 
   function record(sessionId: string, input: ActivityRow): void {
     const parsed = rowSchema.safeParse(input)
-    if (!parsed.success) return
+    if (!parsed.success) {
+      const summary = parsed.error.issues
+        .slice(0, 3)
+        .map(issue => issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message)
+        .join('; ')
+      warn('invalid activity row', summary !== '' ? summary : 'validation failed')
+      return
+    }
     const row = parsed.data
     const key = sessionKey(sessionId)
     const running = active.get(key)

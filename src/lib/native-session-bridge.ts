@@ -545,8 +545,9 @@ function langForPath(filePath: string): string | undefined {
 }
 
 function stripReadEnvelope(text: string): string {
-  const match = text.match(/<content>\r?\n?([\s\S]*?)\r?\n?<\/content>/)
-  return match ? match[1] : text
+  const trimmed = text.trim()
+  const match = trimmed.match(/^<content>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<\/content>$/)
+  return match ? match[1]! : text
 }
 
 function buildReadPayload(filePath: string, offset: number | undefined, text: string): {
@@ -853,6 +854,8 @@ export class NativeSessionBridge {
     if (sessions === undefined) return false
 
     const userContent = await this.admitUserContent(input.prompt, input.attachments)
+    const pendingClose = this.closing.get(input.sessionId)
+    if (pendingClose !== undefined) await pendingClose
     input.beforeTurn?.()
     const agents = getService<NativeAgentsService>(this.ctx, 'agents')
     const live = !this.handles.has(input.sessionId) ? sessions.get(input.sessionId) : undefined
@@ -916,6 +919,9 @@ export class NativeSessionBridge {
     if (!this.available) return false
     const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
     if (sessions === undefined) return false
+
+    const pendingClose = this.closing.get(input.sessionId)
+    if (pendingClose !== undefined) await pendingClose
 
     const handle = await this.mountOwnedHandle(input.sessionId, 'create', input.cwd)
     handle.session.append([
@@ -1424,28 +1430,36 @@ export class NativeSessionBridge {
    * does not drop persisted ACP sessions from connected clients' session lists.
    */
   async hibernate(sessionId: string, preserveListing = true): Promise<void> {
-    await this.awaitOpeningTurn(sessionId)
-    if (this.hasOpenTurn(sessionId)) {
-      await this.settleTurn(sessionId, { kind: 'interrupted' }, true)
-    }
     const pendingClose = this.closing.get(sessionId)
     if (pendingClose !== undefined) {
       await pendingClose
       return
     }
-    const handle = this.handles.get(sessionId)
-    if (handle === undefined) return
-    this.handles.delete(sessionId)
+    if (!this.openingTurns.has(sessionId) && !this.hasOpenTurn(sessionId) && !this.handles.has(sessionId)) {
+      return
+    }
 
     const work = (async () => {
+      await this.awaitOpeningTurn(sessionId)
+      if (this.hasOpenTurn(sessionId)) {
+        await this.settleTurn(sessionId, { kind: 'interrupted' }, true)
+      }
+      const handle = this.handles.get(sessionId)
+      if (handle === undefined) return
+      this.handles.delete(sessionId)
       const sessions = getService<NativeSessionStoreService>(this.ctx, 'sessions')
+      const warn = (op: string, error: unknown): void => {
+        this.ctx.logger?.warn?.(
+          `acp-agents: native session ${op} failed during hibernate (${sessionId}): ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
       if (handle.borrowed) {
-        await sessions?.flush(handle.session).catch(() => {})
+        await sessions?.flush(handle.session).catch(error => { warn('flush', error) })
         return
       }
-      await sessions?.flush(handle.session).catch(() => {})
+      await sessions?.flush(handle.session).catch(error => { warn('flush', error) })
       const coldSummary = preserveListing && handle.dispose !== undefined ? this.coldSummaryOf(handle) : undefined
-      await handle.dispose?.().catch(() => {})
+      await handle.dispose?.().catch(error => { warn('dispose', error) })
       if (coldSummary !== undefined) {
         emitEvent(this.ctx, 'api-session/added', coldSummary)
       }

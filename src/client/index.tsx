@@ -29,7 +29,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
-import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
@@ -256,28 +256,55 @@ export function apply(ctx: PluginContext): void {
     settingsRegistered = false
   }, 'acp-agents: settings translations')
 
+  const tActivity = ctx.locale.bind?.(NS)
+  const tSession = ctx.locale.bind?.(SESSION_NS)
+
   function LazyAcpSettingsPanel(props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) {
     const [mod, setMod] = useState<SettingsChunk | undefined>(() => settingsChunk)
+    const [loadError, setLoadError] = useState<string | undefined>(undefined)
+    const [attempt, setAttempt] = useState(0)
     useEffect(() => {
       if (props.view !== 'page') return
       if (settingsChunk !== undefined) {
         registerSettingsLocale(settingsChunk)
+        setLoadError(undefined)
         if (mod !== settingsChunk) setMod(settingsChunk)
         return
       }
       let active = true
       void loadSettingsChunk().then(
         loaded => {
-          if (active) setMod(loaded)
+          if (active) {
+            setLoadError(undefined)
+            setMod(loaded)
+          }
         },
-        () => {
-          // Leave empty if chunk fails to load; retry on next page mount.
+        error => {
+          if (active) setLoadError(error instanceof Error ? error.message : String(error))
         },
       )
       return () => { active = false }
-    }, [props.view, mod])
+    }, [props.view, mod, attempt])
 
-    if (props.view !== 'page' || mod === undefined) return null
+    if (props.view !== 'page') return null
+    if (mod === undefined) {
+      if (loadError === undefined) return null
+      return (
+        <div className="acp-settings-load-error" role="alert" data-acp-settings-error="">
+          <p>{`${tActivity ? tActivity('error') : 'Failed'}: ${loadError}`}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setLoadError(undefined)
+              setAttempt(prev => prev + 1)
+            }}
+          >
+            {tSession ? tSession('permissionRetry') : 'Retry'}
+          </Button>
+        </div>
+      )
+    }
     const panelProps: AcpSettingsPanelProps = {
       ...props,
       onSettingsSaved: next => activeStore?.notifySettingsChanged(next.sessions),
@@ -291,7 +318,6 @@ export function apply(ctx: PluginContext): void {
     locale: SETTINGS_NS,
   }, LazyAcpSettingsPanel)), 'acp-agents: detail-page settings')
 
-  const tActivity = ctx.locale.bind?.(NS)
   const tConv: ConversationT = ctx.locale.bind
     ? ctx.locale.bind('conversation')
     : ((key: string) => key) as ConversationT
@@ -330,7 +356,6 @@ export function apply(ctx: PluginContext): void {
     }), 'acp-agents: session panel activities source')
   })
 
-  const tSession = ctx.locale.bind?.(SESSION_NS)
   const tQuestion = bindQuestionLocale(ctx.locale as { bind?(ns: string): (key: string, vars?: Record<string, unknown>) => string })
 
   ctx.inject(['layout'], (scope: PluginContext & Pick<Context, 'layout' | 'get' | 'provide'>) => {

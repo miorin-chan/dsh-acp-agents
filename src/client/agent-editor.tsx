@@ -23,6 +23,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
+  MAX_TIMER_DELAY_MS,
   PERMISSION_POLICIES,
   PROFILE_ID_PATTERN,
   PROFILE_KEYS,
@@ -103,9 +104,14 @@ function sessionOptionsToLines(record: Readonly<Record<string, AcpConfigValue>>)
   }).join('\n')
 }
 
+type KvParseFailure =
+  | { readonly ok: false; readonly reason: 'format' | 'emptyValue' }
+  | { readonly ok: false; readonly reason: 'duplicateKey'; readonly key: string }
+  | { readonly ok: false; readonly reason: 'invalidQuote'; readonly key: string; readonly detail: string }
+
 function parseSessionOptionsLines(
   text: string,
-): { readonly ok: true; readonly record: Record<string, AcpConfigValue> } | { readonly ok: false; readonly reason: 'format' | 'emptyValue' } {
+): { readonly ok: true; readonly record: Record<string, AcpConfigValue> } | KvParseFailure {
   const parsed = parseKvLines(text, true)
   if (!parsed.ok) return parsed
   const out: Record<string, AcpConfigValue> = {}
@@ -115,13 +121,19 @@ function parseSessionOptionsLines(
     } else if (rawVal === 'false') {
       out[key] = false
     } else if (rawVal.startsWith('"') && rawVal.endsWith('"')) {
+      let unquoted: unknown
       try {
-        const unquoted = JSON.parse(rawVal) as unknown
-        if (typeof unquoted !== 'string' || unquoted.trim() === '') return { ok: false, reason: 'emptyValue' }
-        out[key] = unquoted
-      } catch {
-        out[key] = rawVal
+        unquoted = JSON.parse(rawVal)
+      } catch (error) {
+        return {
+          ok: false,
+          reason: 'invalidQuote',
+          key,
+          detail: error instanceof Error ? error.message : String(error),
+        }
       }
+      if (typeof unquoted !== 'string' || unquoted.trim() === '') return { ok: false, reason: 'emptyValue' }
+      out[key] = unquoted
     } else {
       out[key] = rawVal
     }
@@ -187,7 +199,7 @@ function draftArgs({ args }: AgentEditorDraft): readonly string[] {
 function parseKvLines(
   text: string,
   requireNonEmptyValue: boolean,
-): { readonly ok: true; readonly record: Record<string, string> } | { readonly ok: false; readonly reason: 'format' | 'emptyValue' } {
+): { readonly ok: true; readonly record: Record<string, string> } | KvParseFailure {
   const out: Record<string, string> = {}
   for (const rawLine of text.split(/\r?\n/u)) {
     const line = rawLine.trim()
@@ -197,6 +209,9 @@ function parseKvLines(
     const key = line.slice(0, eq).trim()
     const value = line.slice(eq + 1)
     if (key === '') return { ok: false, reason: 'format' }
+    if (Object.prototype.hasOwnProperty.call(out, key)) {
+      return { ok: false, reason: 'duplicateKey', key }
+    }
     if (requireNonEmptyValue && value.trim() === '') return { ok: false, reason: 'emptyValue' }
     out[key] = requireNonEmptyValue ? value.trim() : value
   }
@@ -325,34 +340,52 @@ export type ValidationResult<T> =
   | { readonly ok: false; readonly message: string }
 
 type AdvancedField = 'env' | 'opts' | 'mcp' | 'timeout'
-type EditorError = { readonly message: string; readonly field?: AdvancedField }
+type EditorFieldKey = 'id' | 'command' | AdvancedField
+type EditorError = { readonly message: string; readonly field?: EditorFieldKey; readonly seq?: number }
 type FormResult =
   | { readonly ok: true; readonly value: AcpProfileDefinitionInput }
   | ({ readonly ok: false } & EditorError)
 
-/** JSON import must remain accessible before the user fills in the required fields. */
+function kvFailureMessage(failure: KvParseFailure, t: SettingsT): string {
+  switch (failure.reason) {
+    case 'emptyValue':
+      return t('errSessionOptionValue')
+    case 'duplicateKey':
+      return `${t('errKvFormat')} (duplicate key: ${failure.key})`
+    case 'invalidQuote':
+      return `${t('errSessionOptionValue')} (${failure.key}: ${failure.detail})`
+    case 'format':
+      return t('errKvFormat')
+  }
+}
+
+/** Validate non-empty identity fields even on Form -> JSON, while letting blank drafts round-trip. */
 function parseFormDraft(
   draft: AgentEditorDraft,
   t: SettingsT,
-  save?: { readonly existingIds: ReadonlySet<string>; readonly mode: 'add' | 'edit' },
+  identity: { readonly existingIds: ReadonlySet<string>; readonly mode: 'add' | 'edit'; readonly requireRequired: boolean },
 ): FormResult {
   const id = draft.id.trim()
   const command = draft.command.trim()
-  if (save) {
-    if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, message: t('errIdRequired') }
-    if (save.mode === 'add' && save.existingIds.has(id)) return { ok: false, message: t('errIdDuplicate') }
-    if (command === '') return { ok: false, message: t('errCommandRequired') }
+  if (identity.requireRequired || id !== '') {
+    if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, field: 'id', message: t('errIdRequired') }
+    if (identity.mode === 'add' && identity.existingIds.has(id)) {
+      return { ok: false, field: 'id', message: t('errIdDuplicate') }
+    }
+  }
+  if (identity.requireRequired && command === '') {
+    return { ok: false, field: 'command', message: t('errCommandRequired') }
   }
 
   const envParsed = parseKvLines(draft.envText, false)
-  if (!envParsed.ok) return { ok: false, field: 'env', message: t('errKvFormat') }
+  if (!envParsed.ok) return { ok: false, field: 'env', message: kvFailureMessage(envParsed, t) }
 
   const optParsed = parseSessionOptionsLines(draft.sessionOptionsText)
   if (!optParsed.ok) {
     return {
       ok: false,
       field: 'opts',
-      message: optParsed.reason === 'emptyValue' ? t('errSessionOptionValue') : t('errKvFormat'),
+      message: kvFailureMessage(optParsed, t),
     }
   }
 
@@ -364,8 +397,11 @@ function parseFormDraft(
   let timeoutMs: number | undefined
   const timeoutTrimmed = draft.timeoutMsText.trim()
   if (timeoutTrimmed !== '') {
+    if (!/^\d+$/u.test(timeoutTrimmed)) {
+      return { ok: false, field: 'timeout', message: t('errTimeoutInvalid') }
+    }
     const parsed = Number(timeoutTrimmed)
-    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_TIMER_DELAY_MS) {
       return { ok: false, field: 'timeout', message: t('errTimeoutInvalid') }
     }
     timeoutMs = parsed
@@ -431,7 +467,9 @@ export function parseJsonDefinition(
   lockedId: string | undefined,
   presetId: string | undefined,
   t: SettingsT,
+  options?: { readonly allowBlankRequired?: boolean },
 ): ValidationResult<{ readonly draft: AgentEditorDraft; readonly input: AcpProfileDefinitionInput }> {
+  const allowBlank = options?.allowBlankRequired === true
   let parsed: unknown
   try {
     parsed = JSON.parse(rawText)
@@ -449,31 +487,46 @@ export function parseJsonDefinition(
     }
   }
   const id = typeof obj.id === 'string' ? obj.id.trim() : ''
-  if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, message: t('errIdRequired') }
-  if (mode === 'edit' && lockedId !== undefined && id !== lockedId) {
-    return { ok: false, message: `${t('errJsonInvalid')} (id must remain "${lockedId}")` }
+  const blankIdAllowed = allowBlank && id === ''
+  if (!blankIdAllowed) {
+    if (!PROFILE_ID_PATTERN.test(id)) return { ok: false, message: t('errIdRequired') }
+    if (mode === 'edit' && lockedId !== undefined && id !== lockedId) {
+      return { ok: false, message: `${t('errJsonInvalid')} (id must remain "${lockedId}")` }
+    }
+    if (mode === 'add' && existingIds.has(id)) return { ok: false, message: t('errIdDuplicate') }
   }
-  if (mode === 'add' && existingIds.has(id)) return { ok: false, message: t('errIdDuplicate') }
 
   const command = typeof obj.command === 'string' ? obj.command.trim() : ''
-  if (command === '') return { ok: false, message: t('errCommandRequired') }
+  const blankCommandAllowed = allowBlank && command === ''
+  if (!blankCommandAllowed && command === '') return { ok: false, message: t('errCommandRequired') }
 
   let profile: ReturnType<typeof parseProfileConfig>
   try {
-    profile = parseProfileConfig({ ...obj, id, command }, 'profile')
+    profile = parseProfileConfig({
+      ...obj,
+      id: blankIdAllowed ? 'placeholder' : id,
+      command: blankCommandAllowed ? 'placeholder' : command,
+      ...(blankIdAllowed && typeof obj.label === 'string' && obj.label.trim() === '' ? { label: undefined } : {}),
+    }, 'profile')
   } catch (error) {
     return { ok: false, message: mapProfileConfigError(error, t) }
   }
 
-  const label = profile.label.trim()
+  const effectiveId = blankIdAllowed ? '' : profile.id
+  const effectiveCommand = blankCommandAllowed ? '' : profile.command
+  const label = blankIdAllowed && typeof obj.label === 'string' && obj.label.trim() === ''
+    ? ''
+    : profile.label === 'placeholder' && blankIdAllowed
+      ? ''
+      : profile.label.trim()
   const model = profile.model?.trim()
   const effort = profile.effort?.trim()
   const modelConfigId = profile.modelConfigId?.trim()
   const effortConfigId = profile.effortConfigId?.trim()
   const normalized: AcpProfileDefinitionView = {
-    id: profile.id,
+    id: effectiveId,
     label,
-    command: profile.command,
+    command: effectiveCommand,
     args: profile.args,
     env: profile.env,
     sessionOptions: profile.sessionOptions,
@@ -520,23 +573,27 @@ function EditorField({
   label,
   hint,
   error,
+  errorSeq,
   children,
 }: {
   readonly id: string
   readonly label: string
   readonly hint?: string
   readonly error?: string
+  readonly errorSeq?: number
   readonly children: ReactNode
 }) {
   const labelRef = useRef<HTMLLabelElement>(null)
   useEffect(() => {
-    if (error) labelRef.current?.control?.focus()
-  }, [error])
+    if (!error) return
+    const control = labelRef.current?.control ?? labelRef.current?.ownerDocument?.getElementById(id)
+    control?.focus()
+  }, [error, errorSeq, id])
   return (
     <div className="acp-editor-field">
       <label ref={labelRef} className="acp-editor-label" htmlFor={id}>{label}</label>
       {children}
-      {error && <p className="knobs-feedback" role="alert">{error}</p>}
+      {error && <p id={`${id}-error`} className="knobs-feedback" role="alert">{error}</p>}
       {hint !== undefined && <span className="acp-editor-hint">{hint}</span>}
     </div>
   )
@@ -641,10 +698,10 @@ export function AcpAgentEditorModal({
     : parseJsonDefinition(json.text, existingIds, mode, lockedId, draft.presetId, t)
 
   const readForm = (source: AgentEditorDraft, purpose: 'edit' | 'save') => {
-    const result = parseFormDraft(source, t, purpose === 'save' ? { existingIds, mode } : undefined)
+    const result = parseFormDraft(source, t, { existingIds, mode, requireRequired: purpose === 'save' })
     if (result.ok) return result.value
-    if (result.field) setShowAdvanced(true)
-    setError(result)
+    if (result.field && result.field !== 'id' && result.field !== 'command') setShowAdvanced(true)
+    setError(prev => ({ ...result, seq: (prev?.seq ?? 0) + 1 }))
     return undefined
   }
 
@@ -672,12 +729,20 @@ export function AcpAgentEditorModal({
       openJson(draft)
       return
     }
-    if (!parsed.ok) {
-      setError(parsed)
+    if (parsed.ok) {
+      setDraft(parsed.value.draft)
+      setJson(undefined)
       return
     }
-    setDraft(parsed.value.draft)
-    setJson(undefined)
+    const roundTrip = parseJsonDefinition(json!.text, existingIds, mode, lockedId, draft.presetId, t, {
+      allowBlankRequired: true,
+    })
+    if (roundTrip.ok) {
+      setDraft(roundTrip.value.draft)
+      setJson(undefined)
+      return
+    }
+    setError(prev => ({ message: parsed.message, seq: (prev?.seq ?? 0) + 1 }))
   }
 
   // Live preview of the exact launch command and extra env keys before saving.
@@ -822,10 +887,18 @@ export function AcpAgentEditorModal({
         {json === undefined ? (
           <div className="acp-editor-form">
             <div className="acp-editor-grid">
-              <EditorField id={`${baseId}-id`} label={t('fieldId')} hint={t('fieldIdHint')}>
+              <EditorField
+                id={`${baseId}-id`}
+                label={t('fieldId')}
+                hint={t('fieldIdHint')}
+                error={error?.field === 'id' ? error.message : undefined}
+                errorSeq={error?.seq}
+              >
                 <Input
                   id={`${baseId}-id`}
                   aria-label={t('fieldId')}
+                  aria-invalid={error?.field === 'id' || undefined}
+                  aria-describedby={error?.field === 'id' ? `${baseId}-id-error` : undefined}
                   value={draft.id}
                   placeholder="codex"
                   disabled={saving || mode === 'edit'}
@@ -851,10 +924,17 @@ export function AcpAgentEditorModal({
               </EditorField>
             </div>
 
-            <EditorField id={`${baseId}-cmd`} label={t('fieldCommand')}>
+            <EditorField
+              id={`${baseId}-cmd`}
+              label={t('fieldCommand')}
+              error={error?.field === 'command' ? error.message : undefined}
+              errorSeq={error?.seq}
+            >
               <Input
                 id={`${baseId}-cmd`}
                 aria-label={t('fieldCommand')}
+                aria-invalid={error?.field === 'command' || undefined}
+                aria-describedby={error?.field === 'command' ? `${baseId}-cmd-error` : undefined}
                 value={draft.command}
                 placeholder="npx"
                 disabled={saving}
@@ -919,6 +999,7 @@ export function AcpAgentEditorModal({
                   id={`${baseId}-opts`}
                   label={t('fieldSessionOptions')}
                   error={error?.field === 'opts' ? error.message : undefined}
+                  errorSeq={error?.seq}
                   {...draft.presetMode === undefined ? {} : { hint: t('presetModeHint', { mode: draft.presetMode }) }}
                 >
                   <textarea
@@ -941,6 +1022,7 @@ export function AcpAgentEditorModal({
                   label={t('fieldMcpServers')}
                   hint={t('fieldMcpServersHint')}
                   error={error?.field === 'mcp' ? error.message : undefined}
+                  errorSeq={error?.seq}
                 >
                   <textarea
                     id={`${baseId}-mcp`}
@@ -962,6 +1044,7 @@ export function AcpAgentEditorModal({
                   label={t('fieldEnv')}
                   hint={t('fieldEnvHint')}
                   error={error?.field === 'env' ? error.message : undefined}
+                  errorSeq={error?.seq}
                 >
                   <textarea
                     id={`${baseId}-env`}
@@ -1027,6 +1110,7 @@ export function AcpAgentEditorModal({
                     id={`${baseId}-timeout`}
                     label={t('fieldTimeoutMs')}
                     error={error?.field === 'timeout' ? error.message : undefined}
+                    errorSeq={error?.seq}
                   >
                     <Input
                       id={`${baseId}-timeout`}

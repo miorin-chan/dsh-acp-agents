@@ -77,8 +77,8 @@ export type AcpDelegationResult = (StartedAcpDelegation | CompletedAcpDelegation
  * `@deepseek-ai/dsh-subagent` 0.2.2-rc.5 (`lib/types/depth.js`): the persisted
  * session header is authoritative and monotone, and the runtime option may
  * only deepen it. The fields are read structurally so this bundle keeps no
- * runtime dependency on `@deepseek-ai/*`; an unreadable value falls back to
- * depth zero, which keeps the tool visible rather than silently hiding it.
+ * runtime dependency on `@deepseek-ai/*`; if reading depth throws, fail closed
+ * by returning `Number.MAX_SAFE_INTEGER` so recursion caps cannot be bypassed.
  *
  * @param agent - the calling agent, or `undefined` outside an agent run.
  * @returns its non-negative delegation depth.
@@ -94,7 +94,7 @@ export function delegationDepth(agent: Agent | undefined): number {
     const runtime = Number.isSafeInteger(options?.subagentDepth) ? options?.subagentDepth as number : 0
     return Math.max(Math.max(persisted, 0), Math.max(runtime, 0))
   } catch {
-    return 0
+    return Number.MAX_SAFE_INTEGER
   }
 }
 

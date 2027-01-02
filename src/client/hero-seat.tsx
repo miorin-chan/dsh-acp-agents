@@ -28,6 +28,7 @@ import {
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import { SESSION_NS, type SessionT } from './locale.js'
 import {
   resolveAcpProfileForBlank,
@@ -194,7 +195,7 @@ export interface UnifiedHeroSeatProps {
 // in the vertical walk, leaving horizontal navigation to SegmentedTabs.
 function navigatePicker(event: KeyboardEvent, menu: HTMLDivElement | null) {
   if (!menu || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey
-    || event.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Tab', 'Home'].includes(event.key)) return
+    || isComposingEvent(event) || !['ArrowDown', 'ArrowUp', 'Tab', 'Home'].includes(event.key)) return
   const tab = menu.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
   if (!tab) return
   const rows = menu.querySelectorAll<HTMLElement>('[role="menuitem"]:enabled')

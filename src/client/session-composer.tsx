@@ -39,6 +39,7 @@ import {
   useDismissOnOutsidePointer,
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import { createPortal } from '@miorin/workbench-ui/portal'
 import { modelChoice, observeCatalog } from '../lib/model-catalog.js'
 import type { AcpTarget, ModelPresetsService } from './model-presets.js'
@@ -360,7 +361,7 @@ export function AcpModelEffortSelector({
   const showModelSearch = modelChoices.length > 4
 
   const onPaneKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
-    if (!open || event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (!open || event.defaultPrevented || isComposingEvent(event)) return
     if (event.key === 'Escape' || (event.key === 'Tab' && (event.shiftKey || pane === 'detail'))) {
       event.preventDefault()
       event.stopPropagation()

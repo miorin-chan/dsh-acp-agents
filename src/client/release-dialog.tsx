@@ -66,6 +66,7 @@ export function ReleaseDialog({
       open
       onClose={() => { if (!submitting) onClose() }}
       title={t('takeover.confirmTitle')}
+      {...unsafe ? { tone: 'warning' as const } : {}}
       {...showTitle ? { description: conversation.title } : {}}
       closeLabel={tConv('close')}
       footer={(
@@ -75,6 +76,7 @@ export function ReleaseDialog({
             <Button
               variant="outline"
               size="sm"
+              className="acp-danger-btn"
               data-acp-release-force=""
               disabled={actionsDisabled}
               onClick={() => onConfirm(confirmedDeleteId, true)}

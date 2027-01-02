@@ -534,6 +534,107 @@ export function parseFormElicitationRequest(params: Record<string, unknown>): Pa
   }
 }
 
+const MAX_PEER_REGEX_LENGTH = 256
+const MAX_PEER_QUANTIFIER = 1_000
+
+/**
+ * Reject peer regexes that risk catastrophic backtracking before invoking `new RegExp`.
+ * Blocks overly long patterns, backreferences, excessive repetition bounds, and
+ * quantified groups containing nested quantifiers or alternation.
+ */
+export function isSafePeerRegex(pattern: string): boolean {
+  if (pattern.length > MAX_PEER_REGEX_LENGTH) return false
+  const stack: { hasQuantifier: boolean; hasAlternation: boolean }[] = []
+  let inCharClass = false
+  let justClosed: { hasQuantifier: boolean; hasAlternation: boolean } | undefined
+
+  const readQuantifierEnd = (start: number): { end: number; repeatsMultiple: boolean } | undefined => {
+    const ch = pattern[start]
+    if (ch === '+' || ch === '*') {
+      const end = pattern[start + 1] === '?' ? start + 2 : start + 1
+      return { end, repeatsMultiple: true }
+    }
+    if (ch === '?') {
+      const end = pattern[start + 1] === '?' ? start + 2 : start + 1
+      return { end, repeatsMultiple: false }
+    }
+    if (ch !== '{') return undefined
+    const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(start))
+    if (!match) return undefined
+    const min = Number(match[1])
+    const maxRaw = match[2]
+    const max = maxRaw === undefined ? min : maxRaw === '' ? Number.POSITIVE_INFINITY : Number(maxRaw)
+    if (min > MAX_PEER_QUANTIFIER || (Number.isFinite(max) && max > MAX_PEER_QUANTIFIER)) {
+      return { end: -1, repeatsMultiple: true }
+    }
+    const after = start + match[0].length
+    const end = pattern[after] === '?' ? after + 1 : after
+    return { end, repeatsMultiple: max > 1 }
+  }
+
+  for (let i = 0; i < pattern.length; ) {
+    const ch = pattern[i]!
+    if (ch === '\\') {
+      const next = pattern[i + 1]
+      if (!inCharClass && next !== undefined && ((next >= '1' && next <= '9') || (next === 'k' && pattern[i + 2] === '<'))) {
+        return false
+      }
+      justClosed = undefined
+      i += 2
+      continue
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false
+      i += 1
+      continue
+    }
+    if (ch === '[') {
+      inCharClass = true
+      justClosed = undefined
+      i += 1
+      continue
+    }
+    if (ch === '(') {
+      stack.push({ hasQuantifier: false, hasAlternation: false })
+      justClosed = undefined
+      i += 1
+      continue
+    }
+    if (ch === ')') {
+      justClosed = stack.pop()
+      const top = stack.at(-1)
+      if (justClosed !== undefined && top !== undefined) {
+        top.hasQuantifier = top.hasQuantifier || justClosed.hasQuantifier
+        top.hasAlternation = top.hasAlternation || justClosed.hasAlternation
+      }
+      i += 1
+      continue
+    }
+    if (ch === '|') {
+      const top = stack.at(-1)
+      if (top !== undefined) top.hasAlternation = true
+      justClosed = undefined
+      i += 1
+      continue
+    }
+    const quant = readQuantifierEnd(i)
+    if (quant !== undefined) {
+      if (quant.end === -1) return false
+      if (justClosed !== undefined && quant.repeatsMultiple && (justClosed.hasQuantifier || justClosed.hasAlternation)) {
+        return false
+      }
+      const top = stack.at(-1)
+      if (top !== undefined) top.hasQuantifier = true
+      justClosed = undefined
+      i = quant.end
+      continue
+    }
+    justClosed = undefined
+    i += 1
+  }
+  return true
+}
+
 function validateStringConstraints(value: string, item: AcpTextQuestionItem): string | undefined {
   const len = codePointLength(value)
   if (item.minLength !== undefined && len < item.minLength) {
@@ -543,6 +644,7 @@ function validateStringConstraints(value: string, item: AcpTextQuestionItem): st
     return `Answer for "${item.question}" must be at most ${String(item.maxLength)} characters`
   }
   if (item.pattern !== undefined) {
+    if (!isSafePeerRegex(item.pattern)) return undefined
     try {
       if (!new RegExp(item.pattern).test(value)) {
         return `Answer for "${item.question}" does not match the required pattern`

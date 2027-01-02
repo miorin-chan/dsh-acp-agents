@@ -12,8 +12,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { AcpError } from './acp-core.js'
-import { AcpModelConflictError, AcpQueueChangedError, AcpQueueStorageError } from './prompt-queue.js'
+import { AcpError, AcpModelConflictError, AcpQueueChangedError, AcpQueueStorageError } from './acp-client.js'
 import {
   emptyResponse,
   encodeSseComment,

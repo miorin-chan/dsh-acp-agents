@@ -4,9 +4,13 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { safeDiagnostic, startAcpRun, startupCleanupDiagnostic } from '../lib/acp.js'
-import { AcpConnection } from '../lib/acp-core.js'
-import { AcpSessionProcess, extractToolFields } from '../lib/acp-session.js'
-import { AcpTimeoutError } from '../lib/deadline.js'
+import {
+  AcpConnection,
+  AcpSessionProcess,
+  AcpTimeoutError,
+  DSH_ACP_CLIENT_INFO,
+  extractToolFields,
+} from '../lib/acp-client.js'
 import type { AcpRunSpec } from '../lib/acp.js'
 import type { ResolvedSubagentStartRequest, SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { createFakeAcp } from '../fixtures/fake-agent.mts'
@@ -1381,6 +1385,8 @@ test('advertises session.configOptions.boolean on initialize and parses promptCa
     promptCapabilities: { image: true, embeddedContext: true },
   })
   const proc = await AcpSessionProcess.start({
+    kind: 'new',
+    clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1398,6 +1404,8 @@ test('advertises session.configOptions.boolean on initialize and parses promptCa
 
   const defaulted = createFakeAcp({})
   const proc2 = await AcpSessionProcess.start({
+    kind: 'new',
+    clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1457,6 +1465,8 @@ test('AcpSessionProcess outbound RPC timeouts emit $/cancel_request and session/
   // session/resume always passes mcpServers: [] when none are configured.
   const resumeFake = createFakeAcp({ sessionCapabilities: { resume: true } })
   const resumed = await AcpSessionProcess.start({
+    kind: 'resume',
+    clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1484,6 +1494,8 @@ test('AcpSessionProcess outbound RPC timeouts emit $/cancel_request and session/
     },
   })
   const slow = await AcpSessionProcess.start({
+    kind: 'new',
+    clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1525,6 +1537,8 @@ test('startup handles elicitation/create and permission requests without -32601 
     },
   })
   const proc = await AcpSessionProcess.start({
+    kind: 'new',
+    clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1566,6 +1580,8 @@ test('startup handles elicitation/create and permission requests without -32601 
     },
   })
   const live = await AcpSessionProcess.start({
+    kind: 'new',
+    clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},

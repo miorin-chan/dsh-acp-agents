@@ -4,7 +4,7 @@ import {
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConversationSummary } from '../lib/session-protocol.js'
-import { releaseBlockers, remoteDeleteTarget, type AcpReleaseBlocker } from '../lib/release-policy.js'
+import { releaseBlockers, remoteDeleteTarget, type AcpReleaseBlocker } from '@miorin/acp-client/core'
 import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
 
 const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {

@@ -6,14 +6,23 @@ import { Context } from '@deepseek-ai/cordis'
 import { apply } from '../index.js'
 import { createFakeAcp, type FakeAgentApi } from '../fixtures/fake-agent.mts'
 import { createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
-import { AcpConnection, AcpError, MAX_LINE_BYTES, MAX_TIMER_DELAY_MS, packageVersion } from '../lib/acp-core.js'
-import { AcpSessionProcess } from '../lib/acp-session.js'
+import {
+  AcpConnection,
+  AcpError,
+  AcpPromptQueue,
+  AcpSessionProcess,
+  DSH_ACP_CLIENT_INFO,
+  MAX_LINE_BYTES,
+  MAX_TIMER_DELAY_MS,
+  encodeFormElicitationAnswers,
+  isSafeRegexPattern,
+  normalizeConfig,
+  packageVersion,
+  parseFormElicitationRequest,
+} from '../lib/acp-client.js'
 import { openActivityStore } from '../lib/activity-store.js'
-import { normalizeConfig } from '../lib/config.js'
 import { canDelegate, delegationDepth } from '../lib/delegation.js'
-import { encodeFormElicitationAnswers, isSafePeerRegex, parseFormElicitationRequest } from '../lib/elicitation.js'
 import { NativeSessionBridge } from '../lib/native-session-bridge.js'
-import { AcpPromptQueue } from '../lib/prompt-queue.js'
 import { createProvider } from '../lib/provider.js'
 import { AcpRuntimeSettingsStore, acpSettingsDomain } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
@@ -481,6 +490,8 @@ test('AcpSessionProcess startupTimeoutMs exceeding MAX_TIMER_DELAY_MS does not e
     const fake = createFakeAcp({ sessionId: 'long-timer' })
     const proc = await AcpSessionProcess.start(
       {
+        kind: 'new',
+        clientInfo: DSH_ACP_CLIENT_INFO,
         command: 'fake-codex',
         args: ['acp'],
         env: {},
@@ -547,7 +558,7 @@ test('AcpConnection enforces UTF-8 MAX_LINE_BYTES, rejects malformed error paylo
     () => { throw new Error('boom notification') },
     () => {},
     err => { closeError = err },
-    msg => { diagnostics.push(msg) },
+    { onNotificationError: (err, method) => { diagnostics.push(`${method}: ${err instanceof Error ? err.message : String(err)}`) } },
   )
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notify/test' })}\n`)
   await new Promise(resolve => setImmediate(resolve))
@@ -578,14 +589,14 @@ test('AcpConnection enforces UTF-8 MAX_LINE_BYTES, rejects malformed error paylo
   assert.throws(() => packageVersion('file:///nonexistent/lib/acp-core.js'))
 })
 
-test('elicitation isSafePeerRegex guards against ReDoS patterns while accepting safe patterns', () => {
+test('elicitation isSafeRegexPattern guards against ReDoS patterns while accepting safe patterns', () => {
   for (const safe of ['^[a-z0-9._-]+$', '^\\d{4}-\\d{2}-\\d{2}$', '^(?:yes|no)$', '^(ab)+$']) {
-    assert.equal(isSafePeerRegex(safe), true, safe)
+    assert.equal(isSafeRegexPattern(safe), true, safe)
   }
   for (const unsafe of ['(a+)+$', '([a-z]+)*$', '(a|aa)+$', '((a+))+$', '(a?)+$', '^(a)\\1$', 'a'.repeat(300), 'a{1,2000}']) {
-    assert.equal(isSafePeerRegex(unsafe), false, unsafe)
+    assert.equal(isSafeRegexPattern(unsafe), false, unsafe)
   }
-  const parsed = parseFormElicitationRequest({
+  const rejectedSchema = parseFormElicitationRequest({
     mode: 'form',
     message: 'Enter code',
     requestedSchema: {
@@ -593,10 +604,29 @@ test('elicitation isSafePeerRegex guards against ReDoS patterns while accepting 
       properties: { code: { type: 'string', title: 'Code', pattern: '(a+)+$' } },
     },
   })
+  assert.equal(rejectedSchema.ok, false)
+  if (!rejectedSchema.ok) assert.equal(rejectedSchema.reason, 'bad-schema')
+
+  // Defense-in-depth: encodeFormElicitationAnswers also rejects unsafe patterns without backtracking.
+  const parsed = parseFormElicitationRequest({
+    mode: 'form',
+    message: 'Enter code',
+    requestedSchema: {
+      type: 'object',
+      properties: { code: { type: 'string', title: 'Code' } },
+    },
+  })
   assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const injected = {
+    ...parsed.value,
+    fields: parsed.value.fields.map(field =>
+      field.kind === 'text' ? { ...field, item: { ...field.item, pattern: '(a+)+$' } } : field,
+    ),
+  }
   const start = Date.now()
-  const encoded = encodeFormElicitationAnswers(parsed.value, [{ id: 'code', selected: [], custom: `${'a'.repeat(50_000)}!` }])
-  assert.equal(encoded.ok, true)
+  const encoded = encodeFormElicitationAnswers(injected, [{ id: 'code', selected: [], custom: `${'a'.repeat(50_000)}!` }])
+  assert.equal(encoded.ok, false)
   assert.ok(Date.now() - start < 200, 'unsafe peer pattern must not backtrack')
 })
 

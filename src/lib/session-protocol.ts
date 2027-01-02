@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/session-protocol
  */
 
-import type { PermissionPolicy, PresetMode } from './config.js'
+import type { PermissionPolicy, PresetMode } from '@miorin/acp-client/core'
 
 export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

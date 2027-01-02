@@ -45,8 +45,7 @@ import {
   useKnobNumberDraft,
   useKnobSave,
 } from '@miorin/dsh-plugin-knobs-ui'
-import type { PermissionPolicy } from '../lib/config.js'
-import { ACP_PRESETS } from '../lib/presets.js'
+import { ACP_PRESETS, type PermissionPolicy } from '@miorin/acp-client/core'
 import {
   ACP_DEFAULT_MODES,
   DEFAULT_IDLE_TIMEOUT_MS,

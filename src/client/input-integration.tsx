@@ -63,7 +63,7 @@ import {
   type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { modelOptions } from '../lib/model-catalog.js'
+import { modelOptions } from '@miorin/acp-client/core'
 import {
   MAX_IMAGE_BASE64_LENGTH,
   type AcpConfigOption,

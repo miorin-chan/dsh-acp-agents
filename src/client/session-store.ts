@@ -36,7 +36,7 @@ import type {
   AcpQuestionAnswerItem,
   AcpStateView,
 } from '../lib/session-protocol.js'
-import { modelOptions } from '../lib/model-catalog.js'
+import { modelOptions } from '@miorin/acp-client/core'
 import {
   AcpApiError,
   eventsUrl,

@@ -19,39 +19,58 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
 import {
   AcpError,
-  buildAcpPromptBlocks,
-  contentBlockText,
-  findPermissionOption,
-  isRecord,
-  optionValues,
-  validateConfigOptionValue,
-  readTokenUsage,
-  readUsage,
-  readWorkspaceAdditionalDirectories,
-  resolveEffectiveMcpServers,
-  truncateSafe,
-} from './acp-core.js'
-import {
+  AcpModelConflictError,
+  AcpPromptQueue,
+  AcpQueueChangedError,
+  AcpQueueStorageError,
   AcpResumeUnsupportedError,
   AcpSessionProcess,
+  DSH_ACP_CLIENT_INFO,
+  buildAcpPromptBlocks,
+  contentBlockText,
+  encodeFormElicitationAnswers,
   extractToolFields,
+  findPermissionOption,
+  isRecord,
+  modelChoice,
+  modelConflict,
+  modelOptions,
+  observeCatalog,
+  optionValues,
+  readTokenUsage,
+  readUsage,
+  releaseBlockers,
+  remoteDeleteTarget,
+  resolveEffectiveMcpServers,
+  resolveTimeoutMs,
+  truncateSafe,
+  validateConfigOptionValue,
+  type AcpAgentsConfig,
   type AcpElicitationRequest,
+  type AcpObservedCatalog,
   type AcpPermissionRequest,
+  type AcpReleaseBlocker,
   type AcpSessionCallbacks,
   type AcpSessionLaunch,
   type ExtractedToolFields,
-} from './acp-session.js'
+  type NewSessionLaunch,
+  type ParsedFormElicitation,
+  type PermissionPolicy,
+  type ProfileConfig,
+  type ResumeSessionLaunch,
+} from './acp-client.js'
 import type {
   AcpSessionChangeEvent,
   AcpSessionsService,
 } from './companion.js'
-import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.js'
-import { resolveTimeoutMs } from './deadline.js'
-import { encodeFormElicitationAnswers, type DshLoggedAnswer, type ParsedFormElicitation } from './elicitation.js'
-import { modelChoice, modelConflict, modelOptions, observeCatalog } from './model-catalog.js'
+import { readWorkspaceAdditionalDirectories } from './dsh/context.js'
+import {
+  buildDshLoggedAnswers,
+  toDshLoggedQuestions,
+  type DshLoggedAnswer,
+  type DshLoggedQuestion,
+} from './dsh/elicitation-log.js'
 import { NativeSessionBridge, type NativeTurnEndReason } from './native-session-bridge.js'
-import { AcpModelConflictError, AcpPromptQueue, AcpQueueChangedError, AcpQueueStorageError } from './prompt-queue.js'
-import { releaseBlockers, remoteDeleteTarget, type AcpReleaseBlocker } from './release-policy.js'
 import {
   sameMcpServers,
   sameProfileLaunchConfig,
@@ -226,6 +245,18 @@ function turnEndReasonForStopReason(stopReason: string | undefined, localCancell
   return { kind: 'completed' }
 }
 
+function cloneObservedCatalog(catalog: AcpObservedCatalog): ObservedCatalogRecord {
+  return {
+    models: catalog.models.map(entry => ({ ...entry })),
+    effortsByModel: Object.fromEntries(
+      Object.entries(catalog.effortsByModel).map(([modelId, efforts]) => [
+        modelId,
+        efforts.map(effort => ({ ...effort })),
+      ]),
+    ),
+  }
+}
+
 function cloneConfigOptions(options: readonly AcpConfigOption[]): ConversationRecord['configOptions'] {
   return options.map(option => ({
     id: option.id,
@@ -259,6 +290,7 @@ function slimPermissionSummary(permission: AcpPendingPermission): AcpPendingPerm
 interface PendingQuestionRecord {
   readonly view: AcpPendingQuestion
   readonly parsed: ParsedFormElicitation
+  readonly dshQuestions: readonly DshLoggedQuestion[]
 }
 
 function slimQuestionSummary(question: AcpPendingQuestion): AcpPendingQuestionSummary {
@@ -735,12 +767,27 @@ export class AcpSessionManager {
         const profile = this.knownProfile(profileId)
         if (!profile) continue
         const catalog = observeCatalog(configOptions, profile, this.catalogs.get(profileId))
-        if (catalog) this.catalogs.set(profileId, catalog)
+        if (catalog) this.catalogs.set(profileId, cloneObservedCatalog(catalog))
       }
       for (const [id, catalog] of this.catalogs) {
         if (catalog !== catalogTable.get(id)) this.persistCatalog(id, catalog)
       }
-      this.followUps.attach(domain.table('queued_prompts'), this.records)
+      const rawQueueTable = domain.table('queued_prompts')
+      this.followUps.attach({
+        get: key => rawQueueTable.get(key),
+        put: (key, value) => rawQueueTable.put(key, {
+          sessionId: value.sessionId,
+          profileId: value.profileId,
+          remoteId: value.remoteId,
+          position: value.position,
+          version: value.version,
+          text: value.text,
+          state: value.state,
+          ...value.attachments === undefined ? {} : { attachments: value.attachments.map(item => ({ ...item })) },
+        }),
+        delete: async key => { await rawQueueTable.delete(key) },
+        entries: () => rawQueueTable.entries(),
+      }, this.records)
       if (loadedAny) {
         this.catalogRevision += 1
         this.emit({ kind: 'state', immediate: true })
@@ -943,17 +990,19 @@ export class AcpSessionManager {
           return mode === 'steer' ? this.steer(id, row.text, row.attachments) : this.prompt(id, row.text, row.attachments)
         }, target => {
           const slot = this.getSlot(id)
+          const latest = this.records.get(id)
           return this.disposal === undefined
+            && latest !== undefined
             && !this.archiveStops.has(id)
             && !target.released
             && target.status === 'idle'
-            && (!target.stopReason || target.stopReason === 'end_turn')
-            && !this.isTurnActive(target, slot?.runtime)
+            && (!latest.stopReason || latest.stopReason === 'end_turn')
+            && !this.isTurnActive(latest, slot?.runtime)
             && !slot?.cancelling
             && slot?.releasePhase === undefined
             && slot?.pendingHandoff === undefined
             && !slot?.configuring
-            && !target.modelConfigConflict
+            && !latest.modelConfigConflict
             && !this.hasPendingPermission(id)
             && !this.hasPendingQuestion(id)
         })
@@ -1058,7 +1107,7 @@ export class AcpSessionManager {
     for (const item of list) {
       this.bridge.settleQuestionElicitation(id, item.view.requestId, {
         kind: 'cancelled',
-        questions: item.parsed.dshQuestions,
+        questions: item.dshQuestions,
       })
     }
   }
@@ -1151,12 +1200,16 @@ export class AcpSessionManager {
       args: profile.args,
       env: profile.env,
       cwd,
+      clientInfo: DSH_ACP_CLIENT_INFO,
       disposeEofGraceMs: this.config.disposeEofGraceMs,
       disposeGraceMs: this.config.disposeGraceMs,
       ...profile.teardownMode === undefined ? {} : { teardownMode: profile.teardownMode },
       spawn,
       onDiagnostic: (message: string) => {
         this.ctx.logger.warn(`acp-agents[${profile.id}]: ${message}`)
+      },
+      onNotificationError: (error: unknown, method: string) => {
+        this.ctx.logger.warn(`acp-agents[${profile.id}]: notification handler "${method}" failed: ${error instanceof Error ? error.message : String(error)}`)
       },
     }
   }
@@ -2067,18 +2120,8 @@ export class AcpSessionManager {
     readonly childId: string
     readonly signal: AbortSignal
     readonly getRecord: () => ConversationRecord | undefined
-    readonly launchOverrides?: Partial<Pick<
-      AcpSessionLaunch,
-      | 'mcpServers'
-      | 'resumeSessionId'
-      | 'resumeHistoryMode'
-      | 'onReplayUpdate'
-      | 'restoreConfigOptions'
-      | 'preferredModel'
-      | 'preferredEffort'
-      | 'preferredOptions'
-      | 'onStalePreference'
-    >>
+    readonly launchOverrides?: Partial<Pick<NewSessionLaunch, 'mcpServers' | 'preferredModel' | 'preferredEffort' | 'preferredOptions' | 'onStalePreference'>>
+      & Partial<Pick<ResumeSessionLaunch, 'resumeSessionId' | 'resumeHistoryMode' | 'onReplayUpdate' | 'restoreConfigOptions'>>
     readonly onDetachedUpdate?: (process: AcpSessionProcess, update: Record<string, unknown>) => void
     readonly onDetachedExit?: (process: AcpSessionProcess, error: AcpError) => void
     readonly onExitObserved?: (error: AcpError) => void
@@ -2093,7 +2136,7 @@ export class AcpSessionManager {
       if (slot?.runtime !== started || slot.releasePhase === 'handoff' || slot.pendingHandoff !== undefined) return undefined
       return { record, process: started }
     }
-    const launch: AcpSessionLaunch = {
+    const baseLaunch = {
       ...this.baseProcessSpec(
         profile,
         cwd,
@@ -2103,21 +2146,30 @@ export class AcpSessionManager {
       mcpServers: launchOverrides?.mcpServers ?? this.effectiveMcpServersFor(profile),
       additionalDirectories: readWorkspaceAdditionalDirectories(this.ctx, cwd, workspaceId),
       additionalDirectoriesRequired: false,
-      ...launchOverrides?.resumeSessionId === undefined ? {} : { resumeSessionId: launchOverrides.resumeSessionId },
-      ...launchOverrides?.resumeHistoryMode === undefined ? {} : { resumeHistoryMode: launchOverrides.resumeHistoryMode },
-      ...launchOverrides?.onReplayUpdate === undefined ? {} : { onReplayUpdate: launchOverrides.onReplayUpdate },
-      ...launchOverrides?.restoreConfigOptions === undefined ? {} : { restoreConfigOptions: launchOverrides.restoreConfigOptions },
-      ...launchOverrides?.preferredModel === undefined ? {} : { preferredModel: launchOverrides.preferredModel },
-      ...launchOverrides?.preferredEffort === undefined ? {} : { preferredEffort: launchOverrides.preferredEffort },
-      ...launchOverrides?.preferredOptions === undefined ? {} : { preferredOptions: launchOverrides.preferredOptions },
-      ...launchOverrides?.onStalePreference === undefined ? {} : { onStalePreference: launchOverrides.onStalePreference },
       ...profile.model === undefined ? {} : { model: profile.model },
       ...profile.effort === undefined ? {} : { effort: profile.effort },
       ...profile.modelConfigId === undefined ? {} : { modelConfigId: profile.modelConfigId },
       ...profile.effortConfigId === undefined ? {} : { effortConfigId: profile.effortConfigId },
       sessionOptions: profile.sessionOptions,
-      presetMode: profile.presetMode,
     }
+    const launch: AcpSessionLaunch = launchOverrides?.resumeSessionId !== undefined
+      ? {
+          ...baseLaunch,
+          kind: 'resume',
+          resumeSessionId: launchOverrides.resumeSessionId,
+          ...launchOverrides.resumeHistoryMode === undefined ? {} : { resumeHistoryMode: launchOverrides.resumeHistoryMode },
+          ...launchOverrides.onReplayUpdate === undefined ? {} : { onReplayUpdate: launchOverrides.onReplayUpdate },
+          ...launchOverrides.restoreConfigOptions === undefined ? {} : { restoreConfigOptions: launchOverrides.restoreConfigOptions },
+        }
+      : {
+          ...baseLaunch,
+          kind: 'new',
+          ...profile.presetMode === undefined ? {} : { presetMode: profile.presetMode },
+          ...launchOverrides?.preferredModel === undefined ? {} : { preferredModel: launchOverrides.preferredModel },
+          ...launchOverrides?.preferredEffort === undefined ? {} : { preferredEffort: launchOverrides.preferredEffort },
+          ...launchOverrides?.preferredOptions === undefined ? {} : { preferredOptions: launchOverrides.preferredOptions },
+          ...launchOverrides?.onStalePreference === undefined ? {} : { onStalePreference: launchOverrides.onStalePreference },
+        }
     const callbacks: AcpSessionCallbacks = {
       onUpdate: (update, meta) => {
         const active = liveTarget()
@@ -2312,8 +2364,9 @@ export class AcpSessionManager {
     const after = modelOptions(target.configOptions, profile)
     const catalog = observeCatalog(target.configOptions, profile, this.catalogs.get(profileId))
     if (catalog) {
-      this.catalogs.set(profileId, catalog)
-      this.persistCatalog(profileId, catalog)
+      const mutableCatalog = cloneObservedCatalog(catalog)
+      this.catalogs.set(profileId, mutableCatalog)
+      this.persistCatalog(profileId, mutableCatalog)
     }
     this.recordObservedOptions(profileId, target.configOptions, false)
     target.modelConfigConflict ??= modelConflict(target.configOptions, profile)
@@ -2810,8 +2863,8 @@ export class AcpSessionManager {
       id,
       entry.view.requestId,
       settlement.kind === 'accepted'
-        ? { kind: 'accepted', questions: entry.parsed.dshQuestions, answers: settlement.answers }
-        : { kind: settlement.kind, questions: entry.parsed.dshQuestions },
+        ? { kind: 'accepted', questions: entry.dshQuestions, answers: settlement.answers }
+        : { kind: settlement.kind, questions: entry.dshQuestions },
     )
     this.bump(record, { touchTime: true, immediate: true })
     if (scheduleQuiet && this.getSlot(id)?.autonomousTurn !== undefined) {
@@ -3323,11 +3376,12 @@ export class AcpSessionManager {
       ...request.parsed.message === undefined ? {} : { message: request.parsed.message },
       questions: request.parsed.questions,
     }
+    const dshQuestions = toDshLoggedQuestions(request.parsed)
     const slot = this.slot(record.id)
     const list = slot.questions ?? []
-    list.push({ view, parsed: request.parsed })
+    list.push({ view, parsed: request.parsed, dshQuestions })
     slot.questions = list
-    this.bridge.openQuestionElicitation(record.id, request.requestId, request.toolCallId, request.parsed.dshQuestions)
+    this.bridge.openQuestionElicitation(record.id, request.requestId, request.toolCallId, dshQuestions)
     this.bump(record, { touchTime: true, immediate: true })
   }
 
@@ -3375,7 +3429,7 @@ export class AcpSessionManager {
     settlePending(
       encoded.response.action === 'decline'
         ? { kind: 'declined' }
-        : { kind: 'accepted', answers: encoded.dshAnswers },
+        : { kind: 'accepted', answers: buildDshLoggedAnswers(entry.parsed, answers ?? []) },
     )
   }
 

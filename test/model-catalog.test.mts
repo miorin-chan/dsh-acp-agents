@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { modelChoice, modelConflict, observeCatalog } from '../lib/model-catalog.js'
+import { modelChoice, modelConflict, observeCatalog } from '../lib/acp-client.js'
 import { actionSchema, conversationDomain } from '../lib/session-schema.js'
 
 const profile = { modelConfigId: 'engine', effortConfigId: 'depth' }

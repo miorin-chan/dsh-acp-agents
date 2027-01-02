@@ -12,11 +12,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentActivation, SubagentStopReason } from '@deepseek-ai/dsh-subagent'
-import { isRecord } from './acp-core.js'
-import { startupCleanupDiagnostic } from './acp.js'
+import {
+  createAcpDeadline,
+  isRecord,
+  resolveTimeoutMs,
+  startupCleanupDiagnostic,
+  type ProfileConfig,
+} from './acp-client.js'
 import { startActivity, type PublishActivity, type TerminalState } from './activity.js'
-import type { ProfileConfig } from './config.js'
-import { createAcpDeadline, resolveTimeoutMs } from './deadline.js'
 import type { AcpRunOverrides } from './provider.js'
 
 /**

@@ -3,9 +3,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createFakeAcp, type FakeAgentApi, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { assertV4ToolInvariants, createMemoryNativeSessions, createMemoryStorage, makeHarness, waitUntil } from '../fixtures/session-harness.mts'
-import { normalizeConfig } from '../lib/config.js'
-import { AcpError } from '../lib/acp-core.js'
-import { AcpSessionProcess } from '../lib/acp-session.js'
+import { AcpError, AcpSessionProcess, DSH_ACP_CLIENT_INFO, normalizeConfig } from '../lib/acp-client.js'
 import { AcpRuntimeSettingsStore } from '../lib/runtime-settings.js'
 import { AcpSessionManager } from '../lib/session-manager.js'
 import { SESSION_API_PREFIX } from '../lib/session-routes.js'
@@ -1212,6 +1210,7 @@ async function resumeOptions(
 ) {
   const fake = createFakeAcp({ loadSession: true, ...options })
   const proc = await AcpSessionProcess.start({
+    kind: 'resume', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws', spawn: fake.spawn,
     disposeEofGraceMs: 40, disposeGraceMs: 25, resumeSessionId: 'sess-test',
     restoreConfigOptions: saved, modelConfigId: 'engine', effortConfigId: 'depth',
@@ -1317,6 +1316,7 @@ test('sends type:boolean on strictBooleanConfig for startup and live setConfigOp
     ],
   })
   const proc = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1376,6 +1376,7 @@ test('synthesizes top-level modes, uses session/set_mode without strict receipt 
     },
   })
   const proc = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1420,6 +1421,7 @@ test('synthesizes top-level modes, uses session/set_mode without strict receipt 
     },
   })
   const resumed = await AcpSessionProcess.start({
+    kind: 'resume', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1456,6 +1458,7 @@ test('selects session/resume vs session/load by resumeHistoryMode and supports r
   // Default ('suppress') prefers session/resume even when loadSession is also advertised.
   const bothSuppress = createFakeAcp({ loadSession: true, sessionCapabilities: { resume: true } })
   const p1 = await AcpSessionProcess.start({
+    kind: 'resume', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1475,6 +1478,7 @@ test('selects session/resume vs session/load by resumeHistoryMode and supports r
   // Resume-only agent works without loadSession.
   const resumeOnly = createFakeAcp({ sessionCapabilities: { resume: true } })
   const p2 = await AcpSessionProcess.start({
+    kind: 'resume', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1501,6 +1505,7 @@ test('selects session/resume vs session/load by resumeHistoryMode and supports r
     ],
   })
   const p3 = await AcpSessionProcess.start({
+    kind: 'resume', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp',
     args: [],
     env: {},
@@ -1521,6 +1526,7 @@ test('selects session/resume vs session/load by resumeHistoryMode and supports r
 test('sends session/close on graceful dispose, skips on forceKill or after deleteSession, and bounds silent close', async () => {
   const normal = createFakeAcp({ sessionCapabilities: { close: true } })
   const pNormal = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: normal.spawn,
   }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
@@ -1529,6 +1535,7 @@ test('sends session/close on graceful dispose, skips on forceKill or after delet
 
   const forced = createFakeAcp({ sessionCapabilities: { close: true } })
   const pForced = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: forced.spawn,
   }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
@@ -1537,6 +1544,7 @@ test('sends session/close on graceful dispose, skips on forceKill or after delet
 
   const deleted = createFakeAcp({ sessionCapabilities: { close: true, delete: true } })
   const pDeleted = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: deleted.spawn,
   }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
@@ -1547,6 +1555,7 @@ test('sends session/close on graceful dispose, skips on forceKill or after delet
 
   const silent = createFakeAcp({ sessionCapabilities: { close: true }, silentCloseSession: true })
   const pSilent = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 80, disposeGraceMs: 25, spawn: silent.spawn,
   }, { onUpdate() {}, onPermission: () => false, onExit() {} }, new AbortController().signal)
@@ -1558,6 +1567,7 @@ test('sends session/close on graceful dispose, skips on forceKill or after delet
 test('serializes stdio/http/sse mcpServers without stdio type and enforces mcpCapabilities', async () => {
   const supported = createFakeAcp({ mcpCapabilities: { http: true, sse: true } })
   const proc = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: supported.spawn,
     mcpServers: [
@@ -1577,6 +1587,7 @@ test('serializes stdio/http/sse mcpServers without stdio type and enforces mcpCa
   const noHttp = createFakeAcp({ mcpCapabilities: { sse: true } })
   await assert.rejects(
     () => AcpSessionProcess.start({
+      kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
       command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
       disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noHttp.spawn,
       mcpServers: [{ type: 'http', name: 'docs', url: 'https://mcp.example.com', headers: {} }],
@@ -1587,6 +1598,7 @@ test('serializes stdio/http/sse mcpServers without stdio type and enforces mcpCa
   const noSse = createFakeAcp({ mcpCapabilities: { http: true } })
   await assert.rejects(
     () => AcpSessionProcess.start({
+      kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
       command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
       disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noSse.spawn,
       mcpServers: [{ type: 'sse', name: 'events', url: 'https://sse.example.com', headers: {} }],
@@ -1598,6 +1610,7 @@ test('serializes stdio/http/sse mcpServers without stdio type and enforces mcpCa
 test('normalizes additionalDirectories and enforces additionalDirectoriesRequired', async () => {
   const withCap = createFakeAcp({ sessionCapabilities: { additionalDirectories: true }, loadSession: true })
   const p1 = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: withCap.spawn,
     additionalDirectories: ['/tmp/ws', '/tmp/extra', '/tmp/extra', 'sub'],
@@ -1611,6 +1624,7 @@ test('normalizes additionalDirectories and enforces additionalDirectoriesRequire
 
   const noCapOptional = createFakeAcp({})
   const p2 = await AcpSessionProcess.start({
+    kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noCapOptional.spawn,
     additionalDirectories: ['/tmp/extra'],
@@ -1625,6 +1639,7 @@ test('normalizes additionalDirectories and enforces additionalDirectoriesRequire
   const noCapRequired = createFakeAcp({})
   await assert.rejects(
     () => AcpSessionProcess.start({
+      kind: 'new', clientInfo: DSH_ACP_CLIENT_INFO,
       command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
       disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noCapRequired.spawn,
       additionalDirectories: ['/tmp/extra'],
@@ -1643,6 +1658,7 @@ test('listExternalSessions and deleteExternalSession handle capability checks an
     externalSessionsNextCursor: 'cursor-2',
   })
   const listed = await AcpSessionProcess.listExternalSessions({
+    clientInfo: DSH_ACP_CLIENT_INFO,
     command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
     disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: listFake.spawn,
   }, { cwd: '/tmp/ws', cursor: 'cursor-1' }, AbortSignal.timeout(2_000))
@@ -1658,6 +1674,7 @@ test('listExternalSessions and deleteExternalSession handle capability checks an
   const noListFake = createFakeAcp({})
   await assert.rejects(
     () => AcpSessionProcess.listExternalSessions({
+      clientInfo: DSH_ACP_CLIENT_INFO,
       command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
       disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noListFake.spawn,
     }, undefined, AbortSignal.timeout(2_000)),
@@ -1667,6 +1684,7 @@ test('listExternalSessions and deleteExternalSession handle capability checks an
   const deleteFake = createFakeAcp({ sessionCapabilities: { delete: true } })
   assert.equal(
     await AcpSessionProcess.deleteExternalSession({
+      clientInfo: DSH_ACP_CLIENT_INFO,
       command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
       disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: deleteFake.spawn,
     }, 'ext-1', AbortSignal.timeout(2_000)),
@@ -1677,6 +1695,7 @@ test('listExternalSessions and deleteExternalSession handle capability checks an
   const noDeleteFake = createFakeAcp({})
   assert.equal(
     await AcpSessionProcess.deleteExternalSession({
+      clientInfo: DSH_ACP_CLIENT_INFO,
       command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
       disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: noDeleteFake.spawn,
     }, 'ext-1', AbortSignal.timeout(2_000)),
@@ -1689,6 +1708,7 @@ test('listExternalSessions and deleteExternalSession handle capability checks an
   })
   await assert.rejects(
     () => AcpSessionProcess.deleteExternalSession({
+      clientInfo: DSH_ACP_CLIENT_INFO,
       command: 'fake-acp', args: [], env: {}, cwd: '/tmp/ws',
       disposeEofGraceMs: 40, disposeGraceMs: 25, spawn: errorDeleteFake.spawn,
     }, 'ext-1', AbortSignal.timeout(2_000)),

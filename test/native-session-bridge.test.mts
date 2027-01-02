@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { AcpError, readTokenUsage, readUsage, splitTurnUsageForContext } from '../lib/acp-core.js'
+import { AcpError, readTokenUsage, readUsage } from '../lib/acp-client.js'
+import { splitTurnUsageForContext } from '../lib/dsh/token-usage.js'
 import { NativeSessionBridge } from '../lib/native-session-bridge.js'
 import {
   assertDeepSeekMessagesInvariants,

@@ -21,13 +21,17 @@
 import { randomUUID } from 'node:crypto'
 import { extname, isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { AcpError, isRecord, splitTurnUsageForContext, type NativeTokenUsage } from './acp-core.js'
-import type { ExtractedToolFields } from './acp-session.js'
+import {
+  AcpError,
+  isRecord,
+  type ExtractedToolFields,
+} from './acp-client.js'
 import {
   parseRawQuestionToolInput,
   type DshLoggedAnswer,
   type DshLoggedQuestion,
-} from './elicitation.js'
+} from './dsh/elicitation-log.js'
+import { splitTurnUsageForContext, type NativeTokenUsage } from './dsh/token-usage.js'
 import type { AcpPlanItem, AcpPromptAttachment, AcpToolDiff, AcpToolStatus, AcpWakeMeta } from './session-protocol.js'
 
 const CORDIS_ROOT = Symbol.for('cordis.root')

@@ -41,7 +41,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { isComposingEvent } from '@miorin/workbench-ui/keyboard'
 import { createPortal } from '@miorin/workbench-ui/portal'
-import { modelChoice, observeCatalog } from '../lib/model-catalog.js'
+import { modelChoice, observeCatalog } from '@miorin/acp-client/core'
 import type { AcpTarget, ModelPresetsService } from './model-presets.js'
 import type { AcpConfigOption, AcpConfigValue, AcpModeFallback, AcpProfileView } from '../lib/session-protocol.js'
 import type { SessionLocaleKey, SessionT } from './locale.js'

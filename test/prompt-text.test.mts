@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createFakeAcp, type FakeAgentApi, type FakeAgentOptions } from '../fixtures/fake-agent.mts'
 import { startAcpRun } from '../lib/acp.js'
-import { contentBlockText } from '../lib/acp-core.js'
+import { contentBlockText } from '../lib/acp-client.js'
 
 function text(api: FakeAgentApi, value: string): void {
   api.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })

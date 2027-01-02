@@ -2,9 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { findPermissionOption, isRecord, truncateSafe } from './acp-core.js'
-import type { AcpPermissionRequest } from './acp-session.js'
-import { singleLineTitle } from './activity.js'
+import {
+  findPermissionOption,
+  isRecord,
+  singleLineTitle,
+  truncateSafe,
+  type AcpPermissionRequest,
+} from './acp-client.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {

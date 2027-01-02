@@ -32,8 +32,8 @@ import {
   type PermissionPolicy,
   type PresetMode,
   type TeardownMode,
-} from '../lib/config.js'
-import type { AcpPresetLoginHintKey } from '../lib/presets.js'
+} from '@miorin/acp-client/core'
+import type { AcpPresetLoginHintKey } from '@miorin/acp-client/core'
 import type {
   AcpConfigValue,
   AcpMcpServerConfig,
@@ -44,7 +44,7 @@ import type {
 } from '../lib/session-protocol.js'
 import type { SETTINGS_NS } from './settings-locales.js'
 
-const CONFIG_ERROR_PREFIX = 'acp-agents config: '
+const CONFIG_ERROR_PREFIX = 'acp-client config: '
 
 function stripConfigErrorPrefix(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)

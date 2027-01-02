@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canReleaseSafely, releaseBlockers } from '../lib/release-policy.js'
+import { canReleaseSafely, releaseBlockers } from '../lib/acp-client.js'
 
 function idle(overrides = {}) {
   return {

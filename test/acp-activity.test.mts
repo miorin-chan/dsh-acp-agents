@@ -150,8 +150,8 @@ test('bounds titles and counts anonymous starts without guessing their completio
     return 'refusal'
   } })
   assert.deepEqual(snapshots, [
-    { toolCalls: 0 }, { toolCalls: 1 }, { toolCalls: 2, currentTool: prefix },
-    { toolCalls: 3, currentTool: prefix }, { toolCalls: 3 },
+    { toolCalls: 0 }, { toolCalls: 1 }, { toolCalls: 2, currentTool: `${prefix}…` },
+    { toolCalls: 3, currentTool: `${prefix}…` }, { toolCalls: 3 },
   ])
   assert.match(result.diagnostic ?? '', /3 tool call\(s\) observed/u)
 })

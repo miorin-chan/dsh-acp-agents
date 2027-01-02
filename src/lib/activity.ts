@@ -1,13 +1,7 @@
-import { stripVTControlCharacters } from 'node:util'
-import type { AcpActivity } from './acp.js'
+import { singleLineTitle, type AcpActivity, type AcpActivityTerminalState } from './acp-client.js'
 
-/** Keep task and tool titles readable on one line in the subagent menu. */
-export function singleLineTitle(value: string): string {
-  return stripVTControlCharacters(value).replace(/[\p{Bidi_Control}\p{Cs}]/gu, '')
-    .replace(/[\s\p{Cc}]+/gu, ' ').trim()
-}
-
-export type TerminalState = 'completed' | 'cancelled' | 'timeout' | 'error' | 'refusal' | 'max-tokens'
+export { singleLineTitle }
+export type TerminalState = AcpActivityTerminalState
 
 export interface ActivityRow {
   readonly id: string

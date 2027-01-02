@@ -12,10 +12,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { isRecord } from './acp-core.js'
-import { singleLineTitle, type PublishActivity } from './activity.js'
-import type { AcpAgentsConfig, ProfileConfig } from './config.js'
-import { resolveTimeoutMs } from './deadline.js'
+import {
+  isRecord,
+  resolveTimeoutMs,
+  singleLineTitle,
+  type AcpAgentsConfig,
+  type ProfileConfig,
+} from './acp-client.js'
+import type { PublishActivity } from './activity.js'
 import {
   canDelegate,
   delegationDepth,

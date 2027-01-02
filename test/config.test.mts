@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { PROFILE_KEYS, normalizeConfig } from '../lib/config.js'
+import { PROFILE_KEYS, normalizeConfig } from '../lib/acp-client.js'
 
 test('normalizes profiles and plugin defaults', () => {
   const config = normalizeConfig({

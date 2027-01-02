@@ -13,10 +13,20 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
-import type { AcpAgentsConfig, PermissionPolicy, ProfileConfig } from './config.js'
-import { AcpError, safeDiagnostic, startAcpRun, type AcpActivity } from './acp.js'
-import { readWorkspaceAdditionalDirectories, resolveEffectiveMcpServers } from './acp-core.js'
-import { createAcpDeadline, resolveTimeoutMs, type AcpDeadline } from './deadline.js'
+import {
+  AcpError,
+  createAcpDeadline,
+  resolveEffectiveMcpServers,
+  resolveTimeoutMs,
+  safeDiagnostic,
+  type AcpActivity,
+  type AcpAgentsConfig,
+  type AcpDeadline,
+  type PermissionPolicy,
+  type ProfileConfig,
+} from './acp-client.js'
+import { startAcpRun } from './acp.js'
+import { readWorkspaceAdditionalDirectories } from './dsh/context.js'
 import type { DelegationPermissions } from './delegation-permissions.js'
 import type { AcpMcpServerConfig } from './session-protocol.js'
 

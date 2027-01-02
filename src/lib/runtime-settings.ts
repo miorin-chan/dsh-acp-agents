@@ -14,8 +14,9 @@
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Domain, DomainFacility, DomainSpec, DomainTableSpec, KvTable } from '@deepseek-ai/dsh-storage-domain'
-import { isRecord } from './acp-core.js'
 import {
+  ACP_PRESETS,
+  isRecord,
   MAX_TIMER_DELAY_MS,
   PERMISSION_POLICIES,
   PRESET_MODES,
@@ -25,8 +26,7 @@ import {
   type AcpAgentsConfig,
   type PermissionPolicy,
   type ProfileConfig,
-} from './config.js'
-import { ACP_PRESETS } from './presets.js'
+} from './acp-client.js'
 import {
   ACP_DEFAULT_MODES,
   DEFAULT_IDLE_TIMEOUT_MS,

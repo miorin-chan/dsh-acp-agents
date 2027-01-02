@@ -17,7 +17,7 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./companion": {
-      "types": "./lib/companion.d.ts",
+      "types": "./dist/types/companion.d.ts",
       "default": "./lib/companion.js"
     },
     "./locale/*.json": "./locale/*.json",
@@ -27,7 +27,11 @@
     "index.js",
     "client.js",
     "client.settings.js",
+    "client.interactions.js",
+    "client.tool-row.js",
+    "client.locale-*.js",
     "lib",
+    "dist/types",
     "cordis.patch.yml",
     "atlas/settings.json",
     "locale/*.json",
@@ -48,6 +52,64 @@
     "dsh": ">=0.4.1-alpha.2 <0.4.2-0"
   },
   "dsh": {
+    "build": {
+      "clientTarget": "es2022",
+      "clientLoader": {
+        ".css": "text"
+      },
+      "bundledLib": [
+        "acp-client.ts",
+        "http-bridge.ts"
+      ],
+      "clientMirror": {},
+      "lazyChunk": {
+        "entry": "src/client/settings-chunk.ts",
+        "file": "client.settings.js",
+        "global": "__DSH_LOAD_SETTINGS__"
+      },
+      "extraLazyChunks": [
+        {
+          "entry": "src/client/interactions-chunk.tsx",
+          "file": "client.interactions.js",
+          "global": "__DSH_LOAD_INTERACTIONS__"
+        },
+        {
+          "entry": "src/client/tool-row-chunk.tsx",
+          "file": "client.tool-row.js",
+          "global": "__DSH_LOAD_TOOL_ROW__"
+        },
+        {
+          "entry": "src/client/locales/de-chunk.ts",
+          "file": "client.locale-de.js",
+          "global": "__DSH_LOAD_LOCALE_DE__"
+        },
+        {
+          "entry": "src/client/locales/es-chunk.ts",
+          "file": "client.locale-es.js",
+          "global": "__DSH_LOAD_LOCALE_ES__"
+        },
+        {
+          "entry": "src/client/locales/fr-chunk.ts",
+          "file": "client.locale-fr.js",
+          "global": "__DSH_LOAD_LOCALE_FR__"
+        },
+        {
+          "entry": "src/client/locales/ja-chunk.ts",
+          "file": "client.locale-ja.js",
+          "global": "__DSH_LOAD_LOCALE_JA__"
+        },
+        {
+          "entry": "src/client/locales/pt-chunk.ts",
+          "file": "client.locale-pt.js",
+          "global": "__DSH_LOAD_LOCALE_PT__"
+        },
+        {
+          "entry": "src/client/locales/ru-chunk.ts",
+          "file": "client.locale-ru.js",
+          "global": "__DSH_LOAD_LOCALE_RU__"
+        }
+      ]
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },

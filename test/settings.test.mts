@@ -26,7 +26,13 @@ import {
   type AcpSettingsResponse,
 } from '../lib/session-protocol.js'
 import { registerSessionRoutes, SESSION_API_PREFIX } from '../lib/session-routes.js'
-import { SETTINGS_NS, settingsLabels } from '../src/client/settings-locales.ts'
+import { SETTINGS_NS, settingsLabels } from '../lib/client/settings-locales.js'
+import { SETTINGS_LOCALE_DICT as deSettings } from '../lib/client/locales/de-chunk.js'
+import { SETTINGS_LOCALE_DICT as esSettings } from '../lib/client/locales/es-chunk.js'
+import { SETTINGS_LOCALE_DICT as frSettings } from '../lib/client/locales/fr-chunk.js'
+import { SETTINGS_LOCALE_DICT as jaSettings } from '../lib/client/locales/ja-chunk.js'
+import { SETTINGS_LOCALE_DICT as ptSettings } from '../lib/client/locales/pt-chunk.js'
+import { SETTINGS_LOCALE_DICT as ruSettings } from '../lib/client/locales/ru-chunk.js'
 
 const appRequire = createRequire(import.meta.url)
 
@@ -722,7 +728,16 @@ test('live per-profile permission overrides apply immediately to delegation and 
 
 test('settingsLabels maintains complete key parity across all 8 locales', () => {
   assert.ok(Object.keys(settingsLabels.en).length >= 15)
-  assertEightLocaleParity(settingsLabels)
+  assertEightLocaleParity({
+    en: settingsLabels.en,
+    zh: settingsLabels.zh,
+    de: deSettings,
+    es: esSettings,
+    fr: frSettings,
+    ja: jaSettings,
+    pt: ptSettings,
+    ru: ruSettings,
+  })
 })
 
 test('plugins.bundle.config renders detail-page knobs, validates input, saves patches, and notifies session store', async t => {

@@ -7,7 +7,7 @@ import {
   useReviewConversationEntry,
   useReviewPanelChrome,
 } from './review-panel.js'
-import { buildDiffLabels, PermissionActions, PermissionDetails } from './session-docks.js'
+import { buildDiffLabels, PermissionActions, PermissionDetails } from './approval-dock.js'
 import type { AcpSessionStore } from './session-store.js'
 
 interface Props {

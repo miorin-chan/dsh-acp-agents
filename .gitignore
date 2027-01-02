@@ -47,8 +47,11 @@ scratch/
 
 /index.js
 /client.js
-/client.settings.js
+/client.js.map
+/client.*.js
+/client.*.js.map
 /lib/
+/dist/
 /scripts/build.mjs
 /scripts/sync-types.mjs
 *.tgz

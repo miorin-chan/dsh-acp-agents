@@ -1,0 +1,177 @@
+/* --- Docked Approval Card (mirrors ApprovalPanel.module.css) --- */
+.acp-approval-dock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 4px;
+}
+
+.acp-approval-card {
+  box-sizing: border-box;
+  overflow: hidden;
+  width: 100%;
+  max-width: var(--dsh-chat-content-width, 760px);
+  border: 1px solid var(--dsw-alias-state-warn-secondary);
+  border-radius: var(--dsw-radius-xl, 16px);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--dsw-shadow-lv2, var(--dsw-elevation-panel));
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.acp-approval-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-primary);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.acp-approval-queue {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.88;
+}
+
+.acp-review-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.acp-approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  max-height: var(--dsh-composer-text-max-height, 336px);
+  overflow-y: auto;
+  padding: 12px 16px 0;
+}
+
+.acp-approval-headline {
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+
+.acp-approval-command {
+  color: var(--dsw-alias-label-tertiary);
+  font-family: var(--ds-font-family-code, var(--dsw-font-family-mono, ui-monospace, monospace));
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.acp-approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 16px;
+}
+
+@media (hover: hover) {
+  /* Doubled class outranks the host button's own hover fill. */
+  .acp-approval-reject.acp-approval-reject:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover-danger);
+    color: var(--dsw-alias-state-error-primary);
+    --dsh-button-outline-color: transparent;
+  }
+}
+
+/* --- Shared Session Dialogs --- */
+.acp-loading-row {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+}
+
+.acp-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.acp-rename-form {
+  display: grid;
+  gap: 8px;
+}
+
+/* Doubled class outranks the host button's own text color. */
+.acp-danger.acp-danger {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.acp-danger-btn.acp-danger-btn {
+  color: var(--dsw-alias-state-error-primary);
+  --dsh-button-outline-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+  --dsw-alias-interactive-bg-hover: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+}
+
+@media (hover: hover) {
+  .acp-danger-btn.acp-danger-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  }
+}
+
+.acp-release-dialog {
+  display: grid;
+  gap: 12px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.acp-release-dialog p {
+  margin: 0;
+}
+
+.acp-release-delete {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}
+
+.acp-release-delete > svg {
+  margin-top: calc((1lh - 14px) / 2);
+}
+
+.acp-release-blockers {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2, transparent);
+}
+
+.acp-release-blockers ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.acp-release-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-bg-layer-2, transparent));
+  overflow-wrap: anywhere;
+}

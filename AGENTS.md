@@ -10,7 +10,9 @@ Bundle-specific rules for `@miorin/dsh-acp-agents`, supplementing the enclosing 
 
 ## Structure and boundaries
 
-- `src/client/` holds the Web progress view; progress labels live in `locale/*.json` with the Plugin Manager metadata.
+- `src/client/` holds the Web UI, modular styles under `src/client/styles/`,
+  and runtime UI dictionaries under `src/client/locales/` (`en`/`zh` baseline plus 6 on-demand locale chunks);
+  `locale/*.json` holds only Plugin Manager metadata (`meta`).
 - ACP tests use an in-process fake agent instead of a real child process.
 
 ## Build, check, and format

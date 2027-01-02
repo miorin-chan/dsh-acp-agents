@@ -1,0 +1,147 @@
+.acp-settings-default-label {
+  display: inline-block;
+  max-width: min(200px, 40vw);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.acp-settings-idle-input.acp-settings-idle-input {
+  width: 96px;
+}
+.acp-settings-idle-input input {
+  font-variant-numeric: tabular-nums;
+}
+.acp-settings-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  padding-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+.acp-settings-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.acp-settings-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acp-settings-profile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.acp-settings-profile-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  transition: opacity 0.15s ease;
+}
+.acp-settings-profile-card[data-acp-profile-disabled='true'] .acp-settings-profile-lead {
+  opacity: 0.56;
+}
+@media (hover: hover) {
+  .acp-settings-profile-card[data-acp-profile-disabled='true']:hover .acp-settings-profile-lead {
+    opacity: 1;
+  }
+}
+.acp-settings-profile-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.acp-settings-profile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.acp-settings-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.acp-settings-profile-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.acp-settings-profile-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+.acp-settings-profile-cmd {
+  font-size: 11px;
+  font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acp-settings-profile-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 24px;
+}
+.acp-settings-profile-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.acp-settings-profile-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.acp-settings-templates-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.acp-settings-templates-label {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  margin-right: 4px;
+}
+.acp-settings-yaml-note {
+  margin: 10px 2px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (max-width: 520px) {
+  .acp-settings-profile-head {
+    flex-wrap: wrap;
+  }
+  .acp-settings-profile-controls {
+    padding-left: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .acp-settings-profile-lead {
+    transition: none;
+  }
+}

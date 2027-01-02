@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -131,6 +132,7 @@ async function bundleClientModule(
     format: 'cjs',
     platform: 'node',
     target: 'es2022',
+    loader: { '.css': 'text' },
     external: ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/dsh-client-ui-primitives'],
     define: options?.loadSettingsImpl !== undefined
       ? { __DSH_LOAD_SETTINGS__: options.loadSettingsImpl }
@@ -146,7 +148,6 @@ async function bundleClientModule(
   return mod.exports
 }
 
-const sessionStylesMod = await bundleClientModule('src/client/session-styles.ts')
 const sessionStoreMod = await bundleClientModule('src/client/session-store.ts')
 const sessionApiMod = await bundleClientModule('src/client/session-api.ts')
 const activityFeedMod = await bundleClientModule('src/client/activity-feed.ts')
@@ -156,6 +157,7 @@ const agentEditorMod = await bundleClientModule('src/client/agent-editor.tsx')
 const settingsMod = await bundleClientModule('src/client/settings.tsx')
 const settingsLocalesMod = await bundleClientModule('src/client/settings-locales.ts')
 const sessionActionsMod = await bundleClientModule('src/client/session-actions.tsx')
+const sessionDialogsMod = await bundleClientModule('src/client/session-dialogs.tsx')
 const sessionComposerMod = await bundleClientModule('src/client/session-composer.tsx')
 const heroSeatMod = await bundleClientModule('src/client/hero-seat.tsx')
 const inputIntegrationMod = await bundleClientModule('src/client/input-integration.tsx')
@@ -641,7 +643,7 @@ test('SessionRenameModal stays open with inline error on failure and closes on s
   t.after(() => store.dispose())
 
   await act(async () => {
-    root.render(h(sessionActionsMod.AcpSessionDialogs, {
+    root.render(h(sessionDialogsMod.AcpSessionDialogs, {
       store,
       dialogs,
       t: (k: string) => k,
@@ -851,14 +853,18 @@ test('LazyAcpSettingsPanel surfaces chunk load failure with Retry instead of sil
 })
 
 test('CSS tokens, ReleaseDialog warning/danger state, and ActivityView single stylesheet mount comply', async t => {
-  const css = sessionStylesMod.SESSION_STYLES as string
+  const readCss = (name: string) => readFileSync(resolve(ROOT, `src/client/styles/${name}.css`), 'utf8')
+  const activityCss = readCss('activity')
+  const css = ['composer', 'hero', 'docks', 'activity', 'approval-dialogs', 'question', 'tool-row', 'settings', 'agent-editor']
+    .map(readCss)
+    .join('\n')
   assert.doesNotMatch(css, /#fff\b|#d92d20\b|#000\b/iu)
   assert.match(css, /\.acp-question-checkbox-checked\s*\{[^}]*var\(--dsw-alias-label-on-color\)/u)
   assert.match(css, /\.acp-approval-card\s*\{[^}]*box-sizing:\s*border-box/u)
   assert.match(css, /\.acp-question-custom-row\s*\{[^}]*box-sizing:\s*border-box/u)
   assert.match(css, /\.acp-model-menu button:focus-visible\s*\{[^}]*var\(--dsw-focus-ring-width,\s*2px\)/u)
   assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[^}]*\.acp-question-field-input[^}]*font-size:\s*16px/su)
-  assert.match(css, /\.acp-activity-details\s*\{/u)
+  assert.match(activityCss, /\.acp-activity-details\s*\{/u)
 
   const root = mountRoot(t)
   await act(async () => {

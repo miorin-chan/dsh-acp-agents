@@ -3,8 +3,7 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 import { installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
 import { act, createElement as h, type ComponentType } from 'react'
-import en from '../locale/en.json' with { type: 'json' }
-import zh from '../locale/zh.json' with { type: 'json' }
+import { SESSION_BASE_LABELS } from '../lib/client/locales/base-entry.js'
 import { loadClientBundle } from '../fixtures/ui-primitives-stub.mts'
 
 const { plugin } = await loadClientBundle(new URL('../client.js', import.meta.url).href, createRequire(import.meta.url))
@@ -63,7 +62,7 @@ function getAcpToolRowComponent(t: test.TestContext, lang: 'zh' | 'en' = 'zh'): 
     for (const dispose of disposers.reverse()) dispose()
   })
   assert.ok(registered, 'expected acp_tool to register on tool.call.toolview')
-  const sessionDict = (lang === 'zh' ? zh.session : en.session) as Record<string, string>
+  const sessionDict = (lang === 'zh' ? SESSION_BASE_LABELS.zh : SESSION_BASE_LABELS.en) as Record<string, string>
   return {
     Component: registered,
     translate: (key: string, vars?: Record<string, unknown>) => (
@@ -88,6 +87,7 @@ async function renderRow(
   })
   await act(async () => {
     root.render(h(Component, props))
+    for (let i = 0; i < 12; i += 1) await Promise.resolve()
   })
   return host
 }

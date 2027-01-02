@@ -5,7 +5,7 @@
     "declaration": true,
     "emitDeclarationOnly": true,
     "rootDir": "src/lib",
-    "outDir": "lib"
+    "outDir": "dist/types"
   },
   "include": [
     "src/lib/companion.ts",

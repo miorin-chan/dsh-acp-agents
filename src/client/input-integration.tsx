@@ -87,7 +87,7 @@ import {
   type BusyEnterBehavior,
   type SubmissionRuntime,
 } from './presentation-policy.js'
-import { releaseBlockersForConversation } from './release-dialog.js'
+import { releaseBlockersForConversation } from './session-actions.js'
 import type { SessionDialogRequest } from './session-actions.js'
 import {
   AcpModelEffortSelector,

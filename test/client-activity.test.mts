@@ -174,7 +174,7 @@ function row(id: string, state: ActivityRow['state']): ActivityRow {
   return { id, state, title: `检查 ${id} 🐳`, profile: 'codex', model: 'astra', startedAt: Date.now() - 62000, toolCalls: 9 }
 }
 
-test('registers native activity item content and icon slots without a custom panel section, and all eight locale contracts match', t => {
+test('registers native activity item content and icon slots without a custom panel section, and all eight locale contracts match', async t => {
   const p = page(t, false)
   assert.deepEqual(p.slots.map(slot => slot.name), [CONFIG_SLOT, TOOL_VIEW_SLOT, ACTIVITY_CONTENT, ACTIVITY_ICON])
   const toolView = p.slots.find(slot => slot.name === TOOL_VIEW_SLOT)!
@@ -188,6 +188,12 @@ test('registers native activity item content and icon slots without a custom pan
   assert.equal(p.ctx.locale.namespaceCount, 2)
   assert.ok(p.ctx.locale.hasNamespace('acpAgents'))
   assert.ok(p.ctx.locale.hasNamespace('acpSessions'))
+  assert.deepEqual(Object.keys(p.ctx.locale.getNamespace('acpAgents') ?? {}).sort(), ['en', 'zh'])
+  assert.deepEqual(Object.keys(p.ctx.locale.getNamespace('acpSessions') ?? {}).sort(), ['en', 'zh'])
+  for (const lang of ['de', 'es', 'fr', 'ja', 'pt', 'ru'] as const) {
+    p.ctx.locale.setLocale(lang)
+    for (let i = 0; i < 12; i += 1) await Promise.resolve()
+  }
   assertEightLocaleParity(p.ctx.locale.getNamespace('acpAgents'))
   assertEightLocaleParity(p.ctx.locale.getNamespace('acpSessions'))
 })

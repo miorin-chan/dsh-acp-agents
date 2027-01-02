@@ -22,7 +22,7 @@
  * @module @miorin/dsh-acp-agents/client/native-takeover
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
@@ -44,13 +44,14 @@ import type {
   AcpWakeMeta,
 } from '../lib/session-protocol.js'
 import { LIVE_HEADER, useAncestorFlag } from './ancestor-flag.js'
+import { useLazyChunk, type LazyChunkLoader } from './lazy-chunk.js'
 import type { ConversationT, QuestionT, SessionT } from './locale.js'
 import { bindQuestionLocale } from './locale.js'
-import { PermissionNotice } from './permission-review.js'
-import { AcpQuestionDock, QuestionNotice } from './question-review.js'
 import { runtimeSummaryText, type SessionDialogRequest } from './session-actions.js'
-import { AcpApprovalDock, AcpQueueDock, buildDiffLabels } from './session-docks.js'
+import { AcpQueueDock } from './session-docks.js'
 import { canSteerConversation, currentConversation, hasPendingInteraction, readConversationState, type AcpSessionStore } from './session-store.js'
+
+type InteractionsChunk = typeof import('./interactions-chunk.js')
 
 /**
  * Write `text` into the retained native `SessionInput` for `id`, or drop the
@@ -94,6 +95,20 @@ export interface NativeTakeoverOptions {
   readonly tConv: ConversationT
   readonly tQuestion?: QuestionT | undefined
   readonly openDialog: (request: SessionDialogRequest) => void
+  readonly interactionsLoader: LazyChunkLoader<InteractionsChunk>
+}
+
+function LazyErrorRetry({ error, retry, label }: {
+  readonly error: string
+  readonly retry: () => void
+  readonly label: string
+}) {
+  return (
+    <div className="acp-lazy-error" role="alert" data-acp-interactions-error="">
+      <span>{error}</span>
+      <Button variant="outline" size="sm" onClick={retry}>{label}</Button>
+    </div>
+  )
 }
 
 function isWakeMeta(value: unknown): value is AcpWakeMeta {
@@ -271,7 +286,7 @@ export function attachNativeTakeover(
   store: AcpSessionStore,
   options: NativeTakeoverOptions,
 ): () => void {
-  const { t, tConv, openDialog } = options
+  const { t, tConv, openDialog, interactionsLoader } = options
   const tQuestion = options.tQuestion ?? bindQuestionLocale(scope.locale)
   const slots = scope.slots as unknown as DynamicSlotHost
   const stopStore = store.start(false)
@@ -633,6 +648,11 @@ export function attachNativeTakeover(
     const state = readConversationState(snapshot, sessionId)
     const acpOwned = state !== undefined
     const bridgeUsage = summary?.usage ?? state?.view.usage
+    const pending = state?.view.pendingPermissionRequests ?? []
+    const pendingQuestions = state?.view.pendingQuestionRequests ?? []
+    const showPermNotice = state !== undefined && snapshot.activityHub && pending.length > 0
+    const showQuestionNotice = state !== undefined && snapshot.activityHub && pendingQuestions.length > 0
+    const interactions = useLazyChunk(interactionsLoader, showPermNotice || showQuestionNotice)
 
     useLayoutEffect(() => {
       if (summary !== undefined && (!summary.released || summary.usage !== undefined)) {
@@ -656,10 +676,6 @@ export function attachNativeTakeover(
 
     if (state === undefined) return null
     const { view } = state
-    const pending = view.pendingPermissionRequests
-    const pendingQuestions = view.pendingQuestionRequests
-    const showPermNotice = snapshot.activityHub && pending.length > 0
-    const showQuestionNotice = snapshot.activityHub && pendingQuestions.length > 0
     const showToast = snapshot.error !== undefined && toastSeq > 0
     if (!showToast && !showPermNotice && !showQuestionNotice) return null
 
@@ -678,27 +694,35 @@ export function attachNativeTakeover(
 
         {showPermNotice || showQuestionNotice ? (
           <div className="acp-dock-notice">
-            {showPermNotice ? (
-              <PermissionNotice
-                key={`perm:${sessionId}`}
-                store={store}
-                conversation={view}
-                pending={pending}
-                t={t}
-                tConv={tConv}
-              />
-            ) : null}
-            {showQuestionNotice ? (
-              <QuestionNotice
-                key={`q:${sessionId}`}
-                store={store}
-                conversation={view}
-                pending={pendingQuestions}
-                t={t}
-                tConv={tConv}
-                tQuestion={tQuestion}
-              />
-            ) : null}
+            {interactions.mod === undefined ? (
+              interactions.error !== undefined ? (
+                <LazyErrorRetry error={interactions.error} retry={interactions.retry} label={t('permissionRetry')} />
+              ) : null
+            ) : (
+              <>
+                {showPermNotice ? (
+                  <interactions.mod.PermissionNotice
+                    key={`perm:${sessionId}`}
+                    store={store}
+                    conversation={view}
+                    pending={pending}
+                    t={t}
+                    tConv={tConv}
+                  />
+                ) : null}
+                {showQuestionNotice ? (
+                  <interactions.mod.QuestionNotice
+                    key={`q:${sessionId}`}
+                    store={store}
+                    conversation={view}
+                    pending={pendingQuestions}
+                    t={t}
+                    tConv={tConv}
+                    tQuestion={tQuestion}
+                  />
+                ) : null}
+              </>
+            )}
           </div>
         ) : null}
       </>
@@ -710,32 +734,44 @@ export function attachNativeTakeover(
     const renderFactorySlot = props.renderFactorySlot as RenderFactorySlot | undefined
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useSyncExternalStore(subscribeMinimized, () => minimizedVersion)
-    const diffLabels = useMemo(() => buildDiffLabels(tConv), [tConv])
 
     useEffect(() => store.watchConversation(sessionId), [sessionId])
 
-    if (snapshot.activityHub) return null
-    const state = readConversationState(snapshot, sessionId)
-    if (state === undefined) return null
-    const { view } = state
-    if (view.cancelling || snapshot.cancellingIds.includes(sessionId)) return null
-    const pending = view.pendingPermissionRequests
-    const pendingQuestions = view.pendingQuestionRequests
+    const state = snapshot.activityHub ? undefined : readConversationState(snapshot, sessionId)
+    const activeView = state !== undefined && !state.view.cancelling && !snapshot.cancellingIds.includes(sessionId)
+      ? state.view
+      : undefined
+    const pending = activeView?.pendingPermissionRequests ?? []
+    const pendingQuestions = activeView?.pendingQuestionRequests ?? []
+    const topQuestion = pendingQuestions[0]
+    const needsFallbackApproval = pending.length > 0 && (
+      classifyStandardPermissionOptions(pending[0]!.options) === undefined
+      || typeof renderFactorySlot !== 'function'
+    )
+    const needsQuestionDock = pending.length === 0
+      && topQuestion !== undefined
+      && !isQuestionMinimized(sessionId, topQuestion.requestId)
+    const interactions = useLazyChunk(interactionsLoader, needsFallbackApproval || needsQuestionDock)
+
+    if (activeView === undefined) return null
+    const view = activeView
 
     if (pending.length > 0) {
       const entry = pending[0]!
-      const fallback = (
-        <AcpApprovalDock
+      const fallback = interactions.mod !== undefined ? (
+        <interactions.mod.AcpApprovalDock
           pending={pending}
           answeringPermissions={snapshot.answeringPermissions}
-          diffLabels={diffLabels}
+          diffLabels={interactions.mod.buildDiffLabels(tConv)}
           onAnswer={(requestId, optionId) => {
             if (entry.requestId === requestId) void store.answerPermission(sessionId, entry, optionId)
           }}
           t={t}
           tConv={tConv}
         />
-      )
+      ) : interactions.error !== undefined ? (
+        <LazyErrorRetry error={interactions.error} retry={interactions.retry} label={t('permissionRetry')} />
+      ) : null
       const standard = classifyStandardPermissionOptions(entry.options)
       if (standard === undefined || typeof renderFactorySlot !== 'function') {
         return fallback
@@ -775,10 +811,14 @@ export function attachNativeTakeover(
       ) => unknown)('conversation.approval.card', cardInput, { fallback })
     }
 
-    const topQuestion = pendingQuestions[0]
-    if (topQuestion !== undefined && !isQuestionMinimized(sessionId, topQuestion.requestId)) {
+    if (needsQuestionDock && topQuestion !== undefined) {
+      if (interactions.mod === undefined) {
+        return interactions.error !== undefined
+          ? <LazyErrorRetry error={interactions.error} retry={interactions.retry} label={t('permissionRetry')} />
+          : null
+      }
       return (
-        <AcpQuestionDock
+        <interactions.mod.AcpQuestionDock
           store={store}
           conversationId={sessionId}
           pending={pendingQuestions}

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   isActivityHubV1,
   type ActivityItem,
@@ -6,11 +7,12 @@ import {
   type ActivitySource,
 } from '@miorin/dsh-activity-bus'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
+import { useLazyChunk, type LazyChunkLoader } from './lazy-chunk.js'
 import { bindQuestionLocale, type ConversationT, type QuestionT, type SessionT } from './locale.js'
-import { PermissionReview } from './permission-review.js'
-import { QuestionReview } from './question-review.js'
 import { processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
+
+type InteractionsChunk = typeof import('./interactions-chunk.js')
 
 interface Owner {
   process: AcpProcessView
@@ -38,6 +40,7 @@ export function attachActivityHub(
   openConversation: (id: string) => void,
   onLocale: (listener: () => void) => (() => void) | undefined,
   openProcessMenu: (processId: string, point: { readonly x: number; readonly y: number }) => void,
+  interactionsLoader: LazyChunkLoader<InteractionsChunk>,
   tQuestion: QuestionT = bindQuestionLocale(undefined),
 ) {
   if (!isActivityHubV1(candidate)) return () => {}
@@ -189,10 +192,20 @@ export function attachActivityHub(
       },
       renderOverlay(overlay) {
         const current = useSyncExternalStore(subscribe, () => selected)
+        const interactions = useLazyChunk(interactionsLoader, current !== undefined)
         if (!current) return null
+        if (interactions.mod === undefined) {
+          if (interactions.error === undefined) return null
+          return (
+            <div className="acp-lazy-error" role="alert" data-acp-interactions-error="">
+              <span>{interactions.error}</span>
+              <Button variant="outline" size="sm" onClick={interactions.retry}>{t('permissionRetry')}</Button>
+            </div>
+          )
+        }
         if (current.kind === 'question') {
           return (
-            <QuestionReview
+            <interactions.mod.QuestionReview
               key={current.requestId}
               {...current}
               store={store}
@@ -212,7 +225,7 @@ export function attachActivityHub(
             />
           )
         }
-        return <PermissionReview key={current.requestId} {...current} store={store} t={t} tConv={tConv}
+        return <interactions.mod.PermissionReview key={current.requestId} {...current} store={store} t={t} tConv={tConv}
           onReview={requestId => {
             const owner = owners.get(current.processId)
             if (selected !== current || owner?.conversation?.id !== current.conversation.id

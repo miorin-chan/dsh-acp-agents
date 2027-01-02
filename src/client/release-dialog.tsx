@@ -4,8 +4,9 @@ import {
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AcpConversationSummary } from '../lib/session-protocol.js'
-import { releaseBlockers, remoteDeleteTarget, type AcpReleaseBlocker } from '@miorin/acp-client/core'
+import { remoteDeleteTarget, type AcpReleaseBlocker } from '@miorin/acp-client/core'
 import type { ConversationT, SessionLocaleKey, SessionT } from './locale.js'
+import { releaseBlockersForConversation } from './session-actions.js'
 
 const BLOCKER_LABEL: Record<AcpReleaseBlocker, SessionLocaleKey> = {
   starting: 'takeover.blockerStarting',
@@ -27,21 +28,6 @@ export interface ReleaseDialogProps {
   readonly onConfirm: (confirmedDeleteId: string | null, force: boolean) => void
   readonly t: SessionT
   readonly tConv: ConversationT
-}
-
-/** Blocker list derived from the same policy the Host release guard enforces. */
-export function releaseBlockersForConversation(
-  conversation: AcpConversationSummary,
-  options: { readonly requestInFlight?: boolean } = {},
-): AcpReleaseBlocker[] {
-  return releaseBlockers({
-    status: conversation.status,
-    cancelling: conversation.cancelling,
-    pendingPermissions: conversation.pendingPermissions?.length ?? (conversation.pendingPermission ? 1 : 0),
-    pendingQuestions: conversation.pendingQuestions?.length ?? (conversation.pendingQuestion ? 1 : 0),
-    queuedPrompts: conversation.queue?.count ?? 0,
-    requestInFlight: options.requestInFlight ?? false,
-  })
 }
 
 /** Confirmation surface shared by the header menu, hub menu, and read-only banners. */

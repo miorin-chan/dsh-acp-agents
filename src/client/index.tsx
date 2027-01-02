@@ -21,7 +21,7 @@
  * @module @miorin/dsh-acp-agents/client
  */
 
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -55,21 +55,55 @@ import {
   type ChatSettingsFormLike,
 } from './presentation-policy.js'
 import {
-  AcpSessionDialogs,
   createSessionDialogController,
   readContextMenus,
   registerSessionContextMenus,
+  type SessionDialogController,
 } from './session-actions.js'
 import { attachActivityHub } from './session-hub.js'
 import { AcpSessionStore, type WorkspacePresetDefaultsLike } from './session-store.js'
-import { SESSION_STYLES } from './session-styles.js'
 import type { AcpSettingsPanelProps } from './settings.js'
 import type { SETTINGS_NS as SettingsNsType } from './settings-locales.js'
 import { attachAcpStopShortcut } from './shortcut.js'
-import { AcpToolRow } from './tool-row.js'
+import { createLazyChunkLoader, useLazyChunk } from './lazy-chunk.js'
+import activityCss from './styles/activity.css'
+import composerCss from './styles/composer.css'
+import docksCss from './styles/docks.css'
+import heroCss from './styles/hero.css'
 
 type SettingsChunk = typeof import('./settings-chunk.js')
+type InteractionsChunk = typeof import('./interactions-chunk.js')
+type ToolRowChunk = typeof import('./tool-row-chunk.js')
+type LocaleChunk = typeof import('./locales/ja-chunk.js')
+
 declare const __DSH_LOAD_SETTINGS__: () => Promise<SettingsChunk>
+declare const __DSH_LOAD_INTERACTIONS__: () => Promise<InteractionsChunk>
+declare const __DSH_LOAD_TOOL_ROW__: () => Promise<ToolRowChunk>
+declare const __DSH_LOAD_LOCALE_DE__: () => Promise<LocaleChunk>
+declare const __DSH_LOAD_LOCALE_ES__: () => Promise<LocaleChunk>
+declare const __DSH_LOAD_LOCALE_FR__: () => Promise<LocaleChunk>
+declare const __DSH_LOAD_LOCALE_JA__: () => Promise<LocaleChunk>
+declare const __DSH_LOAD_LOCALE_PT__: () => Promise<LocaleChunk>
+declare const __DSH_LOAD_LOCALE_RU__: () => Promise<LocaleChunk>
+
+const EXTRA_LOCALES = {
+  de: () => __DSH_LOAD_LOCALE_DE__(),
+  es: () => __DSH_LOAD_LOCALE_ES__(),
+  fr: () => __DSH_LOAD_LOCALE_FR__(),
+  ja: () => __DSH_LOAD_LOCALE_JA__(),
+  pt: () => __DSH_LOAD_LOCALE_PT__(),
+  ru: () => __DSH_LOAD_LOCALE_RU__(),
+} as const
+type ExtraLocale = keyof typeof EXTRA_LOCALES
+
+const CORE_STYLES = `${composerCss}\n${heroCss}\n${docksCss}\n${activityCss}\n`
+
+function normalizeExtraLocale(raw: string | undefined): ExtraLocale | undefined {
+  const base = raw?.toLowerCase().split(/[-_]/u)[0]
+  return base !== undefined && Object.prototype.hasOwnProperty.call(EXTRA_LOCALES, base)
+    ? base as ExtraLocale
+    : undefined
+}
 
 const PACKAGE_NAME = '@miorin/dsh-acp-agents'
 const CONFIG_SLOT = 'plugins.bundle.config'
@@ -92,7 +126,7 @@ function readSessionsService(scope: OptionalServiceScope): SessionsListLike | un
 
 interface ActivityLocaleLike {
   bind?(ns: typeof NS): TranslateNS<typeof NS>
-  getSnapshot?(): { readonly revision?: number }
+  getSnapshot?(): { readonly active?: string; readonly revision?: number }
   subscribe?(listener: () => void): () => void
 }
 
@@ -222,84 +256,78 @@ export function apply(ctx: PluginContext): void {
   ctx.effect(() => ctx.locale.register(SESSION_NS, sessionLabels), 'acp-agents: session translations')
 
   let disposed = false
-  let disposeSettingsLocale: (() => void) | undefined
-  let settingsRegistered = false
-  let settingsChunk: SettingsChunk | undefined
-  let settingsChunkPromise: Promise<SettingsChunk> | undefined
+  const loadedLocales = new Set<ExtraLocale>()
+  const inflightLocales = new Map<ExtraLocale, Promise<void>>()
+  const localeDisposers: (() => void)[] = []
 
-  const registerSettingsLocale = (mod: SettingsChunk): void => {
-    if (disposed || settingsRegistered) return
-    settingsRegistered = true
-    disposeSettingsLocale = ctx.locale.register(SETTINGS_NS, mod.settingsLabels)
-  }
-
-  const loadSettingsChunk = (): Promise<SettingsChunk> => {
-    if (settingsChunk !== undefined) {
-      registerSettingsLocale(settingsChunk)
-      return Promise.resolve(settingsChunk)
-    }
-    settingsChunkPromise ??= __DSH_LOAD_SETTINGS__().then(mod => {
-      settingsChunk = mod
-      registerSettingsLocale(mod)
-      return mod
+  const ensureLocale = (raw: string | undefined): void => {
+    const lang = normalizeExtraLocale(raw)
+    if (disposed || lang === undefined || loadedLocales.has(lang) || inflightLocales.has(lang)) return
+    const task = EXTRA_LOCALES[lang]().then(mod => {
+      inflightLocales.delete(lang)
+      if (disposed || loadedLocales.has(lang)) return
+      loadedLocales.add(lang)
+      localeDisposers.push(
+        ctx.locale.register(NS, lang, mod.ACTIVITY_LOCALE_DICT),
+        ctx.locale.register(SESSION_NS, lang, mod.SESSION_LOCALE_DICT),
+        ctx.locale.register(SETTINGS_NS, lang, mod.SETTINGS_LOCALE_DICT),
+      )
     }, error => {
-      settingsChunkPromise = undefined
-      throw error
+      inflightLocales.delete(lang)
+      console.warn(`[dsh-acp-agents] Failed to load locale chunk "${lang}"`, error)
     })
-    return settingsChunkPromise
+    inflightLocales.set(lang, task)
   }
+
+  const localeLike = ctx.locale as ActivityLocaleLike
+  ensureLocale(localeLike.getSnapshot?.().active)
+  const offLocale = localeLike.subscribe?.(() => {
+    ensureLocale(localeLike.getSnapshot?.().active)
+  })
+
+  let settingsLocaleDisposer: (() => void) | undefined
+  const settingsLoader = createLazyChunkLoader('settings', () => __DSH_LOAD_SETTINGS__().then(mod => {
+    if (!disposed && settingsLocaleDisposer === undefined) {
+      settingsLocaleDisposer = ctx.locale.register(SETTINGS_NS, mod.settingsLabels)
+    }
+    return mod
+  }))
+  const interactionsLoader = createLazyChunkLoader('interactions', () => __DSH_LOAD_INTERACTIONS__(), mod => (
+    mountPluginStyle('dsh-acp-agents/interactions', mod.INTERACTIONS_STYLES, {
+      attributes: { 'data-dsh-acp-agents-interactions': 'true' },
+    })
+  ))
+  const toolRowLoader = createLazyChunkLoader('tool-row', () => __DSH_LOAD_TOOL_ROW__(), mod => (
+    mountPluginStyle('dsh-acp-agents/tool-row', mod.TOOL_ROW_STYLES, {
+      attributes: { 'data-dsh-acp-agents-tool-row': 'true' },
+    })
+  ))
 
   ctx.effect(() => () => {
     disposed = true
-    disposeSettingsLocale?.()
-    disposeSettingsLocale = undefined
-    settingsRegistered = false
-  }, 'acp-agents: settings translations')
+    offLocale?.()
+    for (const stop of localeDisposers.splice(0).reverse()) stop()
+    loadedLocales.clear()
+    inflightLocales.clear()
+    settingsLocaleDisposer?.()
+    settingsLocaleDisposer = undefined
+    toolRowLoader.dispose()
+    interactionsLoader.dispose()
+    settingsLoader.dispose()
+  }, 'acp-agents: lazy chunks and extra locales')
 
   const tActivity = ctx.locale.bind?.(NS)
   const tSession = ctx.locale.bind?.(SESSION_NS)
 
   function LazyAcpSettingsPanel(props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) {
-    const [mod, setMod] = useState<SettingsChunk | undefined>(() => settingsChunk)
-    const [loadError, setLoadError] = useState<string | undefined>(undefined)
-    const [attempt, setAttempt] = useState(0)
-    useEffect(() => {
-      if (props.view !== 'page') return
-      if (settingsChunk !== undefined) {
-        registerSettingsLocale(settingsChunk)
-        setLoadError(undefined)
-        if (mod !== settingsChunk) setMod(settingsChunk)
-        return
-      }
-      let active = true
-      void loadSettingsChunk().then(
-        loaded => {
-          if (active) {
-            setLoadError(undefined)
-            setMod(loaded)
-          }
-        },
-        error => {
-          if (active) setLoadError(error instanceof Error ? error.message : String(error))
-        },
-      )
-      return () => { active = false }
-    }, [props.view, mod, attempt])
-
+    const state = useLazyChunk(settingsLoader, props.view === 'page')
     if (props.view !== 'page') return null
-    if (mod === undefined) {
-      if (loadError === undefined) return null
+    if (state.mod === undefined) {
+      if (state.error === undefined) return null
       return (
         <div className="acp-settings-load-error" role="alert" data-acp-settings-error="">
-          <p>{`${tActivity ? tActivity('error') : 'Failed'}: ${loadError}`}</p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setLoadError(undefined)
-              setAttempt(prev => prev + 1)
-            }}
-          >
+          <p>{`${tActivity ? tActivity('error') : 'Failed'}: ${state.error}`}</p>
+          <Button variant="outline" size="sm" onClick={state.retry}>
             {tSession ? tSession('permissionRetry') : 'Retry'}
           </Button>
         </div>
@@ -309,7 +337,45 @@ export function apply(ctx: PluginContext): void {
       ...props,
       onSettingsSaved: next => activeStore?.notifySettingsChanged(next.sessions),
     }
-    return <mod.AcpSettingsPanel {...panelProps} />
+    return <state.mod.AcpSettingsPanel {...panelProps} />
+  }
+
+  function LazyAcpToolRow(props: Parameters<ToolRowChunk['AcpToolRow']>[0]) {
+    const state = useLazyChunk(toolRowLoader, true)
+    if (state.mod === undefined) {
+      if (state.error === undefined) return null
+      return (
+        <div className="acp-lazy-error" role="alert" data-acp-tool-row-error="">
+          <span>{state.error}</span>
+          <Button variant="outline" size="sm" onClick={state.retry}>
+            {tSession ? tSession('permissionRetry') : 'Retry'}
+          </Button>
+        </div>
+      )
+    }
+    return <state.mod.AcpToolRow {...props} />
+  }
+
+  function LazyAcpSessionDialogs({ store, dialogs, t }: {
+    readonly store: AcpSessionStore
+    readonly dialogs: SessionDialogController
+    readonly t: NonNullable<typeof tSession>
+  }) {
+    const request = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot)
+    const state = useLazyChunk(interactionsLoader, request !== null)
+    if (request === null) return null
+    if (state.mod === undefined) {
+      if (state.error === undefined) return null
+      return (
+        <div className="acp-lazy-error" role="alert" data-acp-interactions-error="">
+          <span>{state.error}</span>
+          <Button variant="outline" size="sm" onClick={state.retry}>
+            {t('permissionRetry')}
+          </Button>
+        </div>
+      )
+    }
+    return <state.mod.AcpSessionDialogs store={store} dialogs={dialogs} t={t} tConv={tConv} />
   }
 
   ctx.effect(() => ctx.slots.inject(CONFIG_SLOT, () => ctx.slots.register({
@@ -327,7 +393,7 @@ export function apply(ctx: PluginContext): void {
     name: 'tool.call.toolview',
     key: 'acp_tool',
     locale: SESSION_NS,
-  }, props => <AcpToolRow {...props} tConv={tConv} />)), 'acp-agents: acp_tool view')
+  }, props => <LazyAcpToolRow {...props} tConv={tConv} />)), 'acp-agents: acp_tool view')
 
   ctx.effect(() => ctx.slots.inject(SESSION_ACTIVITY_CONTENT, () => ctx.slots.register({
     name: SESSION_ACTIVITY_CONTENT, key: ACP_ACTIVITY_ID, locale: NS,
@@ -340,8 +406,8 @@ export function apply(ctx: PluginContext): void {
   }, AcpActivityIcon)), 'acp-agents: session panel activity icon')
 
   ctx.effect(
-    () => mountPluginStyle('dsh-acp-agents', SESSION_STYLES, { attributes: { 'data-dsh-acp-agents-sessions': 'true' } }),
-    'acp-agents: session styles',
+    () => mountPluginStyle('dsh-acp-agents', CORE_STYLES, { attributes: { 'data-dsh-acp-agents-sessions': 'true' } }),
+    'acp-agents: core styles',
   )
 
   if (typeof ctx.inject !== 'function') return
@@ -548,13 +614,14 @@ export function apply(ctx: PluginContext): void {
         tConv,
         tQuestion,
         openDialog: request => { sessionDialogs.open(request) },
+        interactionsLoader,
       }), 'acp-agents: native conversation takeover')
     }
 
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
       name: 'shell.overlay', id: 'acp-session-dialogs', locale: SESSION_NS,
     }, ({ t }) => (
-      <AcpSessionDialogs store={store} dialogs={sessionDialogs} t={t} tConv={tConv} />
+      <LazyAcpSessionDialogs store={store} dialogs={sessionDialogs} t={t} />
     ))), 'acp-agents: session dialogs')
 
     injectOptional([ACTIVITY_HUB_SERVICE], (typed: OptionalServiceScope) => {
@@ -573,6 +640,7 @@ export function apply(ctx: PluginContext): void {
             point,
           )
         },
+        interactionsLoader,
         tQuestion,
       ), 'acp-agents: interactive session activities')
     })

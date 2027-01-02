@@ -7,21 +7,14 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { EmptyWorkspaceOwnerProps, MessageImageLoader } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import de from '../../locale/de.json' with { type: 'json' }
-import en from '../../locale/en.json' with { type: 'json' }
-import es from '../../locale/es.json' with { type: 'json' }
-import fr from '../../locale/fr.json' with { type: 'json' }
-import ja from '../../locale/ja.json' with { type: 'json' }
-import pt from '../../locale/pt.json' with { type: 'json' }
-import ru from '../../locale/ru.json' with { type: 'json' }
-import zh from '../../locale/zh.json' with { type: 'json' }
+import { ACTIVITY_BASE_LABELS, SESSION_BASE_LABELS } from './locales/base-entry.js'
 
 export const NS = 'acpAgents' as const
 export const SESSION_NS = 'acpSessions' as const
 
-type ActivityLabels = typeof en.activity
-export type SessionLocaleKey = keyof typeof en.session
-type SessionLabels = typeof en.session
+type ActivityLabels = Record<keyof typeof ACTIVITY_BASE_LABELS.en, string>
+export type SessionLocaleKey = keyof typeof SESSION_BASE_LABELS.en
+type SessionLabels = Record<SessionLocaleKey, string>
 
 /** Owner props supplied by DSH's `tool.call.toolview` keyed slot. */
 export interface AcpToolCallOwnerProps {
@@ -124,11 +117,11 @@ export function bindQuestionLocale(locale: { bind?(ns: string): (key: string, va
 }
 
 export const labels = {
-  de: de.activity, en: en.activity, es: es.activity, fr: fr.activity,
-  ja: ja.activity, pt: pt.activity, ru: ru.activity, zh: zh.activity,
-} satisfies Record<'de' | 'en' | 'es' | 'fr' | 'ja' | 'pt' | 'ru' | 'zh', ActivityLabels>
+  en: ACTIVITY_BASE_LABELS.en,
+  zh: ACTIVITY_BASE_LABELS.zh,
+} satisfies Record<'en' | 'zh', ActivityLabels>
 
 export const sessionLabels = {
-  de: de.session, en: en.session, es: es.session, fr: fr.session,
-  ja: ja.session, pt: pt.session, ru: ru.session, zh: zh.session,
-} satisfies Record<'de' | 'en' | 'es' | 'fr' | 'ja' | 'pt' | 'ru' | 'zh', SessionLabels>
+  en: SESSION_BASE_LABELS.en,
+  zh: SESSION_BASE_LABELS.zh,
+} satisfies Record<'en' | 'zh', SessionLabels>

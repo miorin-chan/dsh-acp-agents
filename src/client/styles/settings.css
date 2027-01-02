@@ -131,8 +131,19 @@
   line-height: 1.5;
   color: var(--dsw-alias-label-tertiary);
 }
+.acp-settings-danger-btn.acp-settings-danger-btn {
+  color: var(--dsw-alias-state-error-primary);
+  --dsh-button-outline-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+  --dsw-alias-interactive-bg-hover: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+}
+@media (hover: hover) {
+  .acp-settings-danger-btn.acp-settings-danger-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  }
+}
 
-@media (max-width: 520px) {
+@container (max-width: 520px) {
   .acp-settings-profile-head {
     flex-wrap: wrap;
   }

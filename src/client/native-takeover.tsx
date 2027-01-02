@@ -46,15 +46,55 @@ import type {
 } from '../lib/session-protocol.js'
 import { LIVE_HEADER, useAncestorFlag } from './ancestor-flag.js'
 import { createContextPressureBridge } from './context-pressure-bridge.js'
-import { LazyPanel, type LazyPart } from '@miorin/dsh-client-micro-ui/lazy-panel'
-import type { ConversationT, QuestionT, SessionT } from './locale.js'
-import { bindQuestionLocale } from './locale.js'
+import type { LazyPart } from '@miorin/dsh-client-micro-ui/lazy-panel'
+import { bindLazyLocale, bindQuestionLocale, SESSION_NS, type ConversationT, type LazyTextFn, type QuestionT, type SessionT } from './locale.js'
 import { createNativeStatusBridge } from './native-status-bridge.js'
 import { runtimeSummaryText, type SessionDialogRequest } from './session-actions.js'
 import { AcpQueueDock } from './session-docks.js'
 import { canSteerConversation, currentConversation, hasPendingInteraction, readConversationState, type AcpSessionStore } from './session-store.js'
 
 type InteractionsChunk = typeof import('./interactions-chunk.js')
+
+/** Compact inline lazy-chunk loader for rows, docks, and interaction bars. */
+export function InlineLazy<Part>({
+  part,
+  tLazy,
+  renderFailed,
+  children,
+}: {
+  readonly part: LazyPart<Part>
+  readonly tLazy: LazyTextFn
+  readonly renderFailed?: (retry: () => void) => ReactNode
+  readonly children: (loaded: Part) => ReactNode
+}): ReactNode {
+  const state = useSyncExternalStore(part.subscribe, part.getSnapshot, part.getSnapshot)
+  const [showLoading, setShowLoading] = useState(false)
+  useEffect(() => { void part.load() }, [part])
+  useEffect(() => {
+    if (state.status !== 'loading') {
+      setShowLoading(false)
+      return undefined
+    }
+    const timer = setTimeout(() => { setShowLoading(true) }, 300)
+    return () => { clearTimeout(timer) }
+  }, [state.status])
+  if (state.status === 'ready') return children(state.part)
+  const retry = (): void => { void part.load() }
+  if (state.status === 'failed') {
+    if (renderFailed !== undefined) return renderFailed(retry)
+    return (
+      <div className="acp-lazy-error" role="alert">
+        <span>{tLazy('load.failed')}</span>
+        <Button variant="outline" size="sm" onClick={retry}>{tLazy('retry')}</Button>
+      </div>
+    )
+  }
+  return (
+    <span className="acp-lazy-inline" role="status" aria-busy="true">
+      {showLoading ? tLazy('loading') : null}
+    </span>
+  )
+}
 
 /**
  * Write `text` into the retained native `SessionInput` for `id`, or drop the
@@ -97,6 +137,7 @@ export interface NativeTakeoverOptions {
   readonly t: SessionT
   readonly tConv: ConversationT
   readonly tQuestion?: QuestionT | undefined
+  readonly tLazy?: LazyTextFn | undefined
   readonly openDialog: (request: SessionDialogRequest) => void
   readonly interactionsPart: LazyPart<InteractionsChunk>
 }
@@ -174,8 +215,8 @@ export function attachNativeTakeover(
   store: AcpSessionStore,
   options: NativeTakeoverOptions,
 ): () => void {
-  const { t, tConv, openDialog, interactionsPart } = options
-  const tLazy = (key: 'loading' | 'load.failed' | 'retry'): string => t(key as Parameters<SessionT>[0])
+  const { t: baseT, tConv, openDialog, interactionsPart } = options
+  const tLazy = options.tLazy ?? bindLazyLocale(scope.locale)
   const tQuestion = options.tQuestion ?? bindQuestionLocale(scope.locale)
   const { slots } = scope
   const stopStore = store.start(false)
@@ -226,7 +267,8 @@ export function attachNativeTakeover(
     if (changed) emitMinimized()
   }
 
-  function AcpInputDock(props: PropsRuntime<'conversation.input.dock'> & PropsRenderFactories) {
+  function AcpInputDock(props: PropsRuntime<'conversation.input.dock'> & PropsRenderFactories & { readonly t?: SessionT }) {
+    const t = props.t ?? baseT
     const sessionId = props.sessionId as string
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useSyncExternalStore(subscribeMinimized, () => minimizedVersion)
@@ -374,7 +416,8 @@ export function attachNativeTakeover(
   const pressureBridge = createContextPressureBridge(scope, store, () => disposed)
   const statusBridge = createNativeStatusBridge(scope, store, () => disposed, pressureBridge.syncAll)
 
-  function AcpComposerDock(props: PropsRuntime<'conversation.composer.dock'>) {
+  function AcpComposerDock(props: PropsRuntime<'conversation.composer.dock'> & { readonly t?: SessionT }) {
+    const t = props.t ?? baseT
     const sessionId = props.sessionId as string
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const [toastSeq, setToastSeq] = useState(0)
@@ -427,7 +470,7 @@ export function attachNativeTakeover(
 
         {showPermNotice || showQuestionNotice ? (
           <div className="acp-dock-notice">
-            <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
+            <InlineLazy part={interactionsPart} tLazy={tLazy}>
               {mod => (
                 <>
                   {showPermNotice ? (
@@ -453,14 +496,15 @@ export function attachNativeTakeover(
                   ) : null}
                 </>
               )}
-            </LazyPanel>
+            </InlineLazy>
           </div>
         ) : null}
       </>
     )
   }
 
-  function AcpInteractionComposer(props: PropsRuntime<'conversation.composer'> & PropsRenderFactories & { readonly matched: string }) {
+  function AcpInteractionComposer(props: PropsRuntime<'conversation.composer'> & PropsRenderFactories & { readonly matched: string; readonly t?: SessionT }) {
+    const t = props.t ?? baseT
     const sessionId = props.matched
     const renderFactorySlot = props.renderFactorySlot
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
@@ -481,11 +525,21 @@ export function attachNativeTakeover(
 
     if (activeView === undefined) return null
     const view = activeView
+    const renderFailed = (retry: () => void, minimizeQuestion?: () => void): ReactNode => (
+      <div className="acp-lazy-error" role="alert">
+        <span>{tLazy('load.failed')}</span>
+        <Button variant="outline" size="sm" onClick={retry}>{tLazy('retry')}</Button>
+        {minimizeQuestion !== undefined ? (
+          <Button variant="outline" size="sm" onClick={minimizeQuestion}>{t('questionClose')}</Button>
+        ) : null}
+        <Button variant="outline" size="sm" onClick={() => { void store.cancel(sessionId, false) }}>{t('stop')}</Button>
+      </div>
+    )
 
     if (pending.length > 0) {
       const entry = pending[0]!
       const fallback = (
-        <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
+        <InlineLazy part={interactionsPart} tLazy={tLazy} renderFailed={retry => renderFailed(retry)}>
           {mod => (
             <mod.AcpApprovalDock
               pending={pending}
@@ -498,7 +552,7 @@ export function attachNativeTakeover(
               tConv={tConv}
             />
           )}
-        </LazyPanel>
+        </InlineLazy>
       )
       const standard = classifyStandardPermissionOptions(entry.options)
       if (standard === undefined || typeof renderFactorySlot !== 'function') {
@@ -540,27 +594,29 @@ export function attachNativeTakeover(
     }
 
     if (needsQuestionDock && topQuestion !== undefined) {
+      const minimize = (): void => setQuestionMinimized(sessionId, topQuestion.requestId, true)
       return (
-        <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
+        <InlineLazy part={interactionsPart} tLazy={tLazy} renderFailed={retry => renderFailed(retry, minimize)}>
           {mod => (
             <mod.AcpQuestionDock
               store={store}
               conversationId={sessionId}
               pending={pendingQuestions}
-              onMinimize={() => setQuestionMinimized(sessionId, topQuestion.requestId, true)}
+              onMinimize={minimize}
               t={t}
               tConv={tConv}
               tQuestion={tQuestion}
             />
           )}
-        </LazyPanel>
+        </InlineLazy>
       )
     }
 
     return null
   }
 
-  function AcpHeaderActions(props: PropsRuntime<'conversation.session.header.actions'>) {
+  function AcpHeaderActions(props: PropsRuntime<'conversation.session.header.actions'> & { readonly t?: SessionT }) {
+    const t = props.t ?? baseT
     const { sessionId } = props
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const conv = currentConversation(snapshot, sessionId)
@@ -590,7 +646,8 @@ export function attachNativeTakeover(
     )
   }
 
-  function AcpWakeBanner(props: { readonly matched: AcpWakeMeta }) {
+  function AcpWakeBanner(props: { readonly matched: AcpWakeMeta; readonly t?: SessionT }) {
+    const t = props.t ?? baseT
     const wake = props.matched
     return (
       <div className="acp-wake-banner" data-acp-wake-banner={wake.source}>
@@ -639,6 +696,7 @@ export function attachNativeTakeover(
       const stop = slots.register({
         name: 'conversation.composer',
         priority: 1,
+        locale: SESSION_NS,
         select: owner => (owner.sessionId === id ? id : null),
       }, AcpInteractionComposer)
       registrations.set(id, stop)
@@ -654,12 +712,14 @@ export function attachNativeTakeover(
     name: 'conversation.input.dock',
     id: 'acp-input-dock',
     order: 20,
+    locale: SESSION_NS,
   }, AcpInputDock))
 
   const stopComposerDockSlot = slots.inject('conversation.composer.dock', () => slots.register({
     name: 'conversation.composer.dock',
     id: 'acp-composer-dock',
     order: 10,
+    locale: SESSION_NS,
   }, AcpComposerDock))
 
   const stopComposerSlot = slots.inject('conversation.composer', () => {
@@ -675,11 +735,13 @@ export function attachNativeTakeover(
     name: 'conversation.session.header.actions',
     id: 'acp-session-header',
     order: 20,
+    locale: SESSION_NS,
   }, AcpHeaderActions))
 
   const stopWakeSlot = slots.inject('conversation.chat.user.before', () => slots.register({
     name: 'conversation.chat.user.before',
     priority: -10,
+    locale: SESSION_NS,
     select: owner => {
       const source = owner.source as Record<string, unknown> | undefined
       return isWakeMeta(source?.acpWake) ? source.acpWake : null

@@ -9,7 +9,15 @@
  * @module @miorin/dsh-acp-agents/session-protocol
  */
 
-import type { PermissionPolicy, PresetMode } from '@miorin/acp-client/core'
+/**
+ * Permission policy for one ACP profile. Declared here instead of imported from the ACP client
+ * core so the published `dist/types` stay free of devDependency imports; the Host regression
+ * tests assert it stays identical to the runtime definition.
+ */
+export type PermissionPolicy = 'reject' | 'ask' | 'allow'
+
+/** Preset session mode requested at `session/new`, mirrored from the ACP client core. */
+export type PresetMode = 'agent' | 'auto'
 
 export const NATIVE_TARGET_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

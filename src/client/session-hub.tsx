@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   isActivityHubV1,
@@ -7,12 +7,58 @@ import {
   type ActivitySource,
 } from '@miorin/dsh-activity-bus'
 import type { AcpConversationSummary, AcpProcessView } from '../lib/session-protocol.js'
-import { LazyPanel, type LazyPart } from '@miorin/dsh-client-micro-ui/lazy-panel'
-import { bindQuestionLocale, type ConversationT, type QuestionT, type SessionT } from './locale.js'
+import type { LazyPart } from '@miorin/dsh-client-micro-ui/lazy-panel'
+import { bindLazyLocale, bindQuestionLocale, type ConversationT, type LazyTextFn, type QuestionT, type SessionT } from './locale.js'
 import { processStatusText } from './session-actions.js'
 import type { AcpSessionStore } from './session-store.js'
 
 type InteractionsChunk = typeof import('./interactions-chunk.js')
+
+function HubLazyOverlay({
+  part,
+  tLazy,
+  cancelLabel,
+  onClose,
+  children,
+}: {
+  readonly part: LazyPart<InteractionsChunk>
+  readonly tLazy: LazyTextFn
+  readonly cancelLabel: string
+  readonly onClose: () => void
+  readonly children: (mod: InteractionsChunk) => React.ReactNode
+}) {
+  const state = useSyncExternalStore(part.subscribe, part.getSnapshot, part.getSnapshot)
+  useEffect(() => { void part.load() }, [part])
+  useEffect(() => {
+    if (state.status === 'ready') return undefined
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('keydown', onKey) }
+  }, [state.status, onClose])
+  if (state.status === 'ready') return children(state.part)
+  const failed = state.status === 'failed'
+  return (
+    <div
+      className={failed ? 'acp-lazy-error' : 'acp-lazy-inline'}
+      role={failed ? 'alert' : 'status'}
+      aria-busy={failed ? undefined : 'true'}
+      tabIndex={-1}
+      onKeyDown={event => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        onClose()
+      }}
+    >
+      <span>{tLazy(failed ? 'load.failed' : 'loading')}</span>
+      {failed ? <Button variant="outline" size="sm" onClick={() => { void part.load() }}>{tLazy('retry')}</Button> : null}
+      <Button variant="outline" size="sm" onClick={onClose}>{cancelLabel}</Button>
+    </div>
+  )
+}
 
 type AttentionOwner =
   | { readonly kind: 'none' }
@@ -48,8 +94,8 @@ export function attachActivityHub(
   openProcessMenu: (processId: string, point: { readonly x: number; readonly y: number }) => void,
   interactionsPart: LazyPart<InteractionsChunk>,
   tQuestion: QuestionT = bindQuestionLocale(undefined),
+  tLazy: LazyTextFn = bindLazyLocale(undefined),
 ) {
-  const tLazy = (key: 'loading' | 'load.failed' | 'retry'): string => t(key as Parameters<SessionT>[0])
   if (!isActivityHubV1(candidate)) return () => {}
   const hub = candidate
 
@@ -123,6 +169,17 @@ export function attachActivityHub(
         ariaHasPopup: hasAttention ? 'dialog' : undefined,
         active: selected?.processId === id,
       })
+    }
+    if (selected !== undefined && interactionsPart.getSnapshot().status !== 'ready') {
+      const owner = owners.get(selected.processId)
+      const stillPending = owner?.kind === 'conversation'
+        && owner.conversation.id === selected.conversation.id
+        && owner.attention.kind === selected.kind
+        && owner.attention.pending.some(item => item.requestId === selected!.requestId)
+      if (!stillPending) {
+        selected = undefined
+        rows = rows.map(row => (row.active ? { ...row, active: false } : row))
+      }
     }
     for (const listener of listeners) listener()
   }
@@ -214,11 +271,16 @@ export function attachActivityHub(
           focusHeading: overlay.focusHeading,
         }
         return (
-          <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
+          <HubLazyOverlay
+            part={interactionsPart}
+            tLazy={tLazy}
+            cancelLabel={tConv('cancel')}
+            onClose={shared.onClose}
+          >
             {mod => current.kind === 'question'
               ? <mod.QuestionReview key={current.requestId} {...shared} tQuestion={tQuestion} />
               : <mod.PermissionReview key={current.requestId} {...shared} />}
-          </LazyPanel>
+          </HubLazyOverlay>
         )
       },
     }

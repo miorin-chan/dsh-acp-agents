@@ -852,7 +852,7 @@ test('LazyAcpSettingsPanel surfaces chunk load failure with Retry instead of sil
 
   const alertEl = document.querySelector('[role="alert"]')
   assert.ok(alertEl)
-  assert.match(alertEl.textContent ?? '', /load\.failed/u)
+  assert.match(alertEl.textContent ?? '', /Failed to load/u)
   assert.ok(warnings.some(args => args.some(arg => String(arg).includes('network chunk failed'))))
 
   const retryBtn = alertEl.parentElement?.querySelector('button')

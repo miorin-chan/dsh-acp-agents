@@ -9,7 +9,7 @@
  * @module @miorin/dsh-acp-agents/client/settings
  */
 
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   IconAgentPresetOutlineRegular,
@@ -28,7 +28,6 @@ import {
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  KNOBS_DANGER_CLASS,
   KNOBS_INPUT_GROUP_CLASS,
   KnobItem,
   KnobRow,
@@ -156,6 +155,7 @@ function SwitchKnobRow({
       aria-busy={ariaBusy || undefined}
       icon={icon}
       title={title}
+      onTitleClick={disabled ? undefined : () => onChange(!checked)}
       indicator={showIndicator && <StateDot state="ongoing" size={12} />}
       description={description}
       descriptionId={`${id}-help`}
@@ -200,7 +200,13 @@ function AcpSettingsPanelBody({
   const [defaultModeOpen, setDefaultModeOpen] = useState(false)
   const [defaultProfileOpen, setDefaultProfileOpen] = useState(false)
   const [globalMcpDraft, setGlobalMcpDraft] = useState<string>('')
+  const [globalMcpDirty, setGlobalMcpDirty] = useState(false)
+  const globalMcpDirtyRef = useRef(false)
   const [globalMcpError, setGlobalMcpError] = useState<string | undefined>(undefined)
+  const setMcpDirty = (dirty: boolean): void => {
+    globalMcpDirtyRef.current = dirty
+    setGlobalMcpDirty(dirty)
+  }
   const [profileResetSeq, setProfileResetSeq] = useState(0)
   const [pendingProfiles, setPendingProfiles] = useState<Readonly<Record<string, ProfilePendingEntry>>>({})
   const [failedProfiles, setFailedProfiles] = useState<Readonly<Record<string, ProfileFailedEntry>>>({})
@@ -219,15 +225,18 @@ function AcpSettingsPanelBody({
 
   const applySettingsView = (
     raw: AcpEffectiveSettingsView,
-    options?: { readonly resetAllProfileIdle?: boolean },
+    options?: { readonly resetAllProfileIdle?: boolean; readonly resetGlobalMcp?: boolean },
   ): AcpEffectiveSettingsView => {
     const normalized: AcpEffectiveSettingsView = {
       ...raw,
       presets: raw.presets ?? ACP_PRESETS,
     }
     setSettings(normalized)
-    setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
-    setGlobalMcpError(undefined)
+    if (options?.resetGlobalMcp || !globalMcpDirtyRef.current) {
+      setGlobalMcpDraft(formatMcpServersDraft(normalized.mcpServers))
+      setGlobalMcpError(undefined)
+      setMcpDirty(false)
+    }
     if (options?.resetAllProfileIdle) setProfileResetSeq(seq => seq + 1)
     return normalized
   }
@@ -237,7 +246,7 @@ function AcpSettingsPanelBody({
     void api.fetchSettings(controller.signal).then(
       response => {
         if (controller.signal.aborted) return
-        applySettingsView(response.settings, { resetAllProfileIdle: true })
+        applySettingsView(response.settings, { resetAllProfileIdle: true, resetGlobalMcp: true })
         setStatus('ready')
       },
       () => {
@@ -250,7 +259,7 @@ function AcpSettingsPanelBody({
 
   const persistPatch = async (
     patch: AcpSettingsPatch,
-    options?: { readonly resetAllProfileIdle?: boolean },
+    options?: { readonly resetAllProfileIdle?: boolean; readonly resetGlobalMcp?: boolean },
   ): Promise<boolean> => {
     try {
       const updated = await api.saveSettings(patch)
@@ -262,8 +271,12 @@ function AcpSettingsPanelBody({
   }
 
   const saveIdleTimeout = useKnobSave<number | null>(next => persistPatch({ sessionIdleTimeoutMs: next }))
-  const saveGlobalMcp = useKnobSave<readonly AcpMcpServerConfig[] | null>(next => persistPatch({ mcpServers: next }))
-  const saveResetAll = useKnobSave<boolean>(() => persistPatch({ reset: true }, { resetAllProfileIdle: true }))
+  const saveGlobalMcp = useKnobSave<readonly AcpMcpServerConfig[] | null>(
+    next => persistPatch({ mcpServers: next }, { resetGlobalMcp: true }),
+  )
+  const saveResetAll = useKnobSave<boolean>(
+    () => persistPatch({ reset: true }, { resetAllProfileIdle: true, resetGlobalMcp: true }),
+  )
 
   const canEdit = status === 'ready'
   const sourceStatus = status === 'error' ? 'unavailable' : status
@@ -420,6 +433,7 @@ function AcpSettingsPanelBody({
             disabled={saveResetAll.pending !== undefined}
             onClick={() => {
               idleNumber.cancel()
+              setMcpDirty(false)
               setGlobalMcpError(undefined)
               setProfileResetSeq(seq => seq + 1)
               setFailedProfiles({})
@@ -455,6 +469,7 @@ function AcpSettingsPanelBody({
           title={t('defaultModeTitle')}
           titleFor={defaultModeControlId}
           description={t('defaultModeDesc')}
+          wrap="wide"
           aria-busy={defaultMode.busy}
           feedback={defaultMode.rowFeedback(t, `${defaultModeControlId}-status`)}
           control={
@@ -488,6 +503,7 @@ function AcpSettingsPanelBody({
           title={t('defaultProfileTitle')}
           titleFor={defaultProfileControlId}
           description={t('defaultProfileDesc')}
+          wrap="wide"
           aria-busy={defaultProfile.busy}
           feedback={defaultProfile.rowFeedback(t, `${defaultProfileControlId}-status`)}
           control={
@@ -531,6 +547,7 @@ function AcpSettingsPanelBody({
           icon={<IconAlarmClockOutlineMedium size={16} />}
           title={t('idleTimeoutTitle')}
           titleFor={idleId}
+          wrap="wide"
           indicator={saveIdleTimeout.pending !== undefined && <StateDot state="ongoing" size={12} />}
           description={t('idleTimeoutDesc')}
           descriptionId={`${idleId}-help`}
@@ -579,12 +596,18 @@ function AcpSettingsPanelBody({
                 disabled={
                   !canEdit
                   || saveGlobalMcp.pending !== undefined
-                  || JSON.stringify(settings.mcpServers) === JSON.stringify(settings.defaultMcpServers)
+                  || (
+                    !globalMcpDirty
+                    && globalMcpError === undefined
+                    && JSON.stringify(settings.mcpServers) === JSON.stringify(settings.defaultMcpServers)
+                  )
                 }
                 onClick={() => {
+                  const hasOverride = JSON.stringify(settings.mcpServers) !== JSON.stringify(settings.defaultMcpServers)
                   setGlobalMcpError(undefined)
+                  setMcpDirty(false)
                   setGlobalMcpDraft(formatMcpServersDraft(settings.defaultMcpServers))
-                  void saveGlobalMcp.commit(null)
+                  if (hasOverride) void saveGlobalMcp.commit(null)
                 }}
               />
             </div>
@@ -602,6 +625,7 @@ function AcpSettingsPanelBody({
             onChange={event => {
               setGlobalMcpDraft(event.target.value)
               setGlobalMcpError(undefined)
+              setMcpDirty(true)
             }}
           />
           {globalMcpError !== undefined ? (
@@ -706,7 +730,7 @@ function AcpSettingsPanelBody({
               <Button
                 variant="outline"
                 size="sm"
-                className={KNOBS_DANGER_CLASS}
+                className="acp-settings-danger-btn"
                 disabled={deleteSaving}
                 onClick={() => { void handleConfirmDelete() }}
               >

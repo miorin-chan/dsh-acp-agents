@@ -37,7 +37,13 @@ function host(options: {
       plugins.set(key, list)
       attachOne(key, register)
     },
-    storageDomain: { async open() {
+    storageDomain: { async open(spec?: { name?: string }) {
+      // Only the activity domain is slow or broken here. Runtime settings and session bindings get
+      // their own empty domains, so their hydration and close never touch the activity `closed` flag.
+      if (spec?.name !== undefined && spec.name !== 'acp_agents_activity') {
+        const empty = { get: () => undefined, async put() {}, async delete() {}, entries: () => [] }
+        return { table: () => empty, async close() {} }
+      }
       await options.beforeOpen?.()
       if (options.openError) throw new Error('cannot open store')
       closed = false

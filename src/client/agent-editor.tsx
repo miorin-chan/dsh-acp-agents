@@ -157,6 +157,29 @@ interface JsonDraft {
   readonly copy?: 'pending' | 'copied' | 'failed'
 }
 
+function effectivePresetIdForJson(
+  rawText: string,
+  mode: 'add' | 'edit',
+  draft: AgentEditorDraft,
+): string | undefined {
+  const presetId = draft.presetId
+  if (presetId === undefined || mode !== 'add') return presetId
+  try {
+    const parsed = JSON.parse(rawText) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return presetId
+    const rawId = (parsed as { readonly id?: unknown }).id
+    if (typeof rawId !== 'string') return undefined
+    const jsonId = rawId.trim()
+    if (jsonId === presetId || jsonId === draft.id) return presetId
+    if (jsonId.startsWith(`${presetId}-`) && /^\d+$/u.test(jsonId.slice(presetId.length + 1))) {
+      return presetId
+    }
+    return undefined
+  } catch {
+    return presetId
+  }
+}
+
 export function AcpAgentEditorModal(props: AcpAgentEditorModalProps) {
   const { open, existingIds, presets, saving, t, onClose, onSave, onRestoreBaseline } = props
   const mode = open ? props.mode : 'add'
@@ -168,9 +191,18 @@ export function AcpAgentEditorModal(props: AcpAgentEditorModalProps) {
   const [draft, setDraft] = useState<AgentEditorDraft>(emptyAgentDraft)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [error, setError] = useState<EditorError>()
+  const initKeyRef = useRef<string | undefined>(undefined)
+  const openKey = open
+    ? `${mode}:${mode === 'edit' ? editingProfile?.id ?? '' : initialPreset?.id ?? ''}`
+    : undefined
 
   useEffect(() => {
-    if (!open) return
+    if (openKey === undefined) {
+      initKeyRef.current = undefined
+      return
+    }
+    if (initKeyRef.current === openKey) return
+    initKeyRef.current = openKey
     const nextDraft = mode === 'edit' && editingProfile !== undefined
       ? draftFromDefinition(editingProfile.definition, editingProfile.presetId)
       : initialPreset !== undefined
@@ -190,7 +222,7 @@ export function AcpAgentEditorModal(props: AcpAgentEditorModalProps) {
       || nextDraft.teardownMode !== 'kill'
       || nextDraft.autoLoad
     setShowAdvanced(nextDraft.presetMode !== undefined || (mode === 'edit' && hasAdvanced))
-  }, [open, mode, editingProfile, initialPreset, existingIds])
+  }, [openKey, mode, editingProfile, initialPreset, existingIds])
 
   const methodOptions = useMemo<readonly SegmentedControlOption<EditorMethod>[]>(() => [
     { value: 'form', label: t('editorMethodForm') },
@@ -209,8 +241,9 @@ export function AcpAgentEditorModal(props: AcpAgentEditorModalProps) {
   const activePreset = presets.find(p => p.id === (draft.presetId ?? draft.id))
   const lockedId = mode === 'edit' ? editingProfile?.id : undefined
 
+  const jsonPresetId = json === undefined ? undefined : effectivePresetIdForJson(json.text, mode, draft)
   const parsed = json === undefined ? undefined
-    : parseJsonDefinition(json.text, existingIds, mode, lockedId, draft.presetId, t)
+    : parseJsonDefinition(json.text, existingIds, mode, lockedId, jsonPresetId, t)
 
   const readForm = (source: AgentEditorDraft, purpose: 'edit' | 'save') => {
     const result = parseFormDraft(source, t, { existingIds, mode, requireRequired: purpose === 'save' })
@@ -249,7 +282,7 @@ export function AcpAgentEditorModal(props: AcpAgentEditorModalProps) {
       setJson(undefined)
       return
     }
-    const roundTrip = parseJsonDefinition(json!.text, existingIds, mode, lockedId, draft.presetId, t, {
+    const roundTrip = parseJsonDefinition(json!.text, existingIds, mode, lockedId, jsonPresetId, t, {
       allowBlankRequired: true,
     })
     if (roundTrip.ok) {

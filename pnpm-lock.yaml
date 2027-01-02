@@ -111,6 +111,9 @@ importers:
       '@deepseek-ai/dsh-workspace':
         specifier: 0.4.1-alpha.2
         version: 0.4.1-alpha.2(cfdfffcceea1ac43b5a7399b36aa0b8b)
+      '@miorin/acp-client':
+        specifier: link:../../packages/acp-client
+        version: link:../../packages/acp-client
       '@miorin/dsh-activity-bus':
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
@@ -124,8 +127,8 @@ importers:
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
       '@miorin/dsh-plugin-knobs-ui':
-        specifier: 0.1.5
-        version: 0.1.5(react@19.3.1)
+        specifier: 0.1.6
+        version: 0.1.6(react@19.3.1)
       '@miorin/dsh-plugin-shots':
         specifier: 0.1.7
         version: 0.1.7
@@ -144,9 +147,6 @@ importers:
       '@miorin/dsh-session-sounds':
         specifier: 0.1.10
         version: 0.1.10
-      '@miorin/dsh-sidebar-anchors':
-        specifier: 0.1.0
-        version: 0.1.0(react@19.3.1)
       '@miorin/dsh-web-drive':
         specifier: 0.1.0
         version: 0.1.0
@@ -1145,8 +1145,8 @@ packages:
     peerDependencies:
       react: ^19.0.0
 
-  '@miorin/dsh-plugin-knobs-ui@0.1.5':
-    resolution: {integrity: sha512-/h3vWgZW3jdyhzcYzHjdqTVIvyd3QjiqQWOWGBSkN9ULxh9r7V1FhqweyOxdJQQ+0fMR8WMPT8dHagSZjgKCCQ==}
+  '@miorin/dsh-plugin-knobs-ui@0.1.6':
+    resolution: {integrity: sha512-J0ZP5iR2wReoKLzn0Yr7x6jxiNRqlUySh6eZmfWsmMrsvr/+ARHu+Jnm2fzraD1YoffZmSCecE46verEJn0OPg==}
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
@@ -1186,12 +1186,6 @@ packages:
   '@miorin/dsh-session-sounds@0.1.10':
     resolution: {integrity: sha512-8XNWVyYbGZ+k+GF1nWGmdKbTY5LHDUBhqkA4cPFIWd3TkfM1PpUKBhx21In4tSKpcd6ofAQZiS6NXne3v3xubQ==}
     engines: {dsh: '>=0.4.1-alpha.1 <0.4.2-0'}
-
-  '@miorin/dsh-sidebar-anchors@0.1.0':
-    resolution: {integrity: sha512-T45XZc0ooN5y5KSX6igY7MLyY2UO0wa4uahqcgOBIFkHUCBo1HX0PNgXnwKXYlqPIWREUjnbu0DCatX815r+9w==}
-    engines: {node: ^22.18.0 || >=24.11.0}
-    peerDependencies:
-      react: ^18.3.0 || ^19.0.0
 
   '@miorin/dsh-web-drive@0.1.0':
     resolution: {integrity: sha512-L6cNNgDXSZYeZTAZCJtMF0gUWp4LCJj7CMEqeJvzlbllASW9wP7eY1EqK2OBv8Uz6v4G5E0OWMl6lLKv0MvLNw==}
@@ -2447,7 +2441,7 @@ snapshots:
     dependencies:
       react: 19.3.1
 
-  '@miorin/dsh-plugin-knobs-ui@0.1.5(react@19.3.1)':
+  '@miorin/dsh-plugin-knobs-ui@0.1.6(react@19.3.1)':
     dependencies:
       react: 19.3.1
 
@@ -2469,10 +2463,6 @@ snapshots:
   '@miorin/dsh-session-rewind@0.1.8': {}
 
   '@miorin/dsh-session-sounds@0.1.10': {}
-
-  '@miorin/dsh-sidebar-anchors@0.1.0(react@19.3.1)':
-    dependencies:
-      react: 19.3.1
 
   '@miorin/dsh-web-drive@0.1.0':
     dependencies:

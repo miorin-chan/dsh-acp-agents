@@ -67,6 +67,11 @@ import {
 } from '../elicitation-log.js'
 import { NativeSessionBridge } from '../bridge/index.js'
 import {
+  softAttachStorageDomainTracked,
+  type StorageDomainAttachment,
+  type StorageDomainSoftAttachContext,
+} from '../../knobs-host.js'
+import {
   sameMcpServers,
   sameProfileLaunchConfig,
   type AcpRuntimeSettingsStore,
@@ -108,6 +113,7 @@ type ConfigTarget = Pick<ConversationRecord, 'id' | 'profileId' | 'configOptions
 
 import {
   DEFAULT_AUTONOMOUS_QUIET_MS,
+  DEFAULT_EXPLICIT_AUTONOMOUS_IDLE_MS,
   isAutonomousContentUpdate,
   parseAutonomousOutcome,
   parseAutonomousWakeMeta,
@@ -159,7 +165,13 @@ export class AcpHandoffStorageError extends AcpError {
 
 
 export interface AcpSessionManagerOptions {
+  /** Quiet period that settles an unframed autonomous turn (default 1.2 s). */
   readonly autonomousQuietMs?: number
+  /**
+   * Idle fallback that settles an explicitly framed autonomous turn (`session/wake`,
+   * `session/autonomous_start`) whose end notification never arrives (default 60 s).
+   */
+  readonly explicitAutonomousQuietMs?: number
 }
 
 interface RuntimeStart {
@@ -325,12 +337,14 @@ export class AcpSessionManager {
   private readonly subscribers = new Set<(change: SessionChange) => void>()
   private readonly profiles: ReadonlyMap<string, ProfileConfig>
   private readonly autonomousQuietMs: number
+  private readonly explicitAutonomousQuietMs: number
   private knownProfiles: ReadonlyMap<string, ProfileConfig>
   private staged: StagedRuntime | undefined
   private domain: Domain<typeof conversationDomain> | undefined
   private table: KvTable<string, ConversationRecord> | undefined
   private preferencesTable: KvTable<string, ProfilePreference> | undefined
-  private storageFork: { dispose(): Promise<void> } | undefined
+  private storage: StorageDomainAttachment | undefined
+  private opening: Promise<void> | undefined
   private settingsUnsub: (() => void) | undefined
   private catalogRevision = 0
   private disposal: Promise<void> | undefined
@@ -348,6 +362,9 @@ export class AcpSessionManager {
     this.autonomousQuietMs = options?.autonomousQuietMs !== undefined && options.autonomousQuietMs > 0
       ? options.autonomousQuietMs
       : DEFAULT_AUTONOMOUS_QUIET_MS
+    this.explicitAutonomousQuietMs = options?.explicitAutonomousQuietMs !== undefined && options.explicitAutonomousQuietMs > 0
+      ? options.explicitAutonomousQuietMs
+      : DEFAULT_EXPLICIT_AUTONOMOUS_IDLE_MS
     if (runtimeSettings !== undefined) {
       this.settingsUnsub = runtimeSettings.subscribe(source => {
         this.onRuntimeSettingsChanged(source)
@@ -638,38 +655,53 @@ export class AcpSessionManager {
     }
   }
 
-  /** Load persisted thin bindings and mark interrupted active turns as errors. */
-  async open(): Promise<void> {
-    const facility = (this.ctx as { get?: (name: string) => unknown }).get?.('storageDomain') as DomainFacility | undefined
-    if (facility !== undefined) {
-      await this.attachStorage(facility)
-      return
-    }
-    ;(this.ctx.logger as { debug?: (message: string) => void }).debug?.(
-      'acp-agents: storageDomain is unavailable; interactive session bindings live in memory until it attaches',
-    )
-    if (typeof this.ctx.inject === 'function') {
-      this.storageFork = this.ctx.inject(['storageDomain'], (scope: Pick<Context, 'effect' | 'storageDomain'>) => {
-        scope.effect(() => {
-          void this.attachStorage(scope.storageDomain)
-          return async () => {
-            await this.followUps.detach()
-            await Promise.allSettled([...this.writes.values(), ...this.profileWrites.values()])
-            const current = this.domain
-            this.domain = undefined
-            this.table = undefined
-            this.preferencesTable = undefined
-            await current?.close().catch(() => {})
-          }
-        }, 'acp-agents: interactive session binding storage')
-      })
-    }
+  /**
+   * Attach `acp_session` softly. Resolves after persisted thin bindings load (marking interrupted
+   * turns as errors) when `storageDomain` is available now, otherwise immediately: bindings then
+   * live in memory until storage attaches.
+   */
+  open(): Promise<void> {
+    this.opening ??= this.startStorage()
+    return this.opening
   }
 
-  private async attachStorage(facility: DomainFacility): Promise<void> {
+  private startStorage(): Promise<void> {
+    if (this.disposal !== undefined) return Promise.resolve()
+    const ctx = this.ctx as unknown as StorageDomainSoftAttachContext<DomainFacility>
+    if (ctx.get?.('storageDomain') === undefined) {
+      ;(this.ctx.logger as { debug?: (message: string) => void }).debug?.(
+        'acp-agents: storageDomain is unavailable; interactive session bindings live in memory until it attaches',
+      )
+    }
+    const { attachment, ready } = softAttachStorageDomainTracked<DomainFacility>(ctx, {
+      label: 'acp-agents: interactive session binding storage',
+      attach: facility => this.attachStorage(facility),
+      onError: error => {
+        this.ctx.logger.warn(`acp-agents: interactive session binding storage failed: ${error instanceof Error ? error.message : String(error)}`)
+      },
+    })
+    this.storage = attachment
+    return ready
+  }
+
+  /** Drain queued and pending writes, then close `domain` if it is still the open one. Idempotent. */
+  private async detachStorage(domain: Domain<typeof conversationDomain>): Promise<void> {
+    if (this.domain !== domain) return
+    await this.followUps.detach()
+    await Promise.allSettled([...this.writes.values(), ...this.profileWrites.values()])
+    if (this.domain !== domain) return
+    this.domain = undefined
+    this.table = undefined
+    this.preferencesTable = undefined
+    await domain.close().catch(() => {})
+  }
+
+  private async attachStorage(facility: DomainFacility): Promise<(() => Promise<void>) | void> {
     if (this.disposal !== undefined || this.domain !== undefined) return
+    let opened: Domain<typeof conversationDomain> | undefined
     try {
       const domain = await facility.open(conversationDomain)
+      opened = domain
       if (this.disposal !== undefined || this.domain !== undefined) {
         await domain.close()
         return
@@ -785,11 +817,15 @@ export class AcpSessionManager {
           ...persistLastExecutor ? [this.persistLastExecutor()] : [],
         ])
       }
+      return () => this.detachStorage(domain)
     } catch (error) {
       this.ctx.logger.warn(`acp-agents: could not open interactive session binding storage: ${error instanceof Error ? error.message : String(error)}`)
-      this.domain = undefined
-      this.table = undefined
-      this.preferencesTable = undefined
+      if (opened !== undefined && this.domain === opened) {
+        this.domain = undefined
+        this.table = undefined
+        this.preferencesTable = undefined
+        await opened.close().catch(() => {})
+      }
     }
   }
 
@@ -1056,8 +1092,9 @@ export class AcpSessionManager {
       await this.followUps.detach()
       await this.bridge.dispose().catch(() => {})
       await Promise.allSettled([...this.writes.values(), ...this.profileWrites.values()])
-      await this.storageFork?.dispose().catch(() => {})
-      this.storageFork = undefined
+      // Awaits any in-flight attach before its detach cleanup closes the domain.
+      await this.storage?.dispose()
+      this.storage = undefined
       const current = this.domain
       this.domain = undefined
       this.table = undefined
@@ -3348,6 +3385,7 @@ export class AcpSessionManager {
       return
     }
     this.openAcpAutonomousTurn(record, parseAutonomousWakeMeta(data), true)
+    this.scheduleAutonomousQuietSettle(record)
   }
 
   private maybeSettleAcpAutonomousFromPayload(
@@ -3368,15 +3406,21 @@ export class AcpSessionManager {
       clearTimeout(active.quietTimer)
       active.quietTimer = undefined
     }
-    // Explicitly framed autonomous turns close on explicit end, process exit, or cancel.
+    // Explicitly framed turns close on their end notification, process exit, or cancel. A much
+    // longer idle fallback still settles one whose end notification never arrives.
     const cancelling = this.isCancelling(slot)
-    if (active.explicit && !cancelling) return
     if (this.hasPendingPermission(id) || this.hasPendingQuestion(id)) return
     if ((slot?.openTools?.size ?? 0) > 0) return
-    const delayMs = cancelling ? Math.min(this.autonomousQuietMs, 250) : this.autonomousQuietMs
+    const explicitIdle = active.explicit && !cancelling
+    const delayMs = cancelling
+      ? Math.min(this.autonomousQuietMs, 250)
+      : explicitIdle ? this.explicitAutonomousQuietMs : this.autonomousQuietMs
     active.quietTimer = setTimeout(() => {
       active.quietTimer = undefined
       if (this.disposal !== undefined || this.records.get(id) !== record) return
+      if (explicitIdle) {
+        this.ctx.logger.warn(`acp-agents[${record.profileId}]: autonomous turn sent no end notification for ${String(delayMs)} ms; settling it`)
+      }
       void this.settleAutonomousTurn(record, { kind: 'stop', reason: 'end_turn' })
     }, delayMs)
     active.quietTimer.unref?.()
@@ -3391,7 +3435,7 @@ export class AcpSessionManager {
     const data = isRecord(params) ? params : undefined
     if (method === 'session/autonomous_start' || method === 'session/wake') {
       this.maybeOpenAcpAutonomousFromPayload(record, process, data)
-    } else if (method === 'session/autonomous_end') {
+    } else if (method === 'session/autonomous_end' || method === 'session/wake_end') {
       this.maybeSettleAcpAutonomousFromPayload(record, data)
     }
   }

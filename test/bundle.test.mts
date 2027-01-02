@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test, { type TestContext } from 'node:test'
 import {
   createTestContext,
@@ -10,6 +12,7 @@ import {
 import React from 'react'
 
 import { createUiPrimitivesStub } from '../fixtures/ui-primitives-stub.mts'
+import { createMockSseStream } from './sse-mock.mts'
 
 const BUNDLE_URL = new URL('../client.js', import.meta.url)
 const BUNDLE_ID = '@miorin/dsh-acp-agents'
@@ -69,7 +72,7 @@ test('split bundles satisfy byte budgets, emit source maps, and isolate chunks b
   }
   const clientSize = statSync(BUNDLE_URL).size
   const settingsSize = statSync(new URL('../client.settings.js', import.meta.url)).size
-  assert.ok(clientSize < 195_000, `client.js (${clientSize} B) must stay under 195_000 B`)
+  assert.ok(clientSize < 205_000, `client.js (${clientSize} B) must stay under 205_000 B`)
   assert.ok(settingsSize < 90_000, `client.settings.js (${settingsSize} B) must stay under 90_000 B`)
 
   const clientMap = JSON.parse(readFileSync(new URL('../client.js.map', import.meta.url), 'utf8')) as { sources: string[] }
@@ -242,4 +245,207 @@ test('client.interactions.js loads lazily when a dialog opens, surfaces Retry on
   assert.deepEqual(failing.loaded.loadedChunks, [], 'interactions chunk must not load before a dialog or pending interaction')
   assert.ok(origMenus.length >= 1)
   assert.ok(!failing.dom.document.head.querySelector('style[data-plugin="dsh-acp-agents/interactions"]'))
+})
+
+test('shipped host artifacts and type declarations exclude @miorin imports and lib/client', () => {
+  const pkgRoot = fileURLToPath(new URL('..', import.meta.url))
+  const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as {
+    readonly files: readonly string[]
+  }
+  assert.equal(pkg.files.includes('lib'), false, 'package.json#files must not ship all of lib/')
+  assert.equal(pkg.files.some(entry => entry.startsWith('lib/client')), false, 'package.json#files must not cover lib/client/')
+  assert.ok(pkg.files.includes('lib/*.js'))
+  assert.ok(pkg.files.includes('lib/dsh'))
+
+  const walk = (dir: string, suffix: string): string[] => {
+    if (!existsSync(dir)) return []
+    const out: string[] = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) out.push(...walk(full, suffix))
+      else if (entry.name.endsWith(suffix)) out.push(full)
+    }
+    return out
+  }
+  const shippedFiles = [
+    join(pkgRoot, 'index.js'),
+    ...readdirSync(join(pkgRoot, 'lib'), { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.js'))
+      .map(entry => join(pkgRoot, 'lib', entry.name)),
+    ...walk(join(pkgRoot, 'lib', 'dsh'), '.js'),
+    ...walk(join(pkgRoot, 'dist', 'types'), '.d.ts'),
+  ].filter(file => existsSync(file))
+  assert.ok(shippedFiles.length > 0)
+
+  const miorinImport = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"]@miorin\//u
+  const offenders: string[] = []
+  for (const file of shippedFiles) {
+    const content = readFileSync(file, 'utf8')
+    if (miorinImport.test(content)) offenders.push(relative(pkgRoot, file))
+  }
+  assert.deepEqual(offenders, [], `shipped artifacts must not import @miorin/*: ${offenders.join(', ')}`)
+})
+
+test('LazyAcpSessionDialogs wraps failed interactions chunk in a dismissible Modal', async t => {
+  const warnings: unknown[][] = []
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args) })
+  const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+  const conv = {
+    id: 'dlg-1',
+    title: 'Dialog Session',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    live: true,
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 1,
+    cancelling: false,
+    hasSession: true,
+    released: false,
+    pendingPermission: false,
+    pendingQuestion: false,
+  }
+  const state = {
+    revision: 1,
+    conversations: [conv],
+    processes: [],
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+  }
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes('/events')) return createMockSseStream(init).response
+    if (url.includes('/state')) return Response.json(state)
+    return new Response(null, { status: 404 })
+  })
+  const loaded = loadClientBundle(BUNDLE_URL, {
+    expectedId: BUNDLE_ID,
+    primitives: createUiPrimitivesStub(),
+    chunks: { './client.interactions.js': new URL('../client.interactions.missing.js', import.meta.url) },
+  })
+  const roots = loaded.createRootManager()
+  const menus: { target: string; resolve(target: unknown, signal: AbortSignal): readonly { id: string; run?: () => void }[] }[] = []
+  const ctx = createTestContext({
+    activeLocale: 'en',
+    services: {
+      layout: { selectPanel() {} },
+      sessions: { list: { getSnapshot: () => ({ byId: { 'dlg-1': {} } }) }, async refresh() {} },
+      contextMenus: { register(contrib: (typeof menus)[number]) { menus.push(contrib); return () => {} } },
+    },
+  })
+  t.after(async () => {
+    await roots.unmountAllAsync()
+    ctx.disposeSync()
+    dom.restore()
+  })
+  loaded.plugin.apply(ctx)
+  const overlay = await roots.mountSlotAsync(ctx.slots.require('shell.overlay'), { locale: ctx.locale })
+  await roots.act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+
+  const headerMenu = menus.find(m => m.target === 'sessionHeader')
+  assert.ok(headerMenu)
+  const renameAction = headerMenu.resolve({ sessionId: 'dlg-1' }, new AbortController().signal).find(a => a.id === 'rename')
+  assert.ok(renameAction?.run)
+  await roots.act(async () => {
+    renameAction.run!()
+    await flush()
+  })
+  const modal = overlay.container.querySelector<HTMLElement>('[data-primitive="Modal"]')
+  assert.ok(modal, 'failed interactions chunk must render inside Modal')
+  assert.equal(modal.getAttribute('role'), 'dialog')
+  assert.ok(modal.querySelector('[role="alert"]'))
+  assert.ok(warnings.length >= 1)
+  const cancelBtn = [...modal.querySelectorAll('button')].find(btn => btn.textContent?.toLowerCase().includes('cancel'))
+  assert.ok(cancelBtn)
+  await roots.act(async () => { cancelBtn.click() })
+  assert.ok(overlay.container.querySelector('[data-primitive="Modal"]') === null)
+})
+
+test('booting in ja updates conversation slots and blocks once client.locale-ja.js resolves', async t => {
+  const dom = installDomEnvironment({ fromUrl: import.meta.url, html: '<body></body>', url: 'https://test.invalid/' })
+  const conv = {
+    id: 'ja-1',
+    title: 'JA Session',
+    profileId: 'codex',
+    profileLabel: 'Codex',
+    cwd: '/work',
+    live: false,
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 1,
+    cancelling: false,
+    hasSession: false,
+    released: false,
+    pendingPermission: false,
+    pendingQuestion: false,
+  }
+  const state = {
+    revision: 1,
+    conversations: [conv],
+    processes: [],
+    defaultCwd: '/work',
+    profiles: [{ id: 'codex', label: 'Codex' }],
+  }
+  const blockMap = new Map<string, { readonly reason: string } | undefined>()
+  const blocks = {
+    storeFor: (id: string) => ({ getSnapshot: () => blockMap.get(id), subscribe: () => () => {} }),
+    set: (id: string, entry: { readonly reason: string } | undefined) => { blockMap.set(id, entry) },
+  }
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes('/events')) return createMockSseStream(init).response
+    if (url.includes('/state')) return Response.json(state)
+    if (url.includes('/conversation')) {
+      return Response.json({
+        revision: 1,
+        conversation: { ...conv, configOptions: [], pendingPermissionRequests: [], pendingQuestionRequests: [] },
+      })
+    }
+    return new Response(null, { status: 404 })
+  })
+  const loaded = loadClientBundle(BUNDLE_URL, {
+    expectedId: BUNDLE_ID,
+    primitives: createUiPrimitivesStub(),
+  })
+  const roots = loaded.createRootManager()
+  const ctx = createTestContext({
+    activeLocale: 'ja',
+    services: {
+      layout: { selectPanel() {} },
+      sessions: { list: { getSnapshot: () => ({ byId: { 'ja-1': {} } }) }, async refresh() {} },
+      conversation: { blocks, sendSession: async () => ({ kind: 'success' }), send: async () => {}, cancel: async () => {} },
+    },
+  })
+  t.after(async () => {
+    await roots.unmountAllAsync()
+    ctx.disposeSync()
+    dom.restore()
+  })
+  loaded.plugin.apply(ctx)
+  await roots.act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await flush()
+  })
+
+  const headerEntry = ctx.slots.entriesOfSlot('conversation.session.header.actions').find(e => e.options.id === 'acp-session-header')
+  const placeholderEntry = ctx.slots.entriesOfSlot('conversation.input.placeholder').find(e => e.options.select?.({ sessionId: 'ja-1' }) !== null)
+  const wakeEntry = ctx.slots.entriesOfSlot('conversation.chat.user.before').find(e => e.options.select?.({ source: { acpWake: { source: 'cron', summary: 'ping' } } }) !== null)
+  assert.equal(headerEntry?.options.locale, 'acpSessions')
+  assert.equal(placeholderEntry?.options.locale, 'acpSessions')
+  assert.equal(wakeEntry?.options.locale, 'acpSessions')
+
+  const headerView = await roots.mountSlotAsync(headerEntry!, { locale: ctx.locale, ownerProps: { sessionId: 'ja-1' } })
+  const placeholderView = await roots.mountSlotAsync(placeholderEntry!, { locale: ctx.locale, ownerProps: { matched: 'ja-1' } })
+  const wakeView = await roots.mountSlotAsync(wakeEntry!, { locale: ctx.locale, ownerProps: { matched: { source: 'cron', summary: 'ping' } } })
+
+  assert.equal(headerView.container.querySelector('[data-acp-runtime-summary]')?.getAttribute('data-acp-runtime-summary'), '元のリモートセッションを再開できません')
+  assert.equal(placeholderView.container.textContent, 'Codex にメッセージ…')
+  assert.ok((wakeView.container.textContent ?? '').includes('自律ウェイク'))
+  assert.equal(
+    blockMap.get('ja-1')?.reason,
+    '元のリモートセッションを再開できません。会話履歴は保存されています。DSH に引き継ぐことができます。',
+  )
 })

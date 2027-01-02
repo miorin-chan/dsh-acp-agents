@@ -15,7 +15,14 @@ import {
 import type { AcpPlanItem, AcpToolStatus, AcpWakeMeta } from '../../session-protocol.js'
 import type { NativeTurnEndReason } from '../bridge/index.js'
 
+/** Quiet period that settles an unframed autonomous turn inferred from unsolicited updates. */
 export const DEFAULT_AUTONOMOUS_QUIET_MS = 1_200
+
+/**
+ * Idle fallback for an explicitly framed autonomous turn. Long enough for normal thinking
+ * pauses, short enough that a lost end notification cannot wedge the session in `running`.
+ */
+export const DEFAULT_EXPLICIT_AUTONOMOUS_IDLE_MS = 60_000
 
 export interface ActiveAutonomousTurn {
   readonly explicit: boolean

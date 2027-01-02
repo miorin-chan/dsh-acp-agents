@@ -27,6 +27,9 @@ export const name = 'acp-agents'
 export const inject = ['subagents', 'subprocess', 'tools'] satisfies (keyof Context)[]
 type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'fiber' | 'get' | 'inject' | 'logger'>
 
+/** Longest time a native `agent/pre-step` waits for ACP bindings before proceeding without them. */
+const PRE_STEP_READY_TIMEOUT_MS = 10_000
+
 /**
  * Register the configured profiles, interactive session routes and delegation tool.
  * @param ctx - Host context with the subagent, subprocess, and tool services.
@@ -45,7 +48,24 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
     let isReady = false
     const ready = Promise.all([manager.open(), settingsReady]).then(() => {
       isReady = true
+    }, error => {
+      // Unblock every waiter: an unrelated native conversation must never hang on ACP storage.
+      scope.logger.error(`acp-agents: interactive session storage failed to initialize: ${error instanceof Error ? error.message : String(error)}`)
+      isReady = true
     })
+    let boundedReady: Promise<void> | undefined
+    const waitReadyBounded = (): Promise<void> =>
+      boundedReady ??= new Promise<void>(resolve => {
+        const timer = setTimeout(() => {
+          scope.logger.warn(`acp-agents: interactive session bindings are still loading after ${String(PRE_STEP_READY_TIMEOUT_MS)} ms; native steps proceed without them`)
+          resolve()
+        }, PRE_STEP_READY_TIMEOUT_MS)
+        timer.unref?.()
+        void ready.then(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
     registerSessionRoutes(scope, manager, ready, settingsStore)
     const provide = (scope as { provide?: (name: string, value: unknown) => unknown }).provide
     if (typeof provide === 'function') {
@@ -63,7 +83,8 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
           }
           return typeof next === 'function' ? (next as () => unknown)() : undefined
         }
-        return isReady ? check() : ready.then(check)
+        if (isReady || (!settingsStore.sessionsEnabled() && config.sessions === false)) return check()
+        return waitReadyBounded().then(check)
       })
       const offSessionEvent = on.call(scope, 'session/event', (session: unknown, event: unknown) => {
         const typedSession = session as { id?: string } | undefined
@@ -95,12 +116,16 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
       }
       const archiveSession = (request: unknown): void => {
         const sessionId = (request as { sessionId?: string })?.sessionId
-        if (typeof sessionId === 'string' && manager.isAcpOwned(sessionId)) {
-          // Passive archives skip session-stop. Register the work and return to the workspace write queue.
+        // Passive archives skip session-stop. Register the work and return to the workspace write queue,
+        // deferring only the ownership check until persisted bindings have loaded.
+        const register = (): void => {
+          if (typeof sessionId !== 'string' || !manager.isAcpOwned(sessionId)) return
           void manager.stopForArchive(sessionId).catch(error => {
             scope.logger.warn(`acp-agents: could not stop archived session: ${error instanceof Error ? error.message : String(error)}`)
           })
         }
+        if (isReady) register()
+        else void ready.then(register)
       }
       const offWorkspaceStop = on.call(scope, 'workspace/session-stop', stopSession)
       const offWorkspaceArchived = on.call(scope, 'workspace/session-archived', archiveSession)
@@ -209,17 +234,17 @@ export function apply(ctx: PluginContext, rawConfig: unknown): void {
     disposeTool = typeof remove === 'function' ? remove : undefined
   }
 
-  const initialProfiles = settingsStore.activeProfiles()
-  if (settingsStore.delegationEnabled()) {
-    if (initialProfiles.length === 0) {
-      ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
-    } else if (config.maxDepth === 0) {
-      ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
-    }
-  }
-
   syncDelegation()
   void settingsReady.then(() => {
+    if (disposed) return
+    // Warn only after stored custom profiles and delegation overrides have hydrated.
+    if (settingsStore.delegationEnabled()) {
+      if (settingsStore.activeProfiles().length === 0) {
+        ctx.logger.warn(`acp-agents: no profiles configured; the ${config.toolName} tool is not registered`)
+      } else if (config.maxDepth === 0) {
+        ctx.logger.warn(`acp-agents: maxDepth is 0; the ${config.toolName} tool is not registered`)
+      }
+    }
     syncDelegation()
   }, error => {
     ctx.logger.warn(`acp-agents: runtime settings failed to initialize: ${error instanceof Error ? error.message : String(error)}`)

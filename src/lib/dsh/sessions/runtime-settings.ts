@@ -14,6 +14,12 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Domain, DomainFacility, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import {
+  createSerialWriteQueue,
+  softAttachStorageDomainTracked,
+  type StorageDomainAttachment,
+  type StorageDomainSoftAttachContext,
+} from '../../knobs-host.js'
+import {
   isRecord,
   parseMcpServers,
   parseProfileConfig,
@@ -76,12 +82,14 @@ export class AcpRuntimeSettingsStore {
   private readonly profilesById: ReadonlyMap<string, ProfileConfig>
   private readonly listeners = new Set<(source: SettingsChangeSource) => void>()
   private overrides: StoredSettingsOverrides = {}
-  private mutatedBeforeStorage = false
+  /** Raw patches applied while `acp_settings` was closed, replayed in order over the stored overrides. */
+  private preStoragePatches: unknown[] = []
   private domain: Domain<typeof acpSettingsDomain> | undefined
   private table: KvTable<string, StoredSettingsOverrides> | undefined
-  private storageFork: { dispose(): Promise<void> } | undefined
+  private storage: StorageDomainAttachment | undefined
+  private opening: Promise<void> | undefined
   private patchChain: Promise<void> = Promise.resolve()
-  private writeChain: Promise<void> = Promise.resolve()
+  private readonly writes = createSerialWriteQueue()
   private disposal: Promise<void> | undefined
 
   constructor(
@@ -246,51 +254,41 @@ export class AcpRuntimeSettingsStore {
     }
   }
 
-  /** Open `acp_settings` storage domain if available, otherwise attach lazily when mounted. */
-  async open(): Promise<void> {
-    const getService = (this.ctx as { get?: (name: string) => unknown }).get
-    const facility = typeof getService === 'function'
-      ? getService.call(this.ctx, 'storageDomain') as DomainFacility | undefined
-      : undefined
-    if (facility !== undefined) {
-      await this.attachStorage(facility)
-      return
-    }
-    ;(this.ctx.logger as { debug?: (message: string) => void } | undefined)?.debug?.(
-      'acp-agents: storageDomain is unavailable; runtime settings live in memory until it attaches',
-    )
-    if (typeof this.ctx.inject === 'function') {
-      this.storageFork = this.ctx.inject(['storageDomain'], (scope: Pick<Context, 'effect' | 'storageDomain'>) => {
-        const detach = async (): Promise<void> => {
-          await this.writeChain.catch(() => {})
-          const current = this.domain
-          this.domain = undefined
-          this.table = undefined
-          await current?.close().catch(() => {})
-        }
-        if (typeof scope.effect === 'function') {
-          scope.effect(() => {
-            void this.attachStorage(scope.storageDomain)
-            return detach
-          }, 'acp-agents: runtime settings storage')
-        } else {
-          void this.attachStorage(scope.storageDomain)
-        }
-      })
-    }
+  /**
+   * Attach `acp_settings` softly. Resolves after the stored overrides hydrate when `storageDomain`
+   * is available now, otherwise immediately: settings then live in memory until storage attaches.
+   */
+  open(): Promise<void> {
+    this.opening ??= this.startStorage()
+    return this.opening
   }
 
-  /** Flush pending persistence and close the storage domain. */
+  private startStorage(): Promise<void> {
+    if (this.disposal !== undefined) return Promise.resolve()
+    const ctx = this.ctx as unknown as StorageDomainSoftAttachContext<DomainFacility>
+    if (ctx.get?.('storageDomain') === undefined) {
+      ;(this.ctx.logger as { debug?: (message: string) => void } | undefined)?.debug?.(
+        'acp-agents: storageDomain is unavailable; runtime settings live in memory until it attaches',
+      )
+    }
+    const { attachment, ready } = softAttachStorageDomainTracked<DomainFacility>(ctx, {
+      label: 'acp-agents: runtime settings storage',
+      attach: facility => this.attachStorage(facility),
+      onError: error => this.logStorageError(error),
+    })
+    this.storage = attachment
+    return ready
+  }
+
+  /** Flush pending persistence, detach storage idempotently, and close the storage domain. */
   dispose(): Promise<void> {
     this.disposal ??= Promise.resolve().then(async () => {
-      await this.patchChain.catch(() => {})
-      await this.writeChain.catch(() => {})
-      await this.storageFork?.dispose().catch(() => {})
-      this.storageFork = undefined
-      const current = this.domain
-      this.domain = undefined
-      this.table = undefined
-      await current?.close().catch(() => {})
+      // Awaits any in-flight attach first, then runs its detach cleanup.
+      await this.storage?.dispose()
+      this.storage = undefined
+      await this.patchChain
+      await this.writes.flush()
+      await this.closeDomain()
       this.listeners.clear()
     })
     return this.disposal
@@ -298,12 +296,38 @@ export class AcpRuntimeSettingsStore {
 
   /** Validate, persist, and apply a partial settings or agent-registry patch atomically. */
   applyPatch(raw: unknown): Promise<AcpEffectiveSettingsView> {
+    // Inline rather than via `serialize` so `allowJs` consumers of the emitted JS still infer the view type.
     const run = this.patchChain.then(() => this.applyPatchSerial(raw))
     this.patchChain = run.then(() => undefined, () => undefined)
     return run
   }
 
+  /** Run `work` after every queued patch or hydration. */
+  private serialize(work: () => Promise<void>): Promise<void> {
+    const run = this.patchChain.then(work)
+    this.patchChain = run.then(() => undefined, () => undefined)
+    return run
+  }
+
   private async applyPatchSerial(raw: unknown): Promise<AcpEffectiveSettingsView> {
+    const next = this.resolvePatch(this.overrides, raw)
+    const beforeJson = JSON.stringify(this.overrides)
+    const afterJson = JSON.stringify(next)
+    if (this.table === undefined) {
+      this.preStoragePatches.push(structuredClone(raw))
+      this.overrides = next
+    } else {
+      await this.persist(next)
+      this.overrides = next
+    }
+    if (beforeJson !== afterJson) {
+      this.notify('patch')
+    }
+    return this.view()
+  }
+
+  /** Pure validation and folding of one raw patch over `current`. Throws `AcpSettingsValidationError`. */
+  private resolvePatch(current: StoredSettingsOverrides, raw: unknown): StoredSettingsOverrides {
     if (!isRecord(raw)) {
       throw new AcpSettingsValidationError('settings payload must be a JSON object')
     }
@@ -316,7 +340,7 @@ export class AcpRuntimeSettingsStore {
       throw new AcpSettingsValidationError('reset must be a boolean')
     }
 
-    const base = raw.reset === true ? {} : cloneOverrides(this.overrides)
+    const base = raw.reset === true ? {} : cloneOverrides(current)
     const readBooleanOverride = (
       source: Record<string, unknown>,
       key: string,
@@ -498,20 +522,7 @@ export class AcpRuntimeSettingsStore {
     if (raw.defaultProfileId != null && next.defaultProfileId === undefined) {
       throw new AcpSettingsValidationError('defaultProfileId must reference an enabled ACP profile')
     }
-
-    const beforeJson = JSON.stringify(this.overrides)
-    const afterJson = JSON.stringify(next)
-    if (this.table === undefined) {
-      this.overrides = next
-      this.mutatedBeforeStorage = true
-    } else {
-      await this.persist(next)
-      this.overrides = next
-    }
-    if (beforeJson !== afterJson) {
-      this.notify('patch')
-    }
-    return this.view()
+    return next
   }
 
   private parseUpsertProfile(
@@ -688,38 +699,74 @@ export class AcpRuntimeSettingsStore {
     }
   }
 
-  private async attachStorage(facility: DomainFacility): Promise<void> {
+  /**
+   * Open `acp_settings` and hydrate it inside the patch chain: stored overrides become the base,
+   * and patches applied before storage attached replay on top of them in their original order.
+   */
+  private async attachStorage(facility: DomainFacility): Promise<(() => Promise<void>) | void> {
     if (this.disposal !== undefined || this.domain !== undefined) return
+    let domain: Domain<typeof acpSettingsDomain>
     try {
-      const domain = await facility.open(acpSettingsDomain)
-      if (this.disposal !== undefined || this.domain !== undefined) {
-        await domain.close()
-        return
-      }
-      this.domain = domain
-      this.table = domain.table('settings')
-      if (this.mutatedBeforeStorage) {
-        this.mutatedBeforeStorage = false
-        await this.persist(this.overrides)
-        return
-      }
-      const saved = this.table.get(OVERRIDES_KEY)
-      if (saved !== undefined) {
-        const pruned = this.pruneOverrides(saved)
-        const changed = JSON.stringify(this.overrides) !== JSON.stringify(pruned)
-        this.overrides = pruned
-        if (changed) this.notify('hydrate')
-      }
+      domain = await facility.open(acpSettingsDomain)
     } catch (error) {
-      const message = `acp-agents: failed to open runtime settings storage; persisted restrictions could not be loaded: ${error instanceof Error ? error.message : String(error)}`
-      const logger = this.ctx.logger as { error?: (msg: string) => void; warn?: (msg: string) => void } | undefined
-      if (typeof logger?.error === 'function') logger.error(message)
-      else logger?.warn?.(message)
+      this.logStorageError(error)
+      return
     }
+    if (this.disposal !== undefined || this.domain !== undefined) {
+      await domain.close().catch(() => {})
+      return
+    }
+    this.domain = domain
+    await this.serialize(() => this.hydrate(domain))
+    return () => this.closeDomain(domain)
+  }
+
+  private async hydrate(domain: Domain<typeof acpSettingsDomain>): Promise<void> {
+    if (this.disposal !== undefined || this.domain !== domain) return
+    const table = domain.table('settings')
+    const saved = table.get(OVERRIDES_KEY)
+    const base = saved === undefined ? {} : this.pruneOverrides(saved)
+    const replay = this.preStoragePatches
+    this.preStoragePatches = []
+    const next = replay.reduce<StoredSettingsOverrides>((current, raw) => {
+      try {
+        return this.resolvePatch(current, raw)
+      } catch (error) {
+        this.ctx.logger?.warn?.(
+          `acp-agents: dropped a runtime settings change made before storage attached: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        return current
+      }
+    }, base)
+    this.table = table
+    if (JSON.stringify(next) !== JSON.stringify(base)) {
+      // Keep the merged result in memory even if this write fails; persist already logged it.
+      await this.persist(next).catch(() => {})
+    }
+    const changed = JSON.stringify(this.overrides) !== JSON.stringify(next)
+    this.overrides = next
+    if (changed) this.notify('hydrate')
+  }
+
+  /** Close `expected` (or whichever domain is open) after pending writes drain. Idempotent. */
+  private async closeDomain(expected?: Domain<typeof acpSettingsDomain>): Promise<void> {
+    await this.writes.flush()
+    const current = this.domain
+    if (current === undefined || (expected !== undefined && current !== expected)) return
+    this.domain = undefined
+    this.table = undefined
+    await current.close().catch(() => {})
+  }
+
+  private logStorageError(error: unknown): void {
+    const message = `acp-agents: failed to open runtime settings storage; persisted restrictions could not be loaded: ${error instanceof Error ? error.message : String(error)}`
+    const logger = this.ctx.logger as { error?: (msg: string) => void; warn?: (msg: string) => void } | undefined
+    if (typeof logger?.error === 'function') logger.error(message)
+    else logger?.warn?.(message)
   }
 
   private persist(next: StoredSettingsOverrides): Promise<void> {
-    const task = this.writeChain.then(async () => {
+    return this.writes.enqueue(async () => {
       const table = this.table
       if (table === undefined) return
       if (hasAnyOverride(next)) {
@@ -727,13 +774,12 @@ export class AcpRuntimeSettingsStore {
       } else {
         await table.delete(OVERRIDES_KEY)
       }
-    })
-    this.writeChain = task.catch(error => {
+    }).catch((error: unknown) => {
       this.ctx.logger?.warn?.(
         `acp-agents: failed to persist runtime settings: ${error instanceof Error ? error.message : String(error)}`,
       )
+      throw error
     })
-    return task
   }
 
   private notify(source: SettingsChangeSource): void {

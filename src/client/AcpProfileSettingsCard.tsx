@@ -130,12 +130,12 @@ export function AcpProfileSettingsCard({
     canEdit: canEdit && !idleBusy,
     multiline: false,
     onCommit: raw => {
-      if (raw.trim() === '' && defaultProfileIdleMs === null) {
+      if (raw.trim() === '') {
         setIdleError(undefined)
-        if (effectiveProfileIdleMs !== null) {
+        if (effectiveProfileIdleMs !== defaultProfileIdleMs) {
           void onCommitField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
         }
-        return ''
+        return idleDefaultText
       }
       const nextMs = parseIdleMinutes(raw)
       if (nextMs === undefined) {
@@ -297,12 +297,18 @@ export function AcpProfileSettingsCard({
                 disabled={
                   !canEdit
                   || idleBusy
-                  || effectiveProfileIdleMs === defaultProfileIdleMs
+                  || (
+                    idleDraft.fieldProps.value === idleDefaultText
+                    && idleError === undefined
+                    && effectiveProfileIdleMs === defaultProfileIdleMs
+                  )
                 }
                 onPointerDown={idleDraft.preventBlurOnPointerDown}
                 onClick={() => {
                   idleDraft.reset()
-                  void onCommitField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
+                  if (effectiveProfileIdleMs !== defaultProfileIdleMs) {
+                    void onCommitField(profile.id, 'idleTimeoutMs', null, { idleTimeoutMs: null })
+                  }
                 }}
               />
             </div>

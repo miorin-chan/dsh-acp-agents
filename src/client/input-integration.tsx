@@ -417,7 +417,8 @@ interface SlotInputProps extends Record<string, unknown> {
 }
 
 const AcpInputLeft = function AcpInputLeft({ env, ...props }: SlotInputProps) {
-  const { scope, store, activeSubmission, t, openDialog, submitSession } = env
+  const { scope, store, activeSubmission, openDialog, submitSession } = env
+  const t = (props.t as SessionT | undefined) ?? env.t
   const sessionId = props.sessionId as string
   const useSessions = props.useSessions as (<T>(selector: (state: { readonly byId: Readonly<Record<string, SessionSummaryLike | undefined>> }) => T) => T) | undefined
   const useWorkspaces = props.useWorkspaces as (<T>(selector: (state: { readonly items: readonly WorkspaceItemLike[] }) => T) => T) | undefined
@@ -648,7 +649,8 @@ const AcpInputLeft = function AcpInputLeft({ env, ...props }: SlotInputProps) {
 }
 
 const AcpInputRight = function AcpInputRight({ env, ...props }: SlotInputProps) {
-  const { store, activeSubmission, t, tConv, submitSession } = env
+  const { store, activeSubmission, tConv, submitSession } = env
+  const t = (props.t as SessionT | undefined) ?? env.t
   const sessionId = props.sessionId as string
   const useSessions = props.useSessions as (<T>(selector: (state: { readonly byId: Readonly<Record<string, SessionSummaryLike | undefined>> }) => T) => T) | undefined
   const useWorkspaces = props.useWorkspaces as (<T>(selector: (state: { readonly items: readonly WorkspaceItemLike[] }) => T) => T) | undefined
@@ -929,7 +931,9 @@ export interface NativeInputIntegrationOptions {
  * routing wrapper, and `conversation.blocks` read-only lock synchronization.
  */
 export function attachNativeInputIntegration(
-  scope: Pick<Context, 'get' | 'inject' | 'slots'>,
+  scope: Pick<Context, 'get' | 'inject' | 'slots'> & {
+    readonly locale?: { subscribe?(listener: () => void): () => void }
+  },
   store: AcpSessionStore,
   options: NativeInputIntegrationOptions,
 ): () => void {
@@ -943,6 +947,7 @@ export function attachNativeInputIntegration(
   const bridge = createConversationBridge(scope, store, {
     t,
     tConv,
+    locale: scope.locale,
     getFirstMessageMotion: options.getFirstMessageMotion,
     openNativeSession: options.openNativeSession,
     isDisposed: () => disposed,
@@ -965,11 +970,11 @@ export function attachNativeInputIntegration(
     for (const stop of placeholderRegs.values()) stop()
     placeholderRegs.clear()
   }
-  const renderPlaceholder = (props: PropsRuntime<'conversation.input.placeholder'> & { readonly matched: string }) => (
+  const renderPlaceholder = (props: PropsRuntime<'conversation.input.placeholder'> & { readonly matched: string; readonly t?: SessionT }) => (
     <AcpInputPlaceholder
       {...props}
       store={store}
-      t={t}
+      t={props.t ?? t}
       tConv={tConv}
     />
   )
@@ -1005,6 +1010,7 @@ export function attachNativeInputIntegration(
         slots.register({
           name: 'conversation.input.placeholder',
           priority: -10,
+          locale: SESSION_NS,
           select: owner => (owner.sessionId === id ? id : null),
         }, renderPlaceholder),
       )

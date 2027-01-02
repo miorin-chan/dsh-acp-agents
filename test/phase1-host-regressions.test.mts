@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { apply } from '../index.js'
 import { createFakeAcp, type FakeAgentApi } from '../fixtures/fake-agent.mts'
@@ -23,14 +26,190 @@ import {
 import { openActivityStore } from '../lib/dsh/delegation/activity.js'
 import { canDelegate, delegationDepth } from '../lib/dsh/delegation/runner.js'
 import { NativeSessionBridge } from '../lib/dsh/bridge/index.js'
+import { buildReadPayload, stripReadEnvelope } from '../lib/dsh/bridge/tool-mapper.js'
 import { createProvider } from '../lib/dsh/delegation/provider.js'
 import { AcpRuntimeSettingsStore, acpSettingsDomain } from '../lib/dsh/sessions/runtime-settings.js'
 import { AcpSessionManager } from '../lib/dsh/sessions/manager.js'
 import { SESSION_API_PREFIX } from '../lib/dsh/sessions/routes.js'
 import { actionSchema } from '../lib/dsh/sessions/schema.js'
 import type { ConversationRecord } from '../src/lib/dsh/sessions/schema.ts'
-import type { AcpStoredPrompt } from '../src/lib/acp-client.ts'
+import type {
+  AcpActivity,
+  AcpActivityTerminalState,
+  AcpStoredPrompt,
+  PermissionPolicy,
+  PresetMode,
+} from '../src/lib/acp-client.ts'
+import type { ActivityUpdate, TerminalState } from '../src/lib/activity.ts'
+import type {
+  PermissionPolicy as ProtocolPermissionPolicy,
+  PresetMode as ProtocolPresetMode,
+} from '../src/lib/session-protocol.ts'
 import { createTool } from '../lib/dsh/delegation/tool.js'
+
+const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+
+test('activity and session-protocol stay free of @miorin/acp-client imports while mirroring its types exactly', () => {
+  const mirrored: readonly [
+    Same<ProtocolPermissionPolicy, PermissionPolicy>,
+    Same<ProtocolPresetMode, PresetMode>,
+    Same<TerminalState, AcpActivityTerminalState>,
+    Same<ActivityUpdate, AcpActivity>,
+  ] = [true, true, true, true]
+  assert.deepEqual(mirrored, [true, true, true, true])
+
+  const specifier = /(?:\bfrom\s*|\bimport\s*\(?\s*)['"](@miorin\/acp-client[^'"]*)['"]/g
+  const shipped = [
+    'src/lib/activity.ts',
+    'src/lib/session-protocol.ts',
+    'lib/activity.js',
+    'lib/session-protocol.js',
+    'dist/types/session-protocol.d.ts',
+    'dist/types/companion.d.ts',
+  ]
+  for (const rel of shipped) {
+    const path = join(pkgRoot, rel)
+    if (!rel.startsWith('src/') && !existsSync(path)) continue
+    const leaks = [...readFileSync(path, 'utf8').matchAll(specifier)].map(match => match[1])
+    assert.deepEqual(leaks, [], `${rel} must not import @miorin/acp-client`)
+  }
+})
+
+test('stripReadEnvelope unwraps bare and multi-tag Read envelopes and leaves other text untouched', () => {
+  assert.equal(
+    stripReadEnvelope('<path>/w/a.ts</path>\n<type>file</type>\n<content>\n1\talpha\n2\tbeta\n</content>\n\n(End of file - total 2 lines)\n'),
+    '1\talpha\n2\tbeta',
+  )
+  assert.equal(
+    stripReadEnvelope('<file>/w/a.ts</file>\n<offset>3</offset>\n<limit>1</limit>\n<total_lines>9</total_lines>\n<content>\n3\tgamma\n</content>\n(Showing lines 3-3 of 9)'),
+    '3\tgamma',
+  )
+  assert.equal(stripReadEnvelope('<content>\r\n1\talpha\r\n</content>'), '1\talpha')
+  assert.equal(stripReadEnvelope('<content>\n1\t\n</content>'), '1\t', 'a single blank numbered line survives')
+  assert.equal(stripReadEnvelope('<content>\n\n</content>'), '', 'line breaks after <content> and before </content> never overlap')
+  assert.equal(stripReadEnvelope('<content>\n</content>'), '')
+
+  const inner = 'const end = "</content>"\n</content>\nlast'
+  assert.equal(stripReadEnvelope(`<path>/w/b.ts</path>\n<content>\n${inner}\n</content>`), inner)
+
+  for (const raw of [
+    'header\n<content>inline</content>\nfooter',
+    '<path>/w/c.txt</path>\nno envelope here',
+    '<content>\nbody\n</content>\ntrailing prose',
+    '<unknown>x</unknown>\n<content>\nbody\n</content>',
+    '<content>\nunterminated',
+  ]) {
+    assert.equal(stripReadEnvelope(raw), raw, JSON.stringify(raw))
+  }
+
+  for (const source of ['alpha\nbeta', 'const end = "</content>"\n</content>', '', '1\t']) {
+    const first = buildReadPayload('/w/d.ts', undefined, source)
+    const second = buildReadPayload('/w/d.ts', undefined, first.body)
+    assert.deepEqual(second, first, `buildReadPayload must round-trip ${JSON.stringify(source)}`)
+  }
+  assert.deepEqual(buildReadPayload('/w/e.txt', undefined, '<content>\n1\t\n</content>').meta.lines, [{ number: 1, text: '' }])
+})
+
+test('AcpSessionManager.dispose awaits an in-flight storage attach before closing acp_session', async () => {
+  const order: string[] = []
+  const openStarted = deferred<void>()
+  const releaseOpen = deferred<void>()
+  const table = { get: () => undefined, put: async () => {}, delete: async () => {}, entries: () => [] }
+  const facility = {
+    open: async () => {
+      order.push('opening')
+      openStarted.resolve()
+      await releaseOpen.promise
+      order.push('opened')
+      return { table: () => table, close: async () => { order.push('closed') } }
+    },
+  }
+  const ctx = new Context()
+  ctx.provide('storageDomain', facility as never)
+  createMemoryNativeSessions(ctx)
+  const config = normalizeConfig({ profiles: [{ id: 'codex', command: 'fake-codex' }] })
+  const manager = new AcpSessionManager(ctx, config, () => { throw new Error('unused') })
+  const opening = manager.open()
+  await openStarted.promise
+  const disposing = manager.dispose().then(() => { order.push('disposed') })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(order, ['opening'], 'dispose must wait for the in-flight attach')
+  releaseOpen.resolve()
+  await Promise.all([opening, disposing])
+  assert.deepEqual(order, ['opening', 'opened', 'closed', 'disposed'])
+  await ctx.fiber.dispose()
+})
+
+test('AcpRuntimeSettingsStore replays pre-storage patches over stored overrides instead of replacing them', async () => {
+  const config = normalizeConfig({ profiles: [{ id: 'codex', command: 'echo' }, { id: 'claude', command: 'echo' }] })
+  const makeFacility = (saved: Record<string, unknown> | undefined) => {
+    const state = { saved, puts: 0 }
+    const facility = {
+      open: async () => ({
+        close: async () => {},
+        table: () => ({
+          get: () => state.saved,
+          put: async (_key: string, value: Record<string, unknown>) => { state.puts += 1; state.saved = value },
+          delete: async () => { state.saved = undefined },
+          entries: () => [],
+        }),
+      }),
+    }
+    return { state, facility }
+  }
+
+  // Storage attaches later through inject: patches made meanwhile merge onto the stored overrides.
+  const warnings: string[] = []
+  const late = makeFacility({ delegation: true, profiles: { codex: { permission: 'allow' } }, removedProfiles: ['claude'] })
+  let attach: ((scope: { storageDomain: unknown }) => void) | undefined
+  const store = new AcpRuntimeSettingsStore({
+    get: () => undefined,
+    inject: ((_deps: readonly string[], callback: (scope: { storageDomain: unknown }) => void) => {
+      attach = callback
+      return { dispose: () => {} }
+    }) as never,
+    logger: { warn: (m: string) => warnings.push(m), error: (m: string) => warnings.push(m), debug() {} } as never,
+  }, config)
+  await store.open()
+  const sources: string[] = []
+  store.subscribe((source: string) => { sources.push(source) })
+  await store.applyPatch({ sessions: false })
+  await store.applyPatch({ deleteProfile: 'claude' })
+  assert.equal(store.delegationEnabled(), false)
+  assert.ok(attach)
+  attach({ storageDomain: late.facility })
+  await waitUntil(() => store.delegationEnabled())
+  assert.deepEqual(late.state.saved, {
+    delegation: true,
+    sessions: false,
+    profiles: { codex: { permission: 'allow' } },
+    removedProfiles: ['claude'],
+  })
+  assert.equal(late.state.puts, 1)
+  assert.equal(store.sessionsEnabled(), false)
+  assert.equal(store.delegationPermissionOf(config.profiles[0]!), 'allow')
+  assert.deepEqual(sources, ['patch', 'patch', 'hydrate'])
+  assert.ok(warnings.some(m => m.includes('dropped a runtime settings change') && m.includes('claude')))
+  await store.dispose()
+
+  // A facility delivered synchronously by inject hydrates before open() resolves, with no write.
+  const sync = makeFacility({ delegation: true })
+  const syncStore = new AcpRuntimeSettingsStore({
+    get: () => undefined,
+    inject: ((_deps: readonly string[], callback: (scope: { storageDomain: unknown }) => void) => {
+      callback({ storageDomain: sync.facility })
+      return { dispose: () => {} }
+    }) as never,
+    logger: { warn() {}, error() {}, debug() {} } as never,
+  }, config)
+  await syncStore.open()
+  assert.equal(syncStore.delegationEnabled(), true)
+  assert.equal(sync.state.puts, 0)
+  await syncStore.dispose()
+  await syncStore.dispose()
+})
 
 test('stripReadEnvelope preserves inner </content> literals and non-enveloped files', async () => {
   const ctx = new Context()
@@ -303,6 +482,39 @@ test('host pre-step/session-stop await ready and provider/tool await settingsRea
   await assert.rejects(tRun, /disabled/)
 })
 
+test('host agent/pre-step skips the storage wait when interactive sessions are disabled by config', async () => {
+  const listeners = new Map<string, (...args: unknown[]) => unknown>()
+  const ctx = new Context()
+  const hanging = { open: () => new Promise(() => {}) }
+  const scope = Object.assign(Object.create(ctx), {
+    connection: { fetch: { register: () => () => {} } },
+    provide: () => {},
+    on: (event: string, listener: (...args: unknown[]) => unknown) => {
+      listeners.set(event, listener)
+      return () => {}
+    },
+    effect: (fn: () => () => void) => { fn() },
+    logger: { warn() {}, error() {}, debug() {} },
+    get: (name: string) => (name === 'storageDomain' ? hanging : undefined),
+  })
+  const hostCtx = Object.assign(Object.create(ctx), {
+    subagents: { registerProvider: () => () => {} },
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    tools: { include: () => () => {} },
+    logger: { warn() {}, error() {}, debug() {} },
+    effect: (fn: () => () => void) => { fn() },
+    get: scope.get,
+    inject: (deps: string[], fn: (s: Context) => void) => {
+      if (deps.length === 1 && deps[0] === 'connection') fn(scope as Context)
+      return { dispose: () => {} }
+    },
+  })
+  apply(hostCtx as Context, { sessions: false, profiles: [{ id: 'codex', command: 'echo', args: [] }] })
+  let calledNext = false
+  listeners.get('agent/pre-step')!({ agent: { session: { id: 'session-native' } } }, () => { calledNext = true })
+  assert.equal(calledNext, true, 'a hung storage backend must not block native steps when sessions are disabled')
+})
+
 test('AcpRuntimeSettingsStore serializes applyPatch, rolls back on persist error, aligns idleTimeoutMs schema, and logs open failure', async () => {
   const logs: string[] = []
   const storeErr = new AcpRuntimeSettingsStore(
@@ -366,7 +578,7 @@ test('AcpRuntimeSettingsStore serializes applyPatch, rolls back on persist error
   assert.equal(schemaRes.success, true)
 })
 
-test('explicit autonomous turns ignore quiet timeout until explicit end while unsolicited chunks still settle', async t => {
+test('explicit autonomous turns outlast the quiet timeout, settle on session/wake_end or an idle fallback, and unsolicited chunks still settle', async t => {
   let peer: FakeAgentApi | undefined
   const ctx = new Context()
   ctx.provide('workingDirectory', { defaultDirectory: process.cwd() })
@@ -378,7 +590,13 @@ test('explicit autonomous turns ignore quiet timeout until explicit end while un
     disposeEofGraceMs: 40,
     disposeGraceMs: 25,
   })
-  const manager = new AcpSessionManager(ctx, config, (spec: Parameters<typeof fake.spawn>[0]) => fake.spawn(spec), undefined, { autonomousQuietMs: 60 })
+  const manager = new AcpSessionManager(
+    ctx,
+    config,
+    (spec: Parameters<typeof fake.spawn>[0]) => fake.spawn(spec),
+    undefined,
+    { autonomousQuietMs: 60, explicitAutonomousQuietMs: 400 },
+  )
   await manager.open()
   t.after(async () => {
     await manager.dispose()
@@ -388,12 +606,28 @@ test('explicit autonomous turns ignore quiet timeout until explicit end while un
   assert.ok(id)
   await waitUntil(() => manager.conversation(id)?.status === 'idle' && peer !== undefined)
   assert.ok(peer)
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
   peer.notify('session/autonomous_start', { summary: 'Long pause' })
   await waitUntil(() => manager.conversation(id)?.status === 'running')
-  await new Promise(resolve => setTimeout(resolve, 180))
+  await sleep(180)
   assert.equal(manager.conversation(id)?.status, 'running', 'explicit autonomous turn must stay open past quietTimer')
   peer.notify('session/autonomous_end', { stopReason: 'end_turn' })
+  await waitUntil(() => manager.conversation(id)?.status === 'idle')
+
+  peer.notify('session/wake', { summary: 'CI finished' })
+  await waitUntil(() => manager.conversation(id)?.status === 'running')
+  peer.notify('session/wake_end', { stopReason: 'end_turn' })
+  await waitUntil(() => manager.conversation(id)?.status === 'idle')
+  assert.equal(manager.conversation(id)?.stopReason, 'end_turn')
+
+  // A wake whose end notification never arrives settles after the idle fallback, refreshed by updates.
+  peer.notify('session/wake', { summary: 'Lost end' })
+  await waitUntil(() => manager.conversation(id)?.status === 'running')
+  await sleep(250)
+  peer.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'still working' } })
+  await sleep(250)
+  assert.equal(manager.conversation(id)?.status, 'running', 'a live update must refresh the explicit idle fallback')
   await waitUntil(() => manager.conversation(id)?.status === 'idle')
 
   peer.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unsolicited' } })

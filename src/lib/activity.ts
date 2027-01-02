@@ -1,7 +1,20 @@
-import { singleLineTitle, type AcpActivity, type AcpActivityTerminalState } from '@miorin/acp-client/core'
+/**
+ * Activity rows shared by the Host delegation runner and the browser Activity Hub.
+ * Kept free of imports so the client bundle and published `lib/activity.js` stay self-contained;
+ * the Host regression tests assert these mirror `AcpActivity` and `AcpActivityTerminalState`
+ * from the ACP client core.
+ */
 
-export { singleLineTitle }
-export type TerminalState = AcpActivityTerminalState
+/** Terminal outcome of a tracked ACP activity row. */
+export type TerminalState = 'completed' | 'cancelled' | 'timeout' | 'error' | 'refusal' | 'max-tokens'
+
+/** Display metadata from one running ACP turn. */
+export interface ActivityUpdate {
+  readonly model?: string
+  readonly currentTool?: string
+  readonly toolCalls: number
+  readonly awaitingApproval?: true
+}
 
 export interface ActivityRow {
   readonly id: string
@@ -30,7 +43,7 @@ export function startActivity(initial: Pick<ActivityRow, 'id' | 'title' | 'profi
       row = { ...row, state: row.state === 'starting' ? 'running' : row.state, agentName }
       publish(row)
     },
-    running(update: AcpActivity) {
+    running(update: ActivityUpdate) {
       if (row.endedAt !== undefined) return
       row = {
         ...row, state: update.awaitingApproval ? 'awaitingApproval' : 'running', model: update.model,

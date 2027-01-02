@@ -43,6 +43,7 @@ import {
 export interface ConversationBridgeOptions {
   readonly t: SessionT
   readonly tConv: ConversationT
+  readonly locale?: { subscribe?(listener: () => void): () => void } | undefined
   readonly getFirstMessageMotion?: (() => FirstMessageMotionLike | undefined) | undefined
   readonly openNativeSession?: ((sessionId: string) => void | Promise<unknown>) | undefined
   readonly isDisposed: () => boolean
@@ -544,6 +545,8 @@ export function createConversationBridge(
     }, 'acp-agents: conversation routing')
   })
 
+  const offLocale = options.locale?.subscribe?.(() => { syncBlocks() })
+
   const clearAllBlocks = (): void => {
     const { conversation } = readScopeServices(scope)
     for (const id of [...ownedBlocks.keys()]) clearOwnedBlock(conversation?.blocks, id)
@@ -554,6 +557,7 @@ export function createConversationBridge(
     syncBlocks,
     clearAllBlocks,
     dispose: () => {
+      offLocale?.()
       clearAllBlocks()
       pendingHeroSubmit.clear()
     },

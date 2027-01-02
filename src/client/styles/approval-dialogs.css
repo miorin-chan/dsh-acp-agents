@@ -108,6 +108,10 @@
   gap: 8px;
 }
 
+.acp-rename-form :has(input[aria-invalid='true']) {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
 /* Doubled class outranks the host button's own text color. */
 .acp-danger.acp-danger {
   color: var(--dsw-alias-state-error-primary);

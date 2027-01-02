@@ -93,27 +93,31 @@ test('registers the ask_acp tool when delegation is enabled', () => {
   assert.deepEqual(registry?.getAll({ presetId: 'default' }), [])
 })
 
-test('stays inert with no profiles and logs the configured toolName only when delegation is enabled', () => {
+test('stays inert with no profiles and logs the configured toolName only when delegation is enabled', async () => {
   const quiet = fakeContext()
   apply(quiet.ctx as never, { profiles: [], toolName: 'ask_vendor' })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(quiet.providers().length, 0)
   assert.equal(quiet.tools.length, 0)
   assert.equal(quiet.warnings.length, 0)
 
   const { ctx, providers, tools, warnings } = fakeContext()
   apply(ctx as never, { delegation: true, profiles: [], toolName: 'ask_vendor' })
+  assert.equal(warnings.length, 0, 'startup warnings wait for stored settings to hydrate')
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(providers().length, 0)
   assert.equal(tools.length, 0)
   assert.match(warnings[0] ?? '', /no profiles configured; the ask_vendor tool is not registered/u)
 })
 
-test('skips the tool when maxDepth is 0 and logs the configured toolName only when delegation is enabled', () => {
+test('skips the tool when maxDepth is 0 and logs the configured toolName only when delegation is enabled', async () => {
   const quiet = fakeContext()
   apply(quiet.ctx as never, {
     maxDepth: 0,
     toolName: 'ask_vendor',
     profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
   })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(quiet.providers().length, 1)
   assert.equal(quiet.tools.length, 0)
   assert.equal(quiet.warnings.length, 0)
@@ -125,9 +129,32 @@ test('skips the tool when maxDepth is 0 and logs the configured toolName only wh
     toolName: 'ask_vendor',
     profiles: [{ id: 'opencode', command: 'opencode', args: ['acp'] }],
   })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(providers().length, 1)
   assert.equal(tools.length, 0)
   assert.match(warnings[0] ?? '', /maxDepth is 0; the ask_vendor tool is not registered/u)
+})
+
+test('startup warnings use hydrated custom profiles from acp_settings', async () => {
+  const { ctx, warnings } = fakeContext()
+  const storageDomain = {
+    async open() {
+      return {
+        table: () => ({
+          get: (key: string) => (key === 'overrides'
+            ? { customProfiles: { stored: { id: 'stored', label: 'Stored', command: 'stored', args: [], env: {}, sessionOptions: {}, permission: 'reject' } } }
+            : undefined),
+          async put() {},
+          async delete() {},
+        }),
+        async close() {},
+      }
+    },
+  }
+  apply({ ...ctx, get: (name: string) => (name === 'storageDomain' ? storageDomain : undefined) } as never, { delegation: true, profiles: [] })
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(warnings, [])
 })
 
 test('registers the depth-gated tool when subagents may delegate', () => {

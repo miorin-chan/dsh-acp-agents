@@ -116,6 +116,32 @@ export function bindQuestionLocale(locale: { bind?(ns: string): (key: string, va
   }
 }
 
+export type LazyTextKey = 'loading' | 'load.failed' | 'retry'
+export type LazyTextFn = (key: LazyTextKey) => string
+
+const LAZY_FALLBACKS: Readonly<Record<LazyTextKey, string>> = {
+  loading: 'Loading…',
+  'load.failed': 'Failed to load',
+  retry: 'Retry',
+}
+
+/**
+ * Bind DSH's shared `'common'` locale namespace for lazy-chunk status copy
+ * with English fallbacks, avoiding `acpSessions.loading` ("Loading ACP sessions…").
+ */
+export function bindLazyLocale(
+  locale: { bind?(ns: string): (key: string) => string } | undefined,
+): LazyTextFn {
+  const tCommon = typeof locale?.bind === 'function' ? locale.bind('common') : undefined
+  return key => {
+    const value = tCommon?.(key)
+    if (typeof value === 'string' && value !== '' && value !== key && value !== `common.${key}`) {
+      return value
+    }
+    return LAZY_FALLBACKS[key]
+  }
+}
+
 export const labels = {
   en: ACTIVITY_BASE_LABELS.en,
   zh: ACTIVITY_BASE_LABELS.zh,

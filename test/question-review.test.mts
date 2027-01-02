@@ -380,3 +380,30 @@ test('Activity Hub question rows forward label clicks, sync draft summary reacti
   )
   assert.ok(!(noticeBtn().textContent ?? '').includes(f.labels.questionDraft!))
 })
+
+test('single-select preselects a non-first recommended option', async t => {
+  const f = await mount(t, { withHub: true })
+  const nonFirstRecommended = {
+    kind: 'select',
+    id: 'pick',
+    header: 'Pick',
+    question: 'Choose one',
+    options: [
+      { value: 'first', label: 'First' },
+      { value: 'second', label: 'Second', recommended: true },
+    ],
+    multiSelect: false,
+    allowCustom: false,
+    required: true,
+  }
+  const req = questionRequest('q-rec', 40, [nonFirstRecommended])
+  await f.update(
+    [makeConv('a', [req]), makeConv('b', [questionRequest('qb1', 12, [sampleQuestions[0]!])], ['pb1'])],
+    new Map([['a', [req]]]),
+  )
+  await f.open('child-a')
+  const radios = [...document.querySelectorAll('dialog input[type="radio"]')] as HTMLInputElement[]
+  assert.equal(radios.length, 2)
+  assert.equal(radios[0]!.checked, false)
+  assert.equal(radios[1]!.checked, true)
+})

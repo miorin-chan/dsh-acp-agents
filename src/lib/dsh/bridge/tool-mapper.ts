@@ -228,10 +228,49 @@ export function langForPath(filePath: string): string | undefined {
   return LANG_BY_EXT[ext]
 }
 
+const READ_META_LINE = /<(path|type|file|offset|limit|total_lines)>[^\r\n]*<\/\1>[ \t]*(?:\r?\n|$)/y
+const READ_SUMMARY_LINE = /^\([^\r\n]*\)$/
+const WHITESPACE_RUN = /\s*/y
+const CONTENT_OPEN = '<content>'
+const CONTENT_CLOSE = '</content>'
+
+function skipWhitespace(text: string, from: number): number {
+  WHITESPACE_RUN.lastIndex = from
+  WHITESPACE_RUN.test(text)
+  return WHITESPACE_RUN.lastIndex
+}
+
+/**
+ * Unwrap a Read tool envelope: optional leading metadata lines (`<path>`, `<type>`, `<file>`,
+ * `<offset>`, `<limit>`, `<total_lines>`), then `<content>` … the last `</content>`, then optional
+ * blank or parenthesized summary lines such as `(End of file - total 3 lines)`. Literal
+ * `</content>` inside the file stays, and text that is not shaped like an envelope is returned
+ * unchanged.
+ *
+ * Exactly one line break is removed after `<content>` and one before `</content>`, without
+ * overlap: `<content>\n1\t\n</content>` yields `'1\t'`, and `<content>\n\n</content>` yields `''`,
+ * which is what {@link buildReadPayload} emits for empty content, so its output round-trips.
+ */
 export function stripReadEnvelope(text: string): string {
-  const trimmed = text.trim()
-  const match = trimmed.match(/^<content>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<\/content>$/)
-  return match ? match[1]! : text
+  let start = skipWhitespace(text, 0)
+  for (;;) {
+    READ_META_LINE.lastIndex = start
+    if (!READ_META_LINE.test(text)) break
+    start = skipWhitespace(text, READ_META_LINE.lastIndex)
+  }
+  if (!text.startsWith(CONTENT_OPEN, start)) return text
+  let end = text.trimEnd().length
+  for (;;) {
+    const lineStart = text.lastIndexOf('\n', end - 1) + 1
+    if (!READ_SUMMARY_LINE.test(text.slice(lineStart, end).trim())) break
+    end = text.slice(0, lineStart).trimEnd().length
+  }
+  const closeAt = end - CONTENT_CLOSE.length
+  if (closeAt < start + CONTENT_OPEN.length || !text.startsWith(CONTENT_CLOSE, closeAt)) return text
+  return text
+    .slice(start + CONTENT_OPEN.length, closeAt)
+    .replace(/^\r?\n/, '')
+    .replace(/\r?\n$/, '')
 }
 
 export function buildReadPayload(filePath: string, offset: number | undefined, text: string): {

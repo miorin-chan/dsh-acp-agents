@@ -1685,3 +1685,115 @@ test('detail-page UI supports templates, Form/JSON bidirectional editing, sharea
   await act(async () => { setDomValue(findFieldByAria(modal(), settingsLabels.en.fieldArgs), '  -y  \n\n @example/acp ') })
   assert.equal(modal().querySelector('[data-primitive="CommandText"]')?.textContent, 'npx -y @example/acp')
 })
+
+test('agent editor keeps edits across existingIds recreation and clears presetId on unrelated JSON paste', async t => {
+  const { host, modal, field, change, select, button } = await openAgentEditor(t)
+  await change(settingsLabels.en.fieldLabel, 'My Custom OpenCode')
+  // Trigger a background host settings refresh (recreates existingIds Set in Settings panel) while modal stays open.
+  await act(async () => {
+    await host.callRoute(SETTINGS_API_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delegation: true }),
+    })
+  })
+  assert.equal(field(settingsLabels.en.fieldLabel).value, 'My Custom OpenCode')
+
+  await select('json')
+  await change(settingsLabels.en.jsonEditorLabel, JSON.stringify({
+    id: 'my-agent',
+    label: 'My Agent',
+    command: 'node',
+    args: ['agent.js'],
+  }, null, 2))
+  await act(async () => { button(settingsLabels.en.createAgent).click() })
+  await act(async () => { await flushMicrotasks() })
+  const saved = host.settingsStore.view().profiles.find(p => p.id === 'my-agent')
+  assert.ok(saved)
+  assert.equal(saved.presetId, undefined, 'pasting unrelated custom JSON must clear template presetId')
+})
+
+test('globalMcpDraft survives unrelated toggle saves and profile idle reset handles baseline defaults and invalid drafts', async t => {
+  const globals = globalThis as Record<string, unknown>
+  const prevActEnv = globals.IS_REACT_ACT_ENVIRONMENT
+  const prevEventSource = globals.EventSource
+  const prevFetch = globals.fetch
+  const prevStorage = globals.localStorage
+  globals.localStorage = createBrowserMemoryStorage()
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  globals.EventSource = undefined
+
+  const host = makeHarness(t, {
+    profiles: [
+      { id: 'codex', label: 'Codex', command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp'], idleTimeoutMs: 300_000 },
+    ],
+  })
+  await host.ready
+  const posted: Record<string, unknown>[] = []
+  globals.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.endsWith(SETTINGS_API_PATH)) {
+      if (init?.method === 'POST' && init.body) posted.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+      return host.callRoute(SETTINGS_API_PATH, init)
+    }
+    return new Response(null, { status: 404 })
+  }
+  const { root, container } = mountSettingsRoot(t)
+  t.after(() => {
+    globals.IS_REACT_ACT_ENVIRONMENT = prevActEnv
+    globals.EventSource = prevEventSource
+    globals.fetch = prevFetch
+    globals.localStorage = prevStorage
+  })
+  const { plugin } = await loadClientBundle(`${new URL('../client.js', import.meta.url).href}?case=drafts`, appRequire)
+  const fakeCtx = createTestContext({ activeLocale: 'en' })
+  plugin.apply(fakeCtx)
+  t.after(() => { fakeCtx.disposeSync() })
+  const ConfigComponent = fakeCtx.slots.get('plugins.bundle.config')!.component as ComponentType<Record<string, unknown>>
+  await act(async () => {
+    root.render(createElement(ConfigComponent, { view: 'page', t: fakeCtx.locale.bind(SETTINGS_NS) }))
+    await flushMicrotasks()
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+
+  // Dirty globalMcpDraft survives an unrelated toggle save and keeps Reset enabled.
+  const globalMcpCard = container.querySelector<HTMLElement>('[data-acp-global-mcp]')!
+  const globalMcpArea = findFieldByAria(container, settingsLabels.en.globalMcpTitle)
+  const globalMcpResetBtn = findButtonByAria(globalMcpCard, `${settingsLabels.en.globalMcpReset} · ${settingsLabels.en.globalMcpTitle}`)
+  assert.equal(globalMcpResetBtn.disabled, true)
+  const dirtyText = '[{"type":"http","name":"draft","url":"https://draft.example"}]'
+  await act(async () => { setDomValue(globalMcpArea, dirtyText) })
+  assert.equal(globalMcpResetBtn.disabled, false)
+  const sessionsSwitch = container.querySelectorAll<HTMLButtonElement>('[data-primitive="Switch"]')[0]!
+  await act(async () => { sessionsSwitch.click() })
+  await act(async () => { await flushMicrotasks() })
+  assert.equal(globalMcpArea.value, dirtyText)
+  assert.equal(globalMcpResetBtn.disabled, false)
+
+  // Baseline-defaulted profile idle: invalid draft enables Reset even without an override, and clearing restores baseline default without error.
+  const codexCard = container.querySelector<HTMLElement>('[data-acp-profile-settings="codex"]')!
+  const idleInput = findFieldByAria(codexCard, `Codex — ${settingsLabels.en.profileIdleLabel}`)
+  const idleResetBtn = findButtonByAria(codexCard, `${settingsLabels.en.idleTimeoutReset} · Codex — ${settingsLabels.en.profileIdleLabel}`)
+  assert.equal(idleInput.value, '5')
+  assert.equal(idleResetBtn.disabled, true)
+  await act(async () => { idleInput.focus(); setDomValue(idleInput, 'bad') })
+  await act(async () => { idleInput.blur() })
+  assert.equal(idleResetBtn.disabled, false)
+  assert.ok(codexCard.querySelector('[role="alert"]'))
+  await act(async () => { idleResetBtn.click() })
+  assert.equal(idleInput.value, '5')
+  assert.ok(codexCard.querySelector('[role="alert"]') === null)
+  assert.equal(idleResetBtn.disabled, true)
+
+  // Clearing a baseline-defaulted profile idle input resets to default ('5') instead of raising idleTimeoutInvalid.
+  await act(async () => { idleInput.focus(); setDomValue(idleInput, '10') })
+  await act(async () => { idleInput.blur() })
+  await act(async () => { await flushMicrotasks() })
+  assert.deepEqual(posted.at(-1), { profiles: { codex: { idleTimeoutMs: 600_000 } } })
+  await act(async () => { idleInput.focus(); setDomValue(idleInput, '') })
+  await act(async () => { idleInput.blur() })
+  await act(async () => { await flushMicrotasks() })
+  assert.ok(codexCard.querySelector('[role="alert"]') === null)
+  assert.equal(idleInput.value, '5')
+  assert.deepEqual(posted.at(-1), { profiles: { codex: { idleTimeoutMs: null } } })
+})

@@ -21,7 +21,7 @@
  * @module @miorin/dsh-acp-agents/client
  */
 
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -30,7 +30,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
-import { Button, IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconAgentPresetOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
@@ -46,10 +46,10 @@ import { createActivityFeed, isActive, type ActivityFeed } from './activity-feed
 import { AcpActivityItemContent } from './activity-view.js'
 import { attachUnifiedHeroSeat } from './hero-seat.js'
 import { attachNativeInputIntegration } from './input-integration.js'
-import { bindQuestionLocale, labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
+import { bindLazyLocale, bindQuestionLocale, labels, NS, SESSION_NS, sessionLabels, type ConversationT } from './locale.js'
 import { MESSAGE_MOTION_SERVICE, readFirstMessageMotion, type FirstMessageMotionLike } from './message-motion.js'
 import { connectModelPresets, MODEL_PRESETS_SERVICE } from './model-presets.js'
-import { attachNativeTakeover, syncNativeDraft } from './native-takeover.js'
+import { attachNativeTakeover, InlineLazy, syncNativeDraft } from './native-takeover.js'
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
   createSubmissionRuntime,
@@ -263,23 +263,32 @@ export function apply(ctx: PluginContext): void {
   let disposed = false
   const loadedLocales = new Set<ExtraLocale>()
   const inflightLocales = new Map<ExtraLocale, Promise<void>>()
+  const localeWaitListeners = new Set<() => void>()
   const localeDisposers: (() => void)[] = []
+  const notifyLocaleWaiters = (): void => {
+    for (const listener of [...localeWaitListeners]) listener()
+  }
 
   const ensureLocale = (raw: string | undefined): void => {
     const lang = normalizeExtraLocale(raw)
     if (disposed || lang === undefined || loadedLocales.has(lang) || inflightLocales.has(lang)) return
     const task = EXTRA_LOCALES[lang]().then(mod => {
       inflightLocales.delete(lang)
-      if (disposed || loadedLocales.has(lang)) return
+      if (disposed || loadedLocales.has(lang)) {
+        notifyLocaleWaiters()
+        return
+      }
       loadedLocales.add(lang)
       localeDisposers.push(
         ctx.locale.register(NS, lang, mod.ACTIVITY_LOCALE_DICT),
         ctx.locale.register(SESSION_NS, lang, mod.SESSION_LOCALE_DICT),
         ctx.locale.register(SETTINGS_NS, lang, mod.SETTINGS_LOCALE_DICT),
       )
+      notifyLocaleWaiters()
     }, error => {
       inflightLocales.delete(lang)
       console.warn(`[dsh-acp-agents] Failed to load locale chunk "${lang}"`, error)
+      notifyLocaleWaiters()
     })
     inflightLocales.set(lang, task)
   }
@@ -290,10 +299,32 @@ export function apply(ctx: PluginContext): void {
     ensureLocale(localeLike.getSnapshot?.().active)
   })
 
-  const settingsPart = createLazyPart(__DSH_LOAD_SETTINGS__, mod => [
+  const rawSettingsPart = createLazyPart(__DSH_LOAD_SETTINGS__, mod => [
     mod,
     ctx.locale.register(SETTINGS_NS, mod.settingsLabels),
   ])
+  const LOADING_LAZY = { status: 'loading' } as const
+  const activeLocalePending = (): Promise<void> | undefined => {
+    const active = normalizeExtraLocale(localeLike.getSnapshot?.().active)
+    return active === undefined ? undefined : inflightLocales.get(active)
+  }
+  const settingsPart: typeof rawSettingsPart = {
+    async load() {
+      await Promise.all([activeLocalePending(), rawSettingsPart.load()])
+    },
+    getSnapshot: () => (activeLocalePending() !== undefined ? LOADING_LAZY : rawSettingsPart.getSnapshot()),
+    subscribe(listener) {
+      localeWaitListeners.add(listener)
+      const offPart = rawSettingsPart.subscribe(listener)
+      const offLoc = localeLike.subscribe?.(listener)
+      return () => {
+        localeWaitListeners.delete(listener)
+        offLoc?.()
+        offPart()
+      }
+    },
+    dispose: () => rawSettingsPart.dispose(),
+  }
   const interactionsPart = createLazyPart(__DSH_LOAD_INTERACTIONS__, mod => [
     mod,
     mountPluginStyle('dsh-acp-agents/interactions', mod.INTERACTIONS_STYLES, {
@@ -313,6 +344,7 @@ export function apply(ctx: PluginContext): void {
     for (const stop of localeDisposers.splice(0).reverse()) stop()
     loadedLocales.clear()
     inflightLocales.clear()
+    localeWaitListeners.clear()
     toolRowPart.dispose()
     interactionsPart.dispose()
     settingsPart.dispose()
@@ -320,9 +352,7 @@ export function apply(ctx: PluginContext): void {
 
   const tActivity = ctx.locale.bind?.(NS)
   const tSession = ctx.locale.bind?.(SESSION_NS)
-  const tLazy = (key: 'loading' | 'load.failed' | 'retry'): string => (
-    tSession ? tSession(key as Parameters<typeof tSession>[0]) : key
-  )
+  const tLazy = bindLazyLocale(ctx.locale)
 
   function LazyAcpSettingsPanel(props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof SETTINGS_NS>) {
     if (props.view !== 'page') return null
@@ -341,9 +371,9 @@ export function apply(ctx: PluginContext): void {
 
   function LazyAcpToolRow(props: Parameters<ToolRowChunk['AcpToolRow']>[0]) {
     return (
-      <LazyPanel part={toolRowPart} t={tLazy} Button={Button}>
+      <InlineLazy part={toolRowPart} tLazy={tLazy}>
         {mod => <mod.AcpToolRow {...props} />}
-      </LazyPanel>
+      </InlineLazy>
     )
   }
 
@@ -353,11 +383,34 @@ export function apply(ctx: PluginContext): void {
     readonly t: NonNullable<typeof tSession>
   }) {
     const request = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot)
+    const partState = useSyncExternalStore(interactionsPart.subscribe, interactionsPart.getSnapshot, interactionsPart.getSnapshot)
+    useEffect(() => {
+      if (request !== null) void interactionsPart.load()
+    }, [request])
     if (request === null) return null
+    if (partState.status === 'ready') {
+      return <partState.part.AcpSessionDialogs store={store} dialogs={dialogs} t={t} tConv={tConv} />
+    }
+    const failed = partState.status === 'failed'
     return (
-      <LazyPanel part={interactionsPart} t={tLazy} Button={Button}>
-        {mod => <mod.AcpSessionDialogs store={store} dialogs={dialogs} t={t} tConv={tConv} />}
-      </LazyPanel>
+      <Modal
+        open
+        onClose={() => dialogs.close()}
+        title={request.kind === 'rename' ? t('rename') : t('takeover.action')}
+        closeLabel={tConv('cancel')}
+        footer={failed ? (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button variant="outline" size="sm" onClick={() => dialogs.close()}>{tConv('cancel')}</Button>
+            <Button variant="outline" size="sm" onClick={() => { void interactionsPart.load() }}>{tLazy('retry')}</Button>
+          </div>
+        ) : undefined}
+      >
+        {failed ? (
+          <div className="acp-lazy-error" role="alert">{tLazy('load.failed')}</div>
+        ) : (
+          <div className="acp-lazy-inline" role="status" aria-busy="true">{tLazy('loading')}</div>
+        )}
+      </Modal>
     )
   }
 
@@ -596,6 +649,7 @@ export function apply(ctx: PluginContext): void {
         t: tSession,
         tConv,
         tQuestion,
+        tLazy,
         openDialog: request => { sessionDialogs.open(request) },
         interactionsPart,
       }), 'acp-agents: native conversation takeover')
@@ -625,6 +679,7 @@ export function apply(ctx: PluginContext): void {
         },
         interactionsPart,
         tQuestion,
+        tLazy,
       ), 'acp-agents: interactive session activities')
     })
   })

@@ -39,9 +39,9 @@ export function initialDraftFor(question: AcpQuestionItem): DraftAnswer {
       if (question.defaultSelected !== undefined && question.defaultSelected.length > 0) {
         return { selected: [...question.defaultSelected], custom: '', skipped: false }
       }
-      const candidates = question.multiSelect ? question.options : question.options.slice(0, 1)
+      const recommended = question.options.filter(opt => opt.recommended === true)
       return {
-        selected: candidates.filter(opt => opt.recommended === true).map(opt => opt.value),
+        selected: (question.multiSelect ? recommended : recommended.slice(0, 1)).map(opt => opt.value),
         custom: '',
         skipped: false,
       }
